@@ -615,6 +615,7 @@ proof_prerequisites() {
     [ -e "$release/$file" ] || fail "the release tree $release holds no $file, which the run builds or runs"
   done
   note "the release under test: $release at $release_commit${release_tags:+ (tags ${release_tags% })}; the harness: $root at $(git -C "$root" rev-parse HEAD)"
+  choose_rig_backend
   refuse_leftovers "$deployment_tag"
   for tool in go jq curl python3 tmux bun mise gh jj git; do command -v "$tool" >/dev/null || fail "$tool is required"; done
   require_postgres
@@ -653,7 +654,8 @@ proof_prerequisites() {
   key-file)
     model_args=()
     [ -z "${LEGION_E2E_MODEL:-}" ] || model_args=(--model "$LEGION_E2E_MODEL")
-    key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}" "${model_args[@]}") ||
+    key_command=$(bash "$root/scripts/e2e/lib/install-key-file-model-route.sh" --profile "$profile" --home "$omp_home" --dest "$evidence/model-gateway" \
+      --key-dir "$work/model-gateway-key" --key-file "$agent_key_file" --base-url "${model_base_url:-$anthropic_base_url}" "${model_args[@]}") ||
       fail "the Oh My Pi agents' model route through the key file could not be installed (the reason is above)"
     ;;
   esac
@@ -725,8 +727,12 @@ proof_rig() {
   [ -z "${LEGION_OMP_PATH:-}" ] || plugin_omp=(--omp-path "$LEGION_OMP_PATH")
   resolve_omp
 
-  envoy_manifest=$(bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy" "${plugin_omp[@]}")
-  manifest=$(bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}")
+  envoy_manifest=$(
+    bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy" "${plugin_omp[@]}"
+  )
+  manifest=$(
+    bash "$release/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}"
+  )
   omp_exe=$(omp_program "$pin") || fail "the Oh My Pi the daemon would run for $pin is not one the kernel runs: $omp_exe"
   write_instructions
   # shellcheck disable=SC2119 # a proof on this rig gives its daemon no setting of its own

@@ -36,12 +36,12 @@ const fullRecord = `{"v":1,"mailbox_id":"m-1","log_id":"log-a.1","records_id":"r
 "must_ask":[{"seq":46,"since":1798525300002,"future":8},{"seq":61,"since":1798525300003}],
 "late":[{"seq":37,"log_seq":897,"log_id":"log-gone","given_at":1798525300004,"future":9},{"seq":43,"log_seq":71,"given_at":1798525300005}],
 "given_again":{"mailbox_id":"m-1","next":20,"to":30,"since":1798500000000,"given_at":1798525300006,"future":10},
-"last_given_again":{"request_id":"request","result":{},"future":11},
+"last_given_again":{"request_id":"request","result":{"given_at":1798525300007},"future":11},
 "unfinished":["ses_c"],"stated_records_id":"records-a",
 "others_place":{"seq":36,"log_seq":896,"log_id":"log-gone","future":12},
 "others_passed_unseen":{"seq":35,"by":"ses_b","future":13},
 "maybe_up_to":{"mailbox_id":"m-0","seq":34,"future":14},
-"place_set_for":7,"first_list_open":true,"future":15}`
+"place_set_for":7,"first_list_open":true,"move_lost":7,"former_handled":{"log_id":"log-gone","log_seq":906,"future":16},"future":15}`
 
 func record(t *testing.T, body string) stores.Session {
 	t.Helper()
@@ -72,17 +72,20 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, mailrules.MailboxNumbers{
 		MailboxID: "m-1", Place: gone(40, 900), OthersPlace: gone(36, 896), MaybeUpTo: mailrules.MailboxSeq{MailboxID: "m-0", Seq: 34},
+		FormerHandled: mailrules.LogPosition{LogID: "log-gone", LogSeq: 906},
 		Gaps: []mailrules.Gap{
 			{ID: gapA, Kind: "lost", Session: "ses_a", MailboxID: "m-1", LastLost: 39, Since: 1798525300000, OpenStart: true, Reason: newReason},
 			{ID: gapB, Kind: "went_to", Session: "ses_a", MailboxID: "m-1", Since: 1798525300001, To: "ses_b"},
 		},
-		Refused:      []mailrules.RefusalReservation{{Seq: 45, Notice: notice}, {Seq: 60, Notice: notice}},
-		Late:         []mailrules.LateCopy{{Position: gone(37, 897), GivenAt: 1798525300004}, {Position: present(43, 71), GivenAt: 1798525300005}},
-		GivenAgain:   &mailrules.ReplayStretch{Session: "ses_a", MailboxID: "m-1", Next: 20, To: 30, Since: 1798500000000, GivenAt: 1798525300006},
-		NotedLost:    []mailrules.NumberRange{{From: 41, To: 42}, {From: 50, To: 55}},
-		MustAsk:      []mailrules.CopyQuestion{{Seq: 46, Since: 1798525300002}, {Seq: 61, Since: 1798525300003}},
-		Withheld:     []mailrules.NumberRange{{From: 44, To: 44}, {From: 47, To: 49}},
-		PassedUnseen: &mailrules.UnseenCopy{Seq: 38, Told: true}, OthersPassedUnseen: &mailrules.UnseenCopy{Seq: 35, By: "ses_b"},
+		Refused:          []mailrules.RefusalReservation{{Seq: 45, Notice: notice}, {Seq: 60, Notice: notice}},
+		Late:             []mailrules.LateCopy{{Position: gone(37, 897), GivenAt: 1798525300004}, {Position: present(43, 71), GivenAt: 1798525300005}},
+		GivenAgain:       &mailrules.ReplayStretch{Session: "ses_a", MailboxID: "m-1", Next: 20, To: 30, Since: 1798500000000, GivenAt: 1798525300006},
+		LastEndedGivenAt: 1798525300007,
+		NotedLost:        []mailrules.NumberRange{{From: 41, To: 42}, {From: 50, To: 55}},
+		MustAsk:          []mailrules.CopyQuestion{{Seq: 46, Since: 1798525300002}, {Seq: 61, Since: 1798525300003}},
+		Withheld:         []mailrules.NumberRange{{From: 44, To: 44}, {From: 47, To: 49}},
+		PassedUnseen:     &mailrules.UnseenCopy{Seq: 38, Told: true}, OthersPassedUnseen: &mailrules.UnseenCopy{Seq: 35, By: "ses_b"},
+		MoveLost: 7,
 	}, numbers)
 
 	require.NoError(t, forms.PutNumbers(&stored, numbers))
@@ -116,11 +119,11 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 		"maybe_up_to": `{"mailbox_id":"m-2","seq":45,"future":14}`,
 	}), recordText(t, stored))
 
-	empty := mailrules.MailboxNumbers{MailboxID: "m-2", Place: present(48, 99)}
+	empty := mailrules.MailboxNumbers{MailboxID: "m-2", Place: present(48, 99), LastEndedGivenAt: 1798525300007}
 	require.NoError(t, forms.PutNumbers(&stored, empty))
 	require.JSONEq(t, with(t, fullRecord, fields{
 		"mailbox_id": `"m-2"`, "place": `{"seq":48,"log_seq":99,"future":1}`, "gaps": ``, "passed_unseen": ``, "refused": ``, "withheld": ``, "noted_lost": ``,
-		"must_ask": ``, "late": ``, "given_again": ``, "others_place": ``, "others_passed_unseen": ``, "maybe_up_to": ``,
+		"must_ask": ``, "late": ``, "given_again": ``, "others_place": ``, "others_passed_unseen": ``, "maybe_up_to": ``, "move_lost": ``, "former_handled": ``,
 	}), recordText(t, stored))
 	again, err := forms.Numbers("ses_a", stored)
 	require.NoError(t, err)
@@ -245,6 +248,7 @@ func TestADamagedNumberLeavesTheRecordAlone(t *testing.T) {
 		"others_place":         func(r *stores.Session, raw json.RawMessage) { r.OthersPlace = raw },
 		"others_passed_unseen": func(r *stores.Session, raw json.RawMessage) { r.OthersPassedUnseen = raw },
 		"maybe_up_to":          func(r *stores.Session, raw json.RawMessage) { r.MaybeUpTo = raw },
+		"former_handled":       func(r *stores.Session, raw json.RawMessage) { r.FormerHandled = raw },
 	} {
 		t.Run(name, func(t *testing.T) {
 			damaged := good

@@ -39,7 +39,6 @@ export const CASE_MOMENTS = [
   "reviewing",
   "retro-closed",
   "retro-merged",
-  "child-status",
   "planning",
 ] as const;
 

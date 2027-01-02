@@ -214,7 +214,7 @@ export async function seedReferencedBy(): Promise<ReferencedBySeed> {
     ],
     question: `First, does ${reference} decide it?`,
   });
-  const lens = await fetch(new URL(`/api/v1/issues/${issue.key}/lenses`, baseUrl), {
+  const lens = await fetch(new URL(`/api/v2/issues/${issue.key}/lenses`, baseUrl), {
     body: JSON.stringify({ kind: "pre-mortem", on: reference, visibility: "author" }),
     headers: { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",

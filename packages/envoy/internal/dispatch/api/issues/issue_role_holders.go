@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 )
@@ -59,14 +60,6 @@ type roleSession struct {
 
 func provesIssueDaemon(credential *model.Credential, key string) bool {
 	return credential != nil && credential.Holds(model.ScopeLegionStatus) && credential.Session == core.LegionDaemonSessionOf(key)
-}
-
-func readIssueRoleHolders(ctx context.Context, q core.Queryer, issueKey string) (issueRoleHolders, bool, error) {
-	set, revision, found, err := legionkit.ReadIssueRoleHolderSetRevised(ctx, q, issueKey)
-	if err != nil {
-		return issueRoleHolders{}, false, err
-	}
-	return v1RoleHoldersAnswer(set, revision), found, nil
 }
 
 func writeRoleHoldersIssueNotFound(w http.ResponseWriter, r *http.Request, key string) {
@@ -217,7 +210,7 @@ func putIssueRoleHoldersFrom[A any](
 					return
 				}
 			}
-			core.WriteJSON(w, http.StatusOK, stored)
+			routing.WriteJSON(w, http.StatusOK, stored)
 			return
 		}
 	}
@@ -310,7 +303,7 @@ func putIssueRoleHoldersFrom[A any](
 		return
 	}
 	s.Publish(r.Context(), changed...)
-	core.WriteJSON(w, http.StatusOK, shape.answer(legionkit.IssueRoleHolderSet{Issue: issue, Holders: records}, revision))
+	routing.WriteJSON(w, http.StatusOK, shape.answer(legionkit.IssueRoleHolderSet{Issue: issue, Holders: records}, revision))
 }
 
 func roleHoldersToStore(entries []legionkit.IssueRoleHolderSetEntry, before []legionkit.IssueRoleHolderSetRecord, now time.Time) []legionkit.IssueRoleHolderSetRecord {
@@ -333,16 +326,16 @@ func roleHoldersToStore(entries []legionkit.IssueRoleHolderSetEntry, before []le
 }
 
 func (s *Server) getIssueRoleHolders(w http.ResponseWriter, r *http.Request) {
-	getRoleHolders(s.Server, w, r, readIssueRoleHolders)
+	getRoleHolders(s, w, r, v1RoleHolderShape)
 }
 
 func (s *Server) getIssueRoleHolderSessionSet(w http.ResponseWriter, r *http.Request) {
-	getRoleHolders(s.Server, w, r, legionkit.ReadIssueRoleHolderSet)
+	getRoleHolders(s, w, r, sessionRoleHolderShape)
 }
 
-func getRoleHolders[A any](s *core.Server, w http.ResponseWriter, r *http.Request, read func(ctx context.Context, q core.Queryer, key string) (A, bool, error)) {
-	key := r.PathValue("key")
-	set, found, err := read(r.Context(), s.Deps.Store.Pool, key)
+func getRoleHolders[A any](s *Server, w http.ResponseWriter, r *http.Request, shape roleHolderShape[A]) {
+	ctx, pool, key := r.Context(), s.Deps.Store.Pool, r.PathValue("key")
+	set, revision, found, err := legionkit.ReadIssueRoleHolderSetRevised(ctx, pool, key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -351,5 +344,21 @@ func getRoleHolders[A any](s *core.Server, w http.ResponseWriter, r *http.Reques
 		writeRoleHoldersIssueNotFound(w, r, key)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, set)
+	if set.Holders, err = s.seenRoleHolders(ctx, pool, set.Holders); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, shape.answer(set, revision))
+}
+
+func (s *Server) seenRoleHolders(ctx context.Context, q core.Queryer, holders []legionkit.IssueRoleHolderSetRecord) ([]legionkit.IssueRoleHolderSetRecord, error) {
+	sessions := make([]string, len(holders))
+	for index, holder := range holders {
+		sessions[index] = holder.Session
+	}
+	hidden, err := s.SessionHidden(ctx, q, sessions)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(holders, func(holder legionkit.IssueRoleHolderSetRecord) bool { return hidden(holder.Session) }), nil
 }

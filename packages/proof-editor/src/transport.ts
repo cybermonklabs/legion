@@ -146,6 +146,13 @@ const pageHidden = () => globalThis.document?.visibilityState === "hidden";
 class DocumentWebsocket extends HocuspocusProviderWebsocket {
   private shownAt = 0;
 
+  constructor(
+    private readonly awaitsAnswer: () => boolean,
+    configuration: ConstructorParameters<typeof HocuspocusProviderWebsocket>[0]
+  ) {
+    super(configuration);
+  }
+
   shown(): void {
     this.shownAt = Date.now();
   }
@@ -153,7 +160,7 @@ class DocumentWebsocket extends HocuspocusProviderWebsocket {
   override checkConnection(): void {
     const now = Date.now();
     const judges = pageHidden()
-      ? now - this.lastMessageReceived > HIDDEN_SILENCE_TIMEOUT_MS
+      ? this.awaitsAnswer() || now - this.lastMessageReceived > HIDDEN_SILENCE_TIMEOUT_MS
       : now - this.shownAt > SILENCE_TIMEOUT_MS;
     if (judges) {
       super.checkConnection();
@@ -268,7 +275,7 @@ export function createDocumentConnection({
       sync?.frameWritten(outgoing);
     }
   };
-  const websocket = new DocumentWebsocket({
+  const websocket = new DocumentWebsocket(() => sync?.awaitsAnswer() ?? false, {
     WebSocketPolyfill,
     connect: false,
     messageReconnectTimeout: SILENCE_TIMEOUT_MS,

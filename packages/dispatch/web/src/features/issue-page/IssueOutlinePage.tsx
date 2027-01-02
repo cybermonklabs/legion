@@ -3,16 +3,19 @@ import { type ReactNode, useState } from "react";
 import { Navigate, useLocation } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
-import { textMutedOnCanvas } from "../../theme/classes";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import { IssueContentsPane, PAGE_INSET, useContentsPaneWidth } from "./contents-frame";
+import { IssueContentsPane, useContentsPaneWidth } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
 import { IssueLoadError } from "./IssueLoadError";
+import { IssuePageFrame } from "./IssuePageFrame";
 import { presetPath } from "./issue-address";
 import { useIssuePageDrawn } from "./issue-page-drawn";
+import { PAGE_INSET } from "./page-inset";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
 import { DetailsSlot } from "./slots/details";
@@ -36,11 +39,14 @@ export function IssueOutlinePage(): ReactNode {
         {route === undefined ? (
           <NotFoundPage />
         ) : route.kind === "steps" ? (
-          <Navigate
-            replace
-            state={{ fromSteps: true }}
-            to={{ hash, pathname: presetPath(route.key, "plan"), search }}
-          />
+          <>
+            <IssuePageFrame />
+            <Navigate
+              replace
+              state={{ fromSteps: true }}
+              to={{ hash, pathname: presetPath(route.key, "plan"), search }}
+            />
+          </>
         ) : (
           // key={route.key}: a move to another issue starts every slot fresh, as today's page
           // keys `IssueDetail`.
@@ -53,15 +59,17 @@ export function IssueOutlinePage(): ReactNode {
 
 /**
  * The page of one issue. A failed read draws the failed state whether or not an issue is held,
- * then, while no issue is held, the loading line, and only a loaded issue mounts the slots. A
+ * then, while no issue is held, the loading frame, and only a loaded issue mounts the slots. A
  * background refetch keeps the issue, so the slots stay mounted through it.
  *
- * The words of the failed, missing and loading states are copied from today's `IssueDetail` in
+ * The words of the failed and missing states are copied from today's `IssueDetail` in
  * `features/issue/IssuePage.tsx`, because R33 of INFRA-1196 changes no file today's page uses
  * but by adding. The copy goes with INFRA-1196's last step, which removes today's page.
  */
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-  const issue = useQuery(issueQuery(route.key, true));
+  const read = issueQuery(route.key, true);
+  const issue = useQuery(read);
+  const failed = useFailedRead(read.queryKey);
   const [body, setBody] = useState<HTMLDivElement | null>(null);
   const contentsWidth = useContentsPaneWidth(body);
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
@@ -76,11 +84,11 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
 
   // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
   // in place of its slots takes the inset its header would.
-  if (issue.isError) {
+  if (issue.isError || standsFailed(issue)) {
     return (
       <IssueLoadError
         className={`pt-2 ${PAGE_INSET}`}
-        error={issue.error}
+        error={failed?.error ?? issue.error}
         issueKey={route.key}
         onRetry={() => issue.refetch()}
         retrying={issue.isFetching}
@@ -88,7 +96,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
     );
   }
   if (issue.data === undefined) {
-    return <p className={`pt-2 ${PAGE_INSET} ${textMutedOnCanvas}`}>Loading issue…</p>;
+    return <IssuePageFrame />;
   }
 
   // The slots, each given the same props: the header and the view row across the page; then the

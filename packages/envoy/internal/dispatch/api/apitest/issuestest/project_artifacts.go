@@ -15,6 +15,7 @@ func SeedProjectArtifactStreamHistory(t *testing.T, handler http.Handler, databa
 	t.Helper()
 	apitest.CreateInteractionIssue(t, handler, project, "Project artifact stream", "# Spec\n")
 	document := testserver.CreateProjectDocument(t, handler, project, "Long history", "# First revision\n")
+	testserver.AwaitSettled(t, database, document.ID)
 	if _, err := database.Pool.Exec(t.Context(), `
 		insert into artifact_versions (artifact_id, number, markdown, authors, created_at)
 		select a.id, n, repeat('Edition ', 64) || n, jsonb_build_array(a.created_by), a.created_at

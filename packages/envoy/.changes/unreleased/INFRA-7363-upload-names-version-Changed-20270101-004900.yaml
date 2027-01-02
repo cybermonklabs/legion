@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
   An upload that replaces a document and names no version of it is refused
-  `400 PRECONDITION_REQUIRED`, and nothing is written. This holds on the upload routes of issues and
-  of projects, on `/api/v1` and `/api/v2`, for JSON and for multipart. Before, Dispatch took the
+  `PRECONDITION_REQUIRED`, and nothing is written. This holds on the upload routes of issues and
+  of projects, on `/api/v1` with the status 400 and on `/api/v2` with 428, for JSON and for multipart. Before, Dispatch took the
   upload unchecked, so it could overwrite a text that its sender had never read. Read the document
   with `dispatch doc-read`, which prints `Document token: sha256:…`, and upload again with
   `--precondition-json '{"document":"sha256:…"}'`, or with the same JSON as `precondition` in a call

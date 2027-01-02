@@ -19,9 +19,14 @@ export const NEXT_SESSION = "ses_next";
 
 export function useNativeRows(): void {
   useRecordedRows();
+  useNativePath();
+}
+
+export function useNativePath(): void {
   beforeEach(() => {
     const tokenFile = join(configDirectory, "projected-token");
     writeFileSync(tokenFile, `${fixtureSecret("machine")}\n`);
+    process.env.ENVOY_NATIVE_NATS_URL = "nats://native-under-test:4222";
     process.env.NATS_AUTH = "broker";
     process.env.AGENT_SECRETS_URL = "http://broker.test";
     process.env.AGENT_SECRETS_MACHINE_IDENTITY = "kubernetes";

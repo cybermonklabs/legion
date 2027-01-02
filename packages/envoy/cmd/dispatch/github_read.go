@@ -196,8 +196,4 @@ func collectMergeWindowMembership(env settingValues, repos []string, problems *s
 		_, err := mergeWindowCIGate(env, repos)
 		problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", err)
 	}
-	if !problems.has("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID") {
-		_, err := mergeWindowApprovalCheck(env, repos)
-		problems.group("invalid", err, "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
-	}
 }

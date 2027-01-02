@@ -1,4 +1,4 @@
-import type { IssueCollaboratorAgent } from "../../api/types";
+import type { IssueCollaboratorAgent } from "@legion/contracts";
 import { deliveryCapabilities } from "../conversation/delivery";
 import type { AgentText } from "./AgentName";
 import type { AgentRow } from "./agent-registry";

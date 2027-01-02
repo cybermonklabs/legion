@@ -20,8 +20,10 @@ import (
 func TestTheBoardRankLocksWaitPastTheRolesDefault(t *testing.T) {
 	database := storetest.Open(t)
 	project := func(ctx context.Context, tx pgx.Tx) error { return Lock(ctx, tx, "WAIT") }
+	last := func(ctx context.Context, tx pgx.Tx) error { return LockLast(ctx, tx, "WAIT") }
 	storetest.RequireLockWaitsPastTheRolesDefault(t, database, []storetest.LockWait{
 		{Name: "a project's board rank (Lock)", Hold: project, Wait: project},
+		{Name: "a project's board rank (LockLast)", Hold: project, Wait: last},
 	})
 }
 

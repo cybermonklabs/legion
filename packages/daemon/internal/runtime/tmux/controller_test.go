@@ -39,7 +39,7 @@ func TestAControllerPaneIsToldTheControllerMarkerInPlaceOfATree(t *testing.T) {
 	spec.Env = nil
 	in := PaneInputs{
 		StateDir: "/state", Workspace: "/state/controller", DaemonURL: "http://127.0.0.1:13370",
-		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"},
+		EnvoyURL: "http://127.0.0.1:9020", NATSURLs: []string{"nats://a:4222"}, NativeNATSURLs: []string{"wss://a.example.com:443"},
 		DispatchURL: "http://127.0.0.1:18766", DispatchTokenFile: "/state/secrets/" + runtime.DispatchTokenFileName,
 		GHOwnersDir: runtime.GHConfigDir("/state", spec.Claim), GHDefault: "acme", GH: "/usr/bin/gh",
 		SessionDSNFile:          "/etc/legion/session-dsn",

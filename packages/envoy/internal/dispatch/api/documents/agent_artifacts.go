@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const (
@@ -15,13 +16,13 @@ const (
 
 const agentArtifactsListMax = 100
 
-func (s *Server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request) {
+func (s *Server) uploadAgentArtifact(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.UploadRecovery]) {
 	session, err := core.RequestSessionID(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.UploadArtifactFor(w, r, core.ArtifactTarget{Session: session})
+	s.UploadArtifactFor(w, r, core.ArtifactTarget{Session: session}, recovery)
 }
 
 func (s *Server) listAgentArtifacts(w http.ResponseWriter, r *http.Request) {
@@ -33,13 +34,13 @@ func (s *Server) listAgentArtifacts(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reads, err := s.ReadsRow(r.Context(), core.ProjectPathSessionForAPI, r)
+	reads, err := s.ReadsRow(r.Context(), routing.ProjectPathSession, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !reads {
-		core.WriteJSON(w, http.StatusOK, []documentkit.ArtifactRead{})
+		routing.WriteJSON(w, http.StatusOK, []documentkit.ArtifactRead{})
 		return
 	}
 	s.WriteArtifactList(w, r, agentArtifactsSQL, session, agentArtifactsListMax)

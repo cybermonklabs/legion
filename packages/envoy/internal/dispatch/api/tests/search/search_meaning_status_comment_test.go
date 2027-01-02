@@ -137,19 +137,19 @@ func TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm(t *testing.T
 	for _, form := range []struct {
 		name             string
 		walked, filtered bool
-		items            []core.MeaningItemKindForTest
+		items            []core.MeaningItemKind
 	}{
-		{"read exactly", false, false, []core.MeaningItemKindForTest{searchkit.MeaningExactItemForTest}},
-		{"walked", true, false, []core.MeaningItemKindForTest{searchkit.MeaningWalkItemForTest}},
-		{"counted and read by its codes", true, true, []core.MeaningItemKindForTest{searchkit.MeaningPassItemForTest, searchkit.MeaningCodeItemForTest}},
+		{"read exactly", false, false, []core.MeaningItemKind{searchkit.MeaningExactItemForTest}},
+		{"walked", true, false, []core.MeaningItemKind{searchkit.MeaningWalkItemForTest}},
+		{"counted and read by its codes", true, true, []core.MeaningItemKind{searchkit.MeaningPassItemForTest, searchkit.MeaningCodeItemForTest}},
 	} {
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{words: apitest.QueryVector()}}
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true, ForceMeaningVectorWalk: form.walked})
 			var mu sync.Mutex
-			var ran []core.MeaningItemKindForTest
-			rig.Served.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeenForTest) []string {
+			var ran []core.MeaningItemKind
+			rig.Served.Hooks.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeen) []string {
 				mu.Lock()
 				defer mu.Unlock()
 				ran = append(ran, core.MeaningItemSeenKindForTest(&item))
@@ -157,7 +157,7 @@ func TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm(t *testing.T
 			}
 			bound := apitest.SharedWaitBound(t)
 			(*api.ServerSearchBoundForTest(rig.Served)) = bound
-			rig.Served.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudgetForTest) core.MeaningFilteredBudgetForTest {
+			rig.Served.Hooks.MeaningFilteredTuning = func(_ string, budget core.MeaningFilteredBudget) core.MeaningFilteredBudget {
 				(*core.MeaningFilteredBudgetAllowanceForTest(&budget)) = bound
 				return budget
 			}

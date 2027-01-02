@@ -92,7 +92,7 @@ func embeddedProof(t *testing.T) (*proof, []pgmigrate.Migration) {
 		}
 		repo = checkoutRoot(t)
 	}
-	p := &proof{log: &testLog{t: t}, server: server, repo: repo, head: head, scratch: t.TempDir(), sources: embeddedSources, drivers: embeddedHistoryDrivers}
+	p := &proof{log: &testLog{t: t}, server: server, repo: repo, head: head, lists: shipped, scratch: t.TempDir(), sources: embeddedSources, drivers: embeddedHistoryDrivers}
 	baselines, err := p.baselines(context.Background())
 	if err != nil {
 		t.Fatal(err)

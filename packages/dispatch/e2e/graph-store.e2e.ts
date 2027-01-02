@@ -356,7 +356,7 @@ test("a person page lists what they authored and what reached them", async ({
 
     await sql(
       `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-       select from_kind, from_id, kind, to_kind, to_id, now(), who, 0, null, false
+       select from_kind, from_id, kind, to_kind, to_id, now(), coalesce(who, public.dispatch_event_actor(source_event)), 0, null, false
        from graph_tuples
        where from_kind = 'comment' and from_id = '${seeded.received}'
          and kind = 'delivered_to' and asserted`
@@ -378,7 +378,7 @@ test("a person page lists what they authored and what reached them", async ({
       await sql(
         `with retracted as (
            insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, legacy_source_seq, asserted)
-           select from_kind, from_id, kind, to_kind, to_id, now(), who, 0, null, false
+           select from_kind, from_id, kind, to_kind, to_id, now(), coalesce(who, public.dispatch_event_actor(source_event)), 0, null, false
            from graph_tuples
            where from_kind = 'comment' and from_id = '${seeded.authored}'
              and kind = 'authored_by' and to_kind = 'person' and to_id = 'alice' and asserted

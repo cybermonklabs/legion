@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -47,6 +48,9 @@ func (s *Server) judgeHolder(
 	judged := issuekit.Judgement{Holder: holder}
 	if !errors.Is(issuekit.ClaimBlockedBy(holder, actor, rule, judged, time.Now()), issuekit.ErrHolderUnjudged) {
 		return judged, nil
+	}
+	if held, asked := issuekit.HeldJudgement(ctx); asked {
+		return held, nil
 	}
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
@@ -249,7 +253,7 @@ func (s *Server) claimCycle(
 		s.Publish(r.Context(), append([]model.Event{applied.event}, applied.checkInEvents...)...)
 	}
 	issuekit.ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &applied.issue)
-	core.WriteJSON(w, http.StatusOK, core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
+	routing.WriteJSON(w, http.StatusOK, core.ClaimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
 }
 
 type ClaimIssueInput struct {

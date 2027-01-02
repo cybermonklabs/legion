@@ -140,6 +140,10 @@ func (c Core) Load(ctx context.Context, tx pgx.Tx, subject string, e workflow.Ev
 	if s.AgentWaiters, err = c.agentWaiters(ctx, tx, *issue, stored, lines, s); err != nil {
 		return workflow.State{}, err
 	}
+	s.DispatchOwnsWorkflow, err = record.HasTaskWorkflowImport(ctx, tx, c.store, issue.Project, issue.Key)
+	if err != nil {
+		return workflow.State{}, err
+	}
 	switch e.Kind {
 	case workflow.EventReport:
 		err = c.subjectOf(ctx, tx, *issue, stored, reportTask(s, e.Report), &s)

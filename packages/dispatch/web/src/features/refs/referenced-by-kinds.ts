@@ -1,4 +1,4 @@
-import type { GraphEdge } from "../../api/types";
+import type { GraphEdge } from "@legion/contracts";
 import { compiledBlockSchema } from "../doc/schema";
 
 export const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {

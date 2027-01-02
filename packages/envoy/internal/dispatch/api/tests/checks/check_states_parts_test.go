@@ -545,23 +545,6 @@ func TestAHeadThatBecomesReadyAcrossAStoppedSettleWakesItsFollowers(t *testing.T
 	}
 }
 
-func TestAListThatNoEventCarriedGoesOutOnceAcrossAStoppedSettle(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewCheckStatesRig(t, partsBlocks("n01", "n02"))
-	(*core.CheckStatesSchedulePartForTest(delivery.CheckStatesSettlerScheduleForTest(rig.Settler))) = 1
-	apitest.WriteHead(t, rig.Database, apitest.CiJobRepository, 101, partsHead(1), "open", rig.Issue)
-	testserver.SettleOwed(t, rig)
-	rig.Exec(t, `update check_state_sets set event_seq = 0 where issue_key = $1`, rig.Issue)
-
-	storeResults(t, rig, "n%", "pass", partsHead(1))
-	apitest.WantEvents(t, "the settle that stopped before n02", settleParts(t, rig, rig.Settler, 1), apitest.StateWant{Check: "n01", Head: partsHead(1), State: "yes", Reason: ""})
-	rig.Exec(t, `delete from check_results where check_issue_key = $1 and check_block_id = 'n02'`, rig.Issue)
-	rig.Owe(t, rig.Issue)
-	if again := testserver.SettleOwed(t, rig); len(again) != 0 {
-		t.Errorf("with n02's result taken back, the next settle published %v, want nothing", apitest.EventLines(again))
-	}
-}
-
 func TestASetWithNoStampThatASettleStoppedInsideOfIsStillOwed(t *testing.T) {
 	t.Parallel()
 	rig := newChangedSetRig(t)

@@ -95,6 +95,17 @@ func (b *mailboxes) Entry(_ context.Context, _ stores.Identity, session string, 
 	return copies.Entry{}, chains.Absent, nil
 }
 
+func (b *mailboxes) Entries(ctx context.Context, mailbox stores.Identity, wanted []chains.Wanted) ([]chains.Reading, error) {
+	read := make([]chains.Reading, len(wanted))
+	for i, each := range wanted {
+		var err error
+		if read[i].Entry, read[i].Found, err = b.Entry(ctx, mailbox, each.Session, each.Seq); err != nil {
+			return nil, err
+		}
+	}
+	return read, nil
+}
+
 func (b *mailboxes) saysNothing(silent bool) {
 	b.mu.Lock()
 	defer b.mu.Unlock()

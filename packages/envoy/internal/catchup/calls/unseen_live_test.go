@@ -419,15 +419,19 @@ func TestALostCopyThatAServerBringsBackComesLateAndMarked(t *testing.T) {
 	require.Len(t, numbers.MustAsk, 2)
 	require.Equal(t, lost.Seq, numbers.MustAsk[0].Seq, "its server can still come back")
 
-	givenAt := s.comesLate(session, lost)
-	s.serversSay(lost.Seq, single{entry, chains.Here})
+	s.serversSay(lost.Seq, chains.Single{Entry: entry, Found: chains.Here})
+	s.advance(lateEvery)
+	s.tellsNothing(session)
+	numbers = s.numbersIn(session)
+	require.Equal(t, []uint64{lost.Seq}, lateIn(numbers))
+	require.Len(t, numbers.MustAsk, 1)
 	for range 2 {
 		page = s.mail(session, nil)
 		require.Empty(t, page.Copies)
 		require.Empty(t, page.Gaps)
 		require.Len(t, page.GivenAgain, 1, "until a receipt names it")
 		require.Equal(t, lost.Seq, page.GivenAgain[0].Seq)
-		require.Equal(t, givenAt[0], page.GivenAgain[0].GivenAt)
+		require.EqualValues(t, numbers.Late[0].GivenAt, page.GivenAgain[0].GivenAt)
 	}
 	s.saves(session, page)
 	require.Empty(t, s.numbersIn(session).Late)
@@ -457,7 +461,7 @@ func TestALateCopyThatNoServerHasLeavesWithoutAWord(t *testing.T) {
 			s.comesLate(replaced, gone, unanswered)
 			s.tellsNothing(session)
 			require.Equal(t, []uint64{gone.Seq, unanswered.Seq}, lateIn(s.numbersIn(replaced)), "nobody has said yet that they have ended")
-			s.serversSay(gone.Seq, single{found: chains.Nowhere})
+			s.serversSay(gone.Seq, chains.Single{Found: chains.Nowhere})
 			s.tellsNothing(session)
 			require.Equal(t, []uint64{unanswered.Seq}, lateIn(s.numbersIn(replaced)))
 

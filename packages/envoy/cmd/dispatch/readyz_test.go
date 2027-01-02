@@ -170,7 +170,7 @@ func TestReadyzNamesAMiddleMigrationBelowTheHighest(t *testing.T) {
 
 func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 	t.Parallel()
-	for _, pass := range []string{"workflow-step-order-fill", "workflow-task-attempt-keys-fill", "dashboard-assets"} {
+	for _, pass := range []string{"moved-post-writers-copy", "workflow-step-order-fill", "workflow-task-attempt-keys-fill", "person-nodes-fill", "dashboard-assets"} {
 		t.Run(pass, func(t *testing.T) {
 			db := storetest.Open(t)
 			env := stepEnvironment(t, db)
@@ -190,6 +190,54 @@ func TestReadyzNamesAnIncompletePassOrAbsentAssets(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAStepOnServerListsWhatTheReleasePassFilledForAPerson(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	env := stepEnvironment(t, db)
+	releaseResult(t, env, 0, "", "migrate")
+	migrateSQL(t, db, migrateProject+`
+		insert into comments (id, issue_key, author, body) values ('00000000-0000-4000-8000-000000000002', 'REL-1', '{"kind":"user","id":"operator@example.com"}', 'A remark');
+		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+		values ('person', 'operator@example.com', 'person', 'project', 'live', '{}', now(), '{"kind":"user","id":"operator@example.com"}', 0),
+			('comment', '00000000-0000-4000-8000-000000000002', 'comment', 'project', 'live', '{}', now(), '{"kind":"user","id":"operator@example.com"}', 0)
+		on conflict (kind, id) do nothing;
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		values ('comment', '00000000-0000-4000-8000-000000000002', 'authored_by', 'person', 'operator@example.com', now(), '{"kind":"user","id":"operator@example.com"}', 0, true);
+		set constraints all immediate;
+		delete from person_nodes;
+		delete from person_node_hours;
+		delete from release_pass_receipts where pass = 'person-nodes-fill';`)
+	p := stepProcess(t, db, env)
+	waitReadyz(t, p, "pass person-nodes-fill")
+	releaseResult(t, env, 0, "", "migrate")
+	waitReadyz(t, p)
+	answer := p.send(t, http.MethodGet, "/api/v1/people/operator@example.com/nodes", "", asUser("operator@example.com"))
+	var listed struct {
+		Total int
+		Rows  []struct {
+			ID string `json:"id"`
+		}
+	}
+	if err := json.Unmarshal(answer.body, &listed); err != nil {
+		t.Fatalf("decode the person's list %d %s: %v", answer.status, answer.body, err)
+	}
+	if listed.Total != 1 || len(listed.Rows) != 1 || listed.Rows[0].ID != "00000000-0000-4000-8000-000000000002" {
+		t.Errorf("the person's list after migrate is %d %s, want the one comment stored before the triggers", answer.status, answer.body)
+	}
+
+	migrateSQL(t, db, `
+		delete from person_nodes;
+		delete from person_node_hours;
+		update release_pass_receipts set build = 'the-release-before' where pass = 'person-nodes-fill';`)
+	releaseResult(t, env, 0, "", "migrate")
+	if receipts := migrateRead[int](t, db, `select count(*) from release_pass_receipts where pass = 'person-nodes-fill'`); receipts != 2 {
+		t.Errorf("migrate left %d receipts of person-nodes-fill, want the earlier release's and its own", receipts)
+	}
+	if written := migrateRead[int](t, db, `select count(*) from person_nodes`); written != 0 {
+		t.Errorf("migrate wrote %d rows of person_nodes after an earlier release had filled the table, want none: the triggers alone write it from then on", written)
 	}
 }
 
@@ -253,14 +301,14 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 	waitReadyz(t, on, missing)
 
 	fillPID := migrateRead[int32](t, db, `select pid from pg_stat_activity where datname = current_database()
-		and query like $1 and $2::integer = any(pg_blocking_pids(pid))`, insert, store.BackendPID(holder))
+		and query like $1 and $2::integer = any(pg_blocking_pids(pid))`, insert, storetest.ConnOf(holder).PgConn().PID())
 	if err := runner.Cmd.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	releaseProcessExit(t, runner, -1)
 	if !migrateRead[bool](t, db, `select not exists (select from pg_stat_activity where pid = $1
 		and datname = current_database() and $2::integer = any(pg_blocking_pids(pid)))
-		or pg_terminate_backend($1, 5000)`, fillPID, store.BackendPID(holder)) {
+		or pg_terminate_backend($1, 5000)`, fillPID, storetest.ConnOf(holder).PgConn().PID()) {
 		t.Fatal("the stopped migrate process still holds its uncommitted batch")
 	}
 	firstBatch()
@@ -285,7 +333,7 @@ func TestAttemptKeyListsWaitForMigrateAndStepOffToFinishTheFill(t *testing.T) {
 		default:
 		}
 		return migrateRead[bool](t, db, `select exists (select from pg_stat_activity where datname = current_database()
-			and query like $1 and $2::integer = any(pg_blocking_pids(pid)))`, insert, store.BackendPID(holder))
+			and query like $1 and $2::integer = any(pg_blocking_pids(pid)))`, insert, storetest.ConnOf(holder).PgConn().PID())
 	})
 	firstBatch()
 	if got := readReadyz(t, off.url(""), 250*time.Millisecond); got.Err == nil || off.listening() {
@@ -411,11 +459,12 @@ func TestReadyzNamesEveryMissingPrerequisiteAtOnce(t *testing.T) {
 	requireStartingRoutes(t, p)
 }
 
+var refreshTokensRetiredLine = logLine("dispatch: retired the refresh tokens stored in plain text")
+
 //nolint:paralleltest // requireReadyz must read /readyz within one second.
 func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	db := storetest.Open(t)
 	env := stepEnvironment(t, db)
-	seedReleaseFill(t, db, 1)
 	releaseResult(t, env, 0, "", "migrate")
 	unlock := holdServingRegistry(t, db)
 	p := stepProcess(t, db, env)
@@ -423,14 +472,12 @@ func TestReadyzWaitsForThisProcessToJoinTheRegistry(t *testing.T) {
 	requireStartingRoutes(t, p)
 	releaseWaitSnapshot(t, env, 0, "")
 	requireReadyz(t, p.url(""), time.Second, "registry")
-	if !taskRunStartsOwed(t, db) {
-		t.Fatal("the task run starts were filled before registration")
+	if p.loggedLine(refreshTokensRetiredLine) {
+		t.Fatal("a boot repair ran before registration")
 	}
 	unlock()
 	waitReadyz(t, p)
-	testwait.Eventually(t, "the boot repair to fill the task run starts after the gate opens", func() bool {
-		return !taskRunStartsOwed(t, db)
-	})
+	p.awaitLoggedLine(t, refreshTokensRetiredLine)
 }
 
 func TestReadyzNamesTheDatabaseWhileItWaitsToRegister(t *testing.T) {
@@ -670,8 +717,8 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 	if n := migrateRead[int](t, db, `select count(*) from server_processes`); n != 0 {
 		t.Fatalf("%d processes registered without their build's assets", n)
 	}
-	if !taskRunStartsOwed(t, db) {
-		t.Error("the task run starts fill ran while the assets were absent")
+	if p.loggedLine(refreshTokensRetiredLine) {
+		t.Error("a boot repair ran while the assets were absent")
 	}
 	if migrateRead[bool](t, db, `select done from search_items_bm25_terms_fill`) {
 		t.Error("the BM25 counts fill ran while the assets were absent")
@@ -684,7 +731,7 @@ func TestAProcessDoesNotRegisterWhileItsAssetsAreGone(t *testing.T) {
 		t.Errorf("registered processes after publish = %d, want 1", n)
 	}
 	testwait.Eventually(t, "the repairs and the BM25 counts fill to run after registration", func() bool {
-		return migrateRead[bool](t, db, `select done from search_items_bm25_terms_fill`) && !taskRunStartsOwed(t, db)
+		return migrateRead[bool](t, db, `select done from search_items_bm25_terms_fill`) && p.loggedLine(refreshTokensRetiredLine)
 	})
 }
 

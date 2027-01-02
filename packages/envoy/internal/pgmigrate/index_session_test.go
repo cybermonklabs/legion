@@ -43,7 +43,7 @@ func TestOnlyGraphBuildsGetSizedMemoryOrWorkers(t *testing.T) {
 		{"an HNSW build asking for 9 workers", IndexBuild{Name: "hnsw with 9 workers", Schema: "public", Table: "points", Index: "points_nine",
 			Definition: "using hnsw (v vector_l2_ops)", Settings: &BuildSettings{MaintenanceWorkMem: "96MB", ParallelWorkers: 9}}, "9"},
 	} {
-		err := locking.ExecIndexBuildOutlivingCancel(ctx, conn, row.build, nil, nil)
+		err := locking.ExecIndexBuildOutlivingCancel(ctx, conn, row.build, nil)
 		if !errors.Is(err, ErrBuildSettingsRefused) || !strings.Contains(err.Error(), row.build.Index) || !strings.Contains(err.Error(), row.says) {
 			t.Errorf("%s: ExecIndexBuildOutlivingCancel = %v, want ErrBuildSettingsRefused naming %s and %q", row.name, err, row.build.Index, row.says)
 		}

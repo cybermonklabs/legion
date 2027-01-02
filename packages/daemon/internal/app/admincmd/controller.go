@@ -140,6 +140,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	delete(env, "LEGION_BOOT_TOKEN_FILE")
 	delete(env, runtime.RoleIdentitiesVariable)
 	delete(env, runtime.SessionExclusiveVariable)
+	delete(env, "ENVOY_NATIVE_NATS_URL")
 	if cfg.DispatchTokenBroker {
 		delete(env, "DISPATCH_TOKEN")
 		delete(env, "DISPATCH_TOKEN_FILE")
@@ -260,6 +261,9 @@ func controllerEnvironment(cfg config.ControllerConfig, stateDir, secretFile, gh
 		{"LEGION_GH_PATH", gh},
 		{"LEGION_CONTROLLER_START_MESSAGE", daemon.ControllerStartMessage},
 		{runtime.PersonTradeVariable, runtime.PersonTradeOff},
+	}
+	if len(cfg.NativeNatsURLs) > 0 {
+		env = append(env, [2]string{"ENVOY_NATIVE_NATS_URL", strings.Join(cfg.NativeNatsURLs, ",")})
 	}
 	if cfg.DispatchURL != "" {
 		env = append(env, [2]string{"DISPATCH_URL", cfg.DispatchURL})

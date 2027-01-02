@@ -5,12 +5,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/agents/{session_id}/messages", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightOpenOnlyForAPI,
+		Method: http.MethodGet, Pattern: "/agents/{session_id}/messages", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
+		Sight: routing.SightOpenOnly,
 		Read:  s.DeclaredRead("GET /api/v1/agents/{session_id}/messages"),
 		Description: "A session's conversations, which need the person scope, the one that moved last first: a root " +
 			"message targeted at the session or one of whose attempts was delivered to it, issue messages, role messages " +
@@ -20,7 +21,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and unread=true keeps only those. limit 1 to 200 (default 50) and offset. " +
 			"A session with no readable conversation answers an empty page.",
 		Handler:  (&Server{Server: s}).listAgentMessagesV2,
-		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
+		Resource: "messages", Kind: routing.KindCollection, Key: "{id}",
 		Query:    agentMessagesV2Query{},
 		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[agentMessageV2]{}},
 		Refusals: core.ListRefusals(apicode.Refusal{Condition: apicode.SessionIDBlank, Code: apicode.MessageInput}),

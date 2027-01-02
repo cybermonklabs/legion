@@ -12,10 +12,8 @@ func IssueNewestEventID(key string) string {
 }
 
 // IssueLastEventOnConflict is the conflict clause of an insert into issue_last_event aliased
-// alias: the row an issue already has takes the inserted last_event_id only where its own is
+// stored: the row an issue already has takes the inserted last_event_id only where its own is
 // lower, so a newer id another writer stored stays. The broker's append (events.Broker) writes it;
 // migration 20261203094525's triggers write the same guard in their own SQL.
-func IssueLastEventOnConflict(alias string) string {
-	return `on conflict (key) do update set last_event_id = excluded.last_event_id
-		  where ` + alias + `.last_event_id < excluded.last_event_id`
-}
+const IssueLastEventOnConflict = `on conflict (key) do update set last_event_id = excluded.last_event_id
+		  where stored.last_event_id < excluded.last_event_id`

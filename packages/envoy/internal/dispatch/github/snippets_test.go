@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -431,7 +432,7 @@ func TestARequestThatDisconnectsGitHubDeletesItsPersonsProofs(t *testing.T) {
 		t.Errorf("a route without the rule disconnects the account: %v", err)
 	}
 	want("after the refused disconnect", "connected", 1)
-	if _, err := connections.Unlink(store.WithOwnerRules(ctx, "DELETE /me/github-account", []store.OwnerRule{OwnerEndsReaderProofs}), person, nil); err != nil {
+	if _, err := connections.Unlink(store.WithOwnerRules(ctx, "DELETE /me/github-account", []ownerrule.Rule{OwnerEndsReaderProofs}), person, nil); err != nil {
 		t.Error(err)
 	}
 	want("after the disconnect", "unlinked", 0)

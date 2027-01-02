@@ -5,7 +5,7 @@ const stallHookTimeout = caseHookTimeout({
 })
 
 import { afterAll, afterEach, beforeAll, describe, expect, test } from "bun:test"
-import { mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import {
   type EnvoyStack,
@@ -27,6 +27,17 @@ import { collected } from "./row-deadline"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const channelEntry = resolve(import.meta.dir, "..", "bin", "envoy-channel.ts")
+const stallPreload = join(import.meta.dir, "stall-nats-heartbeat.ts")
+
+async function expectProductionNatsOptions(home: string): Promise<void> {
+  const options = JSON.parse(await readFile(join(home, "nats-options.json"), "utf8"))
+  expect(options).toEqual({
+    pingInterval: 10_000,
+    maxPingOut: 2,
+    timeout: 10_000,
+    reconnectTimeWait: 2_000,
+  })
+}
 
 function shownText(args: ModCallArguments["session.message"]): string {
   return args.message.text
@@ -83,7 +94,7 @@ async function startChannelServer(
     )
     const sessionID = `${sessionPrefix}_${crypto.randomUUID().replaceAll("-", "")}`
     ended.signal.throwIfAborted()
-    const server = Bun.spawn([process.execPath, channelEntry], {
+    const server = Bun.spawn([process.execPath, "--preload", stallPreload, channelEntry], {
       cwd: home,
       env: {
         PATH: process.env["PATH"] ?? "",
@@ -93,6 +104,9 @@ async function startChannelServer(
         CLAUDE_PLUGIN_DATA: home,
         XDG_RUNTIME_DIR: home,
         ENVOY_HEARTBEAT_MS: FREEZE_HEARTBEAT_MS,
+        ENVOY_TEST_STALL_PING_MS: "2000",
+        TEST_STALL_NATS_URL: proxy.url,
+        TEST_STALL_NATS_OPTIONS: join(home, "nats-options.json"),
         ...NO_TRANSPILER_CACHE,
       },
       stdin: "pipe",
@@ -195,7 +209,7 @@ describe.skipIf(!envoyStackEnabled)(
 
     async function recoversDelivery(stack: EnvoyStack): Promise<void> {
       const { envoyUrl } = stack
-      const { channel, proxy, sessionID, stop, waitFor } = await startChannelServer(
+      const { channel, home, proxy, sessionID, stop, waitFor } = await startChannelServer(
         stack,
         "ses_stall",
       )
@@ -211,6 +225,7 @@ describe.skipIf(!envoyStackEnabled)(
           undefined,
           "the session's registration",
         )
+        await expectProductionNatsOptions(home)
         const registration = {
           session_id: sessionID,
           plugin: "@sjawhar/claude-envoy",
@@ -235,7 +250,7 @@ describe.skipIf(!envoyStackEnabled)(
 
     async function shutsDownAfterHungRedial(stack: EnvoyStack): Promise<void> {
       const { envoyUrl } = stack
-      const { server, proxy, sessionID, ended, waitFor, stop } = await startChannelServer(
+      const { server, home, proxy, sessionID, ended, waitFor, stop } = await startChannelServer(
         stack,
         "ses_stall_exit",
       )
@@ -247,16 +262,18 @@ describe.skipIf(!envoyStackEnabled)(
           undefined,
           "the session's registration and first subscription",
         )
+        await expectProductionNatsOptions(home)
         const firstRedial = proxy.connections.length
         proxy.stallNext(1)
         const frozenAt = proxy.freeze()
         await waitFor(
           () =>
-            proxy.connections.some(
-              (opened) => opened.acceptedAt >= frozenAt && opened.subscribedAt !== undefined,
-            ),
+            proxy.connections[firstRedial]?.closedAt !== undefined &&
+            proxy.connections
+              .slice(firstRedial + 1)
+              .some((opened) => opened.acceptedAt >= frozenAt && opened.subscribedAt !== undefined),
           undefined,
-          "the session to subscribe again after the hung redial",
+          "the hung redial to close and the session to subscribe again",
         )
         server.kill("SIGTERM")
         await settled("the channel server's exit on SIGTERM", server.exited)

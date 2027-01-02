@@ -64,7 +64,7 @@ func (r *sidesRig) loseKeys() {
 	sides.mu.Lock()
 	defer sides.mu.Unlock()
 	for key, now := range sides.keys {
-		now.asked = now.asked.Add(-roleKeyServes)
+		now.asked, now.doubted = now.asked.Add(-roleKeyServes), sides.clk.Now()
 		sides.keys[key] = now
 	}
 }
@@ -213,10 +213,14 @@ func (r *sidesRig) followSidesOn(t *testing.T, clk clock.Clock) {
 
 func (r *sidesRig) signedIn(t *testing.T, session string, projects ...string) string {
 	t.Helper()
-	token := "sides-token-of-" + session
+	token := "sides-token-of-" + session + "-" + strings.Join(projects, "-")
 	answer := sessionAnswer(session, "outside@example.com", r.caller.JKT())
-	answer.ProjectScope, answer.Projects, answer.ProjectsCheckedAt = ciphertoken.ProjectScopeNamed, projects, time.Now().UnixMilli()
-	authority, err := native.EncodeTokenAnswer(native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: projects, OnBehalfOf: "person:outside@example.com"})
+	scope := ciphertoken.ProjectScopeNamed
+	if len(projects) > 1 {
+		scope = ciphertoken.ProjectScopePerson
+	}
+	answer.ProjectScope, answer.Projects, answer.ProjectsCheckedAt = scope, projects, time.Now().UnixMilli()
+	authority, err := native.EncodeTokenAnswer(native.CanonicalScope{Scope: scope, Projects: projects, OnBehalfOf: "person:outside@example.com"})
 	if err != nil {
 		t.Fatal(err)
 	}

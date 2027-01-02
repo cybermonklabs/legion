@@ -1,3 +1,6 @@
+-- replaces: 20270101114856_check_ins.up.sql sha256:940e5c1e69734763c818803d622c780cd14e9a3dd95702b4d586f7e5ce2514cb
+-- A database that ran the first text has the same table: only the wait for the locks differs.
+--
 -- 20270101114856_check_ins.up.sql: the check-in of each issue that has one.
 --
 -- A check-in names one comment thread of its issue, the agent session that gets its prompt there,
@@ -15,10 +18,13 @@
 -- for one due time. The database clock after the lock dates a reminder against posts and assignments.
 -- The event log's high ID at creation lets a read skip the older events while the index is building.
 --
--- Locks: the foreign keys take SHARE ROW EXCLUSIVE on issues and comments, so a write of either waits
--- for this short transaction, under the runner's lock_timeout (pgmigrate.LockTimeout). Creating and
+-- Locks: the foreign keys take SHARE ROW EXCLUSIVE on issues and comments. A post writes comments and
+-- then issues, so the file takes both at once or neither, and the runner tries it again. Creating and
 -- protecting the new table takes ACCESS EXCLUSIVE on it, and recording its fill takes ROW EXCLUSIVE
 -- on key_fills. A release before this one does not name check_ins.
+set local lock_timeout = '500ms';
+lock table "public"."comments", "public"."issues" in share row exclusive mode nowait;
+
 create table public.check_ins (
   id uuid primary key default gen_random_uuid(),
   issue_key text not null references public.issues(key) on delete cascade,

@@ -833,13 +833,26 @@ export function complete(state: Mailbox, id: string, byHost: boolean): Mailbox {
     numbers: state.identities.get(id)?.numbers ?? new Map(),
     completed: byHost ? "host" : "library",
   });
-  const next = { ...state, identities };
-  const dropped = state.dropped.flatMap((one) => {
+  return { ...state, identities, dropped: finishedIn(state, id) };
+}
+
+/** @internal What was dropped, without what stands there for this message, or for the one copy of it with the number `at`. */
+const finishedIn = (state: Mailbox, id: string, at?: bigint): readonly Dropped[] =>
+  state.dropped.flatMap((one) => {
     const { id: of, ...mark } = one;
-    if (of !== id) return [one];
+    if (of !== id || (at !== undefined && mark.seq !== at)) return [one];
     return isOverOther(state, mark.store, id, mark.seq) ? [mark] : [];
   });
-  return { ...next, dropped };
+
+/** @internal This one copy is not for the session. Its number holds nothing any more, and the message stays open in each other
+ * mailbox that has it, or that brings it later. */
+export function settleCopy(state: Mailbox, id: string, seq: bigint): Mailbox {
+  const passed = state.passed.map((one): Passed => {
+    if (one.message_id !== id || one.seq !== seq) return one;
+    const { message_id: _id, session: _session, ...spot } = one;
+    return spot;
+  });
+  return { ...state, passed, dropped: finishedIn(state, id, seq) };
 }
 
 /** @internal Another message is known under this number, so a word on a finished one holds the number all the same. */

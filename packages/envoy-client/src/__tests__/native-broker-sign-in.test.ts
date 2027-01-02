@@ -6,13 +6,15 @@ import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import type { BrokerToken } from "@legion/cipher-client/token-client";
+import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { until } from "@legion/test-fixtures/wait";
 import { type ConnectionOptions, errors, type NatsConnection } from "@nats-io/nats-core";
 import { rightsTo, SESSION } from "../../test/native/hub-bench";
 import { type MemoryConnection, MemoryHub } from "../../test/native/memory-nats";
-import { NATIVE_CAPABLE } from "../../test/native/path-token";
+import { NATIVE_CAPABLE, PATH_SERVERS } from "../../test/native/path-token";
 import { Timeline } from "../../test/native/role-mail-runs/timeline";
 import { brokerCredential, heldTokenFor } from "../broker-credential";
+import { messageFor } from "../errors";
 import { createTransportPath } from "../host/transport-path";
 import { brokerSignIn } from "../native/broker-sign-in";
 import type { SignedIn } from "../native/mail-connection";
@@ -75,7 +77,7 @@ function rig(about: { readonly expiresInMs?: number; readonly renewsAtOnce?: boo
       env: {},
       session: SESSION,
       tokens,
-      servers: ["nats://unused"],
+      servers: { urls: ["nats://unused"], setting: "ENVOY_NATIVE_NATS_URL" },
       connectionName: "host",
       warn: () => {},
       clock,
@@ -299,6 +301,22 @@ test("A10: a hub that refuses every dial has one token dropped until a connectio
   expect(r.dropped).toEqual(["token-1", "token-1"]);
 });
 
+test("a failed dial names the setting of its servers, and no address of them", async () => {
+  const r = rig();
+  const secret = fixtureSecret("nats");
+  const url = `nats://${secret}@native.example.com:4222`;
+  const failure = await brokerSignIn({
+    ...r.options,
+    servers: { urls: [url], setting: "ENVOY_NATIVE_NATS_URL" },
+    dial: async () => {
+      throw new Error(`no route to ${url}`);
+    },
+  })().then(() => "signed in", messageFor);
+  expect(failure).toContain("ENVOY_NATIVE_NATS_URL");
+  expect(failure).not.toContain(secret);
+  expect(failure).not.toContain("native.example.com");
+});
+
 test("A10: a connection that opened is closed where the token in hand cannot be read", async () => {
   const r = rig();
   let isOpen = false;
@@ -501,6 +519,7 @@ async function pathHost(tokens?: NatsTokenFunctions) {
   const controller = createTransportPath({
     context: {},
     capabilities: NATIVE_CAPABLE,
+    servers: PATH_SERVERS,
     firstConnectionStands: true,
     deliveryModes: { kind: "known", takes: [] },
     broker: {

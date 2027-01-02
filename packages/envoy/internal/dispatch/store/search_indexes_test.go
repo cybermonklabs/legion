@@ -26,6 +26,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/roles/rolestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -294,12 +295,17 @@ func TestFilteredPassIndexesCurrentSQLHoldsOnlyWhileEachPassIndexIsBuilt(t *test
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { builder.Close(context.Background()) })
-	if _, err := builder.Exec(ctx, "set statement_timeout = '200ms'"); err != nil {
-		t.Fatal(err)
+	stopped := make(chan error, 1)
+	go func() {
+		_, err := builder.Exec(ctx, "create index concurrently "+invalid+" on search_items (project_key, kind, written_at)")
+		stopped <- err
+	}()
+	waiting := awaitIndexBuildPhase(t, store, invalid, "waiting for writers before build")
+	if _, err := store.Pool.Exec(ctx, "select pg_cancel_backend($1)", waiting); err != nil {
+		t.Fatalf("cancel the build that waits for the writer: %v", err)
 	}
-	_, err = builder.Exec(ctx, "create index concurrently "+invalid+" on search_items (project_key, kind, written_at)")
-	if !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
-		t.Fatalf("the build while a writer holds search_items answered %v; want a statement timeout (57014)", err)
+	if err := testwait.Receive(t, "the cancelled build", stopped); !ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("the build that was cancelled behind the writer answered %v; want 57014", err)
 	}
 	if err := holding.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -528,7 +534,7 @@ func TestALongSearchIndexBuildHoldsNoConnectionOutsideItsPool(t *testing.T) {
 		poolOf(budget)(config)
 		config.ConnConfig.Tracer = builds
 	}))
-	store.Pool.roles = roles.Of(roles.API)
+	store.Pool.roles = rolestest.Of(roles.API)
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
 	store.locking.Clock = fake
@@ -640,7 +646,7 @@ func TestASearchIndexBuildKeepsItsWatchOnTheStoresOwnBounds(t *testing.T) {
 	t.Parallel()
 	const bound = 2 * pgmigrate.IndexBuildLockTimeout
 	database := dropSearchIndexes(t, openTestStoreWithPool(t, poolOf(3)))
-	database.Pool.roles = roles.Of(roles.API)
+	database.Pool.roles = rolestest.Of(roles.API)
 	ctx := testwait.Context(t)
 	start := time.Unix(0, 0).UTC()
 	fake := clocktest.New(start)
@@ -1502,7 +1508,7 @@ func waitForAClosedClientsCheck(t *testing.T, store *Store) {
 func TestASearchIndexBuildInAProcessThatIsKilledChild(t *testing.T) {
 	databaseURL := os.Getenv(killedBuildChildEnv)
 	if databaseURL == "" {
-		t.Skip("runs only as the child of TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid")
+		t.Fatal("runs only as the child of TestASearchIndexBuildWhoseProcessIsKilledBeforeItsScanEndsValid")
 	}
 	ctx := context.Background()
 	store, err := Open(ctx, databaseURL)

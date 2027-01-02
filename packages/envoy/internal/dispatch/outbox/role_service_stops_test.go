@@ -36,7 +36,7 @@ func TestAnEventRemembersThatATryMayHaveArrived(t *testing.T) {
 	stored := rolesend.Answer{Outcome: rolesend.Stored}
 	unavailable := rolesend.Answer{Outcome: rolesend.Unavailable}
 	maybeStored := rolesend.Answer{Outcome: rolesend.Unavailable, Reason: rolesend.MaybeStored}
-	lost := []string{mayBeThere, ", but an earlier try may have arrived", lookFirst}
+	lost := []string{mayBeThere, "Envoy did not confirm whether a copy arrived", lookFirst}
 	for _, row := range []struct {
 		name     string
 		first    rolesend.Answer
@@ -71,7 +71,7 @@ func TestAnEventRemembersThatATryMayHaveArrived(t *testing.T) {
 			if row.last == stored {
 				expireUpTo(t, rig.roleRig, rig.outbox, unfenced{}, rig.route, event.ID, maxRoleKeeps)
 			}
-			rig.requireEventTold(t, event, row.says...)
+			rig.requireEventTold(t, event, rig.now(), row.says...)
 		})
 	}
 
@@ -110,7 +110,7 @@ func TestAnEventRemembersThatATryMayHaveArrived(t *testing.T) {
 					expired(t.Context())
 				}
 			}
-			rig.requireEventTold(t, event, lost...)
+			rig.requireEventTold(t, event, rig.now(), lost...)
 		})
 	}
 
@@ -118,7 +118,7 @@ func TestAnEventRemembersThatATryMayHaveArrived(t *testing.T) {
 		t.Parallel()
 		rig, sender := newStoppingRig(t)
 		event := rig.event(t)
-		rig.exec(t, `update events set attempt_count = $1 where id = $2`, retry.DeadLetterAttempts-1, event.ID)
+		rig.exec(t, `update event_delivery_state set attempt_count = $1 where id = $2`, retry.DeadLetterAttempts-1, event.ID)
 		ctx, stop := context.WithCancel(t.Context())
 		defer stop()
 		rig.told.tell(maybeStored)

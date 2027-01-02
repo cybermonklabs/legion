@@ -1,6 +1,6 @@
 import { DELIVERY_CAPABILITIES } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button, Chip } from "@legion/design/ui";
+import { Button, Chip, XL_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { type ReactNode, type Ref, useId, useRef, useState } from "react";
 
 import type { Agent, MessageDeliveryMode } from "../../api/types";
@@ -15,7 +15,6 @@ import {
   borderDefault,
   card,
   dangerText,
-  inputClasses,
   textMutedOnSurface,
   textPrimaryOnCanvas,
 } from "../../theme/shell-classes";
@@ -128,6 +127,7 @@ export function BroadcastComposer({
           key: mode.composed.key,
           picked: !mode.defaulted,
           selected: [...selected],
+          unseen: mode.composed.unseen,
         },
         mode.composed.plan
       );
@@ -184,7 +184,7 @@ export function BroadcastComposer({
         {heading}
       </h2>
       <CappedGroup
-        className="mt-2 flex flex-wrap items-center gap-2 xl:any-pointer-coarse:gap-y-6 narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-3 [&>li]:min-w-0 [&>li]:max-w-full"
+        className={`mt-2 flex flex-wrap items-center gap-2 ${XL_CLEARANCE_FOR_28} narrow-or-short:col-span-full narrow-or-short:mt-0 short:col-span-3 [&>li]:min-w-0 [&>li]:max-w-full`}
         label="agents"
         list="Selected agents"
         max={compact ? COMPACT_RECIPIENTS_SHOWN : LAYOUT_GROUP_MAX}
@@ -226,7 +226,7 @@ export function BroadcastComposer({
           );
         })}
       </CappedGroup>
-      <div className="mt-2 flex flex-wrap items-center gap-2 narrow-or-short:order-2 narrow-or-short:mt-0">
+      <div className="mt-2 flex flex-wrap items-center gap-2 xl:any-pointer-coarse:mt-4 narrow-or-short:order-2 narrow-or-short:mt-0">
         {}
         <MultiSelect
           ariaDisabled={held}
@@ -243,13 +243,13 @@ export function BroadcastComposer({
           optionLabel={capabilityLabel}
           options={DELIVERY_CAPABILITIES}
           searchLabel="Search delivery modes"
-          size="comfortable"
-          triggerClassName={`rounded-lg border text-left text-sm ${inputClasses(true)}`}
           value={delivery}
         />
       </div>
       {issuePicker === undefined ? null : (
-        <div className="mt-2 narrow-or-short:col-span-full narrow-or-short:mt-0">{issuePicker}</div>
+        <div className="mt-2 xl:any-pointer-coarse:mt-4 narrow-or-short:col-span-full narrow-or-short:mt-0">
+          {issuePicker}
+        </div>
       )}
       {}
       <MentionField

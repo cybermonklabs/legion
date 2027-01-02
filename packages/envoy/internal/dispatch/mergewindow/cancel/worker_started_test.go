@@ -305,7 +305,7 @@ var startedRows = []traceCase{
 	}},
 	{"asking-last-look-pass-on-time", lastLookLate(0, cancel.OutcomeCancelled)},
 	{"asking-last-look-pass-1ms-late", lastLookLate(time.Millisecond, cancel.OutcomeCancelled)},
-	{"asking-last-look-pass-past-gap", lastLookLate(cancel.PassGap+time.Millisecond, cancel.OutcomeHandedOff)},
+	{"asking-last-look-pass-past-gap", lastLookLate(cancel.PassGap+time.Millisecond, cancel.OutcomeFailed)},
 	{"asking-lost-listed-at-30s", firstListing(0, 0, 30*time.Second)},
 	{"asking-lost-first-look-1ms-before-30s", firstListing(30*time.Second-time.Millisecond, 0, 15*time.Second)},
 	{"asking-lost-first-look-at-30s", firstListing(30*time.Second, 0, 0)},
@@ -365,7 +365,7 @@ func lastLookLate(late time.Duration, want cancel.Outcome) func(t *testing.T, r 
 			r.clock.Set(next.Add(late))
 		}
 		lookups := moments(r.lookups())
-		if want == cancel.OutcomeHandedOff {
+		if want == cancel.OutcomeFailed {
 			if !slices.Equal(lookups, []time.Duration{0}) {
 				t.Fatalf("the asking run was listed at %v with a pass %v late, want once, by the first pass, and no listing past the bound", lookups, late)
 			}

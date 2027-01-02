@@ -141,7 +141,7 @@ func (s *Server) repairIssueAsksTx(ctx context.Context, tx pgx.Tx, lock store.Ow
 	if err := ledger.Commit(ctx); err != nil {
 		return IssueAskRepair{}, err
 	}
-	s.Publish(ctx, core.AppendedEvents(events...)...)
+	s.PublishAt(ctx, ledger.CommittedAt(), core.AppendedEvents(events...)...)
 	s.Hooks.AfterAskRepair(ctx, restored)
 	if repair.Changed() {
 		s.Log().Info("dispatch: repaired the asks of an issue", append([]any{"issue", issueKey}, repair.LogArgs()...)...)

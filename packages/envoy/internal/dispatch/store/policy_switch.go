@@ -16,7 +16,7 @@ var ErrRowSecurityNotReady = errors.New("nobody can be limited yet")
 
 type rowSecurityCondition func(context.Context, Queryer) ([]string, error)
 
-var rowSecurityConditions = []rowSecurityCondition{keyFillsLeft, partitionsLeftOpen, tablesLeftOpen(RowSecurityClasses), keyChecksMissing}
+var rowSecurityConditions = []rowSecurityCondition{requestRolesUnusable, keyFillsLeft, partitionsLeftOpen, tablesLeftOpen(RowSecurityClasses), keyChecksMissing}
 
 func keyChecksMissing(context.Context, Queryer) ([]string, error) {
 	return []string{"the database has no validated checks of the stored keys"}, nil
@@ -70,14 +70,7 @@ func (s *Store) rowSecurityGaps(ctx context.Context, conditions []rowSecurityCon
 		if err != nil {
 			return err
 		}
-		var history []string
-		if err := tx.QueryRow(ctx, `select array(select coalesce(
-				'the record of who used each session is complete only from ' || to_char(min(complete_from) at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"') || ' on, a time still to come',
-				'the record of who used each session has no start, which the first limited person needs')
-			from public.session_history_complete having count(*) filter (where complete_from <= now()) = 0)`).Scan(&history); err != nil {
-			return fmt.Errorf("read since when the record of who used each session is complete: %w", err)
-		}
-		gaps = slices.Concat(gaps, missing, history)
+		gaps = slices.Concat(gaps, missing)
 		return nil
 	})
 	return since, gaps, err

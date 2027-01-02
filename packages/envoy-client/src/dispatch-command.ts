@@ -1,6 +1,7 @@
 import { type DispatchToolSpec, dispatchToolSchema, dispatchToolSpecs } from "@legion/contracts";
 import { goBlankPattern, goTrimSpace } from "@legion/contracts/go-blank";
 import { z } from "zod";
+import { ARCHITECT_COMMANDS } from "./dispatch-architect-command-list";
 import {
   type CommandFlagRow,
   renderCommandHelp,
@@ -20,6 +21,7 @@ import {
   envoyCredentialHelp,
 } from "./dispatch-envoy-credential-command";
 import { NotUtf8Error } from "./dispatch-file-text";
+import { LAUNCHER_COMMANDS } from "./dispatch-launcher-commands";
 import { LOGIN_COMMAND, LOGIN_SENTENCE, loginHelp } from "./dispatch-login-command";
 import { PROXY_COMMAND, PROXY_SENTENCE, proxyHelp } from "./dispatch-proxy-command";
 import {
@@ -49,6 +51,8 @@ export const COMMANDS_OUTSIDE_THE_SPECS: readonly CommandOutsideTheSpecs[] = [
     sentence: ENVOY_CREDENTIAL_SENTENCE,
     help: envoyCredentialHelp,
   },
+  ...LAUNCHER_COMMANDS,
+  ...ARCHITECT_COMMANDS,
 ];
 
 const PREFIXED_FLAGS = [

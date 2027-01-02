@@ -378,9 +378,11 @@ grep -qF 'names no version of it' "$work/out" ||
 pass base "the refusal says the replacement names no version"
 
 for version in v1 v2; do
+  unversioned=428
+  [[ "$version" == v1 ]] && unversioned=400
   send POST "/api/$version/issues/$guard/artifacts" \
     "$(document_body "$guard" guard.md "$work/base-five.md")"
-  want_status 400 base "a replacement naming no token over the $version artifacts route"
+  want_status "$unversioned" base "a replacement naming no token over the $version artifacts route"
   expect base "it is refused PRECONDITION_REQUIRED on $version" '"PRECONDITION_REQUIRED"' '.code'
 done
 

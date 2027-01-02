@@ -151,7 +151,9 @@ function askWhole(
     return lostList.cameBy === cameBy
       ? { ...state, lostList: { ...lostList, lastWrite } }
       : { ...state, lostList: lost, hostQuestion: {} };
-  const { isPastGaps, ...rest } = signIn(state, "start");
+  const { isPastGaps, owesKnewList, ...rest } = signIn(state, "start");
+  const isKnown = lastWrite !== null;
+  const knew = owesKnewList && (isKnown || !state.isNew) ? { knewList: isKnown } : {};
   const next: Follows = {
     ...rest,
     lostList: lost,
@@ -164,8 +166,8 @@ function askWhole(
     (stands, { news }) => isMarkedAfter(stands, news),
     next.listWasAsked
   );
-  if (state.isNew || isMarked) return next;
-  return queueNews(next, { listWasAsked: true }, { holds: "list" });
+  const mark = state.isNew || isMarked ? {} : { listWasAsked: true as const };
+  return queueNews(next, { ...knew, ...mark }, { holds: "list" });
 }
 
 function takeChanged(
@@ -198,8 +200,10 @@ export function afterList(state: Follows, taken: TakenList, addsBack: boolean): 
   const told = stillTold(state, list, taken);
   const removals = newRemovals(told, list.taken_off);
   const heard = differences(state, list, { told, removals, addsBack });
+  const { owesKnewList } = state;
   const news = {
     answered: endedBy(state, removals),
+    ...(owesKnewList ? { knewList: true } : {}),
     ...heard,
     ...listNews(state, { told, removals, ...heard }, list),
   };
@@ -207,7 +211,10 @@ export function afterList(state: Follows, taken: TakenList, addsBack: boolean): 
   const isOtherLog = state.base !== undefined && state.base.log_id !== list.log_id;
   const known = holdOther(isOtherLog ? signIn(state, "start") : state, taken);
   const next = tell(adopt(known, list, known.firstList), told, removals, list, taken);
-  return queueList(next, news, { gap: lossOf(state, taken), holds: isAddedBack ? "list" : "host" });
+  return queueList(next, news, {
+    gap: lossOf(state, taken),
+    holds: isAddedBack || owesKnewList ? "list" : "host",
+  });
 }
 
 function lossOf(
@@ -342,7 +349,7 @@ function debtsAfter(state: Follows, call: ListCall): ListDebts {
 function adopt(state: Follows, list: SessionList, first: SessionListBase | undefined): Follows {
   const { log_id } = list;
   const base = listBase(listAt(list));
-  const { firstList, lostList, ...rest } = state;
+  const { firstList, lostList, owesKnewList, ...rest } = state;
   const leftOut = newLeftOut(state.names, list);
   return {
     ...rest,

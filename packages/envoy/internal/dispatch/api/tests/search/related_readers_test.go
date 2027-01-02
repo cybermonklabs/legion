@@ -49,7 +49,7 @@ func TestRelatedItemsAreHeldToTheProjectsThatTheirReaderSees(t *testing.T) {
 			body           any
 			others         bool
 		}{
-			{http.MethodGet, "/api/v1/projects/OPEN/related?title=" + apitest.ProjectAccessWord, nil, false},
+			{http.MethodPost, "/api/v2/projects/OPEN/related-searches", title, false},
 			{http.MethodPost, "/api/v1/projects/OPEN/related", title, true},
 			{http.MethodPost, "/api/v2/projects/OPEN/related-searches?include=other_projects", title, true},
 		} {

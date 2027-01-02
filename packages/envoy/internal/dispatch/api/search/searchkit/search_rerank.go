@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/azurefoundry"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/rerank"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,7 +32,6 @@ type searchPage struct {
 	leads      int
 	reordered  bool
 	keysAlone  bool
-	start      int
 }
 
 func (p *searchPage) addRerankInput(kind, key, title, document, indexed string) {
@@ -81,7 +81,7 @@ func finishRerankPage(ctx context.Context, r core.SearchReranking, params Search
 	outcome := "reranked"
 	ended := ctx.Err()
 	if ended != nil && !errors.Is(ended, context.DeadlineExceeded) {
-		step.end(SearchOutcomeCanceled)
+		step.end(core.SearchOutcomeCanceled)
 		return ended
 	}
 	deadline, _ := bound.Deadline()
@@ -92,9 +92,9 @@ func finishRerankPage(ctx context.Context, r core.SearchReranking, params Search
 			err = context.DeadlineExceeded
 		}
 	case err != nil:
-		outcome = SearchOutcomeFailed
+		outcome = core.SearchOutcomeFailed
 	case !applySearchRerank(page, positions):
-		outcome, err = SearchOutcomeFailed, errSearchRerankOrder
+		outcome, err = core.SearchOutcomeFailed, errSearchRerankOrder
 	}
 	if err != nil {
 		page.RerankFallback = outcome
@@ -125,6 +125,7 @@ func (p SearchParameters) keysAloneReadable(ctx context.Context, q store.Queryer
 	if !p.rerank || len(projects) == 0 {
 		return false, nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	var readable bool
 	err := q.QueryRow(ctx, searchKeysAloneReadableSQL, projects, access.VisibilityArgument(p.Viewer)).Scan(&readable)
 	return readable, err
@@ -133,7 +134,7 @@ func (p SearchParameters) keysAloneReadable(ctx context.Context, q store.Queryer
 func (p *searchPage) cut(params SearchParameters) {
 	start := min(params.Offset, len(p.Results))
 	end := min(params.Offset+params.Limit, len(p.Results))
-	p.Results, p.start = p.Results[start:end], start
+	p.Results = p.Results[start:end]
 	p.showRerankPassages(start)
 }
 
@@ -239,8 +240,8 @@ func copyRerankPassage(issue *displaymodel.SearchResult, doc displaymodel.Search
 }
 
 func searchRerankFailure(search, outcome string, err error) []any {
-	reason, status := SearchOutcomeFailed, 0
-	var failed *rerank.Error
+	reason, status := core.SearchOutcomeFailed, 0
+	var failed *azurefoundry.Error
 	switch {
 	case outcome == core.SearchOutcomeTimedOut:
 		reason = outcome

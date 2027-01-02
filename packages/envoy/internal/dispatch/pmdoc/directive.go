@@ -277,14 +277,17 @@ func directiveName(name string) bool {
 func paragraphDirectiveReason(lines *gmtext.Segments, source []byte, firstLine int) (string, bool) {
 	for index := range lines.Len() {
 		segment := lines.At(index)
+		start := segment.Start
+		if index > 0 {
+			start = lines.At(index - 1).Stop
+		}
+		if bytes.IndexByte(source[start:segment.Stop], ':') < 0 {
+			continue
+		}
 		written := bytes.TrimRight(bytes.TrimLeft(segment.Value(source), " \t"), " \t\n")
 		if index > 0 && paragraphTypedOpening.Match(written) {
 			number := firstLine + bytes.Count(source[:segment.Start], []byte("\n"))
 			return fmt.Sprintf("line %d, %q, continues a paragraph, so it is the paragraph's text rather than a typed block: a typed block opens on a line of its own, indented less than four columns past the lines around it, and inline text holds no block; put it in code to write it as text", number, written), true
-		}
-		start := segment.Start
-		if index > 0 {
-			start = lines.At(index - 1).Stop
 		}
 		read := string(bytes.TrimLeftFunc(bytes.TrimSuffix(source[start:segment.Stop], []byte("\n")), jsWhitespace))
 		if reason, ok := browserLineReason(read); ok {

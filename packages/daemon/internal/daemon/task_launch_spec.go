@@ -34,6 +34,7 @@ type taskLaunchSpec struct {
 	PreparePod          func(context.Context, runtime.Locator, string) error
 	DefaultBranch       string
 	RepositoryRole      *stepplan.PlanRole
+	Way                 *agentWay
 }
 
 func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
@@ -42,7 +43,7 @@ func (task taskLaunchSpec) usesRepositoryRole(role claim.Role) bool {
 
 func (task taskLaunchSpec) generatedRetro(role claim.Role) bool {
 	d := task.Definition
-	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, "generated/retro/")
+	return role == claim.RoleRetro && d.Role == string(role) && d.ID == d.BlockID && strings.HasPrefix(d.ID, claim.RetroTaskPrefix)
 }
 
 func (task taskLaunchSpec) usesTaskWorktree() bool {

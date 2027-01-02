@@ -9,7 +9,7 @@ body: |-
   Nine alerts are new: `envoy_catchup_mail_failed`, `envoy_catchup_receipts_failed`,
   `envoy_catchup_refusals_failed`, `envoy_catchup_copy_beside_chain`, `envoy_catchup_copy_damaged`,
   `envoy_catchup_copy_too_young`, `envoy_catchup_place_wrong`, `envoy_catchup_newest_not_there` and
-  `envoy_catchup_server_not_asked`. `alerts/README.md` says what to do at each. No deployment runs the
+  `envoy_catchup_server_not_asked`. `alerts/README.md` says what to do at each. No session gets its mail from the
   service yet.
 time: 2026-12-30T09:30:00Z
 custom:

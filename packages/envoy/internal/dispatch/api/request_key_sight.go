@@ -27,7 +27,7 @@ func recoveredNamingWrites(routes []core.ApiRoute) []string {
 		}
 		switch usecases.KeptAnswerOf(route) {
 		case usecases.KeptIssue, usecases.KeptProject, usecases.KeptQuestion, usecases.KeptCheck, usecases.KeptRun:
-			if route.Replay != nil || route.Resumes || route.KeyedFor != nil {
+			if route.Recovery.Keyed.Replay != nil || route.Resumes || route.KeyedFor != nil {
 				refused = append(refused, route.Method+" "+route.Pattern)
 			}
 		}

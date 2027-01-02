@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -42,7 +44,7 @@ func newServicesStand(t *testing.T, cuts, readsTheStop bool, relay func(database
 	t.Helper()
 	s := newPathStandOn(t, storetest.URL(t), deployedTimesBuild())
 	services := "BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " session-move/-/*=" + pathMover + " jsread/-/*=" + cutReader
-	settings := []string{offersNative, config.NATSLoginDatabaseVariable + "=" + relay(storetest.DatabaseURL(t))}
+	settings := []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + relay(storetest.DatabaseURL(t))}
 	if cuts {
 		services += " connection-cut/-/*=" + cutBroker
 		settings = append(settings, "BROKER_NATS_SERVER_NAMES=example-hub-0",
@@ -154,5 +156,101 @@ func TestAReadThatHangsHoldsUpNoOtherService(t *testing.T) {
 				return fmt.Sprintf("the other service got %v, before the first one's end: %t", err, inTime), err == nil && inTime
 			})
 		})
+	}
+}
+
+func standEveryCommitStill(t *testing.T, databaseURL string) (watch *pgx.Conn, holder pgx.Tx) {
+	t.Helper()
+	connect := func() *pgx.Conn {
+		conn, err := pgx.Connect(t.Context(), databaseURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close(context.Background()) })
+		return conn
+	}
+	watch = connect()
+	if _, err := watch.Exec(t.Context(), `create function example_stands_still() returns trigger language plpgsql as $$ begin
+			perform set_config('lock_timeout', '0', true);
+			perform pg_advisory_xact_lock_shared(1);
+			return null;
+		end $$;
+		do $$ declare each regclass; begin
+			for each in select oid from pg_class where relkind = 'r' and relnamespace = current_schema()::regnamespace loop
+				execute format('create constraint trigger example_stands_still after insert or update or delete on %s
+					deferrable initially deferred for each row execute function example_stands_still()', each);
+			end loop;
+		end $$`); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := connect().Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := holder.Exec(t.Context(), `select pg_advisory_xact_lock(1)`); err != nil {
+		t.Fatal(err)
+	}
+	return watch, holder
+}
+
+func logRefusalsOfEndedBrokers(t *testing.T, s *pathStand) {
+	t.Helper()
+	if !t.Failed() || s == nil {
+		return
+	}
+	for n, broker := range s.brokers {
+		for line := range strings.Lines(broker.Log()) {
+			if strings.Contains(line, "natscallout: ") {
+				t.Logf("broker %d: %s", n, line)
+			}
+		}
+	}
+}
+
+func TestSessionsThatSignInWhileTheCommitsStandStillAreAllLetIn(t *testing.T) {
+	t.Parallel()
+	const sessions, standStill = 10, 400 * time.Millisecond
+	var loginURL string
+	var s *pathStand
+	t.Cleanup(func() { logRefusalsOfEndedBrokers(t, s) })
+	s = newServicesStand(t, false, false, func(databaseURL string) string {
+		loginURL = databaseURL
+		return databaseURL
+	})
+	signIns := make([]func() <-chan signedIn, sessions)
+	for n := range signIns {
+		p := s.session(t, fmt.Sprintf("ses_together_%d", n))
+		token, told, problem := p.token(t, s.brokers[0])
+		if told != "native" || problem != "" {
+			t.Fatalf("a token of %s names the path %q and the problem %q, want native and none", p.name, told, problem)
+		}
+		signIns[n] = func() <-chan signedIn { return p.signInMeanwhile(token) }
+	}
+	watch, holder := standEveryCommitStill(t, loginURL)
+	answers := make([]<-chan signedIn, sessions)
+	for n, signIn := range signIns {
+		answers[n] = signIn()
+	}
+	storetest.AwaitLockWaiters(t, watch, holder, 1)
+	testwait.Pause(standStill)
+	if err := s.connectAccount(t, cutReader); err != nil {
+		t.Errorf("the hub refused a service while the commits stood still: %v", err)
+	}
+	if err := holder.Rollback(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	for n, answer := range answers {
+		if in := testwait.Receive(t, "the hub's answer to a session", answer); in.err != nil {
+			t.Errorf("session %d was refused after %s: %v", n, in.took.Round(time.Millisecond), in.err)
+		} else {
+			in.conn.Close()
+		}
+	}
+	var transactions int
+	if err := watch.QueryRow(t.Context(), `select count(distinct xmin::text) from session_paths`).Scan(&transactions); err != nil {
+		t.Fatal(err)
+	}
+	if transactions >= sessions {
+		t.Errorf("the paths of %d sessions were written in %d transactions, want them to share some", sessions, transactions)
 	}
 }

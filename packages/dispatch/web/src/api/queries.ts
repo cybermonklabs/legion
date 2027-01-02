@@ -1,5 +1,23 @@
+import type {
+  AuthenticatedUser,
+  DeliveryLiveView,
+  InboxRow,
+  IssueCheckResults,
+  IssueDetails,
+  LegionIssueResponse,
+  MyAgreementRow,
+  MyAgreementsResponse,
+  MyRepliesResponse,
+  ReferenceTarget,
+} from "@legion/contracts";
 import { INBOX_THREAD_KINDS } from "@legion/contracts/dispatch-api-constants";
-
+import type {
+  ArtifactV2,
+  PageOfArtifactV2,
+  PrioritiesV2,
+  PriorityAct,
+  PriorityRow,
+} from "@legion/contracts/dispatch-api-v2";
 import {
   hashKey,
   infiniteQueryOptions,
@@ -13,6 +31,7 @@ import {
 } from "@tanstack/react-query";
 import type { AdvancesListing, IssueListing } from "../features/project/issues-table-data";
 import { compareTimestamps, isTimestamp } from "../lib/timestamps";
+import { ASK_THREAD_KEY } from "./ask-refusals";
 import { beginInboxFetch, finishInboxFetch } from "./ask-thread-freshness";
 import {
   ApiError,
@@ -36,24 +55,7 @@ import { liveSocketFor } from "./live-socket";
 import { anyPendingMutation, subscribeToPendingMutations } from "./pending-writes";
 import { APP_QUERY_DEFAULTS, queryRetry } from "./query-client";
 import { type ReadContext, readContext, readingAs, sameRead, sharedRead } from "./read-purpose";
-import type {
-  ArtifactV2,
-  AuthenticatedUser,
-  DeliveryLiveView,
-  InboxRow,
-  IssueCheckResults,
-  IssueDetails,
-  LegionIssueResponse,
-  MyAgreementRow,
-  MyAgreementsResponse,
-  MyRepliesResponse,
-  PageOfArtifactV2,
-  PrioritiesV2,
-  PriorityAct,
-  PriorityRow,
-  ReferenceTarget,
-  ShownArtifact,
-} from "./types";
+import type { ShownArtifact } from "./read-shapes";
 import { WALKS, wholeList } from "./whole-list";
 
 /** The signed-in person: whoami's answer without the event head, which moves with every event. */
@@ -247,6 +249,16 @@ function olderIssue(next: unknown, cached: unknown): boolean {
   );
 }
 
+function refusedJustNow({
+  state,
+}: {
+  readonly state: Pick<QueryState, "error" | "errorUpdatedAt">;
+}): boolean {
+  return (
+    isReadRefusal(state.error) && Date.now() - state.errorUpdatedAt < APP_QUERY_DEFAULTS.staleTime
+  );
+}
+
 export const issueQuery = (key: string | undefined, full = false) =>
   queryOptions({
     queryKey: full ? ["issue", key, "full"] : ["issue", key],
@@ -264,6 +276,7 @@ export const issueQuery = (key: string | undefined, full = false) =>
     // a start from the background budget, behind the retries of every other refused read, so after
     // a loss of access it would keep the issue on screen for many seconds.
     retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
+    retryOnMount: (query) => !refusedJustNow(query),
   });
 
 export function heldIssueQuery(client: QueryClient, key: string | undefined) {
@@ -488,7 +501,7 @@ export const artifactRowQuery = (artifactId: string) =>
 
 export const askThreadQuery = (threadId: string) =>
   queryOptions({
-    queryKey: ["ask-thread", threadId],
+    queryKey: [ASK_THREAD_KEY, threadId],
     queryFn: () => api.getAsk(threadId),
     staleTime: Number.POSITIVE_INFINITY,
   });
@@ -603,14 +616,6 @@ export const projectArchitectureSourcesQuery = (project: string) =>
   queryOptions({
     queryKey: ["architecture-sources", project],
     queryFn: () => api.listProjectArchitectureSources(project),
-  });
-
-export const projectPlansQuery = (project: string, offset: number) =>
-  queryOptions({
-    queryKey: ["project-plans", project, offset],
-    queryFn: ({ signal }) => api.listProjectPlans(project, offset, signal),
-    meta: { discardOnAccessRefusal: true },
-    retry: (count, error) => !isReadRefusal(error) && queryRetry(count, error),
   });
 
 export const projectDefaultAssigneesQuery = () =>

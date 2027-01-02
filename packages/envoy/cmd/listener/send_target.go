@@ -101,25 +101,40 @@ func readDispatchTarget(ctx context.Context, d *listenerDeps, sessionID string, 
 	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, bound)
 	defer cancel()
 	entry, state, err := readEntry(ctx, d.clk(), d.sessions, sessionID, bound, notGone, read)
-	target, recordErr := sendTargetOf(d, sessionID, entry, state, err)
+	away := d.recipientOf(ctx, sessionID, entry, err)
+	if away.path == onNewPath {
+		sought, err := d.soughtAway(ctx, nil, sessionID, entry, state, err, away)
+		target := sendTarget{soughtSession: sought, sessionID: sessionID}
+		return target, target.readErr(err)
+	}
+	target := sendTargetOf(d, sessionID, entry, state, err)
+	target.away = away
 	if errors.Is(err, bus.ErrRefused) {
 		return target, err
 	}
-	if errors.Is(err, nats.ErrKeyNotFound) && recordErr == nil && !target.recorded && !d.known.BucketMissing() {
-		target.known, target.recorded, recordErr = d.known.Read(ctx, sessionID)
+	if errors.Is(err, nats.ErrKeyNotFound) && target.recordErr == nil && !target.recorded && !d.known.BucketMissing() {
+		target.known, target.recorded, target.recordErr = d.known.Read(ctx, sessionID)
 	}
-	if recordErr != nil {
-		return target, fmt.Errorf("read the known-session record of session %s: %w", sessionID, recordErr)
-	}
-	return target, err
+	return target, target.readErr(err)
 }
 
-func sendTargetOf(d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State, entryErr error) (target sendTarget, recordErr error) {
-	target = sendTarget{soughtSession: soughtSession{entry: entry, state: state}, sessionID: sessionID, hasEntry: entryErr == nil}
-	if errors.Is(entryErr, nats.ErrKeyNotFound) {
-		target.known, target.recorded, recordErr = d.known.Lookup(sessionID)
+func (t sendTarget) readErr(err error) error {
+	if t.recordErr != nil {
+		return fmt.Errorf("read the known-session record of session %s: %w", t.sessionID, t.recordErr)
 	}
-	return target, recordErr
+	return err
+}
+
+func sendTargetOf(d *listenerDeps, sessionID string, entry session.SessionEntry, state session.State, entryErr error) sendTarget {
+	target := sendTarget{soughtSession: soughtSession{entry: entry, state: state}, sessionID: sessionID, hasEntry: entryErr == nil}
+	if errors.Is(entryErr, nats.ErrKeyNotFound) {
+		target.known, target.recorded, target.recordErr = d.known.Lookup(sessionID)
+	}
+	return target
+}
+
+func (t sendTarget) namesProjects() bool {
+	return t.hasEntry || t.onNewPath() && t.away.entry.SessionID != ""
 }
 
 func (t sendTarget) verdict(address, payload string) forwardVerdict {
@@ -169,15 +184,16 @@ func sendAnswered(answered bool) error {
 }
 
 type sendDuty struct {
-	address   string
-	subject   string
-	payload   string
-	hold      *privateHold
-	read      *legionEntryRead
-	probe     relayProber
-	readAgent func(context.Context) error
-	lookUp    func(context.Context) error
-	handOff   func(context.Context) (bool, error)
+	address       string
+	subject       string
+	payload       string
+	connectedOnly bool
+	hold          *privateHold
+	read          *legionEntryRead
+	probe         relayProber
+	readAgent     func(context.Context) error
+	lookUp        func(context.Context) error
+	handOff       func(context.Context) (bool, error)
 }
 
 type sendDecision struct {
@@ -187,7 +203,7 @@ type sendDecision struct {
 }
 
 func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty sendDuty) (sendDecision, error) {
-	if !target.hasEntry {
+	if !target.namesProjects() {
 		if duty.readAgent != nil {
 			if err := duty.readAgent(ctx); err != nil {
 				return sendDecision{}, err
@@ -206,7 +222,7 @@ func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty s
 	var decision sendDecision
 	if !target.hasEntry {
 		heard, probeErr := relayUnprobed, error(nil)
-		if target.recorded {
+		if target.recorded && !target.onNewPath() {
 			probe := duty.probe
 			if probe == nil {
 				probe = d.probeOf(target.sessionID)
@@ -217,7 +233,13 @@ func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty s
 		if target.judged == sessionUnread {
 			return sendDecision{}, &sessionUnreadError{sessionID: duty.address, err: probeErr}
 		}
+		if target.onNewPath() && target.away.runs {
+			target.judged = sessionConnected
+		}
 		if target.judged == sessionStopped {
+			if duty.connectedOnly && target.repeat == nil && target.recorded && target.away.err != nil {
+				return sendDecision{}, target.away.err
+			}
 			stopped, err := decideStopped(ctx, d, target, duty)
 			if err != nil || stopped.outcome != "" {
 				return stopped, err
@@ -232,7 +254,7 @@ func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty s
 }
 
 func decideStopped(ctx context.Context, d *listenerDeps, target *sendTarget, duty sendDuty) (sendDecision, error) {
-	if target.repeat == nil && duty.handOff != nil {
+	if target.repeat == nil && duty.handOff != nil && target.away.path == onOldPath {
 		handed, err := duty.handOff(ctx)
 		if err != nil {
 			return sendDecision{}, err
@@ -243,6 +265,9 @@ func decideStopped(ctx context.Context, d *listenerDeps, target *sendTarget, dut
 	}
 	if target.repeat != nil {
 		return sendDecision{wakeOwed: target.repeat.handoff == nil}, nil
+	}
+	if !target.recorded && target.away.path == pathNotKnown {
+		return sendDecision{}, target.away.err
 	}
 	if !target.recorded {
 		return sendDecision{outcome: listenerwire.DispatchOutcomeUnknown, wakeOwed: true}, nil

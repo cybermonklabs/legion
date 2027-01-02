@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
@@ -62,7 +63,7 @@ func (s *Server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, ar
 		return
 	}
 	changes.ArtifactID, changes.From, changes.To = artifactID, from, to
-	core.WriteJSON(w, http.StatusOK, changes)
+	routing.WriteJSON(w, http.StatusOK, changes)
 }
 
 func (s *Server) twoVersions(ctx context.Context, artifactID string, from, to int) (versions.Stored, versions.Stored, error) {
@@ -79,7 +80,7 @@ func (s *Server) twoVersions(ctx context.Context, artifactID string, from, to in
 		if !stored[number].File {
 			continue
 		}
-		holdsBytes, err := s.versionHoldsBytes(ctx, artifactID, number)
+		holdsBytes, err := versionHoldsBytes(ctx, s.Deps.Store.Pool, artifactID, number)
 		if err != nil {
 			return versions.Stored{}, versions.Stored{}, err
 		}

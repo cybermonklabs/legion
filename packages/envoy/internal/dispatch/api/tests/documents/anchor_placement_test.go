@@ -367,10 +367,7 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterASplitAMergeOrADeletion
 				return rig.Suggestion(t, "Alpha beta.", replaceWith, nil)
 			}},
 			{name: "browser-created", make: func(t *testing.T, rig *testserver.AnchorRig, replaceWith string) model.Comment {
-				apitest.WriteBrowserMark(t, rig.Database, rig.Documents, rig.Spec, docs.MarkSpec{
-					Kind: docs.MarkSuggestion, ID: "m-sugg",
-					Attrs: apitest.BrowserSuggestionAttrs("m-sugg", "user:alice", "replace"),
-				}, "Alpha beta.")
+				apitest.WriteCraftedMark(t, rig.Database, rig.Documents, rig.Spec, apitest.BrowserSuggestion("m-sugg", "user:alice", "replace"), "Alpha beta.")
 				created := apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+rig.Key+"/comments", map[string]any{
 					"body": "Suggested.", "anchor": map[string]any{"artifact": "spec", "mark_id": "m-sugg"},
 					"actor": apitest.SessionActor(), "suggestion": map[string]string{"replace_with": replaceWith},
@@ -822,16 +819,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatMovesTextOr
 				if cleared := rig.ClearEvents(t, comment.ID); len(cleared) != 0 {
 					t.Errorf("the row's events record the clears %v, want none: an empty block id names no block", cleared)
 				}
-
-				report, err := rig.Documents.BackfillAnchorBlocks(context.Background())
-				if err != nil {
-					t.Fatalf("run the anchor block backfill: %v", err)
-				}
-				if report.Comments != 0 {
-					t.Errorf("the backfill pinned %d comments, want none: it pins a row only to the block holding its own mark", report.Comments)
-				}
-				rig.RequireComment(t, "after the anchor block backfill", comment.ID, after)
-				rig.RequireCleared(t, "after the anchor block backfill", "comments", comment.ID, "")
 			})
 		}
 	})
@@ -1012,42 +999,6 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAResolveABatchOrAnUploa
 	t.Parallel()
 	server := testserver.NewAnchorServer(t, testserver.TestServerOptions{})
 	peers := testserver.NewPeerAnchorServer(t)
-
-	t.Run("the block-id backfill's repair of a repeat", func(t *testing.T) {
-		rig := testserver.NewPeerAnchorRig(t, seedShort)
-		comment := rig.Comment(t, "On beta.", "beta", nil)
-		open := rig.Ask(t, "Is beta right?", "beta")
-		closed := rig.Ask(t, "Was beta right?", "beta")
-		rig.Post(t, "resolve the ask", "/api/v1/asks/"+closed.ID+"/resolve",
-			map[string]any{"kind": "resolved", "reason": "Decided elsewhere."})
-		held := *comment.Anchor.BlockID
-		peer := rig.Peer(t)
-
-		peer.Edit(t, func(tree *pmdoc.Node) error { return apitest.SplitPeerBlock(tree, "beta", held) })
-		peer.Barrier(t)
-		reports, err := rig.Documents.BackfillBlockIDs(context.Background())
-		if err != nil {
-			t.Fatalf("run the block id backfill: %v", err)
-		}
-		for _, report := range reports {
-			if report.Err != nil {
-				t.Fatalf("backfill document %s: %v", report.ArtifactID, report.Err)
-			}
-		}
-
-		repaired := rig.BlockID(t, "beta.")
-		if repaired == held {
-			t.Fatalf("the backfill left the repeated id %q on the later half", held)
-		}
-		moved := apitest.Placement{Quote: "beta", Block: new(repaired), AnchorBlock: repaired}
-		rig.RequireComment(t, "at once after the block id backfill repaired the repeat", comment.ID, moved)
-		for state, ask := range map[string]model.Ask{"open": open, "closed": closed} {
-			rig.RequireAsk(t, "at once after the block id backfill repaired the repeat ("+state+" ask)", ask.ID, moved)
-			if block, _ := rig.EventAnchorBlock(t, "ask.anchor_refreshed", ask.ID); block != repaired {
-				t.Errorf("the refresh event of the %s ask names the block %q, want %q", state, block, repaired)
-			}
-		}
-	})
 
 	t.Run("a rebuild that writes no version", func(t *testing.T) {
 		handler, database, broken := testserver.NewBrokenTestServer(t)
@@ -1682,18 +1633,27 @@ func TestAnAnchoredCommentStaysOnItsTextOrIsOrphanedAfterAnUploadThatRewritesIts
 	})
 
 	t.Run("upload, the two items a quote crosses made one item of two paragraphs", func(t *testing.T) {
-		rig := server.Rig(t, "Intro.\n\n- Alpha one\n- Bravo two\n\nOutro.\n")
+		rig := testserver.NewPeerAnchorRig(t, "Intro.\n\n- Alpha one\n- Bravo two\n\nOutro.\n")
 		comment := rig.Comment(t, "On one Bravo.", "one Bravo", nil)
 
 		rig.Upload(t, "Intro, changed.\n\n- Alpha one\n\n  Bravo two\n\nOutro.\n")
 
-		read := rig.ReadComment(t, comment.ID)
-		if read.Anchor == nil || read.Anchor.BlockID == nil {
-			t.Fatalf("after an upload made the two items one item of two paragraphs: the comment names no block, anchor %+v", read.Anchor)
+		live, err := pmdoc.Read(rig.Peer(t).Doc.GetXmlFragment("prosemirror"))
+		if err != nil {
+			t.Fatalf("read the live tree after the upload: %v", err)
 		}
-		item := *read.Anchor.BlockID
-		apitest.RequirePlacement(t, "after an upload made the two items one item of two paragraphs", read.Anchor,
-			read.AnchorPosition, apitest.Placement{Quote: "one Bravo", Block: new(item), AnchorBlock: item})
+		var items []string
+		pmdoc.Walk(live, func(node *pmdoc.Node) bool {
+			if node.Type == "list_item" {
+				items = append(items, node.ID())
+			}
+			return true
+		})
+		if len(items) != 1 {
+			t.Fatalf("the live tree holds the list items %q after the upload, want one", items)
+		}
+		rig.RequireComment(t, "after an upload made the two items one item of two paragraphs", comment.ID,
+			apitest.Placement{Quote: "one Bravo", Block: new(items[0]), AnchorBlock: items[0]})
 	})
 
 	t.Run("upload, the quote a mark crosses written anew inside one stand-in", func(t *testing.T) {

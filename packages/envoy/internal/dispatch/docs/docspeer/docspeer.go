@@ -425,11 +425,11 @@ func (p *Peer) read(answers chan<- [][]byte, awareness chan<- []AwarenessEntry, 
 				p.giveUp(fmt.Errorf("the reader stopped on an awareness update it could not decode: %w", err))
 				return
 			}
-			p.foldAwareness(entries)
 			select {
 			case awareness <- entries:
 			default:
 			}
+			p.foldAwareness(entries)
 		case messageAuth:
 			p.readAuth(decoder, auth)
 		}

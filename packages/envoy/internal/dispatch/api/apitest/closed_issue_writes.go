@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -46,6 +47,12 @@ func CloseIssue(t *testing.T, handler http.Handler, key string) {
 	if closed.Code != http.StatusOK || !strings.Contains(closed.Body.String(), `"status":"done"`) {
 		t.Fatalf("close issue: status=%d body=%s", closed.Code, closed.Body.String())
 	}
+}
+
+func CloseIssueAt(t *testing.T, handler http.Handler, database *store.Store, key string, closed time.Time) {
+	t.Helper()
+	CloseIssue(t, handler, key)
+	SeedExec(t, database, "the close of "+key, `update issues set closed_at = $2 where key = $1`, key, closed)
 }
 
 func AssertRefusedOnClosedIssue(t *testing.T, name string, response *httptest.ResponseRecorder) {

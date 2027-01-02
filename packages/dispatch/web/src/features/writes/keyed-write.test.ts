@@ -6,11 +6,14 @@ import {
 } from "@legion/contracts/dispatch-api-constants";
 import { settle } from "../../__tests__/fake-clock";
 import { keyMinted } from "../../__tests__/kept-sends-harness";
+import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { ApiError, NetworkError, type SentRequest, type WriteRequest } from "../../api/client";
 import {
+  doubtedNote,
   FIRST_BACKOFF_MS,
   keyExpired,
   keySpent,
+  leftOpenBy,
   MAX_BACKOFF_MS,
   OneRequestPerWriteError,
   refusedByDispatch,
@@ -502,7 +505,20 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
   expect({
     "a control that is a press of its own": stoppedWriteNote("the new issue", "made", {
       anew: "Pressing Make a new issue again sends it as a new create.",
+      stopped: new SendStoppedError(),
     }),
+    "a press of its own, refused after a try with no answer": doubtedNote(
+      leftOpenBy(refusedBeforeKey(), "under-key"),
+      "the new issue",
+      "made",
+      "Pressing Make a new issue again sends it as a new create."
+    ),
+    "a press of its own, refused": doubtedNote(
+      refusedBeforeKey(),
+      "the new issue",
+      "made",
+      "Again."
+    ),
     "a Retry of a POST": stoppedWriteNote("your reply", "posted", { method: "POST", stopped }),
     "a Retry of a PUT": stoppedWriteNote("the snooze", "saved", { method: "PUT", stopped }),
     "a Retry of a DELETE": stoppedWriteNote("the un-snooze", "saved", {
@@ -538,6 +554,10 @@ test("each kind of stopped write's sentence, and each Retry's promise, reads as 
     "a control that is a press of its own":
       "Dispatch has not confirmed the new issue: it may have been made. Pressing Make a new " +
       "issue again sends it as a new create.",
+    "a press of its own, refused after a try with no answer":
+      "Dispatch has not confirmed the new issue: it may have been made. Dispatch's last answer: " +
+      '"This attempt was forbidden". Pressing Make a new issue again sends it as a new create.',
+    "a press of its own, refused": undefined,
     "a Retry of a POST":
       "Dispatch has not confirmed your reply: it may have been posted. Retry sends it again. If " +
       "you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, " +

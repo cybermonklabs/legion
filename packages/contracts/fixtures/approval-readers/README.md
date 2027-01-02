@@ -5,13 +5,13 @@ approval and its `artifact.approved` payload, and what the daemon's client sent 
 read of a document and decoded from its answer. A test writes each file; none is written by hand.
 
 `TestTheApprovalReaderFixturesAreThisBuildsAnswers`
-(`packages/envoy/internal/dispatch/api/tests/documents/approval_reader_fixtures_test.go`) writes
+(`packages/envoy/internal/dispatch/api/tests/artifacts/approval_reader_fixtures_test.go`) writes
 the eight route files. It drives the real routes over a real Postgres, and without `-update` it
 requires each file to be this build's answer byte for byte. Run it from `packages/envoy`, with the
 test database in `DISPATCH_TEST_DATABASE_URL`, then once more without `-update`:
 
 ```bash
-go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api/tests/documents -update
+go test $(scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestTheApprovalReaderFixturesAreThisBuildsAnswers$' ./internal/dispatch/api/tests/artifacts -update
 ```
 
 `TestBaselineApprovalReadReplaysTheCapturedAnswers`
@@ -58,7 +58,7 @@ Each route file is one JSON object of the answers by scenario, in the order the 
 
 The capture replaces each value that two runs of the same writes answer apart with a value of its
 own kind. `readerNormalizer` and the patterns above it in
-`packages/envoy/internal/dispatch/api/tests/documents/approval_reader_fixtures_test.go` state which
+`packages/envoy/internal/dispatch/api/tests/artifacts/approval_reader_fixtures_test.go` state which
 values and what replaces each.
 
 `events.json` holds selected events from the logs. An event id elsewhere, such as the

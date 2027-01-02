@@ -119,13 +119,11 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 
 // CommentAnchorBlocksNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the id
 // of each comment whose anchor's block id at the cut $2 (timestamptz) no record gives (reason E).
-// The backfill of anchor blocks (docs' Service.BackfillAnchorBlocks, the command
-// backfill-anchor-blocks) writes a block id into the row of a comment whose anchor names none, as
-// an earlier release's did for an ask: an anchor written before anchors named their block. It
-// appends no event. The shadow
+// A backfill of earlier releases wrote a block id into the row of a comment or an ask whose anchor
+// named none: an anchor written before anchors named their block. It appended no event. The shadow
 // gives the anchor of the item's newest state event at the cut (s), so where that anchor names no
 // block (its block_id missing, null or empty), the anchor may have named one at the cut. The
-// backfill writes a block id only where the anchor names none, so the record decides it by n, the
+// backfill wrote a block id only where the anchor named none, so the record decides it by n, the
 // item's first state event after the cut, which carries the item as its write read the row, or,
 // with no n, by the present row:
 //   - where that anchor names a block, the backfill wrote it at a time between s and n that the
@@ -138,7 +136,7 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 // (docs' refreshAnchorsOf, cleared_block_id). That makes s name no block for an orphan whose block
 // is gone, so a later event naming a block again - the refresh that found its mark - would read
 // as the backfill's undated write. Where a clear is recorded (c), the answer keeps s as it is:
-// the backfill takes no row that holds the key, so no undated write can have pinned the row
+// the backfill took no row that held the key, so no undated write can have pinned the row
 // between the clear and that event. And where n is the refresh that cleared the block id, the
 // anchor named that block just before n, so n's cleared_block_id is the block id n gives.
 //
@@ -292,7 +290,11 @@ func commentsShadow(cut string) string {
 		c.project_key,
 		c.direct_session_id as direct_session_id,
 		c.broadcast_id as broadcast_id,
-		c.broadcast_position as broadcast_position
+		c.broadcast_position as broadcast_position,
+		c.owner, c.parties, c.target_project_keys, c.target_owner_required, c.target_parties,
+		c.copied_project_keys, c.copied_owner_required, c.copied_parties,
+		c.writer_project, c.writer_person, c.writer_recorded, c.writer_decides, c.writer_project_known, c.writer_origin,
+		c.recipient_project, c.recipient_person, c.recipient_decided
 	from public.comments c
 	cross join lateral (
 		select from (` + postEvents("c.id", commentCreatedList) + `) r
@@ -366,7 +368,7 @@ func messagesShadow(cut string) string {
 // dates. An attempt's state is dated by its newest comment.delivery receipt at the cut
 // (model.CommentDeliveryEventPayload: its state, error, duplicate, mode, session and reply), read
 // by the comment's id through events_comment_receipts, or by the creating event of the reply that
-// answered it at the cut (state sent, as the callback writes it, api/conversations/comment_delivery.go). The
+// answered it at the cut (state sent, as the callback writes it, api/conversations/comment_delivery_reply.go). The
 // receipt of a mention kept for a role with no holder names no session, and the reply that answers
 // it writes its author's on the row with no receipt, so from the reply on, the session is the
 // row's where the receipt names none. The columns its send wrote with that state (envelope_id,
@@ -398,7 +400,8 @@ func commentDeliveriesShadow(cut string) string {
 		d.project_key,
 		d.target_project_keys, d.target_owner_required, d.target_parties,
 		d.copied_project_keys, d.copied_owner_required, d.copied_parties,
-		d.error_author
+		d.error_author,
+		d.owner, d.parties
 	from public.comment_deliveries d
 	left join lateral (
 		select receipt.id, receipt.payload

@@ -24,6 +24,12 @@ type call struct {
 	gap    *mailrules.Gap
 	took   bool
 	wrote  bool
+	hand   hand
+}
+
+type hand struct {
+	store, write   string
+	since, takenUp int64
 }
 
 type reading struct {
@@ -50,6 +56,17 @@ type reading struct {
 	notedListLost  uint64
 	notedListAgain uint64
 }
+
+func (r *reading) hand() hand {
+	w := r.Copy.Writing
+	h := hand{store: r.CopyAt.StoreID, write: w.Write, since: w.Since}
+	if w.TakenUp != nil {
+		h.takenUp = *w.TakenUp
+	}
+	return h
+}
+
+func (c *call) holds(r *reading) bool { return r.Copy.Writing != nil && r.hand() == c.hand }
 
 type numbered struct {
 	write  string
@@ -86,6 +103,7 @@ func (k *Keeper) read(ctx context.Context, c *call, session string) (*reading, e
 	if place.Info.ID != row.Info.ID || r.CopyAt.StoreID != r.RecordAt.StoreID {
 		return nil, fmt.Errorf("%w: a store has another identity", ErrChanged)
 	}
+	r.recordMayBeNewer = r.RecordAt.Value.Seq > r.CopyAt.Value.Seq
 	return r, k.derive(c, r)
 }
 

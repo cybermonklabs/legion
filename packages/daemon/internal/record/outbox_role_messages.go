@@ -16,6 +16,15 @@ type RoleMessage struct {
 
 func (RoleMessage) OutboxKind() OutboxKind { return OutboxKindRoleMessage }
 
+type TaskCheckFailure struct {
+	Repository string `json:"repository"`
+	Pull       int    `json:"pull"`
+	Head       string `json:"head"`
+	Check      string `json:"check,omitempty"`
+	Task       string `json:"task,omitempty"`
+	Attempt    string `json:"attempt,omitempty"`
+}
+
 type ConflictDelivery struct {
 	Generation uint64      `json:"generation"`
 	Phase      phase.Phase `json:"phase"`

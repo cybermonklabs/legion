@@ -1,4 +1,4 @@
-# nats-hub-file-one-volume-for-both-forms: both forms of the file have the chart's volume name, so the preview of the first change after the hub's creation is refused.
+# nats-hub-file-one-volume-for-both-forms: both forms of the file have the chart's volume name, so the StatefulSet does not say which form the hub has.
 # package: ./infra/gcp/
 # must fail: TestTheHubsFileIsTheOneThatTheChartMounts/with_accounts
 --- a/packages/envoy/infra/gcp/clusteredhub_file.go
@@ -12,7 +12,7 @@
  			"projected": pulumi.Map{"sources": pulumi.Array{
  				pulumi.Map{"configMap": pulumi.Map{
  					"name":  pulumi.String(s.fileConfigMap),
-@@ -102,7 +102,7 @@
+@@ -99,6 +99,6 @@
  	const name = "/volumeMounts/0/name"
  	return pulumi.Array{
  		pulumi.Map{"op": pulumi.String("test"), "path": pulumi.String(name), "value": pulumi.String("config")},
@@ -20,4 +20,3 @@
 +		pulumi.Map{"op": pulumi.String("replace"), "path": pulumi.String(name), "value": pulumi.String("config")},
  	}
  }
- 

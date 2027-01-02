@@ -253,7 +253,7 @@ func (h *taskProgressSeams) runInPublish(ctx context.Context, tx pgx.Tx) {
 
 func (h *taskProgressSeams) runPublishWritten(ctx context.Context, tx pgx.Tx) {
 	if h.publishWritten != nil {
-		h.publishWritten(ctx, store.BackendPID(tx))
+		h.publishWritten(ctx, store.ConnForTest(tx).PgConn().PID())
 	}
 }
 
@@ -283,7 +283,11 @@ type taskProgressRecord struct {
 	transaction taskProgressTransaction
 }
 
-func (r *taskProgressRecord) afterBegin(tx pgx.Tx) { r.transaction.pid = store.BackendPID(tx) }
+func (r *taskProgressRecord) afterBegin(tx pgx.Tx) {
+	if conn := store.ConnForTest(tx); conn != nil {
+		r.transaction.pid = conn.PgConn().PID()
+	}
+}
 
 func (r *taskProgressRecord) afterEnd(err error) {
 	if r.after == nil {

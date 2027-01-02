@@ -504,6 +504,11 @@ project, by the first 1 MiB of their latest version. A query needs at least two 
 up to 1,000. You can use quotes for a phrase, `OR` between words, and `-` before a word to leave it
 out: `"merge queue" -draft`.
 
+A search of more than 150 different words uses 150 of them to find and count matches by keyword:
+words with a digit first, then longer words. The palette and `dispatch search` then say how many
+words were left out. Quoted phrases and excluded words still apply in full, and search by meaning
+still reads the whole text.
+
 A very long text made almost entirely of words that each appear once, such as a list of hundreds
 of kilobytes of identifiers, holds more words than one search index entry can. Search then indexes
 its opening part, the largest of its first half, quarter, eighth and so on that fits, up to the

@@ -2,11 +2,12 @@ import { describe, expect, setDefaultTimeout, test } from "bun:test";
 import { existsSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { signedIn, writeSignIn } from "@legion/cipher-client/test/sign-ins";
-import { SUBJECT_TOKEN_TYPE_KUBERNETES } from "@legion/cipher-client/wire";
+import { SUBJECT_TOKEN_TYPE_JWT, SUBJECT_TOKEN_TYPE_KUBERNETES } from "@legion/cipher-client/wire";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { span } from "@legion/test-fixtures/wait";
+import { CODEX_ROLE_IDENTITY_REFUSAL } from "../codex-pane";
 import { runDispatchCli } from "../dispatch-cli";
 import type { ActiveDispatchConfig, DispatchConfigResolution } from "../dispatch-config";
 import type { SectionOff } from "../envoy-config";
@@ -190,8 +191,13 @@ async function nativePod() {
   return { broker, dispatch, env, home, file, receipt };
 }
 
-test("the native Kubernetes Codex thread trades its projected identity for Dispatch, Envoy and NATS", async () => {
-  const { broker, env, home, file } = await nativePod();
+test.each([
+  ["kubernetes", SUBJECT_TOKEN_TYPE_KUBERNETES],
+  ["oidc", SUBJECT_TOKEN_TYPE_JWT],
+])("the native %s Codex thread trades its token file, sending %s", async (identity, tokenType) => {
+  const pod = await nativePod();
+  const { broker, home, file } = pod;
+  const env = { ...pod.env, AGENT_SECRETS_MACHINE_IDENTITY: identity };
   const options = { cwd: home, session: nativeThread };
   const settings = await sessionSettings(file, env, options);
   const { dispatch } = await sessionDispatchSettings(file, env, { ...options, tokenFiles: true });
@@ -214,7 +220,7 @@ test("the native Kubernetes Codex thread trades its projected identity for Dispa
   expect(broker.trades.length).toBeGreaterThan(0);
   for (const { form } of broker.trades) {
     expect(form.get("session")).toBe(nativeThread);
-    expect(form.get("subject_token_type")).toBe(SUBJECT_TOKEN_TYPE_KUBERNETES);
+    expect(form.get("subject_token_type")).toBe(tokenType);
     expect(form.get("subject_token")).toBe(nativeBroker.projectedToken);
   }
   if (!dispatch.enabled) throw new Error("expected Dispatch");
@@ -245,6 +251,11 @@ test("the native Kubernetes Codex paths refuse unbound sessions and unsupported 
     { session: nativeThread, env: { ...env, DISPATCH_TOKEN_BROKER: "0" } },
     { session: nativeThread, env: { ...env, AGENT_SECRETS_MACHINE_TOKEN_FILE: undefined } },
     { session: nativeThread, env: { ...env, AGENT_SECRETS_MACHINE_IDENTITY: "token-file" } },
+    { session: nativeThread, env: { ...env, AGENT_SECRETS_MACHINE_IDENTITY: "telepathy" } },
+    {
+      session: nativeThread,
+      env: { ...env, AGENT_SECRETS_MACHINE_IDENTITY: "oidc", AGENT_SECRETS_KEY_DIR: undefined },
+    },
   ]) {
     const options = { cwd: home, session: row.session };
     const settings = await sessionSettings(file, row.env, options);
@@ -253,6 +264,17 @@ test("the native Kubernetes Codex paths refuse unbound sessions and unsupported 
     expect((await sessionDispatchSettings(file, row.env, options)).dispatch.enabled).toBe(false);
     expect((await sessionEnvoySettings(file, row.env, options)).enabled).toBe(false);
   }
+  for (const identity of ["telepathy", "metadata", undefined]) {
+    const settings = await sessionSettings(
+      file,
+      { ...env, AGENT_SECRETS_MACHINE_IDENTITY: identity },
+      { cwd: home, session: nativeThread }
+    );
+    expect(settings.notice).toBe(CODEX_ROLE_IDENTITY_REFUSAL);
+  }
+  expect(CODEX_ROLE_IDENTITY_REFUSAL).toBe(
+    "the Codex role requires a kubernetes or oidc machine identity with its token file and key directory, and Dispatch broker settings"
+  );
   writeFileSync(
     receipt,
     JSON.stringify({ threadId: foreignThread, claimToken: "different-claim" })

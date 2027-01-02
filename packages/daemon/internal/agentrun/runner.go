@@ -8,10 +8,9 @@
 // each end at any moment. What must survive that is in the agent's journal and in the directory of
 // its saved requests, and the runner saves it there before it acts on it.
 //
-// A stop ends the turn that it names and no other, with one exception: ACP's session/cancel names the
-// conversation and not the turn, so when the named turn ends by itself in the same instant and the
-// program then starts a turn of its own, the stop can end that one, which then ends as completed and is
-// not continued.
+// A stop ends the turn that it names, and all that the program had or waited to do at that moment. ACP's
+// session/cancel names the conversation and not the turn, so when the program starts a turn of its own in
+// the same instant, the stop can cut off that one too.
 //
 // The runner knows no pod, no pane and no connection to the daemon: the caller brings a Host and a
 // Daemon. What differs between agent programs is in one Program each, such as package claudecode.
@@ -43,7 +42,7 @@ import (
 
 const (
 	retryDelay   = 5 * time.Second
-	killTimeout  = 10 * time.Second
+	killTimeout  = 20 * time.Second // more than the launcher gives a program to end by itself
 	drainTimeout = 2 * time.Second
 	closeTimeout = 10 * time.Second
 	savedTimeout = 4 * time.Second
@@ -139,10 +138,12 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		steps:    1,
 		unshown:  make(map[string]*turn),
 		inserted: make(map[string]bool),
+		gave:     make(map[string]*turn),
 		messages: make(map[string]*message),
 		writers:  make(map[part]written),
 		saved:    make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
+		newest:   make(map[string]uint64),
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
@@ -213,8 +214,13 @@ type runner struct {
 	conversation string
 	session      *acpclient.Session
 	calls        calls
+	moved        time.Time
 	owed         string
-	wantsTask    bool
+	anew         bool
+	reopened     bool
+	left         journal.Launch // the one that the earlier run left open
+	waiting      []journal.Launch
+	newest       map[string]uint64 // the newest launch of each attempt
 	endsUnsent   bool
 	programEnded atomic.Bool // A second closing, which needs no lock.
 	closing      bool
@@ -236,9 +242,13 @@ type runner struct {
 	commands     map[string]bool
 	messages     map[string]*message
 	running      []journal.Held
+	listed       []journal.Held
+	cancelled    []journal.Held
 	cut          []journal.Held
 	dead         bool
 	gotAt        map[string]time.Time
+	gave         map[string]*turn
+	halted       bool
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
@@ -259,6 +269,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	if err := r.recover(ctx); err != nil {
 		return err
 	}
+	r.takeUp()
 	telling, stopTelling := context.WithCancel(life)
 	defer stopTelling()
 	work.Go(func() { r.tell(telling) })
@@ -268,6 +279,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.readUnread(life) })
 	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
+	work.Go(func() { r.watchCalls(life) })
 
 	process, conn, exited, err := r.start(ctx)
 	ran := err == nil
@@ -338,9 +350,7 @@ func (r *runner) waits(is func(savedRequest) bool) bool {
 
 func (r *runner) recover(ctx context.Context) error {
 	debt, _ := r.journal.Owed()
-	for _, open := range debt.Calls {
-		r.calls = append(r.calls, call{id: acp.ToolCallId(open.ID), title: open.Title, owed: true})
-	}
+	r.calls = owedCalls(debt.Calls)
 	if open, found := r.journal.OpenTurn(); found {
 		r.turn = &turn{
 			id:           open.ID,
@@ -357,21 +367,27 @@ func (r *runner) recover(ctx context.Context) error {
 	}
 	debt, _ = r.journal.Owed()
 	if debt.End.Reason == launcherwire.EndReasonInterrupted && debt.End.Conversation == r.settings.Conversation {
-		r.owed = debt.End.Turn
+		r.owed, r.calls = debt.End.Turn, owedCalls(debt.Calls)
 	} else {
 		r.calls = nil
 	}
-	r.wantsTask = r.journal.WantsTask()
-	if err := r.failure(r.journal.ClearLaunch()); err != nil {
-		return err
+	if state, err := r.taskState(); err != nil {
+		r.log.Error("nobody knows which task the earlier run left", "file", launcherwire.TaskFile, "error", err)
+	} else if task, started := taskLaunch(state); started {
+		r.anew, r.left, r.newest[task.Attempt] = true, task, max(task.Number, r.newest[task.Attempt])
+	}
+	if err := rolefile.Remove(filepath.Join(r.settings.Saved, launcherwire.TaskFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("remove the task of the earlier start: %w", err)
 	}
 	return r.failure(r.journal.NewRun(r.settings.Run))
 }
 
-func (r *runner) owes() bool {
+func (r *runner) interrupted() bool {
 	debt, owed := r.journal.Owed()
 	return owed && debt.End.Turn == r.owed
 }
+
+func (r *runner) owes() bool { return r.interrupted() || r.cancelledWaits() }
 
 func (r *runner) failure(err error) error {
 	if !errors.Is(err, journal.ErrNotSynced) {
@@ -430,14 +446,17 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.session, r.conversation = session, opened.ID
+	r.session, r.conversation, r.reopened = session, opened.ID, true
+	r.addCancelled()
 	r.daemon.Opened(r)
 	r.hub.Open(opened.ID, conn.Agent(), session.ConfigOptions(), sourcesOf(opened))
-	if !r.owes() {
+	switch {
+	case r.interrupted():
+		for i := range r.calls {
+			r.calls[i].owed = true
+		}
+	case r.work == nil || r.work.resulted:
 		r.calls = nil
-	}
-	for i := range r.calls {
-		r.calls[i].owed = true
 	}
 	if !r.owes() || !r.free() {
 		r.announce()
@@ -449,7 +468,13 @@ func (r *runner) goOn() error {
 	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
 	}
-	err := r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
+	taskAgain := r.hasTask() && (r.reopened || r.interrupted())
+	prompt := goOnPrompt(taskAgain)
+	if r.interrupted() {
+		prompt = interruptedPrompt(r.calls.open(), taskAgain)
+	}
+	r.anew = r.anew || taskAgain
+	err := r.begin(journal.KindWork, "", prompt)
 	if errors.Is(err, ErrAdmissionClosed) {
 		return nil
 	}
@@ -516,9 +541,10 @@ func (r *runner) announce() {
 		return
 	}
 	r.endsUnsent = len(r.journal.Unconfirmed()) > 0
-	state := State{Conversation: r.conversation, WantsTask: r.wantsTask, EndsUnsent: r.endsUnsent}
+	state := State{Conversation: r.conversation, EndsUnsent: r.endsUnsent}
 	if r.turn != nil {
-		state.Turn, state.Compacting = r.turn.id, r.turn.kind == journal.KindCompact
+		open, _ := r.journal.OpenTurn()
+		state.Turn, state.Compacting, state.Unasked = r.turn.id, r.turn.kind == journal.KindCompact, open.Unasked
 	}
 	r.daemon.Changed(state)
 }

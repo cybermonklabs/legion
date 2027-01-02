@@ -82,7 +82,7 @@ func heldCopiedFrom(ctx context.Context, q store.Queryer, refKey string, ids []s
 	if len(ids) == 0 {
 		return nil, nil
 	}
-	rows, err := q.Query(ctx, `
+	rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, `
 		select gone.id, copied.to_id
 		from unnest($2::text[]) as gone (id)
 		cross join lateral (`+graphstore.CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_id, t.asserted`,
@@ -112,7 +112,7 @@ func heldDocumentBlocks(ctx context.Context, q store.Queryer, refKey string) (ma
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.Query(ctx, `
+	rows, err := queryAsOwner(ctx, q, store.OwnerStatesDerivedGraph, `
 		select member.id, held.kind, held.to_kind, held.to_id
 		from (
 			select n.id from graph_nodes n
@@ -181,12 +181,12 @@ func unheldLinks(held map[string][]heldLink, refKey string, pairs []blockPair, s
 	}
 	kept := make(map[blockLink]struct{}, len(pairs)+len(stated))
 	for _, pair := range pairs {
-		kept[blockLink{pair.blockID, heldLink{pair.kind, pair.target.Kind, pair.target.ID}}] = struct{}{}
+		kept[blockLink{pair.blockID, heldLink{pair.kind.String(), pair.target.Kind, pair.target.ID}}] = struct{}{}
 	}
 	prefix := refKey + "#"
 	for _, tuple := range stated {
 		if id, ours := strings.CutPrefix(tuple.FromID, prefix); ours && !tuple.Asserted {
-			kept[blockLink{id, heldLink{tuple.Kind, tuple.ToKind, tuple.ToID}}] = struct{}{}
+			kept[blockLink{id, heldLink{tuple.Name(), tuple.ToKind, tuple.ToID}}] = struct{}{}
 		}
 	}
 	var retracted []graphstore.UncausedTuple
@@ -195,11 +195,7 @@ func unheldLinks(held map[string][]heldLink, refKey string, pairs []blockPair, s
 			if _, ok := kept[blockLink{id, link}]; ok {
 				continue
 			}
-			retracted = append(retracted, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-				FromKind: BlockNodeKind, FromID: blockNodeAddress(refKey, id), Kind: link.kind,
-				ToKind: link.toKind, ToID: link.toID,
-				At: at, Who: writer, Asserted: false,
-			}})
+			retracted = append(retracted, retractedLink(BlockNodeKind, blockNodeAddress(refKey, id), graphstore.WithdrawnLink(link.kind), Target{Kind: link.toKind, ID: link.toID}, at, writer))
 		}
 	}
 	return retracted

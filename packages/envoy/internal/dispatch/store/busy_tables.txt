@@ -3,11 +3,13 @@
 #
 # Each line is a table, the share of moments at which nobody held it, and the share at which no writer did, both in percent:
 # the lower of two samplings of production, 3 minutes each, on 28 December 2026. A name that ends in * is every table that
-# begins so, and was not sampled: the merge bot and the merge window were off.
+# begins so, and was not sampled: the merge bot and the merge window were off. document_version_totals is newer than the
+# samplings: each edit of a document that no room holds reads it.
 # legion_fences is younger than the samplings. Each write of a Legion daemon reads it before its commit.
 pull_request_window_*
 merge_window_*
 merge_bot_*
+document_version_totals
 artifacts 10 99
 issues 12 98
 comments 15 100

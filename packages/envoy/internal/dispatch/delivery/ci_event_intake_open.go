@@ -85,13 +85,9 @@ func (o *ciOpenMessages) publishedAt(seq uint64) time.Time {
 	return o.handedBack[seq]
 }
 
-func (o *ciOpenMessages) afterBatch(raws []cievents.Raw, results []cievents.Result) (acknowledged []time.Time, open time.Time) {
+func (o *ciOpenMessages) afterBatch(raws []cievents.Raw, results []cievents.Result, newest time.Time) (acknowledged []time.Time, open time.Time) {
 	done := make(map[uint64]bool, len(results))
-	var newest time.Time
 	for i, result := range results {
-		if raws[i].PublishedAt.After(newest) {
-			newest = raws[i].PublishedAt
-		}
 		if result.Outcome != cievents.HandBackLater {
 			done[raws[i].StreamSeq] = true
 			acknowledged = append(acknowledged, raws[i].PublishedAt)

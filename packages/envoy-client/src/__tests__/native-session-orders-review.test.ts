@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { known, list, page, STORED, saveAll, withOptions } from "../../test/native/session-bench";
-import { faultsOfOrder } from "../../test/native/session-orders/control-orders";
+import { faultsOfOrder } from "../../test/native/session-orders/faults-of-order";
 import { heartbeatFence } from "../native/session";
 
 const orders = [

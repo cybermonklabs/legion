@@ -108,8 +108,7 @@ export function IssueComponentsLine({
   const value = "max-w-full [overflow-wrap:anywhere]";
   const quiet = page === null ? textMutedOnSurface : pageQuietText;
   const write = useIssueComponents(issue);
-  const refusal = write.stopped ? null : write.error;
-  useDetailsRefusal(refusal);
+  useDetailsRefusal(write.error, write.stopped);
   const inheritedFrom =
     components.inherited_from === null ? null : (
       <span className={`${part} text-xs ${quiet}`} {...page?.pageChrome}>

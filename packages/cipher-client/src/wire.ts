@@ -54,6 +54,9 @@ export const SUBJECT_TOKEN_TYPE_GOOGLE = "urn:envoy:params:oauth:token-type:goog
 
 export const SUBJECT_TOKEN_TYPE_GITHUB = "urn:envoy:params:oauth:token-type:github-workflow-run";
 
+/** RFC 8693's type for a JWT: a token that a Cipher provider of kind oidc verifies against its configured issuers. */
+export const SUBJECT_TOKEN_TYPE_JWT = "urn:ietf:params:oauth:token-type:jwt";
+
 export const SUBJECT_TOKEN_TYPE_PANE = "urn:envoy:params:oauth:token-type:pane-session";
 
 export const SUBJECT_TOKEN_TYPE_PERSON = "urn:envoy:params:oauth:token-type:person-google-identity";

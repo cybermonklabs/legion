@@ -1,12 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
+import type { Artifact, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { ApiError, api } from "../../api/client";
 import { issueDocumentAsksQuery, issueQuery, whoAmIQuery } from "../../api/queries";
-import type { Artifact, IssueDetails } from "../../api/types";
 import { issue, specArtifact } from "../margin/margin-fixture";
 import { useOpenedDocumentAsks } from "./opened-document-asks";
 
