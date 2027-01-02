@@ -37,13 +37,22 @@ func keptFor(recipient string) listenerclienttest.Answer {
 func wantBroadcastSteps(t *testing.T, c *run, want map[string][]string) {
 	t.Helper()
 	data, err := json.Marshal(c.value)
-	var steps map[string][]struct {
+	type step struct {
 		Session string          `json:"session_id"`
 		Answer  json.RawMessage `json:"answer"`
 	}
-	if err != nil || json.Unmarshal(data, &steps) != nil {
+	var result struct {
+		Sent   []step `json:"sent"`
+		Stored []step `json:"stored"`
+		Failed []step `json:"failed"`
+	}
+	if err == nil {
+		err = json.Unmarshal(data, &result)
+	}
+	if err != nil {
 		t.Fatalf("result %s (%v) is no broadcast result", data, err)
 	}
+	steps := map[string][]step{"sent": result.Sent, "stored": result.Stored, "failed": result.Failed}
 	for _, list := range []string{"sent", "stored", "failed"} {
 		var got []string
 		for _, step := range steps[list] {
