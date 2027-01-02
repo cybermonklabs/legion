@@ -31,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -1255,7 +1256,7 @@ func TestReversalRechecksSignInAfterTheRunHeaderRead(t *testing.T) {
 	ending, expiry, verifies := expiringSessionCookie(t, f.AliceCookie, 3*time.Second)
 	reached := false
 	gate.Arm(func(data pgx.TraceQueryStartData) bool {
-		return strings.Contains(data.SQL, "select author, now() < (select coalesce(lease.lease_ends_at, node.ends_at) from going_requests lease")
+		return strings.Contains(data.SQL, apigoing.GoingRunLiveForTest)
 	}, func(context.Context, *pgx.Conn) {
 		reached = true
 		if !verifies() {

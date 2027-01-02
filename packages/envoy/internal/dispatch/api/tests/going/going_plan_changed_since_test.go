@@ -51,10 +51,10 @@ func changedSinceID(t *testing.T, body []byte) string {
 }
 
 // TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain: the person's plan deletes a comment,
-// renames a document or a priority, rewords an ask, or closes an issue with an open question. The
-// item changes outside the bar after the plan shows it. The approval of the plan as it was shown
-// writes nothing and releases nothing to a worker: the row shows the item as it is now and waits for
-// approval again, and the approval of that row writes its change once.
+// renames a document or a priority, rewords an ask, resolves an ask, or closes an issue with an open
+// question. The item changes outside the bar after the plan shows it. The approval of the plan as it
+// was shown writes nothing and releases nothing to a worker: the row shows the item as it is now and
+// waits for approval again, and the approval of that row writes its change once.
 func TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain(t *testing.T) {
 	t.Parallel()
 	for name, seed := range map[string]func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase{
@@ -108,6 +108,53 @@ func TestAnItemThatChangedAfterItsPlanWasShownWaitsForApprovalAgain(t *testing.T
 					var read struct{ Question string }
 					if err := json.Unmarshal(changedSinceWrite(t, w, "read the ask", http.MethodGet, path, nil, http.StatusOK), &read); err != nil || read.Question != "Does the ferry sail on Saturday?" {
 						t.Errorf("the ask reads %q (%v) after the approved reword, want the Saturday question", read.Question, err)
+					}
+				},
+			}
+		},
+		"a_resolve_after_a_reword": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
+			id := changedSinceID(t, changedSinceWrite(t, w, "ask", http.MethodPost, "/api/v2/issues/"+issue+"/asks",
+				map[string]any{"question": "Does the ferry sail on Saturday?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}, http.StatusCreated))
+			path := "/api/v2/asks/" + id
+			return changedSinceCase{
+				change: apitest.CommandCall(t, http.MethodPut, path+"/state", map[string]any{"state": "resolved", "reason": "The timetable answers it."}),
+				edit: func(t *testing.T) {
+					changedSinceWrite(t, w, "reword the ask", http.MethodPatch, path, map[string]any{"question": "Does the ferry sail on Sunday?"}, http.StatusOK)
+				},
+				shows: changedSinceMember("question", "Does the ferry sail on Sunday?"),
+				done: func(t *testing.T) {
+					var read struct{ State string }
+					if err := json.Unmarshal(changedSinceWrite(t, w, "read the ask", http.MethodGet, path, nil, http.StatusOK), &read); err != nil || read.State != "resolved" {
+						t.Errorf("the ask is %q (%v) after the approved resolve, want resolved", read.State, err)
+					}
+				},
+			}
+		},
+		"a_suggestion_accept_after_its_text_changed": func(t *testing.T, w testserver.CommandWitness, issue string) changedSinceCase {
+			document := testserver.CreateIssueDocument(t, w.Alice, issue, "tide-notes.md", "# Tide notes\n\nHigh water at noon.\n")
+			id := changedSinceID(t, changedSinceWrite(t, w, "suggest", http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
+				"body": "Say when it really is.", "anchor": map[string]string{"artifact": document.ID, "quote": "High water at noon."},
+				"suggestion": map[string]string{"replace_with": "High water at one."},
+			}, http.StatusCreated))
+			path := "/api/v2/comments/" + id
+			return changedSinceCase{
+				change: apitest.CommandCall(t, http.MethodPut, path+"/state", map[string]any{"state": "accepted"}),
+				edit: func(t *testing.T) {
+					apitest.SeedExec(t, w.Db, "rewrite the suggestion's text", `update comments set suggestion = jsonb_set(suggestion, '{replace_with}', '"High water at two."')
+						where id = $1::uuid`, id)
+				},
+				shows: func(row goingplan.Row) bool {
+					var now struct {
+						Suggestion struct {
+							ReplaceWith string `json:"replace_with"`
+						}
+					}
+					return json.Unmarshal(row.Before, &now) == nil && now.Suggestion.ReplaceWith == "High water at two."
+				},
+				done: func(t *testing.T) {
+					var read struct{ Suggestion struct{ Accepted *bool } }
+					if err := json.Unmarshal(changedSinceWrite(t, w, "read the suggestion", http.MethodGet, path, nil, http.StatusOK), &read); err != nil || read.Suggestion.Accepted == nil || !*read.Suggestion.Accepted {
+						t.Errorf("the suggestion is accepted=%v (%v) after the approved accept, want true", read.Suggestion.Accepted, err)
 					}
 				},
 			}
@@ -238,6 +285,130 @@ func TestAnApprovedRowReadsItsRecordOnceItHoldsItsRunsWriteLock(t *testing.T) {
 	}
 	if fresh := w.ReadPlan(t, path); fresh.State != "waiting" || fresh.Rows[0].State != "waiting" || !changedSinceMember("name", "harbour-notes.md")(fresh.Rows[0]) {
 		t.Fatalf("the plan is %s with its row %s showing %s, want it waiting again with the name now", fresh.State, fresh.Rows[0].State, fresh.Rows[0].Before)
+	}
+}
+
+// TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain: the person approves the close
+// of an issue, which withdraws its one open question, and a second question opens before the close is
+// written. The write withdraws nothing: the row says what the close does now and waits for approval
+// again. Where an earlier row of the plan landed first, the close is written as approved, since that
+// row may change what the close does.
+func TestAQuestionThatOpensAfterTheApprovalOfACloseMakesTheCloseWaitAgain(t *testing.T) {
+	t.Parallel()
+	for name, earlier := range map[string]bool{"alone": false, "after_an_earlier_row": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			ask := func(question string) {
+				changedSinceWrite(t, w, "ask on the issue", http.MethodPost, "/api/v2/issues/"+issue+"/asks",
+					map[string]any{"question": question, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}, http.StatusCreated)
+			}
+			ask("Is the pier open?")
+			changes := []agentwire.PlanChange{apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": "done"})}
+			if earlier {
+				changes = append([]agentwire.PlanChange{apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments",
+					map[string]any{"body": "The ferry work is finished."})}, changes...)
+			}
+			closing := len(changes) - 1
+			path, client := w.Propose(t, "close the ferry work", changes...)
+			shown := w.ReadPlan(t, path)
+			if len(shown.Rows) != len(changes) || shown.Rows[closing].Also != "Also withdraws 1 open question." {
+				t.Fatalf("control: the plan shows %+v, want its close to say that it withdraws the one open question", shown.Rows)
+			}
+			var ticks []apitest.CommandTick
+			var rows []int
+			for row := range changes {
+				ticks, rows = append(ticks, apitest.CommandTick{Row: row, Tick: true}), append(rows, row)
+			}
+			apitest.RequireCommandStatus(t, "approve the plan", w.Review(t, path, shown, ticks...), http.StatusOK)
+			run, step := apitest.ClaimCommandRows(t, client, apitest.RunIDOf(path), rows)
+			call := func(at int) (agentwire.CallAnswer, error) {
+				row := run.Rows[at]
+				return client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
+					Step: step + at, Call: 1, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
+			}
+			if earlier {
+				if answer, err := call(0); err != nil || answer.Status != http.StatusCreated {
+					t.Fatalf("the earlier row answered %d %s, %v, want it written", answer.Status, answer.Body, err)
+				}
+			}
+			ask("Is the ramp repaired?")
+			answer, err := call(closing)
+			var read struct{ Status string }
+			if err := json.Unmarshal(changedSinceWrite(t, w, "read the issue", http.MethodGet, "/api/v2/issues/"+issue, nil, http.StatusOK), &read); err != nil {
+				t.Fatal(err)
+			}
+			if earlier {
+				if err != nil || answer.Status != http.StatusOK || read.Status != "done" {
+					t.Fatalf("the close after an earlier row answered %d %s, %v, and the issue is %q, want it closed as approved", answer.Status, answer.Body, err, read.Status)
+				}
+				return
+			}
+			apitest.RequireAgentCode(t, err, apicode.AgentRowWaits.FrameName())
+			if read.Status == "done" {
+				t.Fatalf("the issue is closed, want the close that would withdraw a question the person never saw left unwritten")
+			}
+			if fresh := w.ReadPlan(t, path); fresh.State != "waiting" || fresh.Rows[0].State != "waiting" || fresh.Rows[0].Also != "Also withdraws 2 open questions." {
+				t.Fatalf("the plan is %s with its row %s saying %q, want it waiting again and saying that the close withdraws both questions", fresh.State, fresh.Rows[0].State, fresh.Rows[0].Also)
+			}
+		})
+	}
+}
+
+// TestARemovalOfARecordThatNoLabelCallsComparesWhatItsWriteSetsAndNotItsTime: the removal of a
+// project's Legion daemon, a record no list calls by a label, shows the daemon's state_url, the
+// member that the daemon's own write sets. After the plan shows it, the daemon is named again at the
+// same URL, which moves only its updated_at: the approval removes it without waiting. Named at
+// another URL, the row shows that URL and waits for approval again.
+func TestARemovalOfARecordThatNoLabelCallsComparesWhatItsWriteSetsAndNotItsTime(t *testing.T) {
+	t.Parallel()
+	const named = "https://legion.d.example"
+	for name, now := range map[string]string{"the_same_url_again": named, "another_url": "https://legion-two.d.example"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry work")
+			daemon := "/api/v2/projects/" + apitest.CommandWitnessProject + "/legion/daemon"
+			name := func(url string) {
+				changedSinceWrite(t, w, "name the daemon", http.MethodPut, daemon, map[string]any{"state_url": url}, http.StatusOK)
+			}
+			name(named)
+			written := func() string {
+				var read struct {
+					UpdatedAt string `json:"updated_at"`
+				}
+				if err := json.Unmarshal(changedSinceWrite(t, w, "read the daemon", http.MethodGet, daemon, nil, http.StatusOK), &read); err != nil {
+					t.Fatal(err)
+				}
+				return read.UpdatedAt
+			}
+			path, client := w.Propose(t, "stop reading the Legion daemon", apitest.CommandCall(t, http.MethodDelete, daemon, nil))
+			shown := w.ReadPlan(t, path)
+			if len(shown.Rows) != 1 || string(shown.Rows[0].Before) != `{"state_url":"`+named+`"}` {
+				t.Fatalf("the plan shows %+v, want one row that shows the daemon's state_url alone", shown.Rows)
+			}
+			was := written()
+			name(now)
+			if written() == was {
+				t.Fatalf("control: the daemon named again still reads updated_at %s, want it moved", was)
+			}
+			tick := apitest.CommandTick{Row: 0, Tick: true}
+			if now != named {
+				if res := w.Review(t, path, shown, tick); res.Code != http.StatusOK && res.Code != http.StatusConflict {
+					t.Fatalf("the approval answered %d %s", res.Code, res.Body)
+				}
+				if fresh := w.ReadPlan(t, path); fresh.State != "waiting" || !changedSinceMember("state_url", now)(fresh.Rows[0]) {
+					t.Fatalf("after the daemon moved the plan is %s with rows %+v, want its row to show the URL now and wait", fresh.State, fresh.Rows)
+				}
+				return
+			}
+			apitest.RequireCommandStatus(t, "approve the removal as it was shown", w.Review(t, path, shown, tick), http.StatusOK)
+			apitest.ApplyCommandRows(t, client, apitest.RunIDOf(path), []int{0})
+			if body := changedSinceWrite(t, w, "read the daemon", http.MethodGet, daemon, nil, http.StatusOK); strings.TrimSpace(string(body)) != "null" {
+				t.Fatalf("the daemon reads %s after the approved removal, want none", body)
+			}
+		})
 	}
 }
 

@@ -12,7 +12,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -283,6 +287,124 @@ func TestTwoBuildsKeepOneOfTwoEndingsOfAShortAnswer(t *testing.T) {
 		}
 	}
 	requireCopiesEqualTheGraph(t, s.builds, "going_requests")
+}
+
+const (
+	releaseAnswerWindow = 20 * time.Minute
+	workedPastTheLease  = 2 * time.Minute
+)
+
+func answerEndings(t *testing.T, pool *store.Pool, id string) []string {
+	t.Helper()
+	var endings []string
+	if err := pool.QueryRow(t.Context(), `
+		select coalesce(array_agg(name || ' ' || coalesce(data ->> 'code', '') order by sequence), '{}')
+		from going_events where request_id = $1::uuid and name in ('end', 'error')`, id).Scan(&endings); err != nil {
+		t.Fatalf("read the endings of answer %s: %v", id, err)
+	}
+	return endings
+}
+
+func awaitLeaseRenewed(t *testing.T, pool *store.Pool, id string) {
+	t.Helper()
+	var first *time.Time
+	if err := pool.QueryRow(t.Context(), `select lease_ends_at from going_requests where id = $1::uuid`, id).Scan(&first); err != nil {
+		t.Fatalf("read the lease of answer %s: %v", id, err)
+	}
+	testwait.Eventually(t, "the newer build to renew the lease of answer "+id, func() bool {
+		var renewed bool
+		if err := pool.QueryRow(t.Context(), `select coalesce(lease_ends_at is distinct from $2::timestamptz, false) and lease_ends_at is not null
+			from going_requests where id = $1::uuid`, id, first).Scan(&renewed); err != nil {
+			t.Fatalf("read the lease of answer %s: %v", id, err)
+		}
+		return renewed
+	})
+}
+
+func dateAnswerBack(t *testing.T, pool *store.Pool, id string, by time.Duration) {
+	t.Helper()
+	facts.Exec(t, pool, `update going_requests set created_at = created_at - make_interval(secs => $2), ends_at = ends_at - make_interval(secs => $2)
+		where id = $1::uuid`, id, by.Seconds())
+}
+
+// TestAnAnswerOfTheNewerBuildOutlivesItsFirstLeaseBesideTheOlder: the release before reads a short
+// answer's ends_at as its end, in its sweep and in its stream, and the newer build renews a lease of
+// its own. The database's clock is the release's only clock, so the test moves the answer's
+// created_at and ends_at back, in its row and its node, and leaves lease_ends_at, which the newer
+// build renews in real time. An answer of the newer build held at its model, once its lease was
+// renewed, is dated back two minutes: three passes of the release's sweep, each seen, and the
+// release's stream leave it working, and it ends with its own end on both streams. Then the newer
+// build is killed with an answer at its model: the release's sweep leaves that answer 19 minutes
+// on and ends it after its 20 minutes with ANSWER_DID_NOT_ARRIVE, as the release alone does.
+func TestAnAnswerOfTheNewerBuildOutlivesItsFirstLeaseBesideTheOlder(t *testing.T) {
+	t.Parallel()
+	s := newOneSourceServers(t)
+	s.env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = releaseSweepPeriod.String()
+	s.startOlder(t)
+	s.env["DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL"] = headSweepPeriod.String()
+	s.startNewer(t)
+	pool := s.builds.database.Pool
+	w := s.newWorld(t, s.older, "an answer past its first lease")
+	answer, err := w.startShortAnswer(s.newer, "long answer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	awaitLeaseRenewed(t, pool, answer.id)
+	dateAnswerBack(t, pool, answer.id, workedPastTheLease)
+	for pass := 1; pass <= 3; pass++ {
+		releaseSwept(t, pool)
+		if endings := answerEndings(t, pool, answer.id); len(endings) != 0 {
+			t.Fatalf("pass %d of the release's sweep, %v after the answer started by the database's clock, leaves the newer build's answer with the endings %q; want it working",
+				pass, workedPastTheLease, endings)
+		}
+	}
+	for i, stream := range answer.streams {
+		select {
+		case <-stream.ended:
+			t.Fatalf("the stream through the %s of the working answer ended: %q, %v", s.builds.buildName(s.running()[i]), stream.frames, stream.err)
+		default:
+		}
+	}
+	answer.release()
+	frames, err := w.endOf(answer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if last := frames[len(frames)-1]; !strings.Contains(last, " event: end ") {
+		t.Fatalf("the answer that worked past its first lease ends with %q; want its own end", last)
+	}
+
+	words := "Where is the handover of " + strings.ToLower(w.project) + " left at its model?"
+	t.Cleanup(s.model.hold(words))
+	if err := w.create(s.newer, "short answer", "left answer", w.person("asker"), "/api/v2/going-requests",
+		map[string]any{"words": words, "project": w.project}); err != nil {
+		t.Fatal(err)
+	}
+	left := w.ids["left answer"]
+	testwait.Eventually(t, "the newer build's model to start answer "+left, func() bool {
+		var texts int
+		if err := pool.QueryRow(t.Context(), `select count(*) from going_events where request_id = $1::uuid and name = 'text'`, left).Scan(&texts); err != nil {
+			t.Fatalf("read the text of answer %s: %v", left, err)
+		}
+		return texts > 0
+	})
+	if err := s.newer.Cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill the newer build: %v", err)
+	}
+	s.newer.WaitExit(t, "SIGKILL")
+	s.newer = nil
+	dateAnswerBack(t, pool, left, releaseAnswerWindow-time.Minute)
+	releaseSwept(t, pool)
+	if endings := answerEndings(t, pool, left); len(endings) != 0 {
+		t.Fatalf("with the newer build killed, the release's sweep ends its answer %v after it started with %q; want it left until its %v",
+			releaseAnswerWindow-time.Minute, endings, releaseAnswerWindow)
+	}
+	dateAnswerBack(t, pool, left, time.Minute+2*time.Second)
+	releaseSwept(t, pool)
+	if endings, want := answerEndings(t, pool, left), []string{"error " + contracts.GoingErrorAnswerDidNotArrive}; !slices.Equal(endings, want) {
+		t.Fatalf("with the newer build killed, the release's sweep leaves its answer %v after it started with the endings %q; want %q",
+			releaseAnswerWindow+2*time.Second, endings, want)
+	}
 }
 
 func TestTwoBuildsFollowAQuestionWhoseFollowerRowsChangedByHand(t *testing.T) {

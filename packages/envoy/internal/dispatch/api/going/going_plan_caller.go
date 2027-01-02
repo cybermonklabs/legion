@@ -713,11 +713,22 @@ func (a *AgentListener) refreshGoingRow(ctx context.Context, req agentwire.CallR
 	if err := goingrun.LockLease(ctx, tx, req.Run, req.LeaseToken); err != nil {
 		return Of(a.S).GoingWorkerError(agentwire.CallCall, req.Run, err)
 	}
-	if _, refusal := a.authorizeCallOn(ctx, tx, req, true); refusal != nil {
+	caller, refusal := a.authorizeCallOn(ctx, tx, req, true)
+	if refusal != nil {
 		return refusal
 	}
 	plan.State = "waiting"
 	plan.Rows[index].State, plan.Rows[index].Observation = "waiting", before
+	if review := plan.Rows[index].Review; review != nil && review.Outcome == goingplan.ReviewPassed {
+		reason, err := Of(a.S).autoReviewHolds(ctx, tx, plan.Rows[index], model.CanonicalLogin(caller.Actor.ID))
+		if err != nil {
+			return Of(a.S).GoingWorkerError(agentwire.CallCall, req.Run, err)
+		}
+		if reason != "" {
+			waits := reviewWaits(reason)
+			plan.Rows[index].Review = &waits
+		}
+	}
 	plan.Version, err = goingplan.Version(plan)
 	if err == nil {
 		err = goingplan.UpdateReview(ctx, tx, plan)

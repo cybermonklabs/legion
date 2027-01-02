@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingagent"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -529,31 +530,46 @@ func TestAStreamedDraftTheCheckRefusesIsReplacedByTheNextDraft(t *testing.T) {
 
 func TestAQuestionAndAnUnclearChangeKeepTheAnswerAndThenThePlannersQuestion(t *testing.T) {
 	t.Parallel()
-	w := testserver.NewCommandWitness(t)
-	unknown := apitest.CommandWitnessProject + "-999"
-	answer := "Dispatch holds no answer to this."
-	writer := &apitest.RecordedWriter{Answer: answer}
-	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status", "key:" + unknown}}, "",
-		func(_ *goingagent.Agent, a *apiMoveGoing.AgentListener) {
-			api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer
+	for _, tc := range []struct {
+		name     string
+		embedder bool
+		answer   string
+	}{
+		{"a search by meaning and words", true, "Dispatch holds no answer to this."},
+		{"a search by words alone, which the answer says", false, "The search of Dispatch did not search in full, so Dispatch can hold items that it did not find."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCookieCommandWitness(t, storetest.Open(t), false, func(options *testserver.TestServerOptions) {
+				if tc.embedder {
+					options.Embedder = &apitest.FakeEmbedder{}
+				}
+			})
+			unknown := apitest.CommandWitnessProject + "-999"
+			writer := &apitest.RecordedWriter{Answer: "Dispatch holds no answer to this."}
+			testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"asks", "op:status", "key:" + unknown}}, "",
+				func(_ *goingagent.Agent, a *apiMoveGoing.AgentListener) {
+					api.ServerDepsForTest(api.AgentListenerSForTest(a)).ChangeWriter = writer
+				})
+			path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "is " + unknown + " still open, and close it", Line: "do"})
+			run := w.Reaches(t, path, "done")
+			rows, err := w.Db.Pool.Query(t.Context(), `select coalesce(data->>'then', '') || ': ' || (data->>'text') from going_run_events
+				where run_id = $1::uuid and name = 'reply' order by sequence`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			parts, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(err)
+			}
+			asked := changeplan.Unfound(unknown)
+			if got, want := strings.Join(parts, "\n"), question.ThenPlan+": "+tc.answer+"\n: "+asked; got != want {
+				t.Fatalf("the run's replies are\n%s\nwant the answer, then the planner's question:\n%s", got, want)
+			}
+			if want := tc.answer + "\n\n" + asked; run.Reply != want {
+				t.Fatalf("the run's read gives %q, want both parts in order, %q", run.Reply, want)
+			}
 		})
-	path := w.Ask(t, apiMoveGoing.GoingRunInputForTest{Words: "is " + unknown + " still open, and close it", Line: "do"})
-	run := w.Reaches(t, path, "done")
-	rows, err := w.Db.Pool.Query(t.Context(), `select coalesce(data->>'then', '') || ': ' || (data->>'text') from going_run_events
-		where run_id = $1::uuid and name = 'reply' order by sequence`, strings.TrimPrefix(path, apitest.CommandBarRuns+"/"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	parts, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	asked := changeplan.Unfound(unknown)
-	if got, want := strings.Join(parts, "\n"), question.ThenPlan+": "+answer+"\n: "+asked; got != want {
-		t.Fatalf("the run's replies are\n%s\nwant the answer, then the planner's question:\n%s", got, want)
-	}
-	if want := answer + "\n\n" + asked; run.Reply != want {
-		t.Fatalf("the run's read gives %q, want both parts in order, %q", run.Reply, want)
 	}
 }
 

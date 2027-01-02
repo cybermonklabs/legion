@@ -26,11 +26,10 @@ import (
 	"github.com/sjawhar/envoy/poolguard"
 )
 
-var goingRequestColumns = `id, author, project, words, created_at, ` + goingLeaseEnd("going_request_facts.id") + ` as ends_at`
+var goingRequestColumns = `id, author, project, words, created_at, ` + goingLeaseEnd("going_request_facts") + ` as ends_at`
 
-func goingLeaseEnd(request string) string {
-	return `(select coalesce(lease.lease_ends_at, node.ends_at) from going_requests lease
-		join going_request_facts node on node.id = lease.id::text where lease.id = (` + request + `)::uuid)`
+func goingLeaseEnd(run string) string {
+	return `(select coalesce(lease.lease_ends_at, ` + run + `.ends_at) from going_requests lease where lease.id = (` + run + `.id)::uuid)`
 }
 
 const goingEventColumns = `sequence, name, data`
@@ -70,8 +69,9 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 		return GoingRequest{}, err
 	}
 	defer tx.Rollback(ctx)
-	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, now(), now() + make_interval(secs => $1)`,
-		s.runLease().Seconds()).Scan(&run.ID, &run.At, &run.EndsAt); err != nil {
+	var leaseEnd time.Time
+	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text, now(), now() + make_interval(secs => $1), now() + make_interval(secs => $2)`,
+		goingRunWindow.Seconds(), s.runLease().Seconds()).Scan(&run.ID, &run.At, &run.EndsAt, &leaseEnd); err != nil {
 		return GoingRequest{}, err
 	}
 	nodes, tuples := graphstore.InteractionFacts(run)
@@ -79,15 +79,15 @@ func (s *Server) RecordGoingRequest(ctx context.Context, author model.Actor, pro
 		return GoingRequest{}, fmt.Errorf("write the interaction node of run %s: %w", run.ID, err)
 	}
 	if _, err := tx.Exec(ctx, `
-		insert into going_requests (id, author, project, words, created_at, ends_at, card_person, asked_by)
-		values ($1::uuid, null, null, $2::text, $3, $4, $5, nullif($6, ''))
-	`, run.ID, words, run.At, run.EndsAt, shortCardPerson(run.Author), access.WriterMark(author)); err != nil {
+		insert into going_requests (id, author, project, words, created_at, ends_at, lease_ends_at, card_person, asked_by)
+		values ($1::uuid, null, null, $2::text, $3, $4, $5, $6, nullif($7, ''))
+	`, run.ID, words, run.At, run.EndsAt, leaseEnd, shortCardPerson(run.Author), access.WriterMark(author)); err != nil {
 		return GoingRequest{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return GoingRequest{}, err
 	}
-	return GoingRequest{ID: run.ID, Author: run.Author, Project: project, Words: words, CreatedAt: run.At, EndsAt: run.EndsAt}, nil
+	return GoingRequest{ID: run.ID, Author: run.Author, Project: project, Words: words, CreatedAt: run.At, EndsAt: leaseEnd}, nil
 }
 
 var goingRequestHeld = `id = $1::uuid::text and not ` + graphstore.RunRowGoneSQL("$1::uuid")
@@ -103,15 +103,17 @@ func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.A
 	if err != nil {
 		return GoingRequest{}, err
 	}
-	return scanGoingRequest(s.Deps.Store.Pool.QueryRow(ctx, `
-		with reading as materialized (select `+access.ResolveArgumentSQL("$2")+` as viewer)
-		select `+goingRequestColumns+` from going_request_facts, reading where `+goingRequestHeld+`
-			and (`+access.SeesEveryRowClause("reading.viewer")+` or (($3::text is null
-				or exists (select 1 from going_requests asked where asked.id = $1::uuid and asked.asked_by = $3))
-				and not `+access.ProjectKeyHiddenClause("going_request_facts.project", "reading.viewer")+`
-				and not (going_request_facts.project = '' and `+access.MissesListedProjectClause("reading.viewer")+`)))
-	`, id, credential, access.TokenMark(caller)))
+	return scanGoingRequest(s.Deps.Store.Pool.QueryRow(ctx, goingRequestRead, id, credential, access.TokenMark(caller)))
 }
+
+var goingRequestRead = `
+		with reading as materialized (select ` + access.ResolveArgumentSQL("$2") + ` as viewer)
+		select ` + goingRequestColumns + ` from going_request_facts, reading where ` + goingRequestHeld + `
+			and (` + access.SeesEveryRowClause("reading.viewer") + ` or (($3::text is null
+				or exists (select 1 from going_requests asked where asked.id = $1::uuid and asked.asked_by = $3))
+				and not ` + access.ProjectKeyHiddenClause("going_request_facts.project", "reading.viewer") + `
+				and not (going_request_facts.project = '' and ` + access.MissesListedProjectClause("reading.viewer") + `)))
+	`
 
 // ReadLiveGoingRun reads the author of run id, for a write made for the run (WithinGoingRun), and whether the run is
 // live: its lease, renewed or its first, ends ahead, and it stored no ending.
@@ -119,10 +121,7 @@ func (s *Server) ReadLiveGoingRun(ctx context.Context, id string) (model.Actor, 
 	defer core.AuthTimeOf(ctx).Span()()
 	var stored []byte
 	var live bool
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `
-		select author, now() < `+goingLeaseEnd("going_request_facts.id")+` and `+graphstore.RunEndingSQL("going_request_facts.id")+` is null
-		from going_request_facts where `+goingRequestHeld+`
-	`, id).Scan(&stored, &live); err != nil {
+	if err := s.Deps.Store.Pool.QueryRow(ctx, goingRunLive, id).Scan(&stored, &live); err != nil {
 		return model.Actor{}, false, err
 	}
 	var author model.Actor
@@ -131,6 +130,11 @@ func (s *Server) ReadLiveGoingRun(ctx context.Context, id string) (model.Actor, 
 	}
 	return author, live, nil
 }
+
+var goingRunLive = `
+		select author, now() < ` + goingLeaseEnd("going_request_facts") + ` and ` + graphstore.RunEndingSQL("going_request_facts.id") + ` is null
+		from going_request_facts where ` + goingRequestHeld + `
+	`
 
 var goingNextFrame = `
 	select next.sequence,
@@ -285,13 +289,16 @@ const goingRunEndingGrace = time.Second
 
 const goingRunLease = 30 * time.Second
 
+const goingRunWindow = 20 * time.Minute
+
 func (s *Server) runLease() time.Duration {
 	return cmp.Or(s.Deps.GoingRunLease, goingRunLease)
 }
 
 var goingRunRenewal = `
 	update going_requests r set lease_ends_at = clock_timestamp() + make_interval(secs => $2)
-	where r.id = $1::uuid and ` + goingLeaseEnd("r.id") + ` > clock_timestamp() and ` + graphstore.RunEndingSQL("r.id") + ` is null`
+	where r.id = $1::uuid and coalesce(r.lease_ends_at, (select node.ends_at from going_request_facts node where node.id = r.id::text)) > clock_timestamp()
+	  and ` + graphstore.RunEndingSQL("r.id") + ` is null`
 
 func renewGoingRun(ctx context.Context, pool *store.Pool, id string, lease time.Duration) (bool, error) {
 	tx, err := pool.Begin(ctx)
@@ -337,7 +344,7 @@ func (s *Server) keepGoingRunLeased(ctx context.Context, cancel context.CancelCa
 }
 
 func goingRunPastGrace(cut string) string {
-	return fmt.Sprintf("%s >= %s + interval '%d milliseconds'", cut, goingLeaseEnd("r.id"), goingRunEndingGrace.Milliseconds())
+	return fmt.Sprintf("%s >= %s + interval '%d milliseconds'", cut, goingLeaseEnd("r"), goingRunEndingGrace.Milliseconds())
 }
 
 var goingRunStateOf = `
@@ -444,7 +451,7 @@ var goingOverdueRuns = `
 	from going_request_facts r
 	where ` + goingRunPastGrace("coalesce($1::timestamptz, now())") + `
 	  and ` + graphstore.RunEndingSQL("r.id") + ` is null
-	order by ` + goingLeaseEnd("r.id") + `, r.id
+	order by ` + goingLeaseEnd("r") + `, r.id
 	limit $2`
 
 func SweepGoingRequests(ctx context.Context, pool *store.Pool, cut *time.Time) error {
@@ -493,7 +500,7 @@ var goingRunsPastTheHour = `
 	select r.id
 	from going_request_facts r
 	where r.created_at < coalesce($3::timestamptz, now()) - make_interval(secs => $1)
-	  and not (coalesce(` + goingLeaseEnd("r.id") + ` > coalesce($3::timestamptz, now()), false) and ` + graphstore.RunEndingSQL("r.id") + ` is null)
+	  and not (coalesce(` + goingLeaseEnd("r") + ` > coalesce($3::timestamptz, now()), false) and ` + graphstore.RunEndingSQL("r.id") + ` is null)
 	order by r.created_at, r.id
 	limit $2`
 

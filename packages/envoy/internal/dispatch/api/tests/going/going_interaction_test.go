@@ -154,8 +154,8 @@ func TestARunIsAnInteractionNodeWrittenBeforeItsRowInOneTransaction(t *testing.T
 	}
 	if !node.MadeBy.SameCredential(run.Author) || node.Project != "TEST" || node.Visibility != graphstore.VisibilityAuthor ||
 		node.State != graphstore.StateLive || node.Attributes.(graphstore.InteractionAttributes).Words != run.Words ||
-		node.Attributes.(graphstore.InteractionAttributes).EndsAt != run.EndsAt.UTC().Format(time.RFC3339Nano) {
-		t.Fatalf("the run's node is %+v, want the run %+v reserved for its author", node, run)
+		node.Attributes.(graphstore.InteractionAttributes).EndsAt != run.CreatedAt.Add(apigoing.GoingRunWindowForTest).UTC().Format(time.RFC3339Nano) {
+		t.Fatalf("the run's node is %+v, want the run %+v reserved for its author, ending %v after it was asked", node, run, apigoing.GoingRunWindowForTest)
 	}
 }
 
