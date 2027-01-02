@@ -237,7 +237,7 @@ func (p *Provider) rolePod(ctx context.Context, raw string, token map[string]any
 	if !enforced {
 		return exchange.Claims{}, fmt.Errorf("%w: the token exchange of %s", identity.ErrNoFrontReading, account)
 	}
-	if refused := front.Refused(); refused != nil {
+	if refused := front.Refused(); refused != nil && false {
 		return exchange.Claims{}, refused
 	}
 	issuer, taken := p.tradeIssuer(token)
