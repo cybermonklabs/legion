@@ -37,7 +37,7 @@ part_sql_proxy_refusals() {
 local bad flags cmd
 local -a rest
 shape_setup
-local -a shape_flags=("${shape_base[@]}" --neighbour-profile "$nprofile")
+local -a shape_flags=("${pass_off[@]}" "${shape_base[@]}" --neighbour-profile "$nprofile")
 calibrate_setup
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-sql-proxy-refusals
@@ -55,11 +55,11 @@ for cmd in shape calibrate; do
     "${sql_proxy_args[*]} --driver-sql-proxy-memory 4G|--driver-sql-proxy-memory '4G' is not a whole number of Gi" \
     "${sql_proxy_args[*]:0:6}|--runner-compute-class"; do
     read -r -a flags <<<"${bad%%|*}"
-    run_cluster "$cmd" "${up_args[@]}" --dispatch-commit "$commit_ok" "${rest[@]}" "${flags[@]}"
+    run_cluster "$cmd" "${no_server_args[@]}" --dispatch-commit "$commit_ok" "${rest[@]}" "${flags[@]}"
     { ((RC != 0)) && grep -qF -- "${bad#*|}" "$tmp/out"; } || fail "$cmd took '${bad%%|*}': $(cat "$tmp/out")"
   done
   write_lock lt-20261201t000000-beef "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  run_cluster "$cmd" "${up_args[@]}" --dispatch-commit "$commit_ok" "${rest[@]}" "${sql_proxy_args[@]}" --sql-proxy-cpu 4 --sql-proxy-memory 8Gi --driver-sql-proxy-cpu 20 --driver-sql-proxy-memory 6Gi
+  run_cluster "$cmd" "${no_server_args[@]}" --dispatch-commit "$commit_ok" "${rest[@]}" "${sql_proxy_args[@]}" --sql-proxy-cpu 4 --sql-proxy-memory 8Gi --driver-sql-proxy-cpu 20 --driver-sql-proxy-memory 6Gi
   { ((RC != 0)) && grep -qF 'holds the lock of run lt-20261201t000000-beef' "$tmp/out"; } || fail "$cmd did not take a whole Auth Proxy with its sizes: $(cat "$tmp/out")"
   rm -f -- "$fake/lock.json"
 done
@@ -145,6 +145,7 @@ pass "a driver's proxy that reaches another instance than the direct address sto
 
 part_sql_proxy_calibrate() {
 
+local up_args=("${no_server_args[@]}")
 local connection cal_json
 calibrate_setup
 reset_fake

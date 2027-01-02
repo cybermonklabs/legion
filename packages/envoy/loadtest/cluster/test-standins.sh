@@ -21,7 +21,7 @@ part_stand_ins() {
 local sample=$tmp/chat-sample.json gateway=$tmp/gateway-sample.json broker_sample=$tmp/broker-sample.json
 local embed_sample=$tmp/embed-sample.json store_sample=$tmp/file-store-sample.json utc_sample=$tmp/chat-sample-utc.json
 local start token dispatch want bad flags broker_token
-local up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy --legion-sample "$legion_sample")
+local up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy --legion-sample "$legion_sample" "${pass_off[@]}")
 local up_args=("${up_base[@]}" --broker-sample "$broker_sample" "${identity_no_record[@]}" "${file_store_no_record[@]}")
 stand_ins_samples
 replay_mix_setup "$tmp/root-stand-ins" --chat-sample "$sample" --gateway-sample "$gateway"
@@ -156,7 +156,7 @@ part_stand_ins_days() {
 local sample=$tmp/chat-sample.json gateway=$tmp/gateway-sample.json broker_sample=$tmp/broker-sample.json
 local embed_sample=$tmp/embed-sample.json store_sample=$tmp/file-store-sample.json utc_sample=$tmp/chat-sample-utc.json
 local start stub_at scale_at serve_at bad flags
-local up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy --legion-sample "$legion_sample")
+local up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy --legion-sample "$legion_sample" "${pass_off[@]}")
 local up_args=("${up_base[@]}" --broker-sample "$broker_sample" "${identity_no_record[@]}" "${file_store_no_record[@]}")
 stand_ins_samples
 reset_fake
@@ -240,7 +240,7 @@ pass "up and replay-mix refuse an answerer's sample of another day than the mix'
 part_stand_ins_refusals() {
 
 local sample=$tmp/chat-sample.json gateway=$tmp/gateway-sample.json big=$tmp/chat-sample-big.json bad flags
-local up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy "${identity_no_record[@]}" "${file_store_no_record[@]}")
+local up_base=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy "${identity_no_record[@]}" "${file_store_no_record[@]}" "${pass_off[@]}")
 echo '{"day": "2026-12-01", "source": "a test", "lines": ["chat"]}' >"$sample"
 echo '{"day": "2026-12-01", "source": "a test", "lines": ["gateway"]}' >"$gateway"
 for bad in "stub-chat|up: the answerer's stand-in did not serve within 120 s" \
@@ -280,7 +280,7 @@ pass "a stand-in that never serves stops up before the copy's Dispatch starts; a
 part_sign_in() {
 
 local sample=$tmp/identity-sample.json big=$tmp/identity-sample-big.json start secret dispatch runner_doc want stub_at dispatch_at scale_at aliased bad flags
-local up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy "${other_stand_in_args[@]}" "${file_store_no_record[@]}")
+local up_args=(--namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy "${other_stand_in_args[@]}" "${file_store_no_record[@]}" "${pass_off[@]}")
 printf '%s\n' '{"day": "2026-12-01", "source": "Cloud Logging, Dispatch'"'"'s container", "lines": [' \
   '"time=2026-12-01T10:00:00Z level=INFO msg=\"dispatch: request\" method=GET route=/auth/callback path=/auth/callback caller_kind=user caller=a@example.com status=302 elapsed_ms=300 bytes=0"]}' >"$sample"
 reset_fake
@@ -471,7 +471,7 @@ run_cluster down --namespace "$ns"
 
 reset_fake
 export LOADTEST_CLUSTER_ROOT=$tmp/root-stand-ins-no-legion
-run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy "${stand_in_args[@]}" --dispatch-commit "$commit_ok"
+run_cluster up --namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy "${stand_in_args[@]}" "${pass_off[@]}" --dispatch-commit "$commit_ok"
 ((RC == 0)) || fail "up with no --legion-sample exited $RC: $(cat "$tmp/out")"
 run_dir=$LOADTEST_CLUSTER_ROOT/$(jq -r .data.run "$fake/lock.json")
 start=$(grep -n -m1 'cat /work/stub-file-store/cert.pem' "$fake/kubectl.log" | cut -d: -f1)
@@ -502,7 +502,7 @@ for bad in "--file-store-no-record|give --file-store-sample FILE" "--file-store-
   [ ! -f "$fake/lock.json" ] || fail "up refused ${bad%%|*} after it took the lock"
 done
 reset_fake
-run_cluster tenfold --namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy "${stand_in_args[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" \
+run_cluster tenfold --namespace "$ns" --storage-class premium-rwo --pg-major 18 --production-repo example/deploy "${stand_in_args[@]}" "${pass_off[@]}" --dispatch-commit "$commit_ok" "${cloudsql_args[@]}" "${copy_args[@]}" \
   --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 1 --mix-hour peak --duration 2m --name tf "${embed_args[@]}"
 { ((RC != 0)) && grep -qF 'tenfold: --legion-sample FILE is required' "$tmp/out"; } || fail "tenfold took a run with no --legion-sample: exit $RC"
 no_create || fail "tenfold created something before refusing a run with no --legion-sample"
