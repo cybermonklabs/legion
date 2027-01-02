@@ -255,6 +255,17 @@ if [[ -n $private ]]; then
     printf 'oracle-error: the private output holds a file that is not digests; nothing is printed\n'
     exit 3
   fi
+  # ...and a result.json or digests.json that carries argv or the full fixture.
+  # shellcheck disable=SC2016 # a Node program
+  if ! find "$out" \( -name result.json -o -name digests.json \) -print0 | xargs -0 /opt/codegraph/node -e '
+      const fs = require("node:fs");
+      for (const file of process.argv.slice(1)) {
+        const r = JSON.parse(fs.readFileSync(file, "utf8"));
+        if (r.fixture || (r.commands ?? []).some((c) => "argv" in c || "fullArgv" in c)) process.exit(1);
+      }'; then
+    printf 'oracle-error: the private output carries argv; nothing is printed\n'
+    exit 3
+  fi
 fi
 tar -czf "$root/results.tgz" -C "$out" . || exit 1
 digest=$(sha256sum "$root/results.tgz" | cut -d' ' -f1)
