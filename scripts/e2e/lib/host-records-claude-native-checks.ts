@@ -141,5 +141,5 @@ export const claudeEndsWithUnreadMail = (scenarios: Scenarios, dir: string): Pro
 export const claudeOriginOnNative = (scenarios: Scenarios, dir: string): Promise<void> => originOnNative(claudeNative(scenarios, dir));
 export const claudeMovesThereAndBack = (scenarios: Scenarios, dir: string): Promise<void> => movesThereAndBack(claudeNative(scenarios, dir));
 export const claudeLosesAProject = (scenarios: Scenarios, dir: string): Promise<void> => losesAProject(claudeNative(scenarios, dir));
-export const claudeStopsOnNative = (movesBack: boolean, sendsAgain: boolean) => (scenarios: Scenarios, dir: string): Promise<void> => stopsOnNative(claudeNative(scenarios, dir), { movesBack, sendsAgain });
+export const claudeStopsOnNative = (movesBack: boolean, sendsAgain: boolean, isOnTheRelay = false) => (scenarios: Scenarios, dir: string): Promise<void> => stopsOnNative(claudeNative(scenarios, dir), { movesBack, sendsAgain, isOnTheRelay });
 export const claudeQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios: Scenarios, dir: string): Promise<void> => quietCardsOnNative(claudeNative(scenarios, dir), then);

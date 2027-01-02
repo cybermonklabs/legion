@@ -305,12 +305,18 @@ const attemptsOf = async (session: NativeSession, id: string): Promise<{ readonl
  * A person's message waits on native behind a running turn. Then the session goes back to the relay, or the person sends the message again in the
  * other delivery mode, or both. The person presses Stop while that turn still runs. The Stop names the message only where the agent never gets it.
  */
-export async function stopsOnNative(session: NativeSession, how: { readonly movesBack: boolean; readonly sendsAgain: boolean }): Promise<void> {
+export async function stopsOnNative(session: NativeSession, how: { readonly movesBack: boolean; readonly sendsAgain: boolean; readonly isOnTheRelay?: boolean }): Promise<void> {
   const services = servicesOf(session);
   const { relay } = session;
+  const isOnRelay = how.isOnTheRelay === true;
+  if (isOnRelay) session.onRelay(true);
   await session.begin();
   const first = marker("handled-before-the-stop");
-  await arrives(session, first);
+  if (isOnRelay) {
+    await isOnTheRelay(session);
+    await relay.agent(session.id(), first);
+    await comesByTheRelay(session, first);
+  } else await arrives(session, first);
   const unwatch = relay.watchTurns(session.id());
   let goesOn = (): void => undefined;
   try {
@@ -329,9 +335,11 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
       const now = await seen();
       if (now.rows + now.asked > 0) throw new Refusal(`The person's message does not wait ${when}: ${JSON.stringify(now)}`);
     };
+    const from = relay.deliveries.length;
     const { id } = await relay.person(session.id(), words, "steer");
     const stores = await storesOf(session);
-    await inTheMailbox(stores, words);
+    if (isOnRelay) await relay.delivery(session.id(), words, from);
+    else await inTheMailbox(stores, words);
     await Bun.sleep(REACHES_MS);
     await waitsStill("behind the turn");
     if (how.movesBack) {
@@ -351,7 +359,7 @@ export async function stopsOnNative(session: NativeSession, how: { readonly move
       const floor = relay.deliveries.length;
       const again = await relay.retryPerson(id, "aside");
       if (again.duplicate === true || again.attempt !== 2) throw new Refusal(`Dispatch made no second attempt: ${JSON.stringify(again).slice(0, 600)}`);
-      if (how.movesBack) await until("the relay to bring the second attempt", () => (relay.deliveries.slice(floor).some((row) => row.session === session.id() && String(row.data).includes(words)) ? true : undefined), 120_000);
+      if (how.movesBack || isOnRelay) await until("the relay to bring the second attempt", () => (relay.deliveries.slice(floor).some((row) => row.session === session.id() && String(row.data).includes(words)) ? true : undefined), 120_000);
       else await until("the mailbox to hold the second attempt", async () => ((await stores.copies(words).catch(() => [])).length > 1 ? true : undefined), 120_000);
       await Bun.sleep(REACHES_MS);
     }
