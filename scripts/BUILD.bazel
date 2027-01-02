@@ -104,6 +104,35 @@ tool_harness_test(
 )
 
 tool_harness_test(
+    name = "direct_review_qualification_test",
+    size = "large",
+    src = "e2e/direct-review-qualification.sh",
+    checkout = True,
+    env_inherit = [
+        "DIRECT_REVIEW_ARTIFACTS",
+        "DIRECT_REVIEW_RELEASE_BUILDS",
+        "DIRECT_REVIEW_RUN",
+    ],
+    services = [
+        "nats_jetstream",
+        "postgres",
+    ],
+    tags = [
+        "manual",
+        "no-sandbox",
+    ],
+    tools = [
+        "bun",
+        "gh",
+        "git",
+        "go",
+        "jj",
+        "loopback_libpq",
+        "tmux",
+    ],
+)
+
+tool_harness_test(
     name = "epoch_gate_two_daemons_test",
     size = "small",
     src = "e2e/epoch-gate-two-daemons.sh",
