@@ -1,6 +1,6 @@
 import type { Actor, ArtifactWithTrees } from "@legion/contracts";
 import type { Result } from "../../../web/src/api/paths";
-import { type DocumentBlock, documentRead } from "../documents";
+import type { DocumentBlock } from "../documents";
 import {
   answers,
   type Endpoint,
@@ -12,6 +12,7 @@ import {
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
+import { specDocuments } from "../spec-documents";
 import { type Issue, issuesOf, type World } from "../world";
 
 type DocumentRead = Result<"/api/v1/me/documents/{id}/read", "get">;
@@ -65,7 +66,7 @@ export function issueTabReads(
     if (issue?.spec === undefined || artifact === undefined || latest === undefined) {
       return undefined;
     }
-    const { blocks, markdown } = documentRead(world, issue.spec);
+    const { blocks, markdown } = specDocuments().read(world, issue.spec);
     return { artifact, blocks, issue, latest, text: markdown };
   }
 

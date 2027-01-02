@@ -13,7 +13,6 @@ import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
 import type { Result } from "../../../web/src/api/paths";
 import { compareTimestamps } from "../../../web/src/lib/timestamps";
-import { documentText } from "../documents";
 import {
   type Answer,
   type Ask,
@@ -36,6 +35,7 @@ import {
   signedIn,
   stateOf,
 } from "../issue-state";
+import { specDocuments } from "../spec-documents";
 import { type AskThread, type Issue, issuesOf, type World } from "../world";
 import { issueTabReads } from "./issue-tabs";
 import { issueThreadReads } from "./issue-threads";
@@ -60,7 +60,7 @@ function specOf(world: World, issue: Issue) {
     created_at: created,
     named: false,
     number: 1,
-    size: Buffer.byteLength(documentText(world, issue.spec)),
+    size: Buffer.byteLength(specDocuments().text(world, issue.spec)),
     summary: null,
   };
   return {
@@ -159,7 +159,7 @@ function patchAnswer(world: World, issue: Issue, state: IssueState) {
 function progressOf(world: World, issue: Issue) {
   return {
     children: null,
-    tasks: tasksOf(issue.spec === undefined ? undefined : documentText(world, issue.spec)),
+    tasks: tasksOf(issue.spec === undefined ? undefined : specDocuments().text(world, issue.spec)),
   };
 }
 

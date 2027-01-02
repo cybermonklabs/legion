@@ -23,6 +23,7 @@ import { gfmTaskListItemFromMarkdown } from "mdast-util-gfm-task-list-item";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
 import { UnmodelledRequest } from "./endpoint";
+import { holdSpecDocuments } from "./spec-documents";
 import { type IssueDocument, issuesOf, type World } from "./world";
 
 interface Markdown {
@@ -203,7 +204,7 @@ function wordsOf(document: HeldDocument, node: DocumentNode): string {
   return words === document.seedWords ? document.seed : words;
 }
 
-export function documentText(world: World, spec: IssueDocument): string {
+function documentText(world: World, spec: IssueDocument): string {
   const document = heldOf(world, spec);
   return wordsOf(document, documentNode(document.doc));
 }
@@ -258,7 +259,7 @@ function paired(node: DocumentNode, markdown: string, mark: Markdown, into: Docu
   });
 }
 
-export function documentRead(world: World, spec: IssueDocument): DocumentRead {
+function documentRead(world: World, spec: IssueDocument): DocumentRead {
   const document = heldOf(world, spec);
   const node = documentNode(document.doc);
   const markdown = wordsOf(document, node);
@@ -270,6 +271,8 @@ export function documentRead(world: World, spec: IssueDocument): DocumentRead {
   paired(node, markdown, root, blocks);
   return { blocks, markdown };
 }
+
+holdSpecDocuments({ read: documentRead, text: documentText });
 
 function frame(name: string, type: number, write: (encoder: Encoder) => void): Uint8Array {
   const encoder = createEncoder();
