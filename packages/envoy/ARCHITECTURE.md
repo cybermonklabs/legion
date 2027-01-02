@@ -1001,6 +1001,7 @@ The six share one module, which pins their dependency versions, and one image; t
   In both, a message that stands in a project that they do not see stays closed to them (`access.DirectProjectClause`).
   What the listener says of an agent (its title, folder, machine and roles, and whether it runs) reaches a limited member only for an agent that they signed in to, since a token that Dispatch made only names its agent (`ListenerVisibleSessions`, `internal/dispatch/api/core/visible_sessions.go`).
   An agent that only such a token named stays theirs on the items that it wrote, and reads as one that does not run.
+  The claim that it holds reads as the claim of any session that they may not see: it stays while the agent runs, so another agent of theirs does not take its work.
 
 - `internal/dispatch/github` alone writes and reads a person's linked GitHub account and its pending links, what GitHub answered of a repository and of who may read it, and the cache of source lines.
   Every other package calls its functions.
@@ -4384,7 +4385,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the context of that question names no reader, the roster keeps the one that it was read for (`RouteRoster.readBy`).
   The read asks with an empty list too, so that a free route and a held one are read by the same steps.
   It asks for each answer that shows a route or a claim of a session, also where the listener lists none of their agents, and by the access that the answer itself was read by.
-  The access rule costs by the number of agents that it is asked about, so of the reads that judge a route or a claim only a list that picks its issues by their holders asks about every agent (`SeeEveryAgent`): one that `route_status` narrows, and for a limited member also one of `claim=takeable`.
+  The access rule costs by the number of agents that it is asked about, so of the reads that judge a route or a claim only a list that `route_status` narrows asks about every agent (`SeeEveryAgent`).
   The route reads `no_holder`, the claim reads only whether it can be taken now, and the refusal of a claim gives neither the state nor a time of the session.
   A route to a role of a project that the reader does not see reads `no_holder` too, whoever holds the role, and so does one to a role of a project that does not exist, to a reader who does not see every row (`access.ReadsDelivery`).
   Only the session that holds such a role reads itself there.
@@ -4392,7 +4393,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A later `takeable_at` would tell when the session was last seen, so such a reader gets none until the claim can be taken.
   The claim keeps the session's id, since an agent can ask that session to release it.
   Whether a claim can be taken, `claim=takeable` and each delivery go by every session, also by one that the caller does not see.
-  An agent that a limited member only named with a token is the exception: its claim can be taken, to them, since they read it as gone.
 
 - The recipients that a write's answer names follow what its caller may see, also when the write is sent again (`recipientsShown`, `internal/dispatch/api/core/write_recipients.go`): an agent or a role that the caller does not see is left out, and one that the caller's own comment or message is addressed to stays, without a `session_id`.
   A notice that Dispatch writes within that write is not the caller's own, so a recipient of it that the caller does not see is left out too.
