@@ -282,9 +282,3 @@ func candidateWithLaneMigration(t *testing.T, name, sql string) twoBuildExecutab
 	candidate.path = cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-dispatch", Flags: []string{"-tags", serverTag, "-overlay", overlay}})
 	return candidate
 }
-
-func (b *twoBuilds) migrateLane(t *testing.T, binary twoBuildExecutable) {
-	t.Helper()
-	page := lanePage(t)
-	requireLaneMigrate(t, b.database, page, startLaneMigrate(t, binary, b.databaseURL(t), page, nil))
-}

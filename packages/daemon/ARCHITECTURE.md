@@ -422,6 +422,13 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Only the migrations, the epoch take and the claim index build write without that gate.
   A write on any other connection that skips the gate still commits, with no error, after a newer boot has taken the epoch, so a change that opens such a connection gives its reason in its pull request (`internal/platform/pg/gatewalk` holds the list).
 
+- A claim write that is older than the claim's row changes nothing and fails with `store.ErrStaleWriter`.
+  `store`'s `upsertClaim`, which every write of a whole claim goes through, refuses a launch generation lower than the row's, and a tree that is neither the row's nor the one that the claim's issue is in.
+  The leader epoch holds two daemons apart, and this rule holds two writers of one daemon apart, such as a machine that missed the answer to its own admission.
+  The machine that made such a write reads its claim again from the row, also where the write would have taken over a recovered process.
+  It compares no tree epoch: no decision reads `claims.tree_epoch`, and `claims.tree_left` marks a claim whose tree was opened again since the claim joined it.
+  A write of a lower generation that runs no process is the exception in `Store.PutClaim`, `Store.AdmitClaim` and the replay of a pause's stop: they answer it as done and leave the newer launch's state as it is.
+
 - The daemon's Postgres tables are its alone, and its schema is embedded and forward-only, so it migrates with nothing but itself.
   It brings the schema forward before it serves, and builds the indexes of `claims` in `store`'s `claimIndexes` beside the serving API rather than in a migration (`store.Store.BuildClaimIndexes`): a migration runs before the daemon serves, where an index build would stop every claim write while it reads the table.
   That holds for each migration after the base of `store`'s guard (`TestEveryMigrationAfterTheBaseLeavesTheIndexesOfClaimsAlone`); some migrations in the base build indexes of `claims`, `20261205105245_claims_reads` among them.
@@ -545,6 +552,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The executor chooses no step: a refusal, a stale answer and a failed start are facts for the next decision.
   The checks right before a side effect (`taskLaunchHold`, `taskTreeHold` and Dispatch's confirmation) may refuse the step and never choose another one.
   An agent goes on in the session that its claim recorded, and the recorded file says only where that conversation lies.
+  A session keeps the role that it started with, so a task of another role, or of a model that the session did not run, starts in a new session in the role of the task.
+  A recovery notice speaks of the process of the session that is left, so it is dropped with that session.
 
 - An agent that takes its tasks by command is given its next task in its open turn (`inTurn` in `internal/core/taskgraph/start.go`).
   The report of its earlier task must be accepted first, and the running process and its session must fit the new task.
@@ -671,6 +680,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Its retro can run alongside it and holds neither the merge nor the close.
   Dispatch verifies close from protected delivery, current check passes, closed children and the absence of open defects and requests.
   The daemon asks that close when the issue's workflow snapshot shows every task delivered or passed and no merger still at work; it reads no check or pull request for that decision, from GitHub or from the snapshot.
+  A merger whose task the plan dropped starts no more, so the daemon retires its launch in Dispatch once its process has ended and its launcher has no report left to send (`endMergersOfDroppedTasks` in `internal/daemon/task_launch_delivery.go`).
   Dispatch refuses a close it cannot verify, as with `CLOSE_CHECK_PENDING` until each required check passes; the daemon leaves the refusal standing and asks again at a later revision of the snapshot, as when a check result arrives.
   A defect found after delivery is a new task of the issue's plan.
   Cancellation and manual close convey neither delivery nor a pass.
@@ -835,6 +845,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A refused message goes out again when the session registers, and every 30 seconds until Envoy takes it.
   Each message that Envoy takes has a line in the daemon's log, with the session, the launch and the cause.
   It sends nothing to an agent that has read its task, which Dispatch says.
+  It also sends nothing to an agent whose claim is in a tree that its issue has left, because the move ends that agent.
   Envoy's report `delivery_ready` says that messages reach a session again after they may not have, so a message from before it can be lost.
   The daemon then sends the message again at once, under a key that also carries the time of the report (`taskwayNotices.reached`).
   The message names the task's attempt and launch, so a second one brings no task a second time.
