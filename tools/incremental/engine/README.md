@@ -842,8 +842,10 @@ A unit that is kept by such a record gets one in this version, and records that 
 `withdrawals` holds one numbered file for each time that a record was withdrawn, or that all reuse was switched off or on.
 `incremental-engine withdraw` writes them.
 `stamps` keeps the digest of each file for as long as its time, size and inode stay the same ([when that is enough](#when-the-time-of-a-file-is-enough)).
-An engine reads each file once more where an older engine wrote `stamps`.
-It also keeps each "yes" to a `may` for as long as these, the user (with its groups and capabilities) and the mounts stay the same, so such a question costs no call.
+An engine reads each file once more where an older engine wrote `stamps`, and where another user did (with other groups or capabilities, or in another user namespace): that one could perhaps read what this one may not.
+Two users of one store in turn so read each file again at each turn; give each its own `--store`, or as a host its own file of stamps.
+One case is not seen: a rule beside the rights, such as Landlock, that keeps the same user from a file that it could read in an earlier run.
+It also keeps each "yes" to a `may` for as long as the file, the user and the mounts stay the same, so such a question costs no call.
 Another mode, owner or access list moves the time.
 One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
 `sound` keeps, for each object that a run made or read and found to have the bytes of its digest, the time, size and inode that it had then.
