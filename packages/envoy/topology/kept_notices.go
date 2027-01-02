@@ -74,7 +74,7 @@ const KeptGivenUpPerHour = 2_000
 // dispatch://INFRA-9487/comment/30b3108b-b960-450b-a7bc-c889c402d614 corrects it to 835.
 const (
 	keptNoticesSpecMaxMsgs   = 8_767_920
-	keptNoticesSpecMaxBytes  = keptNoticesSpecMaxMsgs * KeptNoticeLargestBytes
+	keptNoticesSpecMaxBytes  = 6_996_800_160
 	markedExpiryNotices      = 396
 	KeptNoticeLargestBytes   = 835
 	MarkedExpiryLargestBytes = 884

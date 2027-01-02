@@ -745,6 +745,7 @@ func DispatchStaged() Permissions {
 			jsAPI + "CONSUMER.MSG.NEXT." + markedConsumer,
 			jsAck + markedConsumer + ".>",
 			bus.HistoricalMailFloorSubject,
+			topology.MarkedExpirySubject,
 		},
 		[]string{
 			bus.ControllerDeliveryServicePrefix + "* " + bus.ControllerDeliveryServiceQueue,
@@ -969,7 +970,7 @@ func JSRead() Permissions {
 			jsAPI + "CONSUMER.NAMES.*",
 			jsAPI + "CONSUMER.LIST.*",
 			jsAPI + "CONSUMER.INFO.*.*",
-		}, JSReadMessageReads()...),
+		}),
 		Subscribe: []string{JSReadInbox + ".>"},
 	})
 }
