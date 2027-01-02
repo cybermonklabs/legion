@@ -121,47 +121,75 @@ func TestEvaluatorPostsFreeingChangesFirst(t *testing.T) {
 	}
 }
 
-// When an installation's hour has fewer check writes left than its changes, a success that clears
-// a red run posted at the same head posts before every other new verdict, whatever the delivery
-// rank of its pull request. #1 has no Dispatch issue, so it ranks below every issue. While its
-// required checks are unread it is Not judged, and that posts as action_required; the second case
-// records the run as the failure that an older version posted. Then its required checks are read,
-// which turns its verdict to a success, and #2 opens at place 10 on the board with ci-ok failed,
-// so its new success holds nothing. With one write left the pass posts #1's success; the retry,
-// once the hour frees, posts #2's.
-// Negative control: ordering the creates by delivery rank alone, as before, posts #2's success in
-// the one write and leaves #1's red run standing, and the test fails.
-func TestEvaluatorPostsASuccessThatClearsAPostedFailureFirst(t *testing.T) {
+// When an installation's hour has fewer check writes left than its changes, the first run at a head
+// with no run posts before every run that changes the conclusion posted at another head, whatever
+// the delivery ranks, and after the two writes that go first: a hold that revokes a posted pass and
+// a merge group's run. #1 to #5, at places 10 to 50 on the board, are Not judged while their
+// required checks are unread, which posts as action_required; the second case records those runs as
+// the failure that an older version posted. #6, whose Dispatch issue is not read, is Not judged
+// too, and its run is recorded as the pass that an earlier verdict posted. Then the checks of #1 to
+// #5 are read with ci-ok failed, which turns each verdict to a success that clears its red run; #6
+// stays Not judged, which revokes its recorded pass; a merge group enters the queue; and #7 and #8
+// open with no Dispatch issue, so they rank below every pull request with one: #7 passes and #8 is
+// Not judged. ci-ok failed or is unread at each head of higher rank than #7 and #8, so no pull
+// request holds them. With four writes left the pass posts #6's hold, the group's run, #7's
+// success and #8's hold; the retry, once the hour frees, posts the five clearing successes by rank.
+// Negative control: posting the clearing successes before the first runs, as before, spends the
+// last two writes on #1's and #2's successes, so #7 and #8 get no run in the pass, and the test
+// fails.
+func TestEvaluatorPostsAFirstRunBeforeTheChangedRunsOfOtherHeads(t *testing.T) {
 	t.Parallel()
 	for _, recorded := range []string{"action_required", "failure"} {
 		t.Run(recorded, func(t *testing.T) {
 			t.Parallel()
-			postsTheClearingSuccessFirst(t, recorded)
+			postsTheFirstRunsBeforeTheChangedRuns(t, recorded)
 		})
 	}
 }
 
-func postsTheClearingSuccessFirst(t *testing.T, recorded string) {
+func postsTheFirstRunsBeforeTheChangedRuns(t *testing.T, recorded string) {
 	t.Helper()
 	requireDatabaseInCI(t)
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Evaluator.FactWait = -1
 	w := &writes{h: h}
-	unranked, ranked := strings.Repeat("a", 40), strings.Repeat("b", 40)
-	label := map[string]string{unranked: "#1 (no Dispatch issue)", ranked: "#2 (place 10)"}
+	base := h.Origin.SHA("main")
+	head := func(n int) string { return fmt.Sprintf("%040x", n) }
+	group := strings.Repeat("f", 40)
+	label := map[string]string{group: "the merge group"}
+	for n := 1; n <= 8; n++ {
+		label[head(n)] = fmt.Sprintf("#%d", n)
+	}
 	noIssue := mergewindow.DeliveryRank{Known: true}
-	prs := []mergewindow.PullRequest{pull(1, noIssue, atHead(unranked), unreadChecks)}
+	old := make([]string, 0, 5)
+	for n := 1; n <= 5; n++ {
+		old = append(old, head(n))
+	}
+	var prs []mergewindow.PullRequest
+	var queue []mergewindow.QueueEntry
+	// open opens #1 to #5 at places 10 to 50 with checks, #6 with its Dispatch issue unread and ci-ok
+	// failed, and then more.
+	open := func(checks func(*mergewindow.PullRequest), more ...mergewindow.PullRequest) {
+		prs = nil
+		for n := 1; n <= 5; n++ {
+			prs = append(prs, pull(n, issueAt("ACME", 10*n), atHead(head(n)), checks))
+		}
+		prs = append(prs, pull(6, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #6"}, atHead(head(6)), failedChecks))
+		prs = append(prs, more...)
+	}
+	open(unreadChecks)
 	h.Evaluator.Load = func(_ context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
-		return liveWindow(repo, h.Origin.SHA("main"), now, prs...), nil
+		s := liveWindow(repo, base, now, prs...)
+		for _, entry := range queue {
+			s.MergeGroups = append(s.MergeGroups, entry.Group)
+		}
+		s.Queue = queue
+		return s, nil
 	}
 	posts := func() []string {
 		var lines []string
 		for _, p := range w.since() {
-			line := p.Method + " " + p.Conclusion + " " + label[p.Head]
-			if p.Conclusion != "success" {
-				line += " " + p.Title
-			}
-			lines = append(lines, line)
+			lines = append(lines, p.Method+" "+p.Conclusion+" "+label[p.Head])
 		}
 		return lines
 	}
@@ -172,17 +200,23 @@ func postsTheClearingSuccessFirst(t *testing.T, recorded string) {
 		}
 	}
 	h.Pass()
-	requirePosts("the pass while #1's required checks are unread", "POST action_required #1 (no Dispatch issue) Not judged: #1 waits for its required checks")
-	if n := h.Exec(`update merge_window_verdicts set conclusion = $1 where head_sha = $2`, recorded, unranked).RowsAffected(); n != 1 {
-		t.Fatalf("recorded the run of #1 as %s in %d rows, want one", recorded, n)
+	requirePosts("the pass while #1 to #5's required checks are unread", "POST action_required #1", "POST action_required #2",
+		"POST action_required #3", "POST action_required #4", "POST action_required #5", "POST action_required #6")
+	if n := h.Exec(`update merge_window_verdicts set conclusion = $1 where head_sha = any($2)`, recorded, old).RowsAffected(); n != 5 {
+		t.Fatalf("recorded the runs of #1 to #5 as %s in %d rows, want five", recorded, n)
 	}
-	prs = []mergewindow.PullRequest{pull(1, noIssue, atHead(unranked)), pull(2, issueAt("ACME", 10), atHead(ranked), failedChecks)}
-	spendHourBut(t, h, 1)
+	if n := h.Exec(`update merge_window_verdicts set conclusion = 'success' where head_sha = $1`, head(6)).RowsAffected(); n != 1 {
+		t.Fatalf("recorded the run of #6 as a pass in %d rows, want one", n)
+	}
+	open(failedChecks, pull(7, noIssue, atHead(head(7)), failedChecks), pull(8, noIssue, atHead(head(8)), unreadChecks))
+	queue = []mergewindow.QueueEntry{{Group: group, Position: 1}}
+	spendHourBut(t, h, 4)
 	h.Pass()
-	requirePosts("the pass with one write left in the hour", "POST success #1 (no Dispatch issue)")
+	requirePosts("the pass with four writes left in the hour",
+		"POST action_required #6", "POST success the merge group", "POST success #7", "POST action_required #8")
 	h.Clock.Advance(time.Minute)
 	h.Pass()
-	requirePosts("the retry once the hour frees", "POST success #2 (place 10)")
+	requirePosts("the retry once the hour frees", "POST success #1", "POST success #2", "POST success #3", "POST success #4", "POST success #5")
 }
 
 // A create that the installation's hour refuses ends the pass's writes in every repository of that

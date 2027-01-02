@@ -27,11 +27,12 @@ package outbox
 // later send of the owner to another key waits for (chainSend.after): the batch's chains start at
 // once, so the later send would otherwise go while the topic send is in flight, and sendChains
 // makes it only once the topic send reached the topic family or was refused for good, and holds
-// it back, with the rest of its chain, when the topic send failed or was held back itself. A topic
-// send NATS refused for good is never sent again, so no later send can overtake it. The hold is
-// one-sided: a session key reaches its one session, which takes the owner's events in order from
-// the topic family as well, so a session key that stalls holds back that key alone and the owner's
-// topic family goes on (TestABackedOffEventHoldsBackOnlyItsDestination,
+// it back, with the rest of its chain, when the topic send failed, waits for a later pass or was
+// held back itself. A topic send NATS refused for good is never sent again, so no later send can
+// overtake it. The hold is one-sided: a session key reaches its one session, which takes the
+// owner's events in order from the topic family as well, so a session key that stalls holds back
+// that key alone and the owner's topic family goes on
+// (TestABackedOffEventHoldsBackOnlyItsDestination,
 // TestASessionTakesAnOwnersEventsInOrderThroughAFailedTopicPublish,
 // TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch,
 // TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch). A delivery intent the intent pass

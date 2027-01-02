@@ -87,7 +87,7 @@ func TestAnIssueEventIsStoredOnceUnderItsProjectsName(t *testing.T) {
 		t.Fatalf("insert the orphaned event: %v", err)
 	}
 
-	holding(t, Deps{Store: database, Publisher: client, Broker: broker}).scan(ctx, unfenced{})
+	holding(t, Deps{Store: database, Publisher: client, Broker: broker, OwnSubjectEvents: wholeOwnSubjects}).scan(ctx, unfenced{})
 	if got := storedCopies(t, client, "notifications.dispatch.issue.>"); got != 3 {
 		t.Fatalf("the stream holds %d issue copies, want one for each of the three issue events whose issue has a project", got)
 	}

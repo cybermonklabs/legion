@@ -39,6 +39,13 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		}
 		matchContentMigration(t, "migrations/"+name+".up.sql", sql)
 	}
+	leaving, err := leavingMigrations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, migration := range leaving {
+		matchContentMigration(t, "migrations/"+migration.Name+".up.sql", migration.Up)
+	}
 	for _, stage := range []struct {
 		name string
 		up   func() (string, error)

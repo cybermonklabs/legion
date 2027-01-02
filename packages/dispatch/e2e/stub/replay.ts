@@ -6,6 +6,7 @@ import { type HarLookup, harLookup, type LookedUp } from "./har-lookup";
 import { HELD_ANSWER, HELD_WRITE } from "./held-writes";
 import type { SentRequest } from "./known-misses";
 import {
+  FETCHED_ROUTES,
   type Har,
   type HarHeader,
   READS_ROUTE,
@@ -15,8 +16,6 @@ import {
   readsBatchedAnotherWay,
   recordedWrite,
 } from "./recording";
-
-const FETCHED_ROUTES = ["*/api/v1/*", "*/api/v2/*", "*/api/github/*", "*/auth/whoami*"];
 
 interface Fulfilment {
   readonly body: Buffer | string;

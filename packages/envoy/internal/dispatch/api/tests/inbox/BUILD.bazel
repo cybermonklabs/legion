@@ -56,6 +56,7 @@ go_test(
         "//packages/envoy/internal/dispatch/marks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/model/payloadcases",
+        "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/platform/labelfold",
         "//packages/envoy/internal/dispatch/platform/threadpage",

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -33,6 +34,7 @@ type MarkV2 struct {
 	ReadAt        *string   `json:"read_at,omitempty"`
 	Dismissed     *bool     `json:"dismissed,omitempty"`
 	DismissedAt   *string   `json:"dismissed_at,omitempty"`
+	Muted         *bool     `json:"muted,omitempty"`
 	Version       *int64    `json:"version,omitempty"`
 	SnoozedUntil  *string   `json:"snoozed_until,omitempty"`
 }
@@ -61,7 +63,9 @@ func defaultMark(kind, id string) MarkV2 {
 		return IssueMark(id, model.UserIssueState{})
 	case "agent":
 		return agentMark(id, UserAgentState{})
-	case "thread", "message":
+	case "thread":
+		return MarkV2{Kind: kind, ID: id, Dismissed: new(false), Muted: new(false)}
+	case "message":
 		return MarkV2{Kind: kind, ID: id, Dismissed: new(false)}
 	}
 	return MarkV2{Kind: kind, ID: id}
@@ -69,7 +73,15 @@ func defaultMark(kind, id string) MarkV2 {
 
 type pagedMarks struct {
 	id, idType, columns, from string
+	listed                    func(viewer string) string
 	seen                      func(id, listed, viewer string) string
+}
+
+func (marks pagedMarks) list(viewer string) string {
+	if marks.listed == nil {
+		return marks.from
+	}
+	return marks.listed(viewer)
 }
 
 func seenWhere(clause func(id, viewer string) string) func(id, listed, viewer string) string {
@@ -93,19 +105,21 @@ var pagedMarksOf = map[string]pagedMarks{
 		}),
 	},
 	"thread": {
-		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version",
+		id: "thread_id", idType: "uuid", columns: "read_through, dismissed_at, version, muted",
 		from: `from user_threads where login = $1 and ` + store.ProjectThreadPartSQL("user_threads"),
 		seen: seenWhere(func(_, viewer string) string { return access.ProjectClause("project_key", viewer) }),
 	},
 	"message": {
 		id: "r.comment_id", idType: "uuid", columns: "dismissed_at",
-		from: `from user_agent_comment_thread_dismissed r where r.login = $1`,
+		from:   `from user_agent_comment_thread_dismissed r where r.login = $1`,
+		listed: func(viewer string) string { return `from ` + inboxsql.AgentDismissals(viewer) + ` r where true` },
 		seen: func(id, listed, viewer string) string {
 			return `marked as materialized (
 		` + access.FirstPostsSQL(`select `+id+` `+listed) + `
 	),
 	` + access.AskedSessions(access.FirstPostSessions("marked"), viewer) + `,
-	seen as materialized (select id from marked where ` + access.ConversationClauseAmongAsked("marked", viewer) + `)`
+	seen as materialized (select id from marked where ` + access.ConversationClauseAmongAsked("marked", viewer) + `
+		and ` + inboxsql.MyAgentRootAnswered("marked", viewer) + `)`
 		},
 	},
 	"ask": {
@@ -151,14 +165,16 @@ func (s *Server) marksPage(ctx context.Context, actor model.Actor, kind string, 
 	if kind == "issue" {
 		login = actor.ID
 	}
-	args, list := []any{login, limit, offset}, stored.from
+	args, asked := []any{login, limit, offset}, ""
 	if ids != nil {
 		args = append(args, slices.DeleteFunc(slices.Clone(ids), func(id string) bool {
 			return stored.idType == "uuid" && uuid.Validate(id) != nil
 		}))
-		list += ` and ` + stored.id + ` = any($4::` + stored.idType + `[])`
+		asked = ` and ` + stored.id + ` = any($4::` + stored.idType + `[])`
 	}
-	statement, args := core.HeldStatement(ctx, stored.pageOf(list, stored.id), stored.pageOfSeen(list, fmt.Sprintf("$%d", len(args)+1)), args...)
+	viewer := fmt.Sprintf("$%d", len(args)+1)
+	statement, args := core.HeldStatement(ctx,
+		stored.pageOf(stored.list(inboxsql.EveryRow)+asked, stored.id), stored.pageOfSeen(stored.list(viewer)+asked, viewer), args...)
 	rows, err := s.Deps.Store.Pool.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("read a page of the %s marks: %w", kind, err)
@@ -194,11 +210,12 @@ func scanMark(kind string, row pgx.CollectableRow) (MarkV2, error) {
 		var readThrough time.Time
 		var dismissedAt *time.Time
 		var version int64
-		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &version); err != nil {
+		var muted bool
+		if err := row.Scan(&mark.ID, &readThrough, &dismissedAt, &version, &muted); err != nil {
 			return MarkV2{}, err
 		}
 		mark.ReadThrough, mark.Dismissed, mark.DismissedAt = new(apiform.Timestamp(readThrough)), new(dismissedAt != nil), apiform.TimestampPtr(dismissedAt)
-		mark.Version = &version
+		mark.Version, mark.Muted = &version, &muted
 	case "message":
 		var dismissedAt time.Time
 		if err := row.Scan(&mark.ID, &dismissedAt); err != nil {

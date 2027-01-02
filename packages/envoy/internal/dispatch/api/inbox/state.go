@@ -447,18 +447,8 @@ func (s *Server) writeUserAgentStateIn(ctx context.Context, tx pgx.Tx, actor mod
 		}
 	}
 	if len(readReplies) > 0 {
-		inserted, err := tx.Exec(ctx, `
-			insert into user_agent_reply_read (login, session_id, reply_id)
-			select $1, $2, wanted.id
-			from unnest($3::uuid[]) with ordinality as wanted(id, position)
-			where not exists (
-				select 1 from comments
-				join user_agents on user_agents.login = $1 and user_agents.session_id = $2
-				where comments.id = wanted.id and comments.created_at <= user_agents.read_through
-			)
-			order by wanted.position
-			on conflict do nothing
-		`, login, sessionID, readReplies)
+		login, sessions := model.CanonicalLogin(actor.ID), slices.Repeat([]string{sessionID}, len(readReplies))
+		inserted, err := tx.Exec(ctx, inboxReadMarkAgentReplies, login, sessions, readReplies)
 		if err != nil {
 			return false, err
 		}

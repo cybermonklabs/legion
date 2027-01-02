@@ -38,7 +38,7 @@ import {
   referenceRouteFromHref,
   shortForm,
 } from "./routes";
-import { drawnTree, type TaskCommentScope } from "./task-comments";
+import { drawnTree, type TaskCommentScope, withTitles } from "./task-comments";
 import { readTextReferences, type TextReference, type TextReferenceForm } from "./text-references";
 import { instantOf, isCanonicalDateMention, isTimeAddress, timeInReaderZone } from "./time-link";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
@@ -519,7 +519,7 @@ function plainLines(
   if (typeof __DISPATCH_TEST_HOOKS__ !== "undefined" && __DISPATCH_TEST_HOOKS__) {
     window.__taskDrawingProbe?.("plainLines", doc, taskComments);
   }
-  const drawn = drawnTree(doc, taskComments);
+  const drawn = withTitles(drawnTree(doc, taskComments));
   const lines: ProjectedText[] = [];
   let words = "";
   let references: LineReferences = { addresses: [], named: [] };

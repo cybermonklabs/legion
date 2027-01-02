@@ -6,17 +6,13 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"slices"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/cipherfake"
-	"github.com/sjawhar/envoy/cipherwire"
 	dispatchstore "github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -44,69 +40,28 @@ func ContractSigningKey(t *testing.T) *ecdsa.PrivateKey {
 	return key
 }
 
-func newContractRecordID() string {
-	id := make([]byte, 32)
-	_, _ = rand.Read(id)
-	return hex.EncodeToString(id)
-}
-
 // SecretRequest is a request for the secret name, for Broker.SetPending: it waits on approver until
 // expiresAt and is decided on a page of the broker's.
 func (rig *ContractRig) SecretRequest(approver, name string, expiresAt time.Time) cipherfake.PendingRow {
-	id := newContractRecordID()
-	return cipherfake.PendingRow{Approver: approver, PendingEntry: cipherwire.PendingEntry{
-		RecordID: id, Kind: "agent_secret", Identifiers: []string{name}, RequestedAt: time.Now(), ExpiresAt: expiresAt,
-		ApproveURL: rig.BrokerURL + "/approve/" + id,
-	}}
-}
-
-func contractLogin(record cipherwire.RecordResponse) cipherfake.MachineLogin {
-	record.RecordID, record.State, record.Approver, record.RequestedAt = newContractRecordID(), "pending", ContractApprover, time.Now()
-	return cipherfake.MachineLogin{Code: rand.Text()[:4] + "-" + rand.Text()[:4], Record: record}
+	return cipherfake.NewSecretRequest(rig.BrokerURL, approver, name, expiresAt)
 }
 
 // ContractMachineLogin is host's login, which waits on ContractApprover until expiresAt: a machine's,
 // or with scopes a Dispatch sign-in that asks for them.
 func ContractMachineLogin(host string, expiresAt time.Time, scopes ...string) cipherfake.MachineLogin {
-	record := cipherwire.RecordResponse{
-		Kind: "launcher_credential", Identifiers: []string{host}, LifetimeSeconds: new(7 * 24 * 60 * 60), RulesVersion: "rules", ExpiresAt: expiresAt,
-	}
-	if len(scopes) > 0 {
-		record.DispatchScopes = &scopes
-	}
-	return contractLogin(record)
+	return cipherfake.NewMachineLogin(ContractApprover, host, expiresAt, scopes...)
 }
 
 // ContractBox is ContractApprover's sign-in from a box under machineAccount, for Broker.SetSignIns,
 // and its request to approve as that person.
 func ContractBox(machineAccount string) (cipherfake.SignInRow, cipherfake.MachineLogin) {
-	signIn := cipherfake.SignInRow{Person: ContractApprover, PersonSignInResp: cipherwire.PersonSignInResp{
-		SignInID: uuid.NewString(), Machine: machineAccount, Thumbprint: rand.Text(), CreatedAt: time.Now(), LastUsedAt: time.Now(),
-	}}
-	request := contractLogin(cipherwire.RecordResponse{
-		Kind: cipherwire.KindPersonSignInApprove, Identifiers: []string{}, MachineAccount: &signIn.Machine, Thumbprint: &signIn.Thumbprint,
-		RulesVersion: "rules", ExpiresAt: time.Now().Add(PastTheRun),
-	})
-	request.SignInID = signIn.SignInID
-	return signIn, request
+	return cipherfake.NewBox(ContractApprover, machineAccount, rand.Text(), time.Now().Add(PastTheRun))
 }
 
-// PutLogins replaces the broker's logins, and its Inbox rows with those of the logins. A box's
-// request is in no Inbox.
+// PutLogins replaces the broker's logins, and its Inbox rows with those of the logins.
 func (rig *ContractRig) PutLogins(logins ...cipherfake.MachineLogin) {
-	var pending []cipherfake.PendingRow
-	for _, login := range logins {
-		record := login.Record
-		if record.Kind == cipherwire.KindPersonSignInApprove {
-			continue
-		}
-		pending = append(pending, cipherfake.PendingRow{Approver: record.Approver, PendingEntry: cipherwire.PendingEntry{
-			RecordID: record.RecordID, Kind: record.Kind, Identifiers: record.Identifiers, RequestedAt: record.RequestedAt,
-			ExpiresAt: record.ExpiresAt, DispatchScopes: record.DispatchScopes,
-		}})
-	}
 	rig.Broker.SetMachineLogins(logins...)
-	rig.Broker.SetPending(pending...)
+	rig.Broker.SetPending(cipherfake.InboxRows(logins...)...)
 }
 
 type ContractRecord struct {

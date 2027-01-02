@@ -26,24 +26,28 @@ var myAgentRootIsDirect = `
 			offset 0
 		)`
 
-var (
-	myAgentDismissedRootsHead = inboxsql.MyAgentMarks + `
+func myAgentDismissedRootsHead(viewer string) string {
+	return inboxsql.MyAgentMarks + `
 	roots as (
 		select d.comment_id as root_id, d.dismissed_at
-		from user_agent_comment_thread_dismissed d
-		where d.login = $1
-		  and ` + myAgentRootIsDirect
+		from ` + inboxsql.AgentDismissals(viewer) + ` d
+		where ` + myAgentRootIsDirect
+}
+
+func myAgentDismissedRoots(viewer string) string {
+	return myAgentDismissedRootsHead(viewer) + `
+	)`
+}
+
+var (
 	myAgentDismissedCursor = `
 		  and (d.dismissed_at, d.comment_id) < ($5::text::timestamptz, $6::uuid)`
 	myAgentDismissedPageCut = `
 		order by d.dismissed_at desc, d.comment_id desc
 		limit $4
 	)`
-	myAgentDismissedRootsEnd = `
-	)`
-	myAgentDismissedRoots = myAgentDismissedRootsHead + myAgentDismissedRootsEnd
-	myAgentDismissedPage  = myAgentDismissedRootsHead + myAgentDismissedPageCut
-	myAgentDismissedFrom  = myAgentDismissedRootsHead + myAgentDismissedCursor + myAgentDismissedPageCut
+	myAgentDismissedPage = myAgentDismissedRootsHead(inboxsql.EveryRow) + myAgentDismissedPageCut
+	myAgentDismissedFrom = myAgentDismissedRootsHead(inboxsql.EveryRow) + myAgentDismissedCursor + myAgentDismissedPageCut
 )
 
 const myAgentRowsOrder = `
@@ -58,22 +62,23 @@ func myAgentCountedRowsSelect(viewer string) string {
 }
 
 var (
-	myAgentRowsQuery             = inboxsql.MyAgentUnreadRoots("") + inboxsql.MyAgentRowsSelect("") + myAgentRowsOrder
-	myAgentCountedRowsQuery      = inboxsql.MyAgentUnreadRoots("") + myAgentCountedRowsSelect("") + myAgentRowsOrder
-	myAgentInboxRowsQuery        = inboxsql.MyAgentInboxRoots + inboxsql.MyAgentRowsSelect("") + myAgentRowsOrder
-	myAgentCountedInboxRowsQuery = inboxsql.MyAgentInboxRoots + myAgentCountedRowsSelect("") + myAgentRowsOrder
-	myAgentDismissedRowsQuery    = myAgentDismissedPage + inboxsql.MyAgentRowsSelect("")
-	myAgentDismissedFromQuery    = myAgentDismissedFrom + inboxsql.MyAgentRowsSelect("")
+	myAgentRowsQuery             = inboxsql.MyAgentUnreadRoots(inboxsql.EveryRow) + inboxsql.MyAgentRowsSelect(inboxsql.EveryRow) + myAgentRowsOrder
+	myAgentCountedRowsQuery      = inboxsql.MyAgentUnreadRoots(inboxsql.EveryRow) + myAgentCountedRowsSelect(inboxsql.EveryRow) + myAgentRowsOrder
+	myAgentInboxRowsQuery        = inboxsql.MyAgentInboxRoots(inboxsql.EveryRow) + inboxsql.MyAgentRowsSelect(inboxsql.EveryRow) + myAgentRowsOrder
+	myAgentCountedInboxRowsQuery = inboxsql.MyAgentInboxRoots(inboxsql.EveryRow) + myAgentCountedRowsSelect(inboxsql.EveryRow) + myAgentRowsOrder
+	myAgentDismissedRowsQuery    = myAgentDismissedPage + inboxsql.MyAgentRowsSelect(inboxsql.EveryRow)
+	myAgentDismissedFromQuery    = myAgentDismissedFrom + inboxsql.MyAgentRowsSelect(inboxsql.EveryRow)
 )
 
 func myAgentRootListed(root, viewerParam string) string {
-	return `exists (select 1 from comments seen_root where seen_root.id = ` + root + ` and ` + access.ConversationClause("seen_root", viewerParam) + `
-			and ` + inboxsql.MyAgentRootAnswered("seen_root", viewerParam) + ` offset 0)`
+	return `case when ` + access.EveryRowSeen(viewerParam) + ` then true else exists (
+			select 1 from comments seen_root where seen_root.id = ` + root + ` and ` + access.ConversationClause("seen_root", viewerParam) + `
+			and ` + inboxsql.MyAgentRootAnswered("seen_root", viewerParam) + ` offset 0) end`
 }
 
 func heldMyAgentPageQuery(state string, from *myRepliesCursor, counted, forward bool, viewerParam string) string {
 	if state == myRepliesStateDismissed {
-		head := myAgentDismissedRootsHead + `
+		head := myAgentDismissedRootsHead(viewerParam) + `
 		  and ` + myAgentRootListed("d.comment_id", viewerParam)
 		if forward {
 			return myAgentDismissedForward(head, from, viewerParam)
@@ -85,7 +90,7 @@ func heldMyAgentPageQuery(state string, from *myRepliesCursor, counted, forward 
 	}
 	roots, rows := inboxsql.MyAgentUnreadRoots(viewerParam), inboxsql.MyAgentRowsSelect(viewerParam)
 	if state == myRepliesStateInbox {
-		roots = inboxsql.MyAgentInboxRoots
+		roots = inboxsql.MyAgentInboxRoots(viewerParam)
 	}
 	if counted {
 		rows = myAgentCountedRowsSelect(viewerParam)

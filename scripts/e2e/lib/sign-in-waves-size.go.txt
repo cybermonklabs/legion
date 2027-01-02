@@ -1,0 +1,142 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"fmt"
+	"net"
+	"net/netip"
+	neturl "net/url"
+	"os"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+type wavesSize struct {
+	copies, processors, pool int
+	given                    bool
+}
+
+func newWavesSize(t *testing.T) wavesSize {
+	t.Helper()
+	size := wavesSize{copies: 2}
+	for name, field := range map[string]*int{"LEGION_WAVES_COPIES": &size.copies, "LEGION_WAVES_PROCESSORS": &size.processors, "LEGION_WAVES_POOL": &size.pool} {
+		if os.Getenv(name) != "" {
+			*field, size.given = wavesInt(t, name), true
+		}
+	}
+	return size
+}
+
+// database is url with the side's limit on the connections of a pool, which only a pool takes.
+func (size wavesSize) database(t *testing.T, url string) string {
+	t.Helper()
+	if size.pool == 0 {
+		return url
+	}
+	at, err := neturl.Parse(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := at.Query()
+	query.Set("pool_max_conns", strconv.Itoa(size.pool))
+	at.RawQuery = query.Encode()
+	return at.String()
+}
+
+// wavesBesidePool are the connections that a process can hold beside its pool for a database: a listener and one that
+// no request takes. wavesSmallPools are two for the hold and three for the ended rights. wavesPathPool is the size of
+// the pool for the paths where nobody sets it. wavesOwnConnections are enough for the driver.
+const (
+	wavesBesidePool     = 2
+	wavesSmallPools     = 5
+	wavesPathPool       = 8
+	wavesOwnConnections = 20
+)
+
+// requireRoom ends the test before the first side where the processes of all sides can open more connections than
+// the server takes: one that it refuses in the middle of a wave would void the run. A legacy side has one database.
+func (size wavesSize) requireRoom(t *testing.T, server *wavesServer, sides []string) {
+	t.Helper()
+	pool, paths := size.pool, size.pool
+	if size.pool == 0 {
+		pool, paths = max(4, runtime.NumCPU()), wavesPathPool
+	}
+	var room int
+	if err := server.control.QueryRow(t.Context(), `select current_setting('max_connections')::int - current_setting('superuser_reserved_connections')::int`).Scan(&room); err != nil {
+		t.Fatal(err)
+	}
+	most := wavesOwnConnections
+	for _, side := range sides {
+		databases := 2
+		if wavesLegacy(side) {
+			databases = 1
+		}
+		most += size.copies * (databases*(pool+wavesBesidePool) + paths + wavesSmallPools)
+	}
+	if most > room {
+		t.Fatalf("%d sides of %d processes with pools of %d can open %d connections, and the server takes %d: name fewer with --pool-connections or --copies", len(sides), size.copies, pool, most, room)
+	}
+}
+
+// wavesQueueMost is how many connections may wait at a process until it takes them. The kernel drops those over the
+// length of its queue, which is 1,024 or more.
+const wavesQueueMost = 256
+
+// dialsInTurn dials the processes in turn, each once at a time and only while its queue has room.
+func (s *wavesSide) dialsInTurn() func(ctx context.Context, network, address string) (net.Conn, error) {
+	var next atomic.Int64
+	turns := make([]chan struct{}, len(s.brokers))
+	for i := range turns {
+		turns[i] = make(chan struct{}, 1)
+	}
+	return func(ctx context.Context, _, _ string) (net.Conn, error) {
+		at := int(next.Add(1)) % len(turns)
+		select {
+		case turns[at] <- struct{}{}:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+		defer func() { <-turns[at] }()
+		for {
+			queued, err := wavesQueued(s.brokers[at].Addr)
+			if err != nil {
+				return nil, err
+			}
+			if queued < wavesQueueMost {
+				return wavesConnect(ctx, s.brokers[at].Addr)
+			}
+			if _, ended := testwait.Within(ctx.Done(), 2*time.Millisecond); ended {
+				return nil, ctx.Err()
+			}
+		}
+	}
+}
+
+// wavesQueued is how many connections wait at address until its process takes them. Linux names the listening
+// sockets before all others, so this reads little of the table.
+func wavesQueued(address string) (queued int64, err error) {
+	at, err := netip.ParseAddrPort(address)
+	if err != nil {
+		return 0, err
+	}
+	table, err := os.Open("/proc/net/tcp")
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = table.Close() }()
+	port, lines := fmt.Sprintf(":%04X", at.Port()), bufio.NewScanner(table)
+	for lines.Scan() {
+		if fields := strings.Fields(lines.Text()); fields[3] == "0A" && strings.HasSuffix(fields[1], port) {
+			_, waiting, _ := strings.Cut(fields[4], ":")
+			return strconv.ParseInt(waiting, 16, 64)
+		}
+	}
+	return 0, lines.Err()
+}

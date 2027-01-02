@@ -34,6 +34,7 @@ func TestRankWritersCoexistWithBothOwnerLockOrders(t *testing.T) {
 					order = "owner first"
 				}
 				t.Run(write+"/"+string(ownerKind)+"/"+order, func(t *testing.T) {
+					t.Parallel()
 					r := testserver.NewCrossRankRig(t, nil)
 					first := r.Issue("TEST", "M", 1)
 					secondRank := "R"

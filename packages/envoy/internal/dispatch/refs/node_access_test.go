@@ -121,10 +121,10 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 		{"index the asks' blocks", `insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 			select id, 'b1', 'ask/' || id || '#b1', 0, 'paragraph', 'sha', 'Block of an ask', 1, now() from asks
 			where id in ('` + accessPrivateAsk + `', '` + accessPublicAsk + `', '` + accessPrivateDocAsk + `', '` + accessPublicDocAsk + `')`},
-		{"create the messages", `insert into messages (id, issue_key, target, author, body) values
-			('` + accessPrivateMessage + `', 'PRIV-1', null, ` + alice + `, 'A message of PRIV'),
-			('` + accessPublicMessage + `', 'PUB-1', null, ` + alice + `, 'A message of PUB'),
-			('` + accessDirectMessage + `', null, 'session:` + accessPrivateSession + `', ` + alice + `, 'A direct message to the session of PRIV')`},
+		{"create the messages", `insert into comments (id, issue_key, direct_session_id, author, body, moved) values
+			('` + accessPrivateMessage + `', 'PRIV-1', null, ` + alice + `, 'A message of PRIV', true),
+			('` + accessPublicMessage + `', 'PUB-1', null, ` + alice + `, 'A message of PUB', true),
+			('` + accessDirectMessage + `', null, '` + accessPrivateSession + `', ` + alice + `, 'A direct message to the session of PRIV', true)`},
 		{"index the blocks of the messages' comments", `insert into comment_blocks (comment_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
 			select id, 'b1', 'comment/' || id || '#b1', 0, 'paragraph', 'sha', 'Block of a message', 1, now() from comments
 			where id in ('` + accessPrivateMessage + `', '` + accessPublicMessage + `')`},
@@ -150,8 +150,8 @@ func seedNodeAccess(t *testing.T, ctx context.Context, pool *store.Pool) {
 			('page', 'role/` + accessPublicRole + `', 'page', 'project', 'live', now(), ` + alice + `, 0, null, null),
 			('lens', '` + accessPrivateLens + `', 'lens', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
 			('lens', '` + accessPublicLens + `', 'lens', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
-			('block', 'lens/` + accessPrivateLens + `#finding', 'finding', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
-			('block', 'lens/` + accessPublicLens + `#finding', 'finding', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
+			('block', 'lens/` + accessPrivateLens + `#finding', 'block', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
+			('block', 'lens/` + accessPublicLens + `#finding', 'block', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
 			('risk', '` + accessPrivateRisk + `', 'risk', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),
 			('risk', '` + accessPublicRisk + `', 'risk', 'project', 'live', now(), ` + alice + `, 0, 'PUB', null),
 			('constraint', '` + accessPrivateConstraint + `', 'constraint', 'project', 'live', now(), ` + alice + `, 0, 'PRIV', null),

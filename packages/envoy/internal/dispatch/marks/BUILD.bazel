@@ -9,6 +9,7 @@ go_library(
         "bridge_testhooks.go",
         "documents.go",
         "issues.go",
+        "mutes.go",
         "snoozes.go",
         "threads.go",
     ],
@@ -27,6 +28,7 @@ go_test(
     timeout = "short",
     srcs = [
         "agents_test.go",
+        "mutes_test.go",
         "snoozes_test.go",
     ],
     deadline = 60,

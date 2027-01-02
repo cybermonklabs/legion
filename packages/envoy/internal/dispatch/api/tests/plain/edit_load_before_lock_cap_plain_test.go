@@ -33,7 +33,7 @@ func TestAnAgentsOverCapCatchUpReturnsDocumentUnloadableWithoutAnAppend(t *testi
 	testcleanup.Add(t, func() { _, _ = documents.ReleaseLiveWritePause(artifactID, docs.PauseBeforeLock) })
 	edited := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		edited <- apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", map[string]any{
+		edited <- apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", map[string]any{
 			"actor": apitest.SessionActor(), "ops": []model.EditOp{{Op: "replace", Find: "before", With: "after"}},
 		})
 	}()
