@@ -21,7 +21,15 @@
 - **Last round:** `ARCHITECTURE.md` names no function that is gone and says who gets the 409, and one list of test dependencies is in Gazelle's order.
 
 **Proven by:**
-RUNS_AT_HEAD
+- **At this head, which has `main` of 2 January, 09:13 UTC, merged in:**
+  - `go vet` of each Go package that this changes, in five tag sets (`20270102T092430Z-f72898217c2a-d7a2`).
+  - The shards of the API tests, among them claims, issue lists, agents, routes and what a limited reader is told: 38 of 38 (`20270102T092618Z-f72898217c2a-2519`, `20270102T093206Z-f72898217c2a-00de` and `20270102T093543Z-f72898217c2a-9158`).
+  - The parts of the API tests that are targets of their own: 40 of 40 (`20270102T095027Z-f72898217c2a-72fa` and `20270102T095819Z-f72898217c2a-a503`).
+  - The server process, all 24 shards: 24 of 24 (`20270102T102036Z-f72898217c2a-a221` and `20270102T102259Z-f72898217c2a-b002`).
+  - The targets without a database, with the Gazelle and changelog checks: 47 of 47 (`20270102T100136Z-f72898217c2a-9add`).
+  - The contracts, the `dispatch` command, the API documents and the docs site: 12 of 12 (`20270102T100501Z-f72898217c2a-07e9`).
+  - The older message routes, first part: 20 of 20 (`20270102T102428Z-f72898217c2a-a319`).
+  - Still running: the second part of the older message routes, and the walks over all routes. Their numbers come here when they end.
 - **At `2dcc2138b548`, before the last join with `main`.** No line of this change differs between that commit and this head.
   - The targets without a database, with the Gazelle and changelog checks: 34 of 34 (`20270102T082528Z-2dcc2138b548-4be0`).
   - The server process, shards 1 to 12: 12 of 12 (`20270102T081113Z-2dcc2138b548-0c07`).
