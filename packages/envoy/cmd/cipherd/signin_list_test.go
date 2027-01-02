@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/signinclient/signinclienttest"
 	"github.com/sjawhar/envoy/signinends"
 	"github.com/sjawhar/envoy/signinends/signinendstest"
 )
@@ -177,5 +178,34 @@ func TestTheSignInClientNeedsAnAddressThatItCanTrust(t *testing.T) {
 	list.URL = "http://localhost:8080/ends"
 	if client, err := openSignInClient(list); client != nil || err == nil || !strings.Contains(err.Error(), config.NATSSignInListURLVariable) {
 		t.Errorf("at a name that can lead elsewhere the client is %v (%v), want a refusal that names the setting", client, err)
+	}
+}
+
+// The service writes a kind only once each program that asks names it. So a kind that is named here and matches no
+// connection ends nothing. TestAnEndAtTheSignInServiceIsCutWithinTenSeconds has a session for each of these.
+func TestEachRequestNamesTheKindsWhoseConnectionsTheLoginFinds(t *testing.T) {
+	t.Parallel()
+	authority := signinclienttest.New(t)
+	asked := make(chan []string, 2)
+	address := signinclienttest.Serve(t, func(question signinclienttest.Question) string {
+		asked <- question.Kinds
+		return ""
+	})
+	client, err := openSignInClient(config.SignInList{URL: address, Source: signinclienttest.Source, Keys: map[string]ed25519.PublicKey{signinclienttest.KeyID: authority.Public}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = client.Changes(t.Context(), signinends.Position{History: "h1"}, signinends.Position{})
+	_, _ = client.Snapshot(t.Context(), signinends.Cursor{}, signinends.Position{})
+	close(asked)
+	requests := 0
+	for kinds := range asked {
+		requests++
+		if want := []string{"token", "credential", "signin", "person", "service"}; !slices.Equal(kinds, want) {
+			t.Errorf("a request names the kinds %q, want %q", kinds, want)
+		}
+	}
+	if requests != 2 {
+		t.Errorf("the service got %d requests, want 2", requests)
 	}
 }

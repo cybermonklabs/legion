@@ -311,12 +311,12 @@ func TestAListThatIsBehindAPositionThatItHadSignedIsInDoubt(t *testing.T) {
 			s.End("token", "another one")
 			s.End("token", "token-10")
 		},
-			"entry 9 has another ID than before", []string{"whole [3 4 5 6 7 8 9 10] at 0", "doubted [] at 0", "whole [1 2 3 4 5 6 7 8 9 10] at 0"}},
+			"entry 9 has another ID than before", []string{"doubted [] at 0", "whole [3 4 5 6 7 8 9 10] at 0", "whole [1 2 3 4 5 6 7 8 9 10] at 0"}},
 		"another one before a kind that is not known": {func(s *signinendstest.Service) {
 			s.Rewind(8)
 			s.End("token", "another one")
 			s.End(signinendstest.UnknownKind, "room-10")
-		}, "entry 9 has another ID than before", []string{"unknown [3 4 5 6 7 8 9] at 0", "doubted [] at 0"}},
+		}, "entry 9 has another ID than before", []string{"doubted [] at 0", "unknown [3 4 5 6 7 8 9] at 0"}},
 		"more entries": {func(s *signinendstest.Service) { s.End("token", "token-10") }, "", []string{"whole [1 2 3 4 5 6 7 8 9 10] at 0", "caught_up [] at 10"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -367,7 +367,7 @@ func TestAnEntryThatTheServiceReplacedIsFoundAfterARestartBetweenThePages(t *tes
 		replaced bool
 		want     []string
 	}{
-		"another entry": {true, []string{"whole [1 2 3 4 5 6 7 8 9 10 11 12] at 0", "doubted [] at 0"}},
+		"another entry": {true, []string{"doubted [] at 0", "whole [1 2 3 4 5 6 7 8 9 10 11 12] at 0"}},
 		"the same":      {false, []string{"whole [1 2 3 4 5 6 7 8 9 10 11 12] at 0", "caught_up [] at 12"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -425,7 +425,7 @@ func TestAListWithAnotherEntryAtAnAppliedPlaceStaysStopped(t *testing.T) {
 	service.End("token", "token-4")
 	steps, err := c.read(t, anotherEntry{service, 3})
 	require.ErrorIs(t, err, signinends.ErrBroken)
-	require.Equal(t, []string{"broken [] at 0", "whole [1 2 3 4] at 0", "doubted [] at 0"}, steps)
+	require.Equal(t, []string{"broken [] at 0", "doubted [] at 0", "whole [1 2 3 4] at 0"}, steps)
 }
 
 func TestAnEndOfAnUnknownKindStopsTheListUntilItIsReadWhole(t *testing.T) {
@@ -465,6 +465,28 @@ func TestAnUnknownKindInTheWholeListLeavesItsKnownEnds(t *testing.T) {
 	require.Equal(t, []string{"unknown [1 2 3] at 0"}, steps)
 	require.Equal(t, 1, c.replies[0].Unknown)
 	require.Zero(t, c.stored.Position)
+}
+
+func TestTheKindsThatAreNotKnownAreNamedInABoundedText(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		kinds []signinends.Kind
+		want  string
+	}{
+		"two":       {[]signinends.Kind{"room", "desk"}, "does not know: room, desk"},
+		"no word":   {nil, "does not know"},
+		"many":      {[]signinends.Kind{"k1", "k2", "k3", "k4", "k5", "k6", "k7"}, "does not know: k1, k2, k3, k4, k5, and 2 more"},
+		"long ones": {[]signinends.Kind{signinends.Kind(strings.Repeat("k", 5000))}, "does not know: " + strings.Repeat("k", 40)},
+		"no text":   {[]signinends.Kind{"ro\x00om"}, "does not know: ro?om"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := &consumer{stored: signinends.Start{Position: at(2), Asked: asked}}
+			_, err := c.read(t, &scripted{unknown: &signinends.UnsupportedKindError{Count: 7, Kinds: row.kinds}})
+			require.Error(t, err)
+			require.Equal(t, "the sign-in service ended 7 records of a kind that this program "+row.want, c.replies[0].Why)
+		})
+	}
 }
 
 // namesNoPlace is a client that does not say at which position an end of an unknown kind stood.
@@ -759,7 +781,7 @@ func TestAnEntryThatNobodyCanStorePutsTheListInDoubtAndKeepsTheOtherEnds(t *test
 			}{
 				"the changes": {
 					&scripted{changes: signinends.Changes{Position: at(5), Entries: after}, pages: []signinends.Page{whole}},
-					signinends.Start{Position: at(2)}, "current [3 4 5] at 5", []string{"whole [3 5] at 0", "doubted [] at 0", "whole [1 2 3 5] at 0"},
+					signinends.Start{Position: at(2)}, "current [3 4 5] at 5", []string{"doubted [] at 0", "whole [3 5] at 0", "whole [1 2 3 5] at 0"},
 				},
 				"the changes after a doubt": {
 					&scripted{changes: signinends.Changes{Position: at(5), Entries: after}, pages: []signinends.Page{whole}},
@@ -767,17 +789,17 @@ func TestAnEntryThatNobodyCanStorePutsTheListInDoubtAndKeepsTheOtherEnds(t *test
 				},
 				"a page": {
 					&scripted{changes: signinends.Changes{Position: at(5)}, pages: []signinends.Page{whole}},
-					signinends.Start{}, "whole [1 2 3 4 5] at 0", []string{"whole [1 2 3 5] at 0", "doubted [] at 0"},
+					signinends.Start{}, "whole [1 2 3 4 5] at 0", []string{"doubted [] at 0", "whole [1 2 3 5] at 0"},
 				},
 				"the first of two pages": {
 					&scripted{changes: signinends.Changes{Position: at(5)}, pages: []signinends.Page{
 						{Position: at(5), Entries: slices.Concat(entries(1, 2), after[:2]), Next: signinends.Cursor{At: at(5), After: 4}}, {Position: at(5), Entries: after[2:], Last: true},
 					}},
-					signinends.Start{}, "whole [1 2 3 4 5] at 0", []string{"whole [1 2 3 5] at 0", "doubted [] at 0"},
+					signinends.Start{}, "whole [1 2 3 4 5] at 0", []string{"doubted [] at 0", "whole [1 2 3 5] at 0"},
 				},
 				"the known kinds": {
 					&scripted{unknown: &signinends.UnsupportedKindError{Count: 1, Known: after}},
-					signinends.Start{Position: at(2)}, "unknown [3 4 5] at 0", []string{"unknown [3 5] at 0", "doubted [] at 0"},
+					signinends.Start{Position: at(2)}, "unknown [3 4 5] at 0", []string{"doubted [] at 0", "unknown [3 5] at 0"},
 				},
 			} {
 				c := &consumer{stored: reads.start}

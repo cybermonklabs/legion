@@ -32,10 +32,12 @@ const MaxRecordID = signinclient.MaxRecordIDBytes
 // index of PostgreSQL takes 2,704 bytes. A longer one puts the list in doubt.
 const MaxPlaceID = 1024
 
-// UnsupportedKindError is a checked reply with Count entries of kinds that the request did not name. Known are
-// its other entries. Latest is the position that the reply is signed for, and zero where the client does not say it.
+// UnsupportedKindError is a checked reply with Count entries of kinds that the request did not name. Kinds are those
+// kinds, each once, and Known are its other entries. Latest is the position that the reply is signed for. Kinds and
+// Latest are zero where the client does not say them.
 type UnsupportedKindError struct {
 	Count  int
+	Kinds  []Kind
 	Known  []Entry
 	Latest Position
 	Wait   time.Duration

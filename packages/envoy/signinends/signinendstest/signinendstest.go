@@ -185,13 +185,18 @@ func (s *Service) follows(after signinends.Position) error {
 }
 
 func (s *Service) unknown(at signinends.Position, entries []signinends.Entry) error {
+	var kinds []signinends.Kind
 	known := slices.DeleteFunc(slices.Clone(entries), func(entry signinends.Entry) bool {
-		return entry.Kind == UnknownKind || s.Kinds != nil && !slices.Contains(s.Kinds, entry.Kind)
+		unknown := entry.Kind == UnknownKind || s.Kinds != nil && !slices.Contains(s.Kinds, entry.Kind)
+		if unknown && !slices.Contains(kinds, entry.Kind) {
+			kinds = append(kinds, entry.Kind)
+		}
+		return unknown
 	})
 	if len(known) == len(entries) {
 		return nil
 	}
-	return &signinends.UnsupportedKindError{Count: len(entries) - len(known), Known: known, Latest: at}
+	return &signinends.UnsupportedKindError{Count: len(entries) - len(known), Kinds: kinds, Known: known, Latest: at}
 }
 
 // after waits for an entry after the position, and is to be called with the lock held.

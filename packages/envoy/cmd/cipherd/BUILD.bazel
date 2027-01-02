@@ -759,6 +759,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/roundtrip",
+        "//packages/envoy/signinclient/signinclienttest",
         "//packages/envoy/signinends",
         "//packages/envoy/signinends/signinendstest",
         "//packages/envoy/testpool",

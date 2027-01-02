@@ -169,7 +169,7 @@ func TestTheListIsCountedAndLoggedOnceForEachChange(t *testing.T) {
 	service.End(signinendstest.UnknownKind, "room-2")
 	rounds(3)
 	requireSeries(t, registry, "after two ends of an unknown kind", map[string]string{"unknown_ends_total": "2", "breaks_total": "0"})
-	lines(map[string]int{unknownKindMessage: 2, "level=ERROR": 2})
+	lines(map[string]int{unknownKindMessage: 2, "does not know: room": 2, "level=ERROR": 2})
 
 	service.Learn("person")
 	service.Fail(errors.New("the service is away"))
@@ -200,6 +200,44 @@ func TestTheListIsCountedAndLoggedOnceForEachChange(t *testing.T) {
 	rounds(2)
 	lines(map[string]int{brokenMessage: 1, CountsMessage: 4})
 	requireSeries(t, registry, "after a gap", map[string]string{"unknown_ends_total": "2", "breaks_total": "2"})
+}
+
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+func TestADoubtIsStoredAndToldAlsoWhereNoCutCanBegin(t *testing.T) {
+	for name, ends := range map[string]func(*signinendstest.Service){
+		"beside-good-ends": func(s *signinendstest.Service) { s.End("token", "token-1"); s.End("token", "") },
+		"beside-an-unknown-kind": func(s *signinendstest.Service) {
+			s.End("token", "")
+			s.End(signinendstest.UnknownKind, "room-2")
+			s.End("token", "token-3")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged logtest.Buffer
+			logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
+			service := signinendstest.New("h1")
+			list, _ := openList(t, service)
+			for range 2 {
+				if _, err := list.read(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			ends(service)
+			noServer := errors.New("no server of the hub can be reached")
+			list.begun = func(context.Context) error { return noServer }
+			_, err := list.read(t.Context())
+			list.log(err)
+			if !errors.Is(err, noServer) {
+				t.Errorf("the read ended with %v, want %v", err, noServer)
+			}
+			if start, _, err := list.store.Start(t.Context()); err != nil || !start.Doubted {
+				t.Errorf("the doubt is stored: %v (%v), want it stored", start.Doubted, err)
+			}
+			if got := strings.Count(logged.String(), doubtedMessage); got != 1 {
+				t.Errorf("the log tells of the doubt %d times, want once:\n%s", got, logged.String())
+			}
+		})
+	}
 }
 
 // overtaken is a service whose list another copy applies just before each of its answers.
