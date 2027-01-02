@@ -4,7 +4,7 @@
     "target": "//packages/dispatch:e2e_full_shard_2157",
     "tests": [
       {
-        "id": "e2e/table-controls.e2e.ts › k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read and clear it had, and Clear filters keeps Blocked on you › chromium › ",
+        "id": "e2e/table-controls.e2e.ts › k-keep: the Inbox keeps every field, sort, grouping, view, Mark all read and clear it had, and Clear filters keeps Asks waiting on you › chromium › ",
         "assertion": "with priority narrowed: Type option Question has the wrong row count"
       }
     ]

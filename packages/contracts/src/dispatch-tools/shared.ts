@@ -91,7 +91,7 @@ const WRITE_REFUSAL_RETRY =
   "On OVERLOADED or EDIT_QUEUE_FULL with no uncertain outcome, wait for Retry-After before resending. Check any separate picture uploads before resending the whole command.";
 
 const WRITE_RECIPIENTS_RULE =
-  "The CLI prints the people, sessions and roles selected when the write ran, when the response names them. Nobody means the audience was known and empty, among the events and recipients that you may see. " +
+  "The CLI prints the people, agents and roles selected when the write ran, when the response names them. Nobody means the audience was known and empty, among the events and recipients that you may see. " +
   "An unknown or missing audience does not mean nobody. Claims and routes may change before publication. Check the delivery record for the outcome.";
 
 const ASK_QUESTION_CONTRACT =
@@ -132,7 +132,7 @@ export const ASK_WAITS_ON_THE_ASSIGNEE =
   "That person is whom the ask addresses, not necessarily who replies next. A person's reply to an open ask gives the agent the turn. " +
   "Only a person can hand the ask to another person.";
 
-const HUMAN_AGREED_TO_DOCUMENT = "the human has agreed to every point in the document";
+const PERSON_AGREED_TO_DOCUMENT = "the person has agreed to every point in the document";
 
 const DOCUMENT_OWNER_RULE =
   "Use issue or a supported ref. For a document not attached to an issue, use project and artifact.";
@@ -404,7 +404,7 @@ const documentEditValidation: NonNullable<DispatchToolSpec["validation"]> = {
 
 const commentOwner = documentOwnerValidation(true);
 const COMMENT_OWNER_RULE =
-  "Use issue or a supported ref, unless session names the direct-post session or reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
+  "Use issue or a supported ref, unless session names the agent of a direct post or reply_to alone names a comment. For a document not attached to an issue, use project and artifact.";
 const COMMENT_UNDER_RULE =
   "under places the comment in its issue's conversation tree: name no project, artifact, quote, occurrence, reply_to or reply_to_ask with it.";
 const COMMENT_UNDER_EXCLUDES = [
@@ -763,7 +763,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
 }
 
 const MESSAGE_OWNER_RULE =
-  "issue is required unless in_reply_to names a message delivered to this session, which is the one message with no issue.";
+  "issue is required unless in_reply_to names a message delivered to you, which is the one message with no issue.";
 
 const messageValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => {
@@ -775,7 +775,7 @@ const messageValidation: NonNullable<DispatchToolSpec["validation"]> = {
 
 const readOwner = documentOwnerValidation(false);
 const READ_OWNER_RULE =
-  "Use issue, project or ref. A project alone lists its documents. To select one, add artifact.";
+  "Use issue, project or ref. A project alone lists the artifacts that no issue holds. To select one, add artifact.";
 const READ_MESSAGE_RULE =
   "Use message without issue, project, artifact, ref or comment to read a conversation.";
 const READ_COMMENT_RULE =
@@ -971,7 +971,7 @@ const COMMENT_ARGUMENT =
   "8+ character id prefix that is unique on its owner.";
 
 const SUGGESTION_DECISION_RULE =
-  "Any session or person may decide a suggestion on an open issue or a project document. Each suggestion takes one decision total. " +
+  "Any agent or person may decide a suggestion on an open issue or a project document. Each suggestion takes one decision total. " +
   "On ALREADY_ACTIONED, read the existing decision. On ANCHOR_ORPHANED, use dispatch resolve-comment to close the thread.";
 
 const FOLLOW_TARGET_RULE =
@@ -990,9 +990,7 @@ function followTargetArguments<E extends SchemaNode<E>>(z: SchemaApi<E>): ToolAr
   return {
     ask: z
       .string()
-      .describe(
-        "Ask id (uuid); an 8+ hex prefix unique among this session's own open asks works too."
-      )
+      .describe("Ask id (uuid); an 8+ hex prefix unique among your own open asks works too.")
       .optional(),
     comment: threadCommentArgument(z),
   };
@@ -1015,7 +1013,7 @@ function oneOfTwoValidation(
 const followTargetValidation = oneOfTwoValidation("ask", "comment", FOLLOW_TARGET_RULE);
 
 const FOLLOWERS_TARGET_RULE =
-  "Name exactly one of comment and issue: comment for the sessions that follow a comment thread, issue for the sessions subscribed to an issue.";
+  "Name exactly one of comment and issue: comment for the agents that follow a comment thread, issue for the agents subscribed to an issue.";
 
 const followersTargetValidation = oneOfTwoValidation("comment", "issue", FOLLOWERS_TARGET_RULE);
 
@@ -1440,7 +1438,7 @@ const CONVERSATION_SOURCES =
 
 const CONVERSATION_NODE_ANSWER =
   "The answer gives the node's address, state and revision. " +
-  "A session's write starts proposed and waits for a person to accept it in the issue's Conversation tab; a session's change of a settled node makes it proposed again. " +
+  "An agent's write starts proposed and waits for a person to accept it in the issue's Conversation tab; an agent's change of an accepted node makes it proposed again. " +
   "A stale --revision is refused with 409 NODE_CHANGED, and so is a change of words or a field a person wrote when the write names no --revision. A done or canceled issue takes no write.";
 
 const CHECK_WHENS = ["before_merge", "after_merge", "default_branch"] as const;
@@ -1664,7 +1662,6 @@ export {
   followersTargetValidation,
   followTargetArguments,
   followTargetValidation,
-  HUMAN_AGREED_TO_DOCUMENT,
   handoffValidation,
   ISSUE_REFERENCE,
   ISSUE_UPDATE_RULE,
@@ -1676,6 +1673,7 @@ export {
   mergeBotDayProblem,
   messageValidation,
   OWNER_REFERENCE,
+  PERSON_AGREED_TO_DOCUMENT,
   PLAN_TASK_WRITE_RULES,
   PRIORITY_SCHEDULING,
   preconditionArgument,

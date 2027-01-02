@@ -685,7 +685,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
 
 Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID has more than 1,024 bytes, or contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
 Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.
-A limited member gets the same code for each session of which Dispatch knows no login that names the project of the question or the thread, or, where that is in no project, one that the member sees.
+A limited member gets the same code for each session of which Dispatch knows no login that names the project of the ask or the thread, or, where that is in no project, one that the member sees.
 Unfollowing an ask or leaving a comment thread can still remove an older entry with an invalid ID.
 Only a person can remove one whose ID has more than 1,024 bytes: Dispatch refuses what a session with such an ID writes in its own name with `400 ACTOR_KIND`.
 Dispatch skips an invalid stored direct destination without dropping the event for its other recipients.
@@ -709,17 +709,17 @@ side. Because the stream keeps them, an agent whose connection was down when one
 published still gets it when it reconnects
 ([Messages a session missed](#messages-a-session-missed)).
 
-An issue with no priority of its own takes the priority of the nearest issue above it that has
-one. When a write to another issue changes that priority, or the issue it comes from (a change or
-a clear of an own priority above it, a move or a detach of an issue above it), Dispatch appends
+An issue with no priority level of its own takes the level of the nearest issue above it that has
+one. When a write to another issue changes that level, or the issue it comes from (a change or
+a clear of an own level above it, a move or a detach of an issue above it), Dispatch appends
 one `issue.updated` on the issue, in the same transaction as the write and with the writer as its
 actor, and publishes it on the issue's topic. Its payload is the whole issue without its strategic
 priorities (`advances`, `advances_revision`), which no published event holds, and its `changed` names
 `resolved_priority`, `priority_from` or both, whichever moved, and nothing else: an own P0
 set or cleared on an issue under a P0 issue names only `priority_from` on each issue under it that
-takes its priority from it, since their priority stays P0. The event is quiet: its envelope says
+takes its level from it, since their level stays P0. The event is quiet: its envelope says
 `quiet: true`, it wakes no route or claimant, and a session subscribed to the issue's topic is not
-shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
+shown it. The stream keeps it, so a reader that follows each issue's priority level, such as the Legion
 daemon, reads it there.
 
 Dispatch appends one `check.state_changed` whenever the settled state, the supporting result

@@ -335,7 +335,7 @@ func TestPlanAndApprovalAnswerTheFirstClaimsFailedReadBeforeALaterRefusal(t *tes
 				listener.watch(t, w.Db, plan.Run, "", nil)
 				review := w.Review(t, path, plan, apitest.CommandTick{Row: 0, Tick: true}, apitest.CommandTick{Row: 1, Tick: true})
 				apitest.RequireCommandStatus(t, "answer the first row's unavailable listener", review, http.StatusServiceUnavailable)
-				if code, text := testserver.RefusalOf(t, review); code != "ENVOY_UNAVAILABLE" || text != "the Envoy listener did not say whether session s-failing is still working" {
+				if code, text := testserver.RefusalOf(t, review); code != "ENVOY_UNAVAILABLE" || text != "the Envoy listener did not say whether agent s-failing is still working" {
 					t.Errorf("refusal = %s, want ENVOY_UNAVAILABLE in Dispatch's own words", review.Body)
 				}
 				if stored := w.ReadPlan(t, path); stored.Version != plan.Version {
@@ -474,7 +474,7 @@ func TestThePlansRefusalOfAClearedPriorityNamesNoHiddenParent(t *testing.T) {
 			apitest.RequireTaken(t, "stop the run", apitest.DispatchRequest(t, w.Bob, http.MethodPut, path+"/state", map[string]string{"state": "stopped"}, ""), http.StatusOK)
 		}
 		requireNamed := func(what, said string) {
-			if !strings.Contains(said, "would take priority 0 from "+row.named+",") || strings.Contains(said, hidden) {
+			if !strings.Contains(said, "would take P0 from "+row.named+",") || strings.Contains(said, hidden) {
 				t.Errorf("%s: %s is refused by %q, want it to name %s and never %s", row.title, what, said, row.named, hidden)
 			}
 		}

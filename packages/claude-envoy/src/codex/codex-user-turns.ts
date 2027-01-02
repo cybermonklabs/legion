@@ -52,7 +52,7 @@ export interface CodexUserTurnOptions {
 }
 
 export const CODEX_COMMAND_REFUSAL =
-  "a Codex session runs only the commands typed at its own terminal; nothing was sent"
+  "a Codex agent runs only the commands typed at its own terminal; nothing was sent"
 
 export const CODEX_BETWEEN_SESSIONS_REFUSAL =
   "The message was not sent: this Codex is on its way from one session to another, and the move has not ended. Send it again later."

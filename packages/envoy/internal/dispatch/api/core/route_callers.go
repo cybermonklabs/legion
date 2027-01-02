@@ -91,7 +91,7 @@ func CallerKindFactsOf(kind routing.CallerKind) CallerKindFacts {
 			}}
 	case routing.CallerFollower:
 		return CallerKindFacts{Name: "callerFollower", Auth: "any", code: apicode.FollowerForbidden, Path: "session_id",
-			Message:  "a session may follow or unfollow only itself; acting for another session needs the person scope",
+			Message:  "an agent may follow or unfollow only itself; acting for another agent needs the person scope",
 			LateGate: (*Server).gatePathSession}
 	case routing.CallerAccessAccount:
 		return CallerKindFacts{Name: "callerAccessAccount", Auth: "bearer", code: apicode.AccessAccountRequired, BrowserLate: true,

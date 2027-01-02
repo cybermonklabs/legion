@@ -304,9 +304,9 @@ function linkTo(container: HTMLElement, reference: string): HTMLAnchorElement | 
 
 const CITED: readonly (readonly [post: string, address: string, citation: string])[] = [
   ["a comment", COMMENT, "CORE-1 · comment by alice"],
-  ["an ask", ASK, "CORE-1 · question by Release planner"],
-  ["an ask's question part", `${ASK}#b-q1`, "CORE-1 · question by Release planner"],
-  ["an ask's option part", `${ASK}#b-o2`, "CORE-1 · question by Release planner"],
+  ["an ask", ASK, "CORE-1 · ask by Release planner"],
+  ["an ask's question part", `${ASK}#b-q1`, "CORE-1 · ask by Release planner"],
+  ["an ask's option part", `${ASK}#b-o2`, "CORE-1 · ask by Release planner"],
   ["an ask's answer part", `${ASK}#b-a1`, "CORE-1 · answer by alice"],
   ["a message", MESSAGE, "CORE-1 · message by Release planner"],
   ["a block of a comment", `${COMMENT}#b-b2`, "CORE-1 · block of a comment by alice"],
@@ -340,7 +340,7 @@ test("a bare address of an ask's part that writes the ask's id short reads nothi
     await waitFor(() =>
       expect(client.getQueryState(["references", "to", address, "node"])?.status).toBe("success")
     );
-    await waitFor(() => expect(view.container.textContent).toBe("See CORE-1 · question first."));
+    await waitFor(() => expect(view.container.textContent).toBe("See CORE-1 · ask first."));
     expect(api.getAsk).not.toHaveBeenCalledWith(short);
     expect(client.getQueryState(["ask", short])).toBeUndefined();
   } finally {
@@ -362,7 +362,7 @@ test("a #id reads as its question's own words, and an address of the same ask as
     issue: "CORE-1",
     kind: "message",
   };
-  const citation = "CORE-1 · question by Release planner";
+  const citation = "CORE-1 · ask by Release planner";
   const view = body(`Settle #q2 first, as ${ASK} asks.`, freshClient(), source);
   try {
     await waitFor(() =>
@@ -386,10 +386,8 @@ test("an answer part whose ask's read failed reads as its key and question, with
   expect(client.getQueryState(["ask", FAILED_ASK_ID])?.status).toBe("error");
   const view = body(`See ${address} first.`, client);
   try {
-    await waitFor(() =>
-      expect(linkTo(view.container, address)?.textContent).toBe("CORE-1 · question")
-    );
-    expect(view.container.textContent).toBe("See CORE-1 · question first.");
+    await waitFor(() => expect(linkTo(view.container, address)?.textContent).toBe("CORE-1 · ask"));
+    expect(view.container.textContent).toBe("See CORE-1 · ask first.");
   } finally {
     view.unmount();
   }
@@ -590,8 +588,8 @@ test("the names store names each post the page's batched read answered by its ci
   const names = namesOf({ issue: issueDetails(), targets: TARGETS });
   expect(Object.fromEntries(names)).toEqual({
     [COMMENT]: "CORE-1 · comment by alice",
-    [ASK]: "CORE-1 · question by Release planner",
-    [`${ASK}#b-o2`]: "CORE-1 · question by Release planner",
+    [ASK]: "CORE-1 · ask by Release planner",
+    [`${ASK}#b-o2`]: "CORE-1 · ask by Release planner",
     [`${ASK}#b-a1`]: "CORE-1 · answer by alice",
     [MESSAGE]: "CORE-1 · message by Release planner",
     [`${COMMENT}#b-b2`]: "CORE-1 · block of a comment by alice",
@@ -643,7 +641,7 @@ test("the issue page's row draws a post reference by its citation, whole, and an
     const row = (reference: string): string | null | undefined =>
       view.container.querySelector(`a[data-row-reference="${reference}"]`)?.textContent;
     await waitFor(() => expect(row(COMMENT)).toBe(`CORE-1 · comment by ${LONG_LOGIN}`));
-    expect(row(ASK)).toBe("CORE-1 · question by Release planner");
+    expect(row(ASK)).toBe("CORE-1 · ask by Release planner");
     expect(row(edited)).toBe("CORE-1 · comment by alice · edited");
   } finally {
     view.unmount();

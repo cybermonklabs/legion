@@ -194,7 +194,7 @@ export async function resolveIdPrefix<Item extends { readonly id: string }>(
   tool: string,
   kind: "ask" | "comment" | "message",
   id: string,
-  ownerName: string,
+  ownerName: string | undefined,
   list: () => Promise<readonly Item[]>,
   candidates?: PrefixCandidates<Item>
 ): Promise<string> {
@@ -221,10 +221,11 @@ export async function resolveIdPrefix<Item extends { readonly id: string }>(
   if (candidates !== undefined) {
     throw new ToolInputError(tool, [candidates.refusal(matches, all)], { aboutAFlag: false });
   }
+  const own = ownerName === undefined ? `your own open ${kind}s` : undefined;
   throw new ToolInputError(tool, [
     matches.length === 0
-      ? `${kind} id ${id} matches none of the ${kind}s on ${ownerName}; use the full id`
-      : `${kind} id ${id} matches ${matches.length} ${kind}s on ${ownerName}; use the full id`,
+      ? `${kind} id ${id} matches none of ${own ?? `the ${kind}s on ${ownerName}`}; use the full id`
+      : `${kind} id ${id} matches ${matches.length} ${own === undefined ? `${kind}s on ${ownerName}` : `of ${own}`}; use the full id`,
   ]);
 }
 export interface ReplyTarget {

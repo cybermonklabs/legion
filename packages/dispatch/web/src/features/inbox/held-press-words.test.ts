@@ -15,7 +15,7 @@ const two: HeldItem = {
   ],
   kind: "request",
 };
-const none: HeldItem = { changes: false, documents: [], kind: "question" };
+const none: HeldItem = { changes: false, documents: [], kind: "ask" };
 
 test.each([
   [
@@ -64,7 +64,7 @@ test.each([
     "Answer on a question edited as it was pressed",
     { action: "answer", because: "edited" },
     none,
-    "Not sent: the question was edited just as you pressed. Press again to send.",
+    "Not sent: the ask was edited just as you pressed. Press again to send.",
   ],
   [
     "Send request for changes on a request edited as it was pressed",

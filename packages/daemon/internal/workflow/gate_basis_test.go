@@ -87,7 +87,7 @@ const basisOpenedBody = "Design gate opened on an ancestor's approval.\n" +
 	"- A person's approval of this document stands for its version 3.\n" +
 	"- The person is user:alice.\n" +
 	"- Dispatch recorded this approval at 2026-09-22T10:00:00Z.\n" +
-	"- The checks of LEGION-208 serve these requirements of LEGION-100:\n" +
+	"- The checks of LEGION-208 serve these statements of LEGION-100:\n" +
 	"  - dispatch://LEGION-100/spec#b-r1@v3\n" +
 	"  - dispatch://LEGION-100/spec#b-r2@v3\n" +
 	"- The architect session session-architect registered this step.\n" +

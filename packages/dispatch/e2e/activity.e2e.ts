@@ -285,14 +285,14 @@ test("the activity line formats a quoted question", async ({ browser }, testInfo
     await page.goto(`/issues/${key}/activity`);
     const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
     const asked = rows.filter({ hasText: "asked" });
-    const edited = rows.filter({ hasText: "edited the question" });
+    const edited = rows.filter({ hasText: "edited the ask" });
     await expect(asked).toHaveCount(1);
     await expect(edited).toHaveCount(1);
 
     await expect(asked.locator("strong")).toHaveText("Ship");
     await expect(edited.locator("strong")).toHaveText("Hold");
     await expect(asked).toContainText("asked “Ship the release tonight?”");
-    await expect(edited).toContainText(`edited the question "${editedOnOneLine}"`);
+    await expect(edited).toContainText(`edited the ask "${editedOnOneLine}"`);
     await expect(edited.locator("code")).toHaveText("bun run verify");
     await expectFormattedAtOneLine(asked, askedQuestion, askedSources);
     await expectFormattedAtOneLine(edited, editedQuestion, editedSources);
@@ -315,7 +315,7 @@ test("the margin's pinned event line formats the same quoted question", async ({
     const page = await alice.newPage();
     await page.goto(`/issues/${key}/activity`);
     const rows = page.getByRole("list", { name: "Issue activity" }).getByRole("listitem");
-    const edited = rows.filter({ hasText: "edited the question" });
+    const edited = rows.filter({ hasText: "edited the ask" });
     await edited.getByRole("button", { name: "Pin" }).click();
     await expect(edited.getByRole("button", { name: "Unpin" })).toBeVisible();
 

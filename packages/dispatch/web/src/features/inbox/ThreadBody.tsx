@@ -1163,7 +1163,7 @@ function AskThreadBody({
   );
 }
 
-const ENDED_SESSION_LINE = "Not in the live session list — it may have ended.";
+const ENDED_SESSION_LINE = "Not in the list of live agents — it may have ended.";
 
 function LiveTurnNote({
   answered,

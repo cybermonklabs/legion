@@ -43,7 +43,7 @@ export function useIssueBlockedBy(issueKey: string, onSaved: () => void): Blocke
   const write = useKeyedWrite({
     inline: true,
     label: (keys: readonly string[]) =>
-      keys.length === 0 ? `${issueKey} waits on nothing` : `${issueKey} waits on ${keys.join(" ")}`,
+      keys.length === 0 ? `${issueKey} needs nothing` : `${issueKey} needs ${keys.join(" ")}`,
     target: () => `issue:${issueKey}`,
     request: (keys: readonly string[]) => issuePatchRequest(issueKey, { blocked_by: [...keys] }),
     onSettled: () => guard.release(),
@@ -54,7 +54,7 @@ export function useIssueBlockedBy(issueKey: string, onSaved: () => void): Blocke
   });
   const doubted = doubtedNote(
     write.error,
-    `what ${issueKey} waits on`,
+    `what ${issueKey} needs`,
     "saved",
     "Saving again sends what the box holds now as a new write."
   );
@@ -74,7 +74,7 @@ export function useIssueBlockedBy(issueKey: string, onSaved: () => void): Blocke
     unansweredLine:
       doubted ??
       (ended !== null && !(ended instanceof ApiError)
-        ? `Could not save what ${issueKey} waits on.`
+        ? `Could not save what ${issueKey} needs.`
         : undefined),
   };
 }

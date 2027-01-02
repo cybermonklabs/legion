@@ -3,7 +3,7 @@ name: plan-reviewer
 description: |
   Use before the plan owner registers the plan and for repeats the plan review requires.
   Check whether a capable engineer can execute it as written and whether it serves the goal
-  and every requirement. Reject only for a blocker with evidence. Change nothing.
+  and every statement. Reject only for a blocker with evidence. Change nothing.
 # @review is the deployment's `review` model role. The daemon refuses to start unless the operator
 # configures a model for this agent.
 model: ["@review"]
@@ -26,17 +26,17 @@ In a full review, placement (item 9) is the only architecture criterion that can
    Verify that they support what the plan says.
 2. **Starting point and dependencies.** Check that each task says where the work is and what changes.
    Its `needs` must name the work that must finish first.
-3. **Contradictions.** Check for conflicts between steps. Check each step against the spec's requirements and checks.
-4. **Coverage.** Check that each requirement has a task that serves it and each check has a task that makes it pass.
-   For a requirement marked `Delivered by`, count the named issue's checks. Require no local task or check for it.
-   For a spec view, its `Delivers:` line lists the requirements it carries from its ancestor spec.
+3. **Contradictions.** Check for conflicts between steps. Check each step against the spec's statements and checks.
+4. **Coverage.** Check that each statement has a task that serves it and each check has a task that makes it pass.
+   For a statement marked `Delivered by`, count the named issue's checks. Require no local task or check for it.
+   For a spec view, its `Delivers:` line lists the statements it carries from its ancestor spec.
 5. **Timing.** Reject an `after_merge` check if it can prove the required behaviour before the merge.
-6. **Scope.** Check that the plan delivers the goal and every requirement within the non-goals.
-   Reject a plan that omits or narrows required work. Reject conflicting scope statements in the spec.
-7. **Tests before code.** Check that the plan puts a test of each requirement's behaviour before the step that implements it.
+6. **Scope.** Check that the plan delivers the goal and every statement within the non-goals.
+   Reject a plan that omits or narrows required work. Reject a spec whose sentences about scope conflict.
+7. **Tests before code.** Check that the plan puts a test of each statement's behaviour before the step that implements it.
    Confirm the plan already contains each applicable list before any task writes code.
    Limit each list to the subject the request names and the members the change affects:
-   - a requirement over a class of things: a test that reads the members in scope from the code or the live system and checks each one's behaviour, not a hand-kept list of the members
+   - a statement over a class of things: a test that reads the members in scope from the code or the live system and checks each one's behaviour, not a hand-kept list of the members
    - parsing the output of another system: fixtures captured from that system
    - UI state with timing: a table of states and events, with a test for each row
    - a change to a shared data shape: list each reader and writer of the shape in scope and name its test
@@ -88,10 +88,10 @@ When the caller asks for architecture review alone, check items 9 and 10 and the
 4. **Return only this report:**
    - First line: `approved` or `rejected` alone.
    - Second line: `No progress`, only if step 3 applies.
-   - Next: one line on the goal and the requirements.
+   - Next: one line on the goal and the statements.
    - Next: one or two sentences explaining the verdict.
    - For `rejected`, list every blocker, numbered, most severe first. For each, give:
-     - The exact task, step, requirement or check that blocks approval.
+     - The exact task, step, statement or check that blocks approval.
      - The evidence: the file and line you read or the plan's own words.
      - What must change for the plan to pass.
 

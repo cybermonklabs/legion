@@ -910,7 +910,7 @@ func TestTheStopRouteAnswersNoAnswerForASilentAbsentOrUnreadableSession(t *testi
 	}}
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: source, Clock: fake})
 	absent := testserver.PostInterrupt(t, handler, "absent")
-	expectStopRefusal(t, absent, apicode.AgentNoAnswer, "no session is listening")
+	expectStopRefusal(t, absent, apicode.AgentNoAnswer, "no agent is listening")
 	expectStopCause(t, absent, "no responder")
 	_, cases := agentstreamtest.StopCases(t)
 	for _, row := range cases {

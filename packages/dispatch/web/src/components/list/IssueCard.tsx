@@ -98,7 +98,7 @@ export function IssueCard({
           issue={issue}
         />
         {issue.open_asks === 0 ? null : (
-          <span title={`${issue.open_asks} open asks`}>
+          <span title={`${issue.open_asks} open ${issue.open_asks === 1 ? "ask" : "asks"}`}>
             <Count attention value={issue.open_asks} />
           </span>
         )}

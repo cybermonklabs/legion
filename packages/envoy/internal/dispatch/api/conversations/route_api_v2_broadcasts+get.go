@@ -13,7 +13,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightOpenOnly,
 		Read:  core.ReadNoHistory,
 		Description: "The broadcasts, which need the person scope, newest first, each " +
-			"with recipients, how many sessions it reached, and replies, how many of them answered. Both count only the " +
+			"with recipients, how many agents it reached, and replies, how many of them answered. Both count only the " +
 			"recipients whose copy the caller may read, and a broadcast with none is left out. limit 1 " +
 			"to 200 (default 50) and offset.",
 		Handler:  (&Server{Server: s}).listBroadcastsV2,

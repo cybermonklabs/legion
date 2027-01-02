@@ -36,7 +36,7 @@ test("every failed attempt that was tried says that a Retry is a new request, an
   expect(failureGuidance({ state: "failed" })).toBe(retryGuidance);
   expect(failureGuidance({ neverTried: true, state: "failed" })).toBeUndefined();
   expect(failureGuidance({ answeredWithError: true, state: "failed" })).toBe(
-    `The session answered with an error. ${retryGuidance}`
+    `The agent answered with an error. ${retryGuidance}`
   );
   for (const state of ["pending", "sent", "queued"] as const) {
     expect(failureGuidance({ state })).toBeUndefined();
@@ -92,7 +92,7 @@ test("an accepted attempt that failed reads out its stored error, whoever stored
   const accepted = { accepted_as: "user_turn" } as const;
   expect(
     acceptedAttemptFailure({ ...accepted, envelope_id: "e1", error: "it refused", state: "failed" })
-  ).toBe("The session answered: it refused");
+  ).toBe("The agent answered: it refused");
   expect(
     acceptedAttemptFailure({ ...accepted, envelope_id: null, error: "it refused", state: "failed" })
   ).toBe("Accepted as a turn of the live conversation. The attempt failed: it refused");
@@ -181,10 +181,10 @@ test("a session's delivery modes are the listed capabilities that are modes, in 
 
 test("the no-delivery-mode line says why an empty list and a list of unknown capabilities take none", () => {
   expect(noDeliveryLine([])).toBe(
-    "This session advertises no delivery mode, so a message sent here records a failed attempt. A session advertises none while its plugin cannot reach its conversation."
+    "This agent advertises no delivery mode, so a message sent here records a failed attempt. An agent advertises none while its plugin cannot reach its conversation."
   );
   expect(noDeliveryLine(["future-capability"])).toBe(
-    "This session advertises no delivery mode, so a message sent here records a failed attempt. None of the capabilities it lists is a delivery mode this Dispatch knows."
+    "This agent advertises no delivery mode, so a message sent here records a failed attempt. None of the capabilities it lists is a delivery mode this Dispatch knows."
   );
 });
 

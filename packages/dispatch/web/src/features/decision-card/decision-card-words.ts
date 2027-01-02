@@ -10,7 +10,7 @@ export const DECISION_LINE_WORDS = Object.freeze({
 
 export const DECISION_STATE_WORDS = Object.freeze({
   changed_by: "Changed by",
-  kept_by: "Kept by",
+  kept_by: "Agreed by",
   replaced: "Replaced",
   waiting_review: "Waiting for review",
 } as const);

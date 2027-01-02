@@ -317,7 +317,7 @@ test("a held header picker keeps focus and steps its choice but Enter sends noth
 
     await answer(id, stored.id, "Model set to anthropic/model-b.");
     await publishAgentStreamFrame(id, reported(3, "anthropic/model-b", "auto"));
-    await expect(status).toHaveText("The session answered: Model set to anthropic/model-b.");
+    await expect(status).toHaveText("The agent answered: Model set to anthropic/model-b.");
     await expect(shownModel).toHaveText("anthropic/model-b");
     await expect(thinking).not.toHaveAttribute("aria-disabled", "true");
     await expectStep(thinking, "low");

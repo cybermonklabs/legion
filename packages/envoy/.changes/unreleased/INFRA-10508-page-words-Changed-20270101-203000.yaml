@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  Each page of Dispatch gives a thing one name. "Needs you", "Blocked on you" and "Waiting on me" are now "Waiting on you" for what is your turn, "Asks waiting on you" for the count of asks, and "Open asks" where the asks can wait on anyone. P0 to P3 is the "Priority level", and a project's tab "Documents" is "Artifacts".
+  The `- [ ]` lines of a document are a "checklist", also in the editor's Insert menu, so `/task` finds nothing there and `/check` finds it.
+time: 2027-01-01T20:30:00Z
+custom:
+  Issue: INFRA-10508

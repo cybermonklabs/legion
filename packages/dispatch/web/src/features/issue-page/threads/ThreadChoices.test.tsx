@@ -20,7 +20,12 @@ test("the choices above the threads are the shared chips in the page's colours, 
   render(<Host />);
   const chips = screen.getAllByRole("button");
   const pressed = () => chips.map((chip) => chip.getAttribute("aria-pressed"));
-  expect(chips.map((chip) => chip.textContent)).toEqual(["Mine", "Waiting on me", "All", "Agents"]);
+  expect(chips.map((chip) => chip.textContent)).toEqual([
+    "Mine",
+    "Waiting on you",
+    "All",
+    "Agents",
+  ]);
   expect(pressed()).toEqual(["false", "false", "true", "false"]);
   for (const chip of chips) {
     expect(chip).toHaveAttribute("data-design-focus");

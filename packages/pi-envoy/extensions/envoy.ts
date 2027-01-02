@@ -884,13 +884,13 @@ const ASK_SELF_CHECK_PROMPT = (
   return (
     "Your run has just ended. " +
     `${promptAsks}\n\n` +
-    "Are you right now waiting on a human for anything none of those asks covers? " +
+    "Are you right now waiting on a person for anything none of those asks covers? " +
     "Answer with exactly one word and nothing else: WAITING or PROCEEDING. " +
-    "WAITING — you stopped because you need a decision, an approval, or information from a human " +
+    "WAITING — you stopped because you need a decision, an approval, or information from a person " +
     "that none of those asks covers and that is not already on its way; something they put off " +
     "for later, or promised and then did not send, is not on its way. " +
     "PROCEEDING — you finished, you will carry on by yourself, or you are waiting only on open " +
-    "asks, tools, subagents, or events, including a message, an answer, or an event a human " +
+    "asks, tools, subagents, or events, including a message, an answer, or an event a person " +
     "already said they will send and that is on its way: a reply on its way is an event, not an " +
     "open question."
   );
@@ -908,9 +908,9 @@ const ASK_SELF_CHECK_TIMEOUT_MS = 60_000;
 const ASK_CHECKS_PER_PERIOD = 5;
 
 const UNASKED_WAIT_REMINDER =
-  "You just said you are waiting on a human for something no open ask in Dispatch covers. " +
+  "You just said you are waiting on a person for something no open ask in Dispatch covers. " +
   "Open it now: an ask block in the document it concerns (dispatch doc-edit), or " +
-  "dispatch ask for a to-do only a human can do, naming exactly what you need and from whom.";
+  "dispatch ask for a to-do only a person can do, naming exactly what you need and from whom.";
 
 interface AskAwarenessState {
   readonly session_id: string;
@@ -1160,7 +1160,7 @@ const failedOutcome = (reason: string): HandledOutcome => ({
 });
 
 const COMMAND_NOT_KNOWN_REPLY =
-  "This session cannot tell whether the command ran before, so its result is unknown. Pi did not run it now. Ask the session first, since it may have the output. To run the command again, send it as a new message.";
+  "This agent cannot tell whether the command ran before, so its result is unknown. Pi did not run it now. Ask the agent first, since it may have the output. To run the command again, send it as a new message.";
 
 class FrameReturnedError extends Error {
   constructor(readonly refusal: RefusalClass) {
@@ -1172,7 +1172,7 @@ class CommandLateError extends Error {
   override readonly name = "CommandLateError";
 
   constructor() {
-    super("the session could not start the command in time");
+    super("the agent could not start the command in time");
   }
 }
 
@@ -4593,7 +4593,7 @@ function* acceptPersonTurn(
       if (needsReservation) {
         const isFull = pendingInputCount({ owner }) >= AGENT_STREAM_LIMITS.withdrawnMessages;
         if (isFull && !storedShell) {
-          const error = `This session already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`;
+          const error = `This agent already holds ${AGENT_STREAM_LIMITS.withdrawnMessages} pending Dispatch messages. Please resend later.`;
           refuseOffWorker({
             answerOnce,
             sendAnswer,

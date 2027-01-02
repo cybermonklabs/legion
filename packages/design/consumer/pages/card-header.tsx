@@ -85,7 +85,7 @@ export function Page() {
       ? {
           write: {
             kind: "failed" as const,
-            detail: "Could not update the priority of CORE-1.",
+            detail: "Could not update the priority level of CORE-1.",
             retry: {
               kind: "button" as const,
               label: "Retry",

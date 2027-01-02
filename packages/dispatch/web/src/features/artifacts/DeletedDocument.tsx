@@ -73,13 +73,13 @@ export function DeletedDocumentRoute({
         : listAllProjectDocuments(owner.project, true),
   });
   if (documents.isPending) {
-    return <p className={textMutedOnCanvas}>Loading document…</p>;
+    return <p className={textMutedOnCanvas}>Loading artifact…</p>;
   }
   if (documents.isError) {
     return (
       <QueryError
         error={documents.error}
-        message="Could not load this document."
+        message="Could not load this artifact."
         onRetry={() => documents.refetch()}
         retrying={documents.isFetching}
       />
@@ -90,7 +90,7 @@ export function DeletedDocumentRoute({
     return children;
   }
   if (artifact.deleted_at === undefined) {
-    return <p className={textMutedOnCanvas}>Loading document…</p>;
+    return <p className={textMutedOnCanvas}>Loading artifact…</p>;
   }
   return <DeletedDocument artifact={artifact} />;
 }

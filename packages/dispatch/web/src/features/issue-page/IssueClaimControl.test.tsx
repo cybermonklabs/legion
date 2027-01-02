@@ -1093,7 +1093,7 @@ test("a host that raises a tooltip keeps the unread registry in the title and dr
   try {
     await waitFor(() =>
       expect(screen.getByTestId("issue-claim").getAttribute("title")).toContain(
-        "Couldn't check whether that session is still running"
+        "Couldn't check whether that agent is still running"
       )
     );
     expect(screen.queryByTestId("issue-claim-unchecked")).toBeNull();

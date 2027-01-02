@@ -1107,7 +1107,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     if (message.kind === "person" && unread().length >= WITHDRAWABLE_MESSAGE_LIMIT) {
       return {
         as: "prompt",
-        deny: `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+        deny: `This agent already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
       }
     }
     if (message.kind === "person" && entersTurn()) {

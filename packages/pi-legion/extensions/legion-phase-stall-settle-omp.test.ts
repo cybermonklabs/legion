@@ -109,7 +109,7 @@ test.skipIf(skip)(
     expect(turns).toHaveLength(2);
     expect(userText(turns[0] as Request)).not.toContain("no open ask in Dispatch");
     expect(userText(turns[1] as Request)).toContain(
-      "You just said you are waiting on a human for something no open ask in Dispatch covers."
+      "You just said you are waiting on a person for something no open ask in Dispatch covers."
     );
     expect(userText(turns[1] as Request)).toContain("dispatch ask");
     const selfChecks = pane.selfChecks();

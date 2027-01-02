@@ -2891,7 +2891,7 @@ const refusedForProjects = (root: string) =>
   [root, `${root}.>`].map((topic) => ({ topic, reason: "repository_not_in_project" }));
 
 const UNASKED_WAIT_NUDGE =
-  "You just said you are waiting on a human for something no open ask in Dispatch covers. Open it now: an ask block in the document it concerns (dispatch doc-edit), or dispatch ask for a to-do only a human can do, naming exactly what you need and from whom.";
+  "You just said you are waiting on a person for something no open ask in Dispatch covers. Open it now: an ask block in the document it concerns (dispatch doc-edit), or dispatch ask for a to-do only a person can do, naming exactly what you need and from whom.";
 
 const ASK_REMINDER_TYPE = "dispatch-ask-reminder";
 
@@ -18930,7 +18930,7 @@ describe("envoy OMP extension", () => {
           "a host mode that cannot run it",
           "/new",
           { handled: "unavailable" },
-          "/new was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          "/new was not run: this agent's program cannot run typed input from Dispatch; nothing was sent.",
           "refused",
         ],
         [
@@ -18972,14 +18972,14 @@ describe("envoy OMP extension", () => {
           "a bare slash",
           "/",
           { handled: "unavailable" },
-          "This message was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          "This message was not run: this agent's program cannot run typed input from Dispatch; nothing was sent.",
           undefined,
         ],
         [
           "a blank bang line",
           "! \t",
           { handled: "unavailable" },
-          "This message was not run: this session's host cannot run typed input from Dispatch; nothing was sent.",
+          "This message was not run: this agent's program cannot run typed input from Dispatch; nothing was sent.",
           undefined,
         ],
         [
@@ -19801,7 +19801,7 @@ describe("envoy OMP extension", () => {
           );
           expect(replies.find((reply) => reply.path.includes(NEXT_MESSAGE_ID))?.body).toMatchObject(
             {
-              body: "!printf hi\n\nThe command was not run: this session is still running !sleep 600.",
+              body: "!printf hi\n\nThe command was not run: the agent is still running !sleep 600.",
               command_outcome: "refused",
             }
           );
@@ -20668,7 +20668,7 @@ describe("envoy OMP extension", () => {
         await replied(1);
 
         expect(replies[0]?.body).toMatchObject({
-          body: "!printf hi\n\nThe command was not run: this session is shutting down.",
+          body: "!printf hi\n\nThe command was not run: the agent is shutting down.",
           command_outcome: "not_sent",
         });
         expect(sends).toEqual([]);
@@ -21277,7 +21277,7 @@ describe("envoy OMP extension", () => {
           actor: { id: "ses_delivery", kind: "session" },
           attempt: 1,
           body: expect.stringMatching(
-            /^\/compact was not run: this session's agent, version \S+, cannot run commands sent from Dispatch; nothing was sent\.$/
+            /^\/compact was not run: this agent's program, version \S+, cannot run commands sent from Dispatch; nothing was sent\.$/
           ),
           command_outcome: "refused",
         },

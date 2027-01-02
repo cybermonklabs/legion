@@ -735,7 +735,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     ): Promise<ModCallResults[N]> {
       if (closed) return Promise.reject(new ModRequestNotSentError("the mod link is closed"))
       if (present === undefined) {
-        return Promise.reject(new ModRequestNotSentError("this session has no link to Claude Code"))
+        return Promise.reject(new ModRequestNotSentError("this agent has no link to Claude Code"))
       }
       const { timeoutMs = MOD_REQUEST_TIMEOUT_MS } = requestOptions
       const id = randomUUID()

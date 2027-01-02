@@ -7,6 +7,7 @@ import type {
   Version,
 } from "@legion/contracts";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
 import { Button, IconButton, PaletteScope, TextButton } from "@legion/design/ui";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
@@ -1566,13 +1567,11 @@ export function ProofDocument({
       {}
       {page && version === undefined && openDecision !== undefined ? (
         <nav
-          aria-label="Open decisions"
+          aria-label={DISPATCH_NAMES.open_asks}
           className={`flex min-h-11 items-center gap-2 ${tooltips ? "md:h-7 md:min-h-0" : "md:min-h-7"}`}
         >
           <span className={countPill}>
-            {openBlockAsks.length === 1
-              ? "1 open decision"
-              : `${openBlockAsks.length} open decisions`}
+            {openBlockAsks.length === 1 ? "1 open ask" : `${openBlockAsks.length} open asks`}
           </span>
           {}
           <PlainText
@@ -1601,7 +1600,7 @@ export function ProofDocument({
               <PaletteScope name={palette}>
                 <IconButton
                   icon="chevron-right"
-                  label="Next open decision"
+                  label="Next open ask"
                   onClick={() =>
                     setOpenDecisionIndex((current) => (current + 1) % openBlockAsks.length)
                   }

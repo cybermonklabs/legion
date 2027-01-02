@@ -69,7 +69,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"If Dispatch cannot order the merges, the check has no subject and reads unknown (read_failed). " +
 		"Each subject carries {basis, answer, reason, roles, no_role, results, ci}. Its state comes only from results at its commit. " +
 		"A subject reads yes for a pass, no for fail or no_result, or unknown for pass_and_fail or read_failed. Its results are the IDs that decide that state. " +
-		"A pass stands only when one stands at every subject. roles lists the roles whose passes stand at each subject. no_role is true only if each subject has a standing pass from a session with no role. " +
+		"A pass stands only when one stands at every subject. roles lists the roles whose passes stand at each subject. no_role is true only if each subject has a standing pass recorded with no role. " +
 		"roles never includes an empty role. An unknown answer takes the reason pass_and_fail when a subject holds a pass and a fail. " +
 		"Each result's commit_stands is at_basis with the matched basis, other_commit, or unknown with a reason (repository_unreadable, no_github_reader or read_failed). " +
 		"For a branch basis, the branch must carry the commit. An at_basis decision names the linked repository on the basis if it matches there, whether that basis is a pull request head or a branch. " +

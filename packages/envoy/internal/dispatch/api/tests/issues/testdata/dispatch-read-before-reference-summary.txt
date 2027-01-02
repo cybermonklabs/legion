@@ -13,7 +13,7 @@ Due date: none
 Progress: children 0/1
 External links:
 - none
-Documents:
+Artifacts:
 - spec (spec.md, doc)
 - verification-md (verification.md, doc)
 Open asks:
@@ -35,6 +35,6 @@ Referenced by:
 - mentions from ask dispatch://RSN-2/ask/<id 5> · to issue RSN-1
 - mentions from comment dispatch://RSN-2/comment/<id 6> · to issue RSN-1
 - parent of issue dispatch://RSN-4 (A part of the work · <time>)
-- blocks issue dispatch://RSN-3 (It waits · <time>)
+- needed by issue dispatch://RSN-3 (It waits · <time>)
 Links:
 - none

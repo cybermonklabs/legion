@@ -1,4 +1,5 @@
 import { awaitsDecision } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { type ReactNode, useLayoutEffect } from "react";
 import type { CredentialRequests } from "../../api/credential-pending";
 import { holdFirstScreenWithoutContent } from "../../lib/browser-timings";
@@ -71,7 +72,9 @@ export function emptyStateMessage({
   if (credentials.status !== "listed" || credentials.requests.some(awaitsDecision)) {
     return undefined;
   }
-  return selection.length === 0 ? "Nothing needs anyone" : "Nothing needs you";
+  return selection.length === 0
+    ? "Nothing is waiting on anyone"
+    : DISPATCH_NAMES.nothing_is_waiting_on_you;
 }
 
 /** What the list says where the reader's thread read was refused (`InboxThreadRows.refused`). */

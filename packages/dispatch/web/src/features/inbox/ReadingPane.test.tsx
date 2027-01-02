@@ -1390,7 +1390,7 @@ test("on a phone the card lists the second document with no state, holds Approve
       ])
     );
     expect(shownTab()).toBe("verification.md v2");
-    expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    expectWaitingState(item, "Verification v2", "Verification v2 is waiting on you");
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
     expect(paneApproves()[0]).not.toHaveAttribute("aria-disabled");
@@ -1419,7 +1419,7 @@ test("on a phone the card lists the waiting lead document as awaiting approval w
       "spec.md v4 · Awaiting approval",
       "verification.md v2",
     ]);
-    expectWaitingState(item, "Spec v4", "Spec v4 awaits you");
+    expectWaitingState(item, "Spec v4", "Spec v4 is waiting on you");
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
     expectCard({ approve: true, earlier: true });
@@ -1451,7 +1451,7 @@ test("on a phone the card lists verification.md v2 as awaiting approval, not the
       documents.compareDocumentPosition(drawn) & Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeGreaterThan(0);
     expect(item).not.toHaveTextContent("Approved");
-    expectWaitingState(item, "Verification v2", "Verification v2 awaits you");
+    expectWaitingState(item, "Verification v2", "Verification v2 is waiting on you");
     expectNoApprovalState(mark);
     expectCard({ approve: true, earlier: false });
   } finally {
@@ -1521,7 +1521,7 @@ test("on a phone the card lists each document that waits as awaiting approval", 
         "verification.md v2 · Awaiting approval",
       ])
     );
-    expectWaitingState(approvalItem(), "2 await you");
+    expectWaitingState(approvalItem(), "2 waiting on you");
     expectNoApprovalState(mark);
     expect(paneApproves()).toHaveLength(1);
     expect(paneApproves()[0]).not.toHaveAttribute("aria-disabled");
@@ -1711,7 +1711,7 @@ test("on a phone the card keeps its documents' states while an edited approval i
     const pane = screen.getByTestId("inbox-pane");
     const states = ["spec.md v4 · Approved", "verification.md v2 · Awaiting approval"];
     await waitFor(() => expect(requestDocumentLines()).toEqual(states));
-    expectWaitingState(approvalItem(), "Verification v2", "Verification v2 awaits you");
+    expectWaitingState(approvalItem(), "Verification v2", "Verification v2 is waiting on you");
     expectNoApprovalState(mark);
     expectCard({ approve: true, earlier: false });
     await userEvent.setup().click(within(pane).getByRole("button", { name: "Approve" }));
@@ -1732,7 +1732,7 @@ test("on a phone the card keeps its documents' states while an edited approval i
       expect(client.getQueryState(["artifact", id])?.fetchStatus).toBe("fetching");
     }
     expect(requestDocumentLines()).toEqual(states);
-    expectWaitingState(approvalItem(), "Verification v2", "Verification v2 awaits you");
+    expectWaitingState(approvalItem(), "Verification v2", "Verification v2 is waiting on you");
     expectNoApprovalState(mark);
     expectCard({ approve: true, earlier: false });
   } finally {
@@ -3298,8 +3298,8 @@ test("the column's card hands on through the list's hand-on writes, so the list 
 
   try {
     await user.click(await screen.findByRole("button", { name: "More actions" }));
-    await user.click(await screen.findByRole("menuitem", { name: "Hand this question to…" }));
-    const picker = await screen.findByRole("dialog", { name: "Hand this question to" });
+    await user.click(await screen.findByRole("menuitem", { name: "Hand this ask to…" }));
+    const picker = await screen.findByRole("dialog", { name: "Hand this ask to" });
     await user.click(await within(picker).findByRole("option", { name: /^bob\b/ }));
     await waitFor(() => expect(handAskTo).toHaveBeenCalled());
     await waitFor(() => expect(handOnsOut.at(-1)).toEqual(["ask-a"]));
@@ -3335,7 +3335,7 @@ test("a project document's head names the project and the document, and Open pag
       return link;
     });
     expect(owner).toHaveTextContent(/^CORE Design notes\b/);
-    expect(screen.queryByRole("button", { name: /^Priority of / })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Priority level of / })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^Assign / })).not.toBeInTheDocument();
     await waitFor(() => expect(runtime.connections).toHaveLength(1));
     runtime.sync();

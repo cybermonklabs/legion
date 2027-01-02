@@ -15,7 +15,7 @@
       ]
     },
     "already_accepted": {
-      "description": "True where an earlier request of this session accepted the attempt. A caller that got that request's answer carries nothing out. Left out otherwise.",
+      "description": "True where an earlier request of this agent accepted the attempt. A caller that got that request's answer carries nothing out. Left out otherwise.",
       "type": "boolean"
     },
     "attempt": {

@@ -237,7 +237,7 @@ func TestNewsNamesEachStepsSectionsAndBlocksWithItsVersionPair(t *testing.T) {
 	spec := newsItem(t, text, "The spec document (artifact-spec)")
 	for _, want := range []string{"version 5, since version 3, which your phase last took",
 		`"Design" changed`, `"Rollout" added`, `the text after "Rollout" changed`, `the 2nd section headed "Notes" removed`,
-		`Requirements: "r2" changed; "r7" added; "r3" removed.`, `Callouts: "note-rollback" added.`,
+		`Statements: "r2" changed; "r7" added; "r3" removed.`, `Callouts: "note-rollback" added.`,
 		"`dispatch doc-read --issue LEGION-208 --artifact artifact-spec --version 5`"} {
 		if !strings.Contains(spec, want) {
 			t.Errorf("the spec's item does not say %q:\n%s", want, spec)
@@ -410,7 +410,7 @@ func TestADecisionOnlyVersionOwedTheOpeningSaysNothingChanged(t *testing.T) {
 	if !strings.Contains(text, "Nothing your issue holds changed since version 4, which your phase took.") {
 		t.Fatalf("the news does not say that nothing the issue holds changed since version 4:\n%s", text)
 	}
-	for _, unwanted := range []string{"Sections:", "Requirements:", "doc-read", "request_backward_move", "dispatch comment"} {
+	for _, unwanted := range []string{"Sections:", "Statements:", "doc-read", "request_backward_move", "dispatch comment"} {
 		if strings.Contains(text, unwanted) {
 			t.Errorf("the news of an ask-only version says %q:\n%s", unwanted, text)
 		}
@@ -428,7 +428,7 @@ func TestAnUnchangedVersionOwedTheOpeningSaysItHoldsTheSameText(t *testing.T) {
 		"Version 5 of its spec document (artifact-spec) holds the same text as version 4."; !strings.Contains(text, want) {
 		t.Fatalf("the news does not say %q:\n%s", want, text)
 	}
-	for _, unwanted := range []string{"Sections:", "Requirements:", "Dispatch named no", "ask blocks", "doc-read", "request_backward_move",
+	for _, unwanted := range []string{"Sections:", "Statements:", "Dispatch named no", "ask blocks", "doc-read", "request_backward_move",
 		"dispatch comment"} {
 		if strings.Contains(text, unwanted) {
 			t.Errorf("the news of an unchanged version says %q:\n%s", unwanted, text)
@@ -524,7 +524,7 @@ func TestTheArchitectsSummaryNamesEveryMemberWithItsStateAndReason(t *testing.T)
 		}
 	}
 	if own := newsItem(t, text, "The spec document (artifact-spec): version 5, since version 3"); !strings.Contains(own, "which you last took") ||
-		!strings.Contains(own, `Requirements: "r2" changed; "r7" added; "r3" removed.`) || !strings.Contains(own, "--version 5`") {
+		!strings.Contains(own, `Statements: "r2" changed; "r7" added; "r3" removed.`) || !strings.Contains(own, "--version 5`") {
 		t.Errorf("the architect's own spec pair = %q, want it named as what it last took, with its change list and command", own)
 	}
 	if other := newsItem(t, text, "The spec document (artifact-spec): version 5, since version 4."); !strings.Contains(other, "Sections:") {

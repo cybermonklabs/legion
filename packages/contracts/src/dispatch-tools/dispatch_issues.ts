@@ -9,7 +9,7 @@ export function dispatch_issues() {
     example: { project: "PROJ", limit: 250, offset: 250 },
     description:
       "Without a project, list all projects' issues by board rank. With project, list that project's issues by status, then rank. Both break ties by creation time and key. " +
-      "Rows include status, resolved priority, parent, labels, open asks and progress on spec tasks and direct children. " +
+      "Rows include status, resolved priority level, parent, labels, open asks and progress on the spec's checklist and direct children. " +
       "Text rows show a route only if it has no live holder or its status is unknown. Use --json for all routes. " +
       "Use dispatch search to find issues by keyword or phrase. " +
       "For a paged read, use the total and offsets to continue. Changes between pages can skip or repeat issues. " +
@@ -27,8 +27,8 @@ export function dispatch_issues() {
       priority: z
         .array(z.number({ int: true, min: 0, max: 3 }).nullable(), { min: 1, max: 5 })
         .describe(
-          "Match any listed resolved priority, from 0 (P0, highest) to 3 (P3, lowest). " +
-            "If the issue has no priority of its own, Dispatch uses the nearest ancestor that has one. Use null only for issues with no resolved priority."
+          "Match any listed resolved priority level, from 0 (P0, highest) to 3 (P3, lowest). " +
+            "If the issue has no priority level of its own, Dispatch uses the nearest ancestor that has one. Use null only for issues with no resolved priority level."
         )
         .optional(),
       updated_since: z
@@ -38,10 +38,10 @@ export function dispatch_issues() {
       route_status: z
         .enum(ISSUE_ROUTE_STATUSES)
         .describe(
-          "List open issues with this route status. live means a running session holds the route. " +
+          "List open issues with this route status. live means a running agent holds the route. " +
             "holder_unresponsive means the holder missed heartbeats and messages wait for it. " +
-            "no_holder means the role has no holder or the routed session is gone. unknown means Envoy did not answer. " +
-            "The session list can be up to five seconds old. Check again after ten minutes before treating a missing holder as gone."
+            "no_holder means the role has no holder or the routed agent is gone. unknown means Envoy did not answer. " +
+            "The list of agents can be up to five seconds old. Check again after ten minutes before treating a missing holder as gone."
         )
         .optional(),
       limit: z

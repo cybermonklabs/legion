@@ -414,7 +414,7 @@ test("the header variant draws the person and the priority bars on the trigger o
     );
     try {
       const trigger = within(header.container).getByRole("button", {
-        name: pickNamed("Priority of CORE-1"),
+        name: pickNamed("Priority level of CORE-1"),
       });
       const wrapper = parentOf(trigger);
       expect(wrapper.querySelectorAll("rect")).toHaveLength(3);
@@ -424,10 +424,10 @@ test("the header variant draws the person and the priority bars on the trigger o
       const label = level === null ? PROPERTY_LABELS.priority : `P${level}`;
       expect(trigger.querySelector(":scope > span > span")?.textContent).toBe(label);
       const badgeTrigger = within(badge.container).getByRole("button", {
-        name: pickNamed("Priority of CORE-1"),
+        name: pickNamed("Priority level of CORE-1"),
       });
-      expect(trigger).toHaveAccessibleName(`Priority of CORE-1 ${label}`);
-      expect(badgeTrigger).toHaveAccessibleName(`Priority of CORE-1 ${label}`);
+      expect(trigger).toHaveAccessibleName(`Priority level of CORE-1 ${label}`);
+      expect(badgeTrigger).toHaveAccessibleName(`Priority level of CORE-1 ${label}`);
       expect(await offered(trigger, 5)).toEqual(await offered(badgeTrigger, 5));
       expectHeaderWrapper(wrapper);
     } finally {

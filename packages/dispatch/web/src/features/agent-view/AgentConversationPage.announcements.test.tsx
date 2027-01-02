@@ -624,7 +624,7 @@ test("an older plugin's replay has no counter, so the first list after it says n
 
 const outOfSight = (seq: number) => ({
   ...idle(seq),
-  reason: "this session has no current turn state",
+  reason: "this agent has no current turn state",
   stoppable: false,
 });
 

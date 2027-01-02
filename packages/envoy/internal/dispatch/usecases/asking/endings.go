@@ -312,10 +312,10 @@ func RefuseResolving(ask asks.Ask, who model.Actor, personPod bool) error {
 	if ask.Kind == "approval" && ofAnotherSession(ask, who) {
 		if personPod {
 			return apicode.Refuse(apicode.PersonPodToken, "%s",
-				apiform.PersonPodRefusal("closing another session's approval request is the person's own decision"))
+				apiform.PersonPodRefusal("closing another agent's approval request is the person's own decision"))
 		}
 		return apicode.Refuse(apicode.NotAuthor,
-			"only the session that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
+			"only the agent that asked for an approval request, or a credential holding the person scope, may resolve or retract it")
 	}
 	return nil
 }
@@ -342,7 +342,7 @@ func errAnswerChanged() error {
 }
 
 func errAskEdited(confirm string) error {
-	return apicode.Refuse(apicode.AskEdited, "the question changed after you reviewed it; review the latest version and confirm your %s", confirm)
+	return apicode.Refuse(apicode.AskEdited, "the ask changed after you reviewed it; review the latest version and confirm your %s", confirm)
 }
 
 // RefuseAnswer refuses an answer of who that the stored ask does not take.

@@ -28,7 +28,7 @@ import { type SubagentRead, useSubagentTranscript } from "./useSubagentTranscrip
 const READ_WORDS: Readonly<Record<Exclude<SubagentRead, "read">, string>> = {
   failed: "Could not read this subagent's transcript.",
   loading: "Reading this subagent's transcript…",
-  "no-answer": "The session did not send this subagent's transcript.",
+  "no-answer": "The agent did not send this subagent's transcript.",
 };
 
 function emptyWords(read: SubagentRead, ended: boolean): string {
@@ -142,7 +142,7 @@ export function SubagentTranscript({
           {agent === undefined ? null : `${agent} · `}
           {known ? <span className={look.tone}>{look.word}</span> : null}
           {ran === undefined ? null : ` ${ran}`}
-          {listed ? null : `${known ? " · " : ""}No longer in the session's list`}
+          {listed ? null : `${known ? " · " : ""}No longer in the agent's list`}
         </span>
       </div>
       <ThreadTakesReplies.Provider value={false}>
@@ -182,8 +182,8 @@ export function SubagentTranscript({
       >
         <span className="flex min-w-0 items-center gap-2">
           <LockMark />
-          <TruncatedText className="min-w-0" title={`Read-only: ${title}'s own session`}>
-            Read-only: {title}'s own session
+          <TruncatedText className="min-w-0" title={`Read-only: ${title}'s own conversation`}>
+            Read-only: {title}'s own conversation
           </TruncatedText>
         </span>
         {phone ? null : (

@@ -47,8 +47,8 @@ func linkThreadFollow(ctx context.Context, tx pgx.Tx, root, sessionID string, fo
 
 type CommentThreadFollower struct {
 	SessionID string `json:"session_id"`
-	Title     string `json:"title" description:"The newest title the session stamped on anything it wrote; empty where it stamped none, or where the caller may not see the session."`
-	How       string `json:"how" enum:"explicit,writer,document,spec" description:"Why the thread reaches the session: explicit, it followed the thread (PUT /api/v2/comments/{id}/followers/{session_id}); writer, it wrote a comment in the thread; document, the thread's document credits it and nothing else names it; spec, the spec of the comment's issue credits it and nothing else names it, listed only while that issue has no route and no session claimant."`
+	Title     string `json:"title" description:"The newest title the agent stamped on anything it wrote; empty where it stamped none, or where the caller may not see the agent."`
+	How       string `json:"how" enum:"explicit,writer,document,spec" description:"Why the thread reaches the agent: explicit, it followed the thread (PUT /api/v2/comments/{id}/followers/{session_id}); writer, it wrote a comment in the thread; document, the thread's document credits it and nothing else names it; spec, the spec of the comment's issue credits it and nothing else names it, listed only while that issue has no route and no agent claimant."`
 }
 
 type commentThreadFollowers struct {

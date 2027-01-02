@@ -32,7 +32,7 @@ import {
 
 export const COMMAND_START_LIMIT_MS = 60_000;
 export const COMMAND_LATE_REPLY =
-  "The command was not run: this session could not start it within 60 seconds. Send it as a new message to run it.";
+  "The command was not run: the agent could not start it within 60 seconds. Send it as a new message to run it.";
 
 export type BeginCommand = (text: string) => Promise<void>;
 

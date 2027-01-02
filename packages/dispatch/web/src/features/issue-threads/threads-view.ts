@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { capSearchQuery } from "../../lib/page-address";
 import { compareTimestamps } from "../../lib/timestamps";
 import { searchWords } from "../agents/agent-search";
@@ -20,7 +21,7 @@ export const THREADS_SECTION_LABELS: Record<ThreadsSection, string> = {
   agents: "Agents",
   all: "All",
   mine: "Mine",
-  waiting: "Waiting on me",
+  waiting: DISPATCH_NAMES.waiting_on_you,
 };
 
 export const THREADS_SORTS = ["newest", "urgency", "type"] as const satisfies readonly InboxSort[];

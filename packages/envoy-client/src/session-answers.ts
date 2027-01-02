@@ -24,27 +24,57 @@ export const SESSION_ANSWERS_READ_TIMEOUT_MS = 10_000;
 const NO_ROUTE_BACKOFF_MS = 5 * 60_000;
 
 export const SESSION_ANSWERS_MARKER =
+  "[Dispatch: what people wrote to you in the last 72 hours, newest first, word for word. Reference, not a new request.]";
+
+const EARLIER_SESSION_ANSWERS_MARKER =
   "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]";
+
+interface ListWords {
+  readonly marker: string;
+  readonly agent: "agent" | "session";
+  readonly noOutcome: string;
+}
+
+const LIST_WORDS: ListWords = {
+  marker: SESSION_ANSWERS_MARKER,
+  agent: "agent",
+  noOutcome: "not known (the agent recorded no outcome)",
+};
+
+const EARLIER_LIST_WORDS: ListWords = {
+  marker: EARLIER_SESSION_ANSWERS_MARKER,
+  agent: "session",
+  noOutcome: "not known (the session recorded no outcome)",
+};
 
 const FAILURE_MARKER = "[Dispatch: people's answers from the last 72 hours could not be read (";
 
 export const NO_ANSWERS_ROUTE_REASON = "this Dispatch build has no answers route";
 
+export function isSessionAnswersList(text: string): boolean {
+  return [LIST_WORDS, EARLIER_LIST_WORDS].some(({ marker }) => text.startsWith(marker));
+}
+
 export function isSessionAnswersText(text: string): boolean {
-  return text.startsWith(SESSION_ANSWERS_MARKER) || text.startsWith(FAILURE_MARKER);
+  return isSessionAnswersList(text) || text.startsWith(FAILURE_MARKER);
 }
 
 export function renderSessionAnswerItem(item: SessionAnswer): string {
-  return renderSessionAnswerItemAt(item, undefined);
+  return renderSessionAnswerItemAt(item, undefined, LIST_WORDS);
 }
 
-function renderSessionAnswerItemAt(item: SessionAnswer, asOf: string | undefined): string {
+function renderSessionAnswerItemAt(
+  item: SessionAnswer,
+  asOf: string | undefined,
+  words: ListWords
+): string {
+  const author = actorActText(`user ${item.author.id}`, item.author.act, words.agent);
   if (item.command_outcome !== undefined) {
     return [
-      `${item.at} · ${actorActText(`user ${item.author.id}`, item.author.act)} · sent a command`,
+      `${item.at} · ${author} · sent a command`,
       `Command history ${item.id}, on no issue · outcome: ${
         item.command_outcome === "not_known"
-          ? "not known (the session recorded no outcome)"
+          ? words.noOutcome
           : item.command_outcome.replaceAll("_", " ")
       }`,
       "Command line:",
@@ -54,9 +84,11 @@ function renderSessionAnswerItemAt(item: SessionAnswer, asOf: string | undefined
 
   const phrase = sessionAnswerRelationPhrase(item.relation);
   const relation = `${phrase}${item.replaced === true ? " (replaces an earlier answer)" : ""}`;
-  const head = [item.at, actorActText(`user ${item.author.id}`, item.author.act), relation];
+  const head = [item.at, author, relation];
   if (item.edited_at !== undefined) head.push(editedMark(item.edited_at));
-  if (item.deleted_at !== undefined) head.push(deletedMark(item.deleted_at, item.deleted_by));
+  if (item.deleted_at !== undefined) {
+    head.push(deletedMark(item.deleted_at, item.deleted_by, words.agent));
+  }
   const owner = item.owner === null ? undefined : ownerTitle(item.owner);
   const where =
     item.ref === null
@@ -74,8 +106,8 @@ function renderSessionAnswerItemAt(item: SessionAnswer, asOf: string | undefined
     const selected = item.selected ?? [];
     lines.push(`Selected: ${selected.length === 0 ? "none" : selected.join(", ")}`);
   }
-  const words = dispatchWordsText(item.dispatch_words);
-  if (words !== undefined) lines.push(words);
+  const dispatchWords = dispatchWordsText(item.dispatch_words);
+  if (dispatchWords !== undefined) lines.push(dispatchWords);
   if (item.text !== "") lines.push(item.text);
   return lines.join("\n");
 }
@@ -195,10 +227,10 @@ export const SESSION_ANSWERS_READ_LINE_PREFIX = "As read at ";
 
 const READ_LINE_FAILED = "; this read failed: ";
 
-function listHeader(options: RenderSessionAnswersOptions): string {
+function listHeader(options: RenderSessionAnswersOptions, marker: string): string {
   return options.cached === undefined
-    ? SESSION_ANSWERS_MARKER
-    : `${SESSION_ANSWERS_MARKER}\n${SESSION_ANSWERS_READ_LINE_PREFIX}${options.cached.readAt}${READ_LINE_FAILED}${failureSentence(options.cached.reason)}`;
+    ? marker
+    : `${marker}\n${SESSION_ANSWERS_READ_LINE_PREFIX}${options.cached.readAt}${READ_LINE_FAILED}${failureSentence(options.cached.reason)}`;
 }
 
 export function sessionAnswersReadLineFailure(text: string): string | undefined {
@@ -223,16 +255,24 @@ export function renderSessionAnswers(
   items: readonly SessionAnswer[],
   options: RenderSessionAnswersOptions
 ): RenderedSessionAnswers {
+  return renderSessionAnswersIn(items, options, LIST_WORDS);
+}
+
+function renderSessionAnswersIn(
+  items: readonly SessionAnswer[],
+  options: RenderSessionAnswersOptions,
+  words: ListWords
+): RenderedSessionAnswers {
   const shown: SessionAnswerIdentity[] = [];
   const inWindow = sessionAnswersWithinWindow(items, Number(options.now));
   const count = listedCount(items, inWindow, options.total);
   if (count === 0) return { text: undefined, shown };
-  const header = listHeader(options);
+  const header = listHeader(options, words.marker);
   const namesCommand = options.withoutCommand !== true;
   const blocks: string[] = [];
   let length = header.length;
   for (const item of inWindow) {
-    const block = renderSessionAnswerItemAt(item, options.asOf);
+    const block = renderSessionAnswerItemAt(item, options.asOf, words);
     const after = count - blocks.length - 1;
     const needed =
       length + 2 + block.length + (after === 0 ? 0 : 2 + leftOutLine(after, namesCommand).length);
@@ -249,10 +289,10 @@ export function renderSessionAnswersList(items: readonly SessionAnswer[], time: 
   const now = "asOf" in time ? time.at : time.now;
   const window = asOf === undefined ? "in the last 72 hours" : `in the 72 hours before ${asOf}`;
   const shown = sessionAnswersWithinWindow(items, now);
-  if (shown.length === 0) return `No person wrote to this session ${window}.`;
+  if (shown.length === 0) return `No person wrote to you ${window}.`;
   return [
-    `${shown.length} ${shown.length === 1 ? "item" : "items"} people wrote to this session ${window}, newest first, word for word:`,
-    ...shown.map((item) => renderSessionAnswerItemAt(item, asOf)),
+    `${shown.length} ${shown.length === 1 ? "item" : "items"} people wrote to you ${window}, newest first, word for word:`,
+    ...shown.map((item) => renderSessionAnswerItemAt(item, asOf, LIST_WORDS)),
   ].join("\n\n");
 }
 
@@ -428,6 +468,7 @@ export function recoverSessionAnswersSnapshot(
   options: RecoverSessionAnswersOptions
 ): SessionAnswersSnapshot | undefined {
   const { session, url, reason } = options;
+  if (!text.startsWith(EARLIER_LIST_WORDS.marker)) return undefined;
   const recover = (cache: SessionAnswersCache | undefined): SessionAnswersSnapshot | undefined => {
     if (cache === undefined) return undefined;
     try {
@@ -439,9 +480,9 @@ export function recoverSessionAnswersSnapshot(
         withoutCommand:
           reason === NO_ANSWERS_ROUTE_REASON || reason === `${NO_ANSWERS_ROUTE_REASON}.`,
       };
-      const rendered = renderSessionAnswers(cache.items, renderOptions);
-      if (rendered.text === text) {
-        return { items: cache.items, options: renderOptions, shown: rendered.shown };
+      if (renderSessionAnswersIn(cache.items, renderOptions, EARLIER_LIST_WORDS).text === text) {
+        const { shown } = renderSessionAnswers(cache.items, renderOptions);
+        return { items: cache.items, options: renderOptions, shown };
       }
     } catch {}
     return undefined;
@@ -516,7 +557,7 @@ export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
   const shownKeys = new Set(snapshot.shown.map(identityKey));
   const blocks = inWindow
     .filter((item) => shownKeys.has(identityKey(item)) && !isHeld(item))
-    .map((item) => renderSessionAnswerItemAt(item, options.asOf));
+    .map((item) => renderSessionAnswerItemAt(item, options.asOf, LIST_WORDS));
   const items = snapshot.items.filter((item) => !isHeld(item));
   const kept = {
     ...options,
@@ -525,7 +566,12 @@ export function sessionAnswersAfterTakes<Read extends SessionAnswersFilterable>(
   const text =
     blocks.length === 0 && leftOut === 0
       ? undefined
-      : listText(listHeader(options), blocks, leftOut, options.withoutCommand !== true);
+      : listText(
+          listHeader(options, LIST_WORDS.marker),
+          blocks,
+          leftOut,
+          options.withoutCommand !== true
+        );
   return {
     ...read,
     text: sessionAnswersTextOrFailure(text, read.reason, options),

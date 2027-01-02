@@ -28,7 +28,7 @@ const DirectSendReceiptWait = 750 * time.Millisecond
 
 const receiptAnswerMargin = time.Second
 
-const acceptWaitDescription = "The header Prefer: wait=N says that the session still waits N whole seconds for the answer. " +
+const acceptWaitDescription = "The header Prefer: wait=N says that the agent still waits N whole seconds for the answer. " +
 	"Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, " +
 	"and accepts nothing by the record after it. "
 
@@ -53,7 +53,7 @@ func receiptEnd(r *http.Request) (end time.Time, said bool) {
 	return time.Time{}, false
 }
 
-const acceptForbiddenSession = "session may accept only its own delivery"
+const acceptForbiddenSession = "an agent may accept only its own delivery"
 
 type directSendReceiptReader interface {
 	DirectSendReceivedAt(context.Context, string, string, int, string, string) (time.Time, string, error)
@@ -210,18 +210,18 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		return
 	case !direct:
 		core.WriteError(w, r, apicode.AcceptNotDirect,
-			"only a direct post written to this session, on no issue and from no broadcast, is taken as its turn")
+			"only a direct post written to this agent, on no issue and from no broadcast, is taken as its turn")
 		return
 	case !byPerson:
-		core.WriteError(w, r, apicode.AcceptNotWrittenByPerson, "only a post a person wrote is taken as the session's turn")
+		core.WriteError(w, r, apicode.AcceptNotWrittenByPerson, "only a post a person wrote is taken as the agent's turn")
 		return
 	case byAgent:
 		core.WriteError(w, r, apicode.AcceptWrittenByAgent,
-			"this post was written by an agent acting for the person, so it is shown as a card rather than taken as the session's turn")
+			"this post was written by an agent acting for the person, so it is shown as a card rather than taken as the agent's turn")
 		return
 	case attempt.Delivery != "aside" && attempt.Delivery != "steer":
 		core.WriteError(w, r, apicode.AcceptNotAsideOrSteer,
-			fmt.Sprintf("attempt %d is a %s, and only a Send or an Aside is taken as the session's turn", number, attempt.Delivery))
+			fmt.Sprintf("attempt %d is a %s, and only a Send or an Aside is taken as the agent's turn", number, attempt.Delivery))
 		return
 	case taken != nil:
 		core.WriteError(w, r, apicode.AcceptAlreadyAccepted, fmt.Sprintf("attempt %d of this post was already accepted", *taken))
@@ -238,7 +238,7 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 		return
 	case attempt.State != model.DeliveryStatePending && !model.DeliveryTaken(attempt.State):
 		core.WriteError(w, r, apicode.AcceptFailed,
-			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the session's turn", number))
+			fmt.Sprintf("attempt %d failed, and only a pending, sent or queued attempt is taken as the agent's turn", number))
 		return
 	}
 	stale := func() {
@@ -286,7 +286,7 @@ func (s *Server) takeCommentDeliveryLocked(w http.ResponseWriter, r *http.Reques
 	}
 	if attempt.WithdrawnAt != nil {
 		core.WriteError(w, r, apicode.AcceptWithdrawn,
-			fmt.Sprintf("a Stop of this session withdrew attempt %d, so the session dropped the post and does not take it", number))
+			fmt.Sprintf("a Stop of this agent withdrew attempt %d, so the agent dropped the post and does not take it", number))
 		return
 	}
 	acceptance, err := tx.Exec(ctx, `insert into comment_acceptances (comment_id) values ($1) on conflict (comment_id) do nothing`, comment.ID)

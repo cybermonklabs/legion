@@ -73,12 +73,12 @@ func undeliveredRoles() []undeliveredRole {
 		another   = "legion-other-other-7-tester"
 		own       = "legion-test-test-7-tester"
 		typed     = "vlx-6771-helper"
-		ended     = "BEGAN, and Dispatch stopped at TIME: no session took it in time (`expired`)."
-		sendAgain = " To deliver it, find the session that should hold this role, and send it the work again."
+		ended     = "BEGAN, and Dispatch stopped at TIME: no agent took it in time (`expired`)."
+		sendAgain = " To deliver it, find the agent that should hold this role, and send it the work again."
 		lookFirst = " An agent may have received it and acted on it. Check whether the work is done before you ask for it again."
 		unnamed   = "Dispatch did not deliver WHAT to a role of another project. " + ended
 
-		nobodyHolds = "no session holds this role, and Envoy kept nothing (`unclaimed`)."
+		nobodyHolds = "no agent holds this role, and Envoy kept nothing (`unclaimed`)."
 		inTheLog    = "The details are in the server's log."
 	)
 	named := func(role string) string {
@@ -108,7 +108,7 @@ func undeliveredRoles() []undeliveredRole {
 				"Envoy did not confirm it, so it may have arrived." + lookFirst, true},
 		{"one that nobody confirmed", another, false, rolesend.Tell("", rolesend.UnreadCause),
 			"No read of WHAT by a role of another project was recorded. BEGAN, and Dispatch stopped at TIME: " +
-				"no session confirmed it in time (`expired`)." + lookFirst, true},
+				"no agent confirmed it in time (`expired`)." + lookFirst, true},
 		{"another project, on a project document", another, true, nobody, unnamed, true},
 		{"the own project, on a project document", own, true, nobody, named(own), false},
 	}
@@ -247,7 +247,7 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 			}
 			rig.requireTold(t, rolesend.End{Role: own, Known: rolesend.TellExpiry("", false), EventID: id, FirstTried: time.Now()},
 				"Dispatch did not deliver "+what+" to the role `"+own+"`. It was first tried at TIME, and Dispatch stopped at TIME: "+
-					"no session took it in time (`expired`). To deliver it, find the session that should hold this role, and send it the work again.")
+					"no agent took it in time (`expired`). To deliver it, find the agent that should hold this role, and send it the work again.")
 		})
 	}
 }

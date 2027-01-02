@@ -206,7 +206,7 @@ function createClaudeMailHarness(
         async (work) => {
           const turns = host.turns()
           if (turns?.carryOut === undefined) {
-            throw new Error("this session has no link to Claude Code")
+            throw new Error("this agent has no link to Claude Code")
           }
           await turns.carryOut(message, begin, work)
         },

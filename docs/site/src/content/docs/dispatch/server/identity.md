@@ -54,7 +54,7 @@ An assertion whose signature, issuer or audience does not verify logs only its r
 IAP publishes its keys at a fixed address and provides no discovery document ([Google's signed-header guide](https://cloud.google.com/iap/docs/signed-headers-howto)).
 
 Under `DISPATCH_IDENTITY=iap`, leave every OAuth client whose tokens a box holds out of IAP's programmatic-access list.
-Otherwise a process with the Google refresh token kept by `agent-secrets login` can act as Dispatch's human caller and approve its own box request ([Google's programmatic-authentication guide](https://docs.cloud.google.com/iap/docs/authentication-howto)).
+Otherwise a process with the Google refresh token kept by `agent-secrets login` can act in Dispatch as the signed-in person and approve its own box request ([Google's programmatic-authentication guide](https://docs.cloud.google.com/iap/docs/authentication-howto)).
 Neither Dispatch nor `envoy-infra` checks that list.
 
 An IAP assertion does not prove same-origin browser intent: a browser can send IAP's cookie with another site's request, and IAP adds the assertion before forwarding it.

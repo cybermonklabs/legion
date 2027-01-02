@@ -15,11 +15,11 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPut, Pattern: "/issues/{key}/nodes/{id}/state", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Write the node state of the node {id} names {state, actor?}. " + nodeIDText +
-			"settled settles a proposed node: a node at any other state is 409 NODE_NOT_PROPOSED, so a settle sent twice is " +
-			"refused the second time unless both carry one Idempotency-Key. A person settles any proposal, and any other " +
+			"settled accepts a proposed node: a node at any other state is 409 NODE_NOT_PROPOSED, so an acceptance sent twice is " +
+			"refused the second time unless both carry one Idempotency-Key. A person accepts any proposal, and any other " +
 			"caller only one whose recorded author is the author its credential proves; else 403 SETTLE_NOT_PERMITTED, naming " +
 			"the node. proposed, overtaken and live go on any node the store holds that is not gone; a move out of proposed or " +
-			"settled, or into proposed, takes the settle's caller rule, else 403 STATE_NOT_PERMITTED, and a write of the state " +
+			"settled, or into proposed, takes the same caller rule as an acceptance, else 403 STATE_NOT_PERMITTED, and a write of the state " +
 			"the node holds writes nothing and takes no caller rule. gone goes only on a lens, a finding, a risk or a " +
 			"constraint, is a person's alone (403 STATE_NOT_PERMITTED, in the same words whatever stands under the node), and " +
 			"takes with it every node that stands under it, those the caller may not see included. gone is final: any write on " +
@@ -27,12 +27,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"its document's address, or on a node under one. A state that is none of the five, or none at all, is 400 " +
 			"INVALID_ATTRIBUTE_VALUE. gone on any other node, any state on a recorded result, and any state but settled on a " +
 			"block of an ask, a comment or a message are 409 NODE_STATE_NOT_WRITABLE. Any state on the block of an :::ask block " +
-			"of a document is 409 ASK_HOLDS_STATE, naming the ask whose node holds the question's state, or saying no ask holds " +
+			"of a document is 409 ASK_HOLDS_STATE, naming the ask whose node holds the state, or saying no ask holds " +
 			"it yet: write the state on the ask. A node the caller may not see under the issue is 404 NOT_FOUND, gone or not, in " +
 			"the words a node nobody wrote answers but for the id. " + core.BlockIndexOwedDescription("A block", core.BlockIndexOwedResolved) +
 			". A node that stands on a deleted document is 410 ARTIFACT_DELETED, naming who deleted the document and when. An " +
 			"issue that does not exist, and one the caller may not see, are the same 404 ISSUE_NOT_FOUND. A refused write stores " +
-			"nothing. The write appends no event but one node.changed of the issue for a requirement or a check. Answers 200 " +
+			"nothing. The write appends no event but one node.changed of the issue for a statement or a check. Answers 200 " +
 			"{node: {address, kind, state, visibility}, previous}, previous the state it held before.",
 		Handler:  (&Server{Server: s}).putNodeStateV2,
 		Resource: "state", Kind: routing.KindState,

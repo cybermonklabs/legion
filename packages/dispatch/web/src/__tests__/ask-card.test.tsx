@@ -1286,7 +1286,7 @@ for (const refusal of [
     message: "This ask was closed",
     status: 409,
   },
-  { code: "ASK_EDITED", error: "question changed", message: "the question changed", status: 409 },
+  { code: "ASK_EDITED", error: "question changed", message: "the ask changed", status: 409 },
   {
     code: "CAP_EXCEEDED",
     error:
@@ -2349,7 +2349,7 @@ test("AskCard reloads a changed question, requires the human to reconfirm, and a
     await user.click(await view.findByRole("radio", { name: "Ship" }));
     await user.click(view.getByRole("button", { name: "Answer" }));
 
-    await view.findByText(/This question changed while you were answering/);
+    await view.findByText(/This ask changed while you were answering/);
     expect(view.getByText("Should we hold this release?")).toBeTruthy();
     expect(view.getByRole("radio", { name: "Hold" })).not.toHaveAttribute("checked");
     expect(view.getByRole("button", { name: "Ask back" })).toHaveAttribute("aria-disabled", "true");

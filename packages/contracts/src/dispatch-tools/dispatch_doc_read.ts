@@ -25,10 +25,10 @@ export function dispatch_doc_read() {
       "Pass --ref, --issue with optional --artifact, or --project with --artifact. Select a version with --version or @vN in the reference.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
-      project: z.string().describe("Project key owning the document.").optional(),
+      project: z.string().describe("Project key owning the artifact.").optional(),
       artifact: z
         .string()
-        .describe("Document ID, slug or filename. Omit for the issue's primary document.")
+        .describe("Artifact ID, slug or filename. Omit for the issue's primary document.")
         .optional(),
       version: z.number({ int: true, min: 1 }).describe("Optional version number.").optional(),
       blocks: z
@@ -40,7 +40,7 @@ export function dispatch_doc_read() {
       ref: z
         .string()
         .describe(
-          "Optional dispatch:// document reference; a picture in a conversation on the Agents page is dispatch://agent/<session id>/artifact/<slug>@vN."
+          "Optional dispatch:// artifact reference; a picture in a conversation on the Agents page is dispatch://agent/<session id>/artifact/<slug>@vN."
         )
         .optional(),
       as_of: asOfArgument(

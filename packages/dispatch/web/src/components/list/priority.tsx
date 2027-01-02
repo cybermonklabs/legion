@@ -1,4 +1,5 @@
 import type { IssuePriority } from "@legion/contracts";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { PRIORITY_SCHEDULING } from "@legion/contracts/dispatch-tools-constants";
 import { Icon } from "@legion/design/ui";
 import { DeferredTooltip } from "@legion/design/ui/deferred-tooltip";
@@ -115,8 +116,8 @@ export function PriorityEditor({
   const label =
     priority === null
       ? variant === "badge" && page === null
-        ? "No priority"
-        : (page?.PROPERTY_LABELS.priority ?? "Priority")
+        ? DISPATCH_NAMES.no_priority_level
+        : DISPATCH_NAMES.priority_level
       : `P${priority}`;
   const mark = priority === null ? page?.pageChrome : page?.authorText;
   const sourceId = useId();
@@ -128,7 +129,7 @@ export function PriorityEditor({
     priority === null
       ? null
       : [sourceWords, PRIORITY_SCHEDULING.trim()].filter((words) => words !== undefined).join(". ");
-  const message = write.error ?? `Could not update the priority of ${issueKey}.`;
+  const message = write.error ?? `Could not update the priority level of ${issueKey}.`;
   const refusal = !write.failed ? null : errorTarget === null || write.discard === undefined ? (
     <QueryError message={message} onRetry={write.retry} retrying={write.pending} />
   ) : (
@@ -145,7 +146,7 @@ export function PriorityEditor({
     <>
       <span
         aria-busy={waitsForAnswer || undefined}
-        className={`${variant === "design" ? "inline-flex min-w-0 shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${waitsForAnswer && !disabled ? "opacity-60" : ""}`}
+        className={`${variant === "design" ? "inline-flex min-w-0 max-w-full shrink-0 items-center" : variant === "header" ? badgeSelectHeaderWrapper : page === null ? badgeSelectWrapper : badgeSelectPageWrapper} ${waitsForAnswer && !disabled ? "opacity-60" : ""}`}
         data-list-part="priority"
         data-list-form={variant === "badge" ? "control" : variant}
         data-priority-control={variant === "design" ? (priority ?? "none") : undefined}
@@ -154,9 +155,9 @@ export function PriorityEditor({
       >
         <MultiSelect
           ariaDisabled={disabled}
-          emptyMessage="No priority matches that."
+          emptyMessage="No priority level matches that."
           menuKeys
-          label={`Priority of ${issueKey}`}
+          label={`${DISPATCH_NAMES.priority_level} of ${issueKey}`}
           marks={PRIORITY_MARKS}
           mode="single"
           onOpenChange={setOpen}
@@ -169,7 +170,7 @@ export function PriorityEditor({
           optionShortcut={(option) => (option === UNSET ? undefined : option)}
           options={PRIORITY_OPTIONS}
           restoreFocusTo={menu.restoreFocusTo}
-          searchLabel="Search priorities"
+          searchLabel="Search priority levels"
           triggerDescribedBy={levelWords === null ? undefined : sourceId}
           triggerLook={variant === "design" ? "head" : "bare"}
           value={value}
@@ -236,12 +237,16 @@ function DesignPriorityFace({
 }): ReactNode {
   return (
     <span
-      className={`inline-flex min-w-0 items-center gap-1 text-sm font-semibold whitespace-nowrap ${priority === null ? pageMutedText : pageInkText}`}
+      className={`inline-flex min-w-0 items-center gap-1 text-sm font-semibold ${priority === null ? `text-left ${pageMutedText}` : `whitespace-nowrap ${pageInkText}`}`}
     >
       {priority === 0 && urgentMark === "square" ? (
         <UrgentSquare />
       ) : priority === null && compact ? (
-        <span aria-label="No priority" className="inline-flex shrink-0" role="img">
+        <span
+          aria-label={DISPATCH_NAMES.no_priority_level}
+          className="inline-flex shrink-0"
+          role="img"
+        >
           <PriorityBars priority={null} />
         </span>
       ) : (
@@ -249,7 +254,7 @@ function DesignPriorityFace({
       )}
       {priority === null ? (
         compact ? null : (
-          <span {...page?.pageChrome}>No priority</span>
+          <span {...page?.pageChrome}>{DISPATCH_NAMES.no_priority_level}</span>
         )
       ) : (
         <span {...page?.authorText}>{label}</span>

@@ -2044,7 +2044,7 @@ another session asked for (`POST /api/v1/asks/{id}/resolve`, state `resolved` or
 which only the asking session or the person may make. An agent in the pod acts for its person, and
 each of these is the person's own decision. Nothing is recorded, and the person makes the same
 decision from their own box. Every other write the pod's token makes stands: its session's resolve
-or retract of an ask it asked itself, its close of a question another session asked, and its reword
+or retract of an ask it asked itself, its close of an ask another session opened, and its reword
 of another session's ask, each recorded as the pod's session and never as the person, where the
 person's own token's close or reword of another session's ask is recorded as the person; and an
 agreement mark on an answer, which records the agent that made it as any of the person's agents'
@@ -2385,7 +2385,7 @@ machine login it holds is keyed by the person, the machine and the key together.
 
 When the person runs `agent-secrets login --approve`, the broker records the sign-in with `person` alone and opens an `approve` request.
 The command prints Dispatch's `/credentials/machine` page, a code and the short thumbprint of the box key.
-Only the person as Dispatch's human caller can confirm the request.
+Only the person, signed in to Dispatch in a browser, can confirm the request.
 They enter the code and confirm `approve` only if the box key on the page matches the terminal.
 After confirmation, the sign-in trades for a `person approve` token, and Dispatch's **Settings → Sign-ins** marks it `approve`.
 
@@ -3434,8 +3434,8 @@ gets one until the broker is rolled forward again.
   can also store the old mail path for a session that has none, so list the Envoy listeners alone
   under it. Give another service `token-reader` once every auth pod, and every copy that gives out
   tokens, runs a release that knows the name: an older one refuses to start with it.
-- On a broker that serves no approve capability, a box sign-in approves only after its person confirms it as Dispatch's human caller.
-  No process grants itself `approve`: only the person, as Dispatch's human caller, decides.
+- On a broker that serves no approve capability, a box sign-in approves only after its person confirms it while signed in to Dispatch in a browser.
+  No process grants itself `approve`: only the person, signed in to Dispatch in a browser, decides.
 
   On a broker that serves the approve capability, every person's box sign-in can approve, whatever its `approve` column holds.
   A sign-in whose person confirmed `approve` sends its reviews and answers straight to Dispatch.
@@ -3443,7 +3443,7 @@ gets one until the broker is rolled forward again.
   A broker serves the capability when its profiles file holds a `dpop` block named `DISPATCH_APPROVE_TOKEN` (`approveCapabilityOf` in `packages/envoy/cmd/cipherd/approve.go`).
 
   A process that copies a sign-in's file holds that sign-in's `approve` where the person granted it.
-  With it, the process reviews documents, answers approval asks, settles decision blocks, and keeps blocks.
+  With it, the process reviews documents, answers approval asks, accepts decisions and agrees with them.
   It also revokes the person's credential grants, machine logins, sign-ins and personal tokens.
   On a broker that serves no approve capability, such a process creates or approves no credential, since such a credential would outlive the sign-in's revoke.
 
@@ -3453,7 +3453,7 @@ gets one until the broker is rolled forward again.
   Under `DISPATCH_IDENTITY=iap`, Identity-Aware Proxy admits a request as the person if the request carries a Google ID token for an OAuth client in its programmatic-access list.
   See [Google: programmatic authentication](https://docs.cloud.google.com/iap/docs/authentication-howto).
   A box keeps the Google refresh token of the OAuth client of `agent-secrets login` (`cipherclient.DeviceFlow`).
-  If the list includes that client, a process on the box can act as Dispatch's human caller and decide its own box-approve request.
+  If the list includes that client, a process on the box can act in Dispatch as the signed-in person and decide its own box-approve request.
   A deployment that runs Dispatch under IAP lists no OAuth client whose tokens a box keeps.
 
   A copy of a machine's file (`AGENT_SECRETS_MACHINE_FILE`) still reaches this broker's

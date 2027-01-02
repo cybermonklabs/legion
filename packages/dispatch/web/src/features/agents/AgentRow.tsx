@@ -1,4 +1,5 @@
 import type { Agent, AgentPodRow } from "@legion/contracts";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import {
   Checkbox,
   Chip,
@@ -208,7 +209,7 @@ export function AgentRow({
             />
             {agent.title.trim() === "" ? null : (
               <CopyWordsButton
-                label={`Copy session title ${agent.title}`}
+                label={`Copy agent title ${agent.title}`}
                 text={agent.title}
                 words="title"
               />
@@ -284,7 +285,7 @@ export function AgentRow({
               count={needsYou}
               selected
               title={`Open asks from ${label} waiting on your answer`}
-              wording="Needs you"
+              wording={DISPATCH_NAMES.asks_waiting_on_you}
             />
           )}
           {waitingOnAgent === 0 ? null : (

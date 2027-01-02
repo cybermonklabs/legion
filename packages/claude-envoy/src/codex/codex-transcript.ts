@@ -413,13 +413,13 @@ function isRealtimeDelegation(words: string): boolean {
 const NO_RECORDED_SENDER = "sender not recorded: a realtime delegation or an app-server input"
 
 const QUEUED_SENDER_NOT_RECORDED =
-  "sender not recorded: a person, another session, Dispatch or a notice"
+  "sender not recorded: a person, another agent, Dispatch or a notice"
 
 const HOOK_SENDERS_NOT_RECORDED =
-  "senders not recorded: a hook, a person, another session, Dispatch or a notice"
+  "senders not recorded: a hook, a person, another agent, Dispatch or a notice"
 
 const DEVELOPER_SENDERS_NOT_RECORDED =
-  "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
+  "senders not recorded: Codex, a hook, a person, another agent, Dispatch or a notice"
 
 function envoyEvent(words: string, id: string, at: number, ending = ""): CodexTranscriptEvent {
   const card = agentStreamCard(words)

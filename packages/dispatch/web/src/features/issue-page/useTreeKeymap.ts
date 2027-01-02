@@ -416,7 +416,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       effect: "moves the reader",
       id: "tree-question",
       keys: "q",
-      label: "Move to the next open question",
+      label: "Move to the next open ask",
       run: () => {
         const question = nextQuestion(tree.root, focusedRow()?.node.id);
         if (question === undefined) {
@@ -475,7 +475,7 @@ export function useTreeKeymap(tree: TreeKeyboard): void {
       effect: "moves nothing",
       id: "tree-answer",
       keys: "a",
-      label: `${CONTROL_LABELS.answer} the focused question`,
+      label: `${CONTROL_LABELS.answer} the focused ask`,
       run: () => {
         const node = focusedRow()?.node;
         if (node === undefined || tree.writer === undefined) return;

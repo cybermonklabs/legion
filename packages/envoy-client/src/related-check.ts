@@ -101,8 +101,8 @@ export function declinedAskLines(
     const count = declined.length;
     const lines = [
       count === 1
-        ? "This issue holds a question a person declined to answer. Ask it again only if the facts have changed:"
-        : `This issue holds ${count} questions a person declined to answer. Ask one again only if the facts have changed:`,
+        ? "This issue holds an ask a person declined to answer. Ask it again only if the facts have changed:"
+        : `This issue holds ${count} asks a person declined to answer. Ask one again only if the facts have changed:`,
     ];
     for (const ask of declined) {
       const href = linkFor(
@@ -139,7 +139,7 @@ function otherProjectLines(suggestions: Suggestions, context: RelatedCheckContex
   const items = suggestions.other_projects ?? [];
   if (items.length === 0) return [];
   return [
-    "Answered questions in other projects:",
+    "Answered asks in other projects:",
     ...items.flatMap((item) => relatedItemLines(item, context, true)),
   ];
 }

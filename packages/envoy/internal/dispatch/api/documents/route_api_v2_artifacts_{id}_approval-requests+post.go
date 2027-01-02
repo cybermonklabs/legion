@@ -23,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"document; a document approved throughout at its current version needs none. Answers " +
 			"201 when the request opened, reworded or handed back the " +
 			"request, 200 when it stood as asked, a follow it added included (ask null when nothing is asked); coverage, " +
-			"on a request for the issue's spec, is one line per requirement with no check, or `the spec marks no " +
+			"on a request for the issue's spec, is one line per statement with no check, or `the spec marks no " +
 			"requirements`, empty for any other document and where coverage_unread says its read failed, and refuses " +
 			"nothing. A request is 409 SPEC_FORM when a text of a covered document breaks the form of The Spec " +
 			"(DISPATCH_SPEC_ROOTS), its body naming each text and its rule. When the named document " +

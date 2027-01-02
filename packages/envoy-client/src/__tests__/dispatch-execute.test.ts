@@ -48,7 +48,7 @@ import { bearerCredential } from "../bearer";
 import { cliRefusals } from "../dispatch-cli";
 import { closeAccount } from "../dispatch-commands/failures";
 import { linkFor } from "../dispatch-commands/links";
-import { edgeLine, graphSectionLines, inboundWords } from "../dispatch-commands/render-graph";
+import { edgeLine, edgeWords, graphSectionLines } from "../dispatch-commands/render-graph";
 import { withWriteRecipients } from "../dispatch-commands/results";
 import { uploadIsDocument } from "../dispatch-commands/upload-checks";
 import type { ExecFn } from "../dispatch-cwd";
@@ -1634,17 +1634,17 @@ describe("executeDispatchTool", () => {
   test("send-to-agent says what each state of the first attempt means for the session", async () => {
     const said = async (attempt: Record<string, unknown>) =>
       (await sendToAgent({}, attempt)).result.text.replace(
-        /^Sent message message-1 to session \S+; (.*)\. dispatch .*$/,
+        /^Sent message message-1 to the agent of session \S+; (.*)\. dispatch .*$/,
         "$1"
       );
 
     expect(await said({ state: "queued" })).toBe(
-      "that session is stopped, so its delivery is queued: it gets the message if it runs again within 72 hours"
+      "that agent is stopped, so its delivery is queued: it gets the message if it runs again within 72 hours"
     );
-    expect(await said({ state: "sent" })).toBe("it reached that session as aside");
+    expect(await said({ state: "sent" })).toBe("it reached that agent as aside");
     expect(await said({ state: "pending" })).toBe("its delivery is still on its way");
     expect(await said({ state: "failed", error: "no live session" })).toBe(
-      "its delivery failed: no live session"
+      "its delivery failed: no live agent"
     );
   });
 
@@ -1921,7 +1921,7 @@ describe("executeDispatchTool", () => {
     ]);
     expect(result.details).toEqual({ session: "ses-b", comment: "comment-9", delivery: "sent" });
     expect(result.text).toStartWith(
-      "Posted comment comment-9 to session ses-b; it reached that session as aside. dispatch read --comment comment-9 reads the conversation back."
+      "Posted comment comment-9 to the agent of session ses-b; it reached that agent as aside. dispatch read --comment comment-9 reads the conversation back."
     );
   });
 
@@ -2777,13 +2777,13 @@ describe("executeDispatchTool", () => {
   });
 
   test("a bare --reply-to refused as another session's direct post says whom the command answers for", async () => {
-    const words = "session ses_reader may not answer this direct post";
+    const words = "agent ses_reader may not answer this direct post";
     const dispatch = recordingDispatch((method) =>
       method === "GET"
         ? response(
             {
               code: "THREAD_FORBIDDEN",
-              error: "session ses_reader is not in this direct conversation",
+              error: "agent ses_reader is not in this direct conversation",
             },
             403
           )
@@ -2803,7 +2803,7 @@ describe("executeDispatchTool", () => {
     expect(failure).toMatchObject({ code: "REPLY_FORBIDDEN", status: 403 });
     expect(messageFor(failure)).toContain(words);
     expect(messageFor(failure)).toContain(
-      "dispatch comment --reply-to answers a direct post only for the session it was sent to, and this call runs as session ses_reader"
+      "dispatch comment --reply-to answers a direct post only for the agent it was sent to, and this call runs as session ses_reader"
     );
   });
 
@@ -2821,7 +2821,7 @@ describe("executeDispatchTool", () => {
 
     expect(dispatch.calls).toEqual([{ method: "GET", path: `/api/v1/comments/${NAMED_COMMENT}` }]);
     expect(messageFor(failure)).toBe(
-      "dispatch comment --reply-to answers a direct post only for the session it was sent to, and this call names no session"
+      "dispatch comment --reply-to answers a direct post only for the agent it was sent to, and this call names no session"
     );
   });
 
@@ -3720,7 +3720,7 @@ describe("executeDispatchTool", () => {
     });
     expect(result.text).toBe(
       "Created project CORE (Core) at 2026-10-11T00:00:00Z: http://dispatch.test/projects/CORE\n" +
-        "Its unowned work lands on alice@example.com: a question without an explicit recipient on an issue nobody holds reaches them."
+        "Its unowned work lands on alice@example.com: an ask without an explicit recipient on an issue nobody holds reaches them."
     );
     expect(result.details).toEqual({
       project: "CORE",
@@ -3876,7 +3876,7 @@ describe("executeDispatchTool", () => {
       text: [
         "2 unanswered asks you authored on active issues and project documents.",
         "",
-        "Waiting on human (1):",
+        "Waiting on person (1):",
         `- 1m 5s · P0 · LEGION-1: Reminder · asked of alice@example.com · ${releaseQuestion} · http://dispatch.test/issues/LEGION-1/asks/ask-1`,
         "",
         "Waiting on agent (1):",
@@ -3923,7 +3923,7 @@ describe("executeDispatchTool", () => {
       })
     ).resolves.toEqual({
       text: [
-        "There are no unanswered asks for this session.",
+        "You have no unanswered asks.",
         "Scope: active open asks you authored on open issues and project documents.",
       ].join("\n"),
       details: {
@@ -4030,7 +4030,7 @@ describe("executeDispatchTool", () => {
       [
         "1 unanswered ask on the CORE project's active issues and documents, whoever authored them.",
         "",
-        "Waiting on human (1):",
+        "Waiting on person (1):",
         "- 2h · CORE / Runbook · asked of dana@example.com · Which region? · http://dispatch.test/projects/CORE/documents/runbook?ask=ask-3",
         "",
         "Waiting on agent (0):",
@@ -4197,7 +4197,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(renderSessionAnswersList(items, { now: Date.now() }));
     expect(result.text.length).toBeGreaterThan(10_000);
     expect(result.text.split("\n")[0]).toBe(
-      "10 items people wrote to this session in the last 72 hours, newest first, word for word:"
+      "10 items people wrote to you in the last 72 hours, newest first, word for word:"
     );
     for (const item of items) expect(result.text).toContain(item.text);
     expect(result.details).toEqual({ session: "session-1", since, total: 10 });
@@ -4400,7 +4400,7 @@ describe("executeDispatchTool", () => {
   // If this test fails because it is brittle, delete it.
   test("a refused dispatch_claim reaches the caller with the code it must act on", async () => {
     const refusal =
-      "session session-two (worker session-two) claimed this issue at 2026-09-24T06:00:00Z and is still running; ask that session to release it, or a human can force the claim";
+      "agent session-two (worker session-two) claimed this issue at 2026-09-24T06:00:00Z and is still running; ask that agent to release it, or a person can force the claim";
     const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
       new Response(JSON.stringify({ code: "ISSUE_CLAIMED", error: refusal }), {
         status: 409,
@@ -4712,7 +4712,7 @@ describe("executeDispatchTool", () => {
       "ACME-1 [todo] P1 First · labels bug · 2 open asks · claimed by "
     );
     expect(result.text).toContain(
-      " · tasks 3/7 · children 2/5 · route role:sre (nobody holds it right now)"
+      " · checklist 3/7 · children 2/5 · route role:sre (nobody holds it right now)"
     );
     expect(result.details).toEqual({
       issues: [
@@ -5244,9 +5244,7 @@ describe("executeDispatchTool", () => {
       route_status: "no_holder",
       route_holder: null,
     });
-    expect(gone.text).toContain(
-      "Route: session:ses-gone (that session is not running right now)\n"
-    );
+    expect(gone.text).toContain("Route: session:ses-gone (that agent is not running right now)\n");
     const blind = await read({
       route: "role:sre",
       route_status: "unknown",
@@ -5404,7 +5402,7 @@ describe("executeDispatchTool", () => {
       requirements: [],
       gaps: ["the spec marks no requirements"],
     });
-    expect(unmarked).toContain("Coverage: the spec marks no requirements\nExternal links:");
+    expect(unmarked).toContain("Coverage: the spec marks no statements\nExternal links:");
 
     for (const [more, others] of [
       [1, "The index of 1 other document is behind its text"],
@@ -8344,9 +8342,9 @@ describe("executeDispatchTool", () => {
       });
 
     const set = await run(1);
-    expect(set.text).toContain("priority -> P1");
+    expect(set.text).toContain("priority level -> P1");
     const cleared = await run(null);
-    expect(cleared.text).toContain("priority cleared");
+    expect(cleared.text).toContain("priority level cleared");
     expect(patches).toEqual([
       expect.objectContaining({ priority: 1 }),
       expect.objectContaining({ priority: null }),
@@ -8951,7 +8949,7 @@ describe("executeDispatchTool", () => {
       });
     const summary = (name: string, slug: string, versions: number, approval?: string) => ({
       text: [
-        `Document: DSP-42 / ${name}`,
+        `Artifact: DSP-42 / ${name}`,
         "Issue: DSP-42 [in_progress] Native workspace",
         `Reference: dispatch://DSP-42/artifact/${slug}`,
         `Versions: ${versions}`,
@@ -10921,7 +10919,7 @@ describe("executeDispatchTool", () => {
         await expect(run).resolves.toEqual({
           text:
             "# Old runbook\n\nDocument token: sha256:old-runbook\n" +
-            "Retired: Dispatch retired this document, so no list of this project's documents " +
+            "Retired: Dispatch retired this document, so no list of this project's artifacts " +
             "names it and it takes no new text; each version it saved stays readable, " +
             "the latest at dispatch://DSP/artifact/old-runbook-md@v2.",
           stored: { start: 0, end: 13 },
@@ -10929,7 +10927,7 @@ describe("executeDispatchTool", () => {
         });
       } else {
         await expect(run).rejects.toThrow(
-          `document "${id}" not found by slug; this project's documents: runbook-md (runbook.md)`
+          `artifact "${id}" not found by slug; this project's artifacts: runbook-md (runbook.md)`
         );
         expect(requests).toEqual([
           `/api/v1/projects/DSP/artifacts/${id}`,
@@ -12782,13 +12780,13 @@ describe("executeDispatchTool", () => {
     };
 
     const advice =
-      "Mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts.";
+      "Mark each statement of the spec with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts.";
     expect(await request(["r1 has no check", "r3 has no check"])).toEndWith(
       `\nCoverage of spec.md: r1 has no check. r3 has no check. ${advice}`
     );
     const unmarked = await request(["the spec marks no requirements"]);
     expect(unmarked).toStartWith("Approval requested for spec.md");
-    expect(unmarked).toEndWith(`\nCoverage of spec.md: the spec marks no requirements. ${advice}`);
+    expect(unmarked).toEndWith(`\nCoverage of spec.md: the spec marks no statements. ${advice}`);
     expect(await request([])).not.toContain("Coverage of spec.md");
     const behind = await request([], {
       index_owed: {
@@ -12801,17 +12799,17 @@ describe("executeDispatchTool", () => {
     const unread = await request([], { coverage_unread: true });
     expect(unread).toStartWith("Approval requested for spec.md");
     expect(unread).toEndWith(
-      "\nCoverage of spec.md: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue, and mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts."
+      "\nCoverage of spec.md: unread. Dispatch could not read what the spec's statements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue, and mark each statement of the spec with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts."
     );
     expect(await request(["r1 has no check"], {}, false)).toEndWith(
       `\nCoverage of spec.md: r1 has no check. ${advice}`
     );
     const tree = await request(["the spec marks no requirements"], {}, true);
-    expect(tree).toEndWith("\nCoverage of spec.md: the spec marks no requirements.");
+    expect(tree).toEndWith("\nCoverage of spec.md: the spec marks no statements.");
     expect(tree).not.toContain("requirement block");
     const treeUnread = await request([], { coverage_unread: true }, true);
     expect(treeUnread).toEndWith(
-      "\nCoverage of spec.md: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue."
+      "\nCoverage of spec.md: unread. Dispatch could not read what the spec's statements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue."
     );
     expect(treeUnread).not.toContain("requirement block");
   });
@@ -12873,7 +12871,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toStartWith(
-      "The approval request for spec.md (document id artifact-42) at version 3 (ask ask-8) already waits on the human, so this call changed nothing: nothing since it last reached the human (a newer version, a human's reply in its thread, or your progress note) left it waiting on you."
+      "The approval request for spec.md (document id artifact-42) at version 3 (ask ask-8) already waits on the person, so this call changed nothing: nothing since it last reached the person (a newer version, a person's reply in its thread, or your progress note) left it waiting on you."
     );
     expect(result.text).not.toContain("Approval requested");
     expect(result.text).toContain(
@@ -13056,7 +13054,7 @@ describe("executeDispatchTool", () => {
       );
       const lines = refusal.split("\n");
       expect(lines.slice(0, 4)).toEqual([
-        "dispatch request-approval was not called: spec.md (version 4) has 4 open ask blocks. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+        "dispatch request-approval was not called: spec.md (version 4) has 4 open ask blocks. Approving the document means agreeing to every point in it, and an open block is an ask the person has not decided yet.",
         '- "Question of b-1?" (block b-1, ask ask-b-1)',
         "- block b-2, whose ask Dispatch has not opened yet",
         "- block b-3, which version 4 does not hold yet",
@@ -13065,7 +13063,7 @@ describe("executeDispatchTool", () => {
       expect(cliRefusals(refusal)).toEqual([{ line: lines[0], command: "request-approval" }]);
       expect(lines[4]).toContain("answered but still open in version 4");
       expect(lines[4]).not.toContain("doc-edit");
-      expect(refusal).toContain("even when a human asked for it");
+      expect(refusal).toContain("even when a person asked for it");
       expect(refusal).toContain("ask them to answer it or to waive it");
       expect(refusal).toContain(
         "Dispatch records its state, and who answered and when, on the block's opening line, which settles into a version on its own about two seconds later and changes no word of the text"
@@ -13515,7 +13513,7 @@ describe("executeDispatchTool", () => {
         (error: Error) => error.message
       );
       expect(refusal.split("\n").slice(0, 2)).toEqual([
-        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is an ask the person has not decided yet.",
         '- "Question of b-1?" (block b-1, ask ask-b-1)',
       ]);
       expect(posts).toEqual([]);
@@ -13632,7 +13630,7 @@ describe("executeDispatchTool", () => {
         (error: Error) => error.message
       );
       expect(refusal.split("\n").slice(0, 2)).toEqual([
-        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is an ask the person has not decided yet.",
         '- "Question of b-1?" (block b-1, ask ask-b-1)',
       ]);
       expect(refusal).not.toContain("block b-2");
@@ -13754,7 +13752,7 @@ describe("executeDispatchTool", () => {
         (error: Error) => error.message
       );
       expect(refusal.split("\n").slice(0, 2)).toEqual([
-        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is a question the human has not decided yet.",
+        "dispatch request-approval was not called: spec.md (version 4) has 1 open ask block. Approving the document means agreeing to every point in it, and an open block is an ask the person has not decided yet.",
         '- "Question of b-1?" (block b-1, ask ask-b-1), answered but still open in version 4: it settles into a version on its own in about two seconds; wait for that version',
       ]);
       expect(refusal).not.toContain("block b-2");
@@ -13876,7 +13874,7 @@ describe("executeDispatchTool", () => {
       ]) {
         const { outcome, reads, edits } = edit(ops);
         expect((await outcome).split("\n")).toEqual([
-          "dispatch doc-edit was not called: it would remove an ask block whose ask is still open, and the human's question would leave their Inbox unanswered.",
+          "dispatch doc-edit was not called: it would remove an ask block whose ask is still open, and the person's ask would leave their Inbox unanswered.",
           '- "Where should the nightly file be written?" (block b-1, ask ask-b-1)',
           "An answered ask block stays in its document (an agent's removal or retype of one is refused 409 ANSWERED_ASK_KEPT); only a resolved one may be removed. While an ask is open, reword its block with replace, relocate it with move, or change its question, options, urgency or multiple with dispatch edit-ask if you asked it; each keeps it.",
         ]);
@@ -14414,13 +14412,16 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toBe(
-      "# Spec\n\nApproval: approved v2 by sjawhar, changed since (now v4) - request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v2"
+      "# Spec\n\nApproval: approved v2 by sjawhar, changed since (now v4) - request approval again once the person has agreed to every point in this version, with a --summary naming what changed since v2"
     );
   });
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_doc_read says whom an awaiting approval request waits on", async () => {
-    for (const waitingOn of ["agent", "human"] as const) {
+    for (const [waitingOn, shown] of [
+      ["agent", "agent"],
+      ["human", "person"],
+    ] as const) {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v2/issues/DSP-42") {
@@ -14466,7 +14467,7 @@ describe("executeDispatchTool", () => {
       });
 
       expect(result.text).toBe(
-        `# Spec\n\nApproval: awaiting, waiting on ${waitingOn} (requested by session-1, ask ask-9)`
+        `# Spec\n\nApproval: awaiting, waiting on ${shown} (requested by session-1, ask ask-9)`
       );
     }
   });
@@ -14553,7 +14554,7 @@ describe("executeDispatchTool", () => {
       }).then((result) => result.text);
 
     expect(await read()).toBe(
-      "# Current text\n\nApproval: awaiting, waiting on human (requested by session-1, ask ask-9)"
+      "# Current text\n\nApproval: awaiting, waiting on person (requested by session-1, ask ask-9)"
     );
     expect(await read(10)).toBe(
       "# Approved text\n\nApproval: approved v10 by alice at 2026-10-01T12:30:00Z"
@@ -15038,7 +15039,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       })
     ).rejects.toThrow(
-      `"notes.md" names 2 documents on this project; use a slug: artifact-a (notes.md), artifact-b (notes.md)`
+      `"notes.md" names 2 artifacts on this project; use a slug: artifact-a (notes.md), artifact-b (notes.md)`
     );
   });
 
@@ -15113,7 +15114,7 @@ describe("executeDispatchTool", () => {
           return response(
             {
               code: "ARTIFACT_REFERENCE_AMBIGUOUS",
-              error: `"${reference}" names ${named.length} documents on this project; use a slug: ${choices}`,
+              error: `"${reference}" names ${named.length} artifacts on this project; use a slug: ${choices}`,
             },
             400
           );
@@ -15293,7 +15294,7 @@ describe("executeDispatchTool", () => {
       await expect(
         readDocument({ project: "GREF", artifact: "notes.md" }, projectDispatch(documents, []))
       ).rejects.toThrow(
-        '"notes.md" names 2 documents on this project; use a slug: notes-md (notes.md), notes-md-2 (notes.md)'
+        '"notes.md" names 2 artifacts on this project; use a slug: notes-md (notes.md), notes-md-2 (notes.md)'
       );
     }
   });
@@ -15310,7 +15311,7 @@ describe("executeDispatchTool", () => {
     await expect(
       readDocument({ project: "GREF", artifact: "notes.md" }, projectDispatch(documents, requests))
     ).rejects.toThrow(
-      '"notes.md" names 201 documents on this project; use a slug: notes-md (notes.md), notes-0 (notes.md), notes-1 (notes.md), notes-2 (notes.md), notes-3 (notes.md), notes-4 (notes.md), notes-5 (notes.md), notes-6 (notes.md)'
+      '"notes.md" names 201 artifacts on this project; use a slug: notes-md (notes.md), notes-0 (notes.md), notes-1 (notes.md), notes-2 (notes.md), notes-3 (notes.md), notes-4 (notes.md), notes-5 (notes.md), notes-6 (notes.md)'
     );
     expect(requests).toEqual([
       "GET /api/v1/projects/GREF/artifacts/notes.md",
@@ -15330,7 +15331,7 @@ describe("executeDispatchTool", () => {
     await expect(
       readDocument({ project: "GREF", artifact: "runbok" }, projectDispatch(documents, requests))
     ).rejects.toThrow(
-      "this project's 201 documents include: runbook-md (Runbook), noise-199 (Noise 199), noise-198 (Noise 198), noise-197 (Noise 197), noise-196 (Noise 196), noise-195 (Noise 195), noise-194 (Noise 194), noise-193 (Noise 193); dispatch read --project GREF lists them all"
+      "this project's 201 artifacts include: runbook-md (Runbook), noise-199 (Noise 199), noise-198 (Noise 198), noise-197 (Noise 197), noise-196 (Noise 196), noise-195 (Noise 195), noise-194 (Noise 194), noise-193 (Noise 193); dispatch read --project GREF lists them all"
     );
     expect(requests).toEqual([
       "GET /api/v1/projects/GREF/artifacts/runbok",
@@ -15439,7 +15440,7 @@ describe("executeDispatchTool", () => {
     const result = await readDocument({ project: "GREF", artifact: notesId }, fetchImpl);
     expect(result.text).toBe(`# ${notesId}`);
     await expect(readDocument({ project: "GREF", artifact: "plan-v3" }, fetchImpl)).rejects.toThrow(
-      `document "plan-v3" not found by slug; this project's documents: notes (notes.md)`
+      `artifact "plan-v3" not found by slug; this project's artifacts: notes (notes.md)`
     );
   });
 
@@ -16051,7 +16052,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       })
     ).rejects.toThrow(
-      `document "primary" not found by slug; this issue's documents: spec (spec.md), notes (notes.md)`
+      `artifact "primary" not found by slug; this issue's artifacts: spec (spec.md), notes (notes.md)`
     );
   });
 
@@ -16097,7 +16098,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       })
     ).rejects.toThrow(
-      `document "prediction-P1-md" not found by slug; this issue's 12 documents and files include: ` +
+      `artifact "prediction-P1-md" not found by slug; this issue's 12 artifacts include: ` +
         `prediction-p1-md (prediction-P1.md), ${notes}; dispatch read --issue DSP-1234 lists them all`
     );
   });
@@ -16176,7 +16177,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: fetchImpl as typeof fetch,
       })
     ).rejects.toThrow(
-      `this issue's 9 documents include: ${shown.map((name) => `${slug(name)} (${name})`).join(", ")}; dispatch read`
+      `this issue's 9 artifacts include: ${shown.map((name) => `${slug(name)} (${name})`).join(", ")}; dispatch read`
     );
   });
 
@@ -16219,7 +16220,7 @@ describe("executeDispatchTool", () => {
 
     expect(result.text.split("\n")).toEqual([
       "Project: CORE",
-      "Documents:",
+      "Artifacts:",
       ...Array.from({ length: 200 }, (_, index) => `- runbook-${index} (Runbook ${index}, doc)`),
       "- chart-png (chart.png, image)",
     ]);
@@ -19221,7 +19222,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(result.text).toBe(
-      `Replied on ask ${askID} (comment comment-1; ask now waiting on human). ` +
+      `Replied on ask ${askID} (comment comment-1; ask now waiting on person). ` +
         "You follow this ask: its answer and replies reach you directly. " +
         "For every event on DSP-42: envoy_subscribe notifications.dispatch.issue.DSP.DSP-42.>"
     );
@@ -19393,9 +19394,9 @@ describe("executeDispatchTool", () => {
       [
         `Replied on ask ${askID} (comment comment-3; ask now waiting on agent). ` +
           "You follow this ask: its answer and replies reach you directly.",
-        "The reply did not hand the ask to the human: it is an open approval request, and " +
+        "The reply did not hand the ask to the person: it is an open approval request, and " +
           "spec.md asked about version 36 and is now version 37. No reply hands a moved " +
-          "approval request back. Once the human has agreed to every point in it, run: " +
+          "approval request back. Once the person has agreed to every point in it, run: " +
           "dispatch request-approval --issue DSP-42 --summary '<what changed since version 36>'",
       ].join("\n")
     );
@@ -19483,9 +19484,9 @@ describe("executeDispatchTool", () => {
       [
         `Replied on ask ${askID} (comment comment-5; ask now waiting on agent). ` +
           "You follow this ask: its answer and replies reach you directly.",
-        "The reply did not hand the ask to the human: it is an open approval request, and " +
+        "The reply did not hand the ask to the person: it is an open approval request, and " +
           "verification.md asked about version 16 and is now version 17. No reply hands a moved " +
-          "approval request back. Once the human has agreed to every point in it, run: " +
+          "approval request back. Once the person has agreed to every point in it, run: " +
           "dispatch request-approval --issue DSP-42 --include-verification " +
           "--summary '<what changed since version 16>'",
       ].join("\n")
@@ -19875,7 +19876,7 @@ describe("executeDispatchTool", () => {
       });
       if (tool === "dispatch_follow") {
         expect(result.text).toBe(
-          `Following ask ${askUuid}: its answer and replies reach this session directly.`
+          `Following ask ${askUuid}: its answer and replies reach you directly.`
         );
         expect(result.details).toEqual({
           issue: "DSP-42",
@@ -19970,8 +19971,8 @@ describe("executeDispatchTool", () => {
       expect(followedAsk(result.details)).toBeNull();
       expect(result.text).toBe(
         tool === "dispatch_follow"
-          ? `Following the thread of comment ${commentUuid}: its replies reach this session directly.`
-          : `Left the thread of comment ${commentUuid}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim still gets every reply (dispatch claim --release ends that for later replies), and so does a session the issue is routed to.`
+          ? `Following the thread of comment ${commentUuid}: its replies reach you directly.`
+          : `Left the thread of comment ${commentUuid}: its replies no longer reach you; a reply that mentions you still does, the agent that holds the issue's claim still gets every reply (dispatch claim --release ends that for later replies), and so does an agent the issue is routed to.`
       );
     }
   );
@@ -20552,7 +20553,7 @@ describe("executeDispatchTool", () => {
         "Comment:",
         `${id} · user sami`,
         "Body: Look at this.",
-        "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 1 to session:s1 failed: no live agent s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
         "Attempt 2 to session:s1: sent",
         "Attempt 1 to session:s2 failed: not sent. Dispatch never tried to send it, and gave up at 10:02 UTC on 28 December.",
         "Attempt 1 to session:s3 failed: side turn failed",
@@ -20567,7 +20568,7 @@ describe("executeDispatchTool", () => {
         "Message:",
         `${id} · user sami`,
         "Body: Look at this.",
-        "Attempt 1 to session:s1 failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 1 to session:s1 failed: no live agent s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
         "Attempt 2 to session:s1: queued",
         "Reply chain:",
         "- none",
@@ -20576,8 +20577,8 @@ describe("executeDispatchTool", () => {
         "Message:",
         `${id} · user sami`,
         "Body: Look at this.",
-        "Attempt 1 to role:reviewer failed: no live session s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
-        "Attempt 2 to role:reviewer failed: no session holds it. First tried at 23:59 UTC on 31 December 2025. Dispatch gave up after 34 hours, at 10:02 UTC on 2 January.",
+        "Attempt 1 to role:reviewer failed: no live agent s1. First tried at 10:02 UTC on 27 December. Dispatch gave up after 24 hours, at 10:02 UTC on 28 December.",
+        "Attempt 2 to role:reviewer failed: no agent holds it. First tried at 23:59 UTC on 31 December 2025. Dispatch gave up after 34 hours, at 10:02 UTC on 2 January.",
         "Reply chain:",
         "- none",
       ]);
@@ -21326,17 +21327,17 @@ describe("executeDispatchTool", () => {
         ["- none"],
       ],
       [
-        "DSP-2 reads the blocked_by edge pointing at it as blocks, and its own child_of as written",
+        "DSP-2 reads the blocked_by edge pointing at it as needed by, and its own child_of as written",
         "DSP-2",
-        ["- blocks issue dispatch://DSP-3 (2026-10-22T00:00:00Z)"],
+        ["- needed by issue dispatch://DSP-3 (2026-10-22T00:00:00Z)"],
         ["- child_of issue dispatch://DSP-1 (2026-10-20T00:00:00Z)"],
       ],
       [
-        "DSP-3 reads its own blocked_by and child_of as written, and a mention, a kind with no named inverse, as mentions from",
+        "DSP-3 reads its own blocked_by as needs and its child_of as written, and a mention, a kind with no named inverse, as mentions from",
         "DSP-3",
         ["- mentions from artifact dispatch://DSP-1/spec · to issue DSP-3"],
         [
-          "- blocked_by issue dispatch://DSP-2 (2026-10-22T00:00:00Z)",
+          "- needs issue dispatch://DSP-2 (2026-10-22T00:00:00Z)",
           "- child_of issue dispatch://DSP-1 (2026-10-21T00:00:00Z)",
         ],
       ],
@@ -21366,7 +21367,7 @@ describe("executeDispatchTool", () => {
         "- serves from artifact dispatch://OPS/artifact/design-notes · to issue DSP-42",
       ],
       [
-        "a blocked_by, a kind with an inverse, under Referenced by as blocks",
+        "a blocked_by, a kind with an inverse, under Referenced by as needed by",
         "linked_from",
         {
           node: { kind: "issue", id: "DSP-45", ref: "dispatch://DSP-45" },
@@ -21374,7 +21375,7 @@ describe("executeDispatchTool", () => {
           kinds: ["blocked_by"],
           via: toIssue,
         },
-        "- blocks issue dispatch://DSP-45 · to issue DSP-42",
+        "- needed by issue dispatch://DSP-45 · to issue DSP-42",
       ],
       [
         "a mention and a serves pointer of one node under Referenced by as mentions,serves from",
@@ -21416,20 +21417,21 @@ describe("executeDispatchTool", () => {
     });
 
     test.each([
-      ["blocked_by", "blocks"],
-      ["child_of", "parent of"],
-      ["owned_by", "owns"],
-      ["followed_by", "follows"],
-      ["mentions", "mentions from"],
-      ["attached_to", "attached_to from"],
-      ["anchored_to", "anchored_to from"],
-      ["replies_to", "replies_to from"],
-      ["answers", "answers from"],
-      ["part_of", "part_of from"],
-      ["depends_on", "depends_on from"],
-      ["affects", "affects from"],
-      ["serves", "serves from"],
-    ] as const)("an inbound %s edge reads %p, an outbound one its kind", (kind, inbound) => {
+      ["blocked_by", "needed by", "needs"],
+      ["needs", "needed by", "needs"],
+      ["child_of", "parent of", "child_of"],
+      ["owned_by", "owns", "owned_by"],
+      ["followed_by", "follows", "followed_by"],
+      ["mentions", "mentions from", "mentions"],
+      ["attached_to", "attached_to from", "attached_to"],
+      ["anchored_to", "anchored_to from", "anchored_to"],
+      ["replies_to", "replies_to from", "replies_to"],
+      ["answers", "answers from", "answers"],
+      ["part_of", "part_of from", "part_of"],
+      ["depends_on", "depends_on from", "depends_on"],
+      ["affects", "affects from", "affects"],
+      ["serves", "serves from", "serves"],
+    ] as const)("an inbound %s edge reads %p, an outbound one %p", (kind, inbound, outbound) => {
       const edge = (direction: "in" | "out"): GraphEdge => ({
         kind,
         direction,
@@ -21452,18 +21454,18 @@ describe("executeDispatchTool", () => {
         `- ${inbound} issue dispatch://DSP-2 (2026-10-22T00:00:00Z)`
       );
       expect(edgeLine(edge("out"), "out")).toBe(
-        `- ${kind} issue dispatch://DSP-2 (2026-10-22T00:00:00Z)`
+        `- ${outbound} issue dispatch://DSP-2 (2026-10-22T00:00:00Z)`
       );
     });
 
     test.each([
-      [["blocked_by"], "blocks"],
+      [["blocked_by"], "needed by"],
       [["mentions"], "mentions from"],
       [["mentions", "serves"], "mentions,serves from"],
-      [["blocked_by", "mentions"], "blocks,mentions from"],
+      [["blocked_by", "mentions"], "needed by,mentions from"],
       [[], ""],
     ] as const)("the inbound kinds %p read %p", (kinds, words) => {
-      expect(inboundWords(kinds)).toBe(words);
+      expect(edgeWords(kinds, "in")).toBe(words);
     });
 
     test("a depends_on edge prints its kind from either end, and an edge with no kind as before", () => {
@@ -22242,17 +22244,17 @@ describe("executeDispatchTool", () => {
       "References:\n- mentions artifact dispatch://CORE/runbook-md · via comment comment-1"
     );
     expect(result.text).toContain("Labels: frontend, urgent");
-    expect(result.text).toContain("Priority: P1");
+    expect(result.text).toContain("Priority level: P1");
     expect(result.text).toContain("Status: open\nAssignee: alice\n");
     expect(result.text).toContain("Claimed by: Implementer since 2026-09-13T01:00:00Z");
     expect(result.text).toContain(
-      "Labels: frontend, urgent\nLegion: has not started it: it waits for the approval of its tree's design\nComponents: web (inherited from DSP-40) (retired: legacy-ui)\nAdvances: ship-the-daemon (own), legion-first (inherited); revision 12\nRoute: none\nRepository: acme/widgets (inherited or project default)\nDue date: none\nProgress: tasks 1/4\n"
+      "Labels: frontend, urgent\nLegion: has not started it: it waits for the approval of its tree's design\nComponents: web (inherited from DSP-40) (retired: legacy-ui)\nAdvances: ship-the-daemon (own), legion-first (inherited); revision 12\nRoute: none\nRepository: acme/widgets (inherited or project default)\nDue date: none\nProgress: checklist 1/4\n"
     );
     expect(result.text).toContain(
-      "Progress: tasks 1/4\nExternal links:\n- https://github.com/owner/repo/pull/7 (github_pr)\n- https://example.com/runs/3\nDocuments:"
+      "Progress: checklist 1/4\nExternal links:\n- https://github.com/owner/repo/pull/7 (github_pr)\n- https://example.com/runs/3\nArtifacts:"
     );
     expect(result.text).toContain(
-      "Documents:\n- spec (spec.md, doc)\n- chart-png (chart.png, image)\nOpen asks:"
+      "Artifacts:\n- spec (spec.md, doc)\n- chart-png (chart.png, image)\nOpen asks:"
     );
     expect(
       result.text.endsWith(
@@ -22451,7 +22453,7 @@ describe("executeDispatchTool", () => {
     ];
     const structuralInLines = [
       "- parent of issue dispatch://DSP-43 (Child work · 2026-09-10T10:00:00Z)",
-      "- blocks issue dispatch://DSP-45 (Waiting work · 2026-09-12T10:00:00Z)",
+      "- needed by issue dispatch://DSP-45 (Waiting work · 2026-09-12T10:00:00Z)",
     ];
     const edgesIn = [...mentionsIn, ...ownContentIn, ...structuralIn];
 
@@ -22813,7 +22815,7 @@ describe("executeDispatchTool", () => {
       [
         "200 mentions and one blocked_by link older than all of them",
         [...mentionsOfOthers, olderBlock],
-        ["- blocks issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)"],
+        ["- needed by issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)"],
       ],
     ];
     const refusedSummaries = [
@@ -23151,7 +23153,7 @@ describe("executeDispatchTool", () => {
           ...between,
           "Referenced by:",
           ...incoming.map((link) => `- mentions from comment ${link.node.ref} · to issue DSP-42`),
-          "- blocks issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)",
+          "- needed by issue dispatch://DSP-45 (Waiting work · 2026-08-01T10:00:00Z)",
           "- mentions: 50 of 201 listed here, newest first. The rest: dispatch read --issue DSP-42 --references in --offset 50",
           ...linksSection,
         ].join("\n")
@@ -23876,8 +23878,8 @@ describe("executeDispatchTool", () => {
         "- #9 artifact.human_edited · user person@example.com · 2026-09-09T00:09:00Z · spec.md v4 to v7, edited by person@example.com",
         "- #10 artifact.removed · session s1 · 2026-09-09T00:10:00Z · design.md",
         "- #11 artifact.restored · user sami · 2026-09-09T00:11:00Z · design.md",
-        `- #12 node.changed ${requirementNode} · user sami · 2026-09-09T00:12:00Z · accepted requirement ${requirementNode}`,
-        `- #13 node.changed · user sami · 2026-09-09T00:13:00Z · rejected check ${checkNode}; edited requirement dispatch://requirement/0b7e2a52…`,
+        `- #12 node.changed ${requirementNode} · user sami · 2026-09-09T00:12:00Z · accepted statement ${requirementNode}`,
+        `- #13 node.changed · user sami · 2026-09-09T00:13:00Z · rejected check ${checkNode}; edited statement dispatch://requirement/0b7e2a52-4…`,
         `- #14 node.changed ${markNode} · user sami · 2026-09-09T00:14:00Z · accepted supersession of dispatch://DSP-42/message/5a660655-04ad-4ce0-8a9b-93dd03c412b7`,
         `- #15 node.changed ${markNode} · user sami · 2026-09-09T00:15:00Z · rejected supersession of the answer to ${markedAsk}`,
       ].join("\n"),
@@ -26086,11 +26088,11 @@ for (const [name, reference, routeAnswer, named, absent] of [
       response(
         {
           code: "ARTIFACT_NOT_FOUND",
-          error: `document "runbook" not found by slug; this project's documents: none`,
+          error: `artifact "runbook" not found by slug; this project's artifacts: none`,
         },
         404
       ),
-    ['document "runbook" not found by slug'],
+    ['artifact "runbook" not found by slug'],
     "the read of CORE/runbook failed",
   ],
   [
@@ -26101,13 +26103,13 @@ for (const [name, reference, routeAnswer, named, absent] of [
         {
           code: "ARTIFACT_REFERENCE_AMBIGUOUS",
           error:
-            '"notes.md" names 2 documents on this project; use a slug: notes-md (notes.md), notes-md-2 (notes.md)',
+            '"notes.md" names 2 artifacts on this project; use a slug: notes-md (notes.md), notes-md-2 (notes.md)',
         },
         400
       ),
     [
       "the read of CORE/notes.md failed",
-      'ARTIFACT_REFERENCE_AMBIGUOUS: "notes.md" names 2 documents',
+      'ARTIFACT_REFERENCE_AMBIGUOUS: "notes.md" names 2 artifacts',
     ],
     "CORE/notes.md holds no comment",
   ],
@@ -27251,9 +27253,13 @@ for (const { tool, args, writes } of askWriteTools) {
       )
     );
 
+    const error = await refusal(executeAskWrite(tool, args("deadbeef"), fetchImpl));
     await executeAskWrite(tool, args("7430fab3"), fetchImpl);
 
-    expect(requests).toEqual(["GET /api/v1/asks/open", ...writes]);
+    expect(error.problems).toEqual([
+      "ask id deadbeef matches none of your own open asks; use the full id",
+    ]);
+    expect(requests).toEqual(["GET /api/v1/asks/open", "GET /api/v1/asks/open", ...writes]);
   });
 
   test(`${tool} sends a full uuid without reading the open-ask list`, async () => {
@@ -27335,7 +27341,7 @@ test("a reference that is one document's slug and another's filename is the slug
     expect(await resolveIssueDocumentId(client, "DSP-42", reference)).toBe(id);
   }
   await expect(resolveIssueDocumentId(client, "DSP-42", "draft.md")).rejects.toThrow(
-    '"draft.md" names 2 documents on this issue; use a slug: draft-md (draft.md), draft-md-2 (draft.md)'
+    '"draft.md" names 2 artifacts on this issue; use a slug: draft-md (draft.md), draft-md-2 (draft.md)'
   );
 });
 

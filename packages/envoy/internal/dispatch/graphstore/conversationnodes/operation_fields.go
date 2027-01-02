@@ -20,7 +20,7 @@ import (
 func nodeText(words string) (string, error) {
 	words = lineending.ToLF(words)
 	if strings.TrimSpace(words) == "" {
-		return "", refuse(apicode.NodeOperationInput, "a requirement or a check needs text that is not blank")
+		return "", refuse(apicode.NodeOperationInput, "a statement or a check needs text that is not blank")
 	}
 	return words, nil
 }

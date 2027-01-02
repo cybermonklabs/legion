@@ -154,7 +154,7 @@ func (s *Server) canReplayCheckInReport(w http.ResponseWriter, r *http.Request) 
 }
 
 func checkInReportOtherSession(id string) error {
-	return core.Errorf(apicode.CheckInOtherSession, "check-in %s names another session, and only that session reports at it", id)
+	return core.Errorf(apicode.CheckInOtherSession, "check-in %s names another agent, and only that agent reports at it", id)
 }
 
 func reportRowRefusal(row checkins.Row, session string) error {

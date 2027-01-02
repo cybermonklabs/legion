@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"none), skipped_for_time (reason timeout), other_project_offers, and keyword_ms and total_ms: " +
 			"the checks holding that time, its discrete percentiles and largest value (null " +
 			"with no check), and how many took over 300 ms. other_project_offers is how many ask creates of the window " +
-			"offered at least one answered question of another project, a count of writes and not of items, read from " +
+			"offered at least one answered ask of another project, a count of writes and not of items, read from " +
 			"write_suggestions over the same window and filters, and zero for a source kind no such row carries; the two " +
 			"records are written at different moments and only the check's own row is retried, so near a window's " +
 			"edge the count can name a write more or fewer than the window's checks show, and a write whose offer rows " +

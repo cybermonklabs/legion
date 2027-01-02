@@ -250,13 +250,13 @@ func (s *Server) listedTopics(ctx context.Context, sessionID string, subjects ..
 	exact = exactTopics(matched, subjects...)
 	if len(exact) == 0 {
 		return nil, core.Errorf(apicode.NotRemovable,
-			"session is subscribed only via a broader topic (%s); removing it would affect every other issue and document", matched[0])
+			"the agent is subscribed only via a broader topic (%s); removing it would affect every other issue and document", matched[0])
 	}
 	return exact, nil
 }
 
 func errNotSubscribed() error {
-	return core.Errorf(apicode.SubscriberNotFound, "session is not subscribed")
+	return core.Errorf(apicode.SubscriberNotFound, "the agent is not subscribed")
 }
 
 func namesNoTopicToRemove(err error) bool {

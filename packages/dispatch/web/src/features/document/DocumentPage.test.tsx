@@ -232,15 +232,15 @@ test("Referenced by leaves out an edge whose kind or node kind the page does not
   }
 });
 
-test("shows Document not found with a way back for an unknown slug", async () => {
+test("shows Artifact not found with a way back for an unknown slug", async () => {
   const getProjectArtifact = spyOn(api, "getProjectArtifact").mockRejectedValue(
     new ApiError(404, { code: "ARTIFACT_NOT_FOUND", error: "not found" })
   );
   const { view } = renderDocumentPage();
 
   try {
-    await screen.findByRole("heading", { name: "Document not found" });
-    expect(screen.getByRole("link", { name: "Back to CORE documents" })).toHaveAttribute(
+    await screen.findByRole("heading", { name: "Artifact not found" });
+    expect(screen.getByRole("link", { name: "Back to CORE artifacts" })).toHaveAttribute(
       "href",
       "/projects/CORE/documents"
     );
@@ -534,7 +534,7 @@ test.each([
   ["that may have been made", new SendStoppedError()],
   [
     "of an agent that is not subscribed",
-    new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" }),
+    new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "the agent is not subscribed" }),
   ],
 ])(
   "an Unsubscribe %s reads the subscribers again and hands the focus on once that read lands",
@@ -1111,7 +1111,13 @@ test("the Version menu lists the named versions, and the rest on a press of All 
     await user.keyboard("{Backspace}");
     expect(numbers(list)).toEqual(["Current", "Version 2", "All versions (4)"]);
     const search = screen.getByRole("combobox", { name: "Search versions" });
-    await user.keyboard("{ArrowUp}{Enter>2/}");
+    const all = within(list).getByRole("option", { name: "All versions (4)" });
+    expect(all.firstElementChild, "no room for a check mark before the words").toHaveTextContent(
+      "All versions (4)"
+    );
+    await user.keyboard("{ArrowUp}");
+    expect(search).toHaveAttribute("aria-activedescendant", all.id);
+    await user.keyboard("{Enter>2/}");
     expect(search).toHaveFocus();
     expect(numbers(list)).toEqual(["Current", "Version 2", "Version 4", "Version 3", "Version 1"]);
     await user.click(within(list).getByRole("option", { name: /^Version 1,/u }));
@@ -1147,7 +1153,7 @@ test("on a phone the header's menu holds the acts, and Correct title gives the f
     runtime.sync();
     await user.click(more());
     const acts = screen.getAllByRole("menuitem").map((item) => item.textContent);
-    expect(acts).toEqual(["Download", "Compare", "Correct title", "Name version"]);
+    expect(acts).toEqual(["Download version 4", "Compare", "Correct title", "Name version"]);
 
     await user.click(screen.getByRole("menuitem", { name: "Correct title" }));
     const title = screen.getByRole("textbox", { name: "Title" });
@@ -1408,7 +1414,7 @@ test("a project's file whose versions cannot be read offers Retry, which brings 
 
   try {
     const failure = await screen.findByRole("alert");
-    expect(failure).toHaveTextContent("Could not load this document.");
+    expect(failure).toHaveTextContent("Could not load this artifact.");
     await user.click(within(failure).getByRole("button", { name: "Retry" }));
     await screen.findByRole("img", { name: "search-runs.png version 120" });
   } finally {

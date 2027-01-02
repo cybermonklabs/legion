@@ -36,7 +36,7 @@ func (direct *DirectPost) mentions(input core.CommentInput) (string, threads.Par
 	}
 	if len(input.Mentions) > 0 {
 		return "", threads.Parties{}, core.Errorf(apicode.MentionInput,
-			"a direct post goes to its session alone (%s) and takes no mentions, and this one names %s: leave mentions out, or post on an issue to reach another party",
+			"a direct post goes to its agent alone (%s) and takes no mentions, and this one names %s: leave mentions out, or post on an issue to reach another party",
 			target, input.Mentions[0].Target)
 	}
 	delivery := "steer"

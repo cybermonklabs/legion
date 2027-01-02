@@ -2,20 +2,20 @@
 
 Read this before the first draft and again before you request approval.
 
-For each requirement and check, ask what breaks if you delete it and who would notice.
+For each statement and check, ask what breaks if you delete it and who would notice.
 Where the answer is nothing, delete it.
 
 - Put order, sequencing and test procedure in the plan, never in the spec.
 - Answer from the history the project already holds instead of a wait, a soak, a trial or a count that runs for hours or days.
 - Test behavior on the real interface: write no circular test, no test that asserts a deletion, and no test that matches a string.
 - Act on a trusted tool's result once: do not check it again after an apply, a continuous integration run, a cache, an upstream library or a revoke.
-- Trace each requirement to its source and delete the rest, and credit no decision to a person who did not make it.
+- Trace each statement to its source and delete the rest, and credit no decision to a person who did not make it.
 - Use a standard tool instead of machinery of our own.
 - Guard against an attack that has happened, not against our own agents and identities.
   No check needs a real person to act.
-  Where a requirement names a person's action, the check uses a test person: Dispatch's dev sign-in on a local Dispatch (the Legion repository's `packages/envoy/scripts/dev-stack.sh` starts one), or a test account where the environment has one.
+  Where a statement names a person's action, the check uses a test person: Dispatch's dev sign-in on a local Dispatch (the Legion repository's `packages/envoy/scripts/dev-stack.sh` starts one), or a test account where the environment has one.
   Where no test identity can do it, the plan names what is missing and asks for it.
-  In a check, only money, people's access, the statement of a theorem and approval of a requirement or a weaker check need a real person.
+  In a check, only money, people's access, the statement of a theorem, and approval of a spec's statement or of a weaker check need a real person.
 - Keep an approval request short and in the reader's terms, with no coined term and no body text in a code block.
 - Ask a person about functionality and real trade-offs, decide a how-to question yourself, and ask for no decision already made.
 - State the observable failure a check shows, on the machine, window and interface the claim names, and treat no count as the outcome.
@@ -24,7 +24,7 @@ Where the answer is nothing, delete it.
 - Add no recurring alert, scheduled job, watchdog or report that nobody asked for.
 - Record a scope cut and tell the person before you make it.
 - Do a one-time cutover with a migration script, and add no permanent code for a one-off action and no staged migration.
-- Plan the work so each independent part merges on its own, and name no blocker that is not one.
+- Plan the work so each independent part merges on its own, and record only the issues that it really needs.
 - Produce a minimal reproduction before you report a defect in a standard tool or patch a fork.
 - Take a timeout, a cap or a deadline from a measurement, and give that measurement.
 - Ask for no check that restores a deleted command or asserts an absence: ask for the positive case that fails if the behavior comes back.

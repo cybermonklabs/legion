@@ -53,7 +53,7 @@ test("CardHeader carries every supplied value", () => {
 
 async function typeOnPriority(key: string, init = {}) {
   const view = render(<CardHeader {...values} />);
-  const priority = view.getByRole("button", { name: "Priority of CORE-1: P1" });
+  const priority = view.getByRole("button", { name: "Priority level of CORE-1: P1" });
   await act(async () => {
     fireEvent.keyDown(priority, { key, ...init });
   });
@@ -63,13 +63,16 @@ async function typeOnPriority(key: string, init = {}) {
 test("the priority's button names the dialog that it opens", async () => {
   const { priority } = await typeOnPriority("ArrowDown");
   expect(priority.getAttribute("aria-haspopup")).toBe("dialog");
-  const popup = screen.getByRole("dialog", { name: "Priority" });
+  const popup = screen.getByRole("dialog", { name: "Priority level" });
   expect(priority.getAttribute("aria-controls")).toBe(popup.id);
 });
 
 test("a letter typed on the closed priority opens its list with that letter; Space, a shortcut and an input method's key do not", async () => {
   const { priority, unmount } = await typeOnPriority("3");
-  expect(screen.getByRole("combobox", { name: "Search priorities" })).toHaveProperty("value", "3");
+  expect(screen.getByRole("combobox", { name: "Search priority levels" })).toHaveProperty(
+    "value",
+    "3"
+  );
   expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(["P3"]);
   expect(priority.getAttribute("aria-expanded")).toBe("true");
   unmount();
@@ -93,10 +96,10 @@ test("the priority list says aloud that nothing matches, in a region that is the
   await typeOnPriority("ArrowDown");
   const status = screen.getByRole("status");
   expect(status.textContent).toBe("");
-  const search = screen.getByRole("combobox", { name: "Search priorities" });
+  const search = screen.getByRole("combobox", { name: "Search priority levels" });
   fireEvent.change(search, { target: { value: "zzz" } });
   expect(screen.getByRole("status")).toBe(status);
-  expect(status.textContent).toBe("No priority matches that.");
+  expect(status.textContent).toBe("No priority level matches that.");
   fireEvent.change(search, { target: { value: "P" } });
   expect(status.textContent).toBe("");
 });

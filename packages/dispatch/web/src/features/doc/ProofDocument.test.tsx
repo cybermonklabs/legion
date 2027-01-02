@@ -1479,7 +1479,7 @@ test("a pane registers no document with the margin, reports no toolbar and shows
     expect(pane.margin.current?.documentBridge).toBeUndefined();
     expect(pane.toolbarChanges).toEqual([]);
     expect(
-      within(pane.view.container).queryByRole("navigation", { name: "Open decisions" })
+      within(pane.view.container).queryByRole("navigation", { name: "Open asks" })
     ).not.toBeInTheDocument();
   } finally {
     pane.view.unmount();
@@ -1494,7 +1494,7 @@ test("a pane registers no document with the margin, reports no toolbar and shows
     await waitFor(() => expect(page.margin.current?.documentBridge).toBeDefined());
     expect(page.toolbar.current).not.toBeUndefined();
     expect(
-      await within(page.view.container).findByRole("navigation", { name: "Open decisions" })
+      await within(page.view.container).findByRole("navigation", { name: "Open asks" })
     ).toBeDefined();
   } finally {
     page.view.unmount();

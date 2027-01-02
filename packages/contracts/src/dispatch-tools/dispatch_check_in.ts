@@ -13,13 +13,13 @@ export function dispatch_check_in() {
       "The command ignores lines that start with #, and the file keeps the '# Check-in for' and '# Due at:' lines of the form it was written from: " +
       "a report answers the one reminder its form was made for, and a file of another issue or due time, or of none, is refused. " +
       "Dispatch writes the report as a reply in the check-in's thread. " +
-      "Only the session that the check-in names can send it, and only one report for each due time. " +
+      "Only the agent that the check-in names can send it, and only one report for each due time. " +
       "To change a report, edit its comment. " +
       "On 400 INVALID_INPUT Dispatch writes nothing, and the command prints what is missing. " +
       "After a report, the command prints the advice that Dispatch gives. The report stays as you sent it.",
     nearest: {
       name: "dispatch_comment",
-      why: "a comment carries free text, and a check-in report carries the fields of the check-in's form, answers the one reminder its form was made for, and only the session the check-in names may send it",
+      why: "a comment carries free text, and a check-in report carries the fields of the check-in's form, answers the one reminder its form was made for, and only the agent the check-in names may send it",
     },
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),

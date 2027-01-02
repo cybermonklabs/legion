@@ -31,7 +31,7 @@ export function passFromWords(pass: Pick<CheckPassStands, "no_role" | "roles">):
   const roles = pass.roles ?? [];
   const named = [
     ...(roles.length === 0 ? [] : [roles.join(", ")]),
-    ...(pass.no_role === true ? ["a session with no role of the issue"] : []),
+    ...(pass.no_role === true ? ["an agent with no role of the issue"] : []),
   ];
   return named.length === 0 ? "" : `from ${named.join(" and from ")}`;
 }

@@ -533,7 +533,7 @@ Sign in, then open **Settings**:
 - **Projects**: create your first project, with a key such as `CORE` and a name.
 - **Projects → Default assignee**: name the person each project's unowned work lands on, in the
   projects table's own column. An issue created without `unassigned: true` or an assignee, by an
-  agent on the shared token and under no parent that names one, goes to that person. A question
+  agent on the shared token and under no parent that names one, goes to that person. An ask
   without an explicit recipient on an unassigned issue also reaches that person. Every project
   names one, so the page moves a default from one person to another
   and clears none. A person moves it here, and an agent names a project's first one in the call
@@ -552,7 +552,7 @@ Sign in, then open **Settings**:
 
 ## Rewrite and Define
 
-Rewrite lets a person have an open question rewritten for them, and Define has the words they select defined ([Rewrite](/legion/dispatch/inbox-and-asks/#rewrite), [Define](/legion/dispatch/inbox-and-asks/#define)).
+Rewrite lets a person have the question of an open ask rewritten for them, and Define has the words they select defined ([Rewrite](/legion/dispatch/inbox-and-asks/#rewrite), [Define](/legion/dispatch/inbox-and-asks/#define)).
 Both are off until you set their model group, and on whenever it is set.
 
 | Setting | Values | Default |
@@ -570,9 +570,9 @@ A group set in part, a setting its kind does not read, and an http endpoint outs
 
 The full list of settings is in [Configuration](/legion/dispatch/reference/configuration/).
 
-## Comparing a new question with earlier answers
+## Comparing a new ask with earlier answers
 
-Before `dispatch ask` creates a question, Dispatch can compare it with the questions that a person already answered, and refuse a likely repeat ([Comparing a new question with earlier answers](/legion/dispatch/server/ask-comparison/)).
+Before `dispatch ask` creates an ask, Dispatch can compare it with the asks that a person already answered, and refuse a likely repeat ([Comparing a new ask with earlier answers](/legion/dispatch/server/ask-comparison/)).
 It is off until you set its model group, `DISPATCH_ASK_COMPARE_MODEL_*`, and on whenever it is set.
 The group takes the same settings as the one of [Rewrite and Define](#rewrite-and-define), and a group set in part stops Dispatch from starting.
 To switch the comparison off, unset the group and restart Dispatch.
@@ -1233,7 +1233,7 @@ request it writes a request line for, labelled `method`, `route` and `code`: fro
 the request to the end of its answer's last write, or, for an answer that streams (a websocket's
 upgrade, an event stream, a file download), to its first byte. `method` is a method a route is
 mounted under, with `HEAD` beside `GET`, or `other` for any other method. `route` is the route
-pattern the request line names, or `unmatched` or `refused`. A comparison of a question, which is a
+pattern the request line names, or `unmatched` or `refused`. A comparison of an ask, which is a
 dry run of its create, is counted under that pattern with `?dry_run=true` at its end, where
 the request line has `dry_run` set to true instead. `code` is the status class, `1xx` to
 `5xx` (a status of 600 or more counts as `5xx`), where a request its client closed counts as `4xx`

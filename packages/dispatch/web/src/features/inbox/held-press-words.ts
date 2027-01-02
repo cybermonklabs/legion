@@ -5,7 +5,7 @@ import type { HeldPress } from "../writes/second-press";
 export interface HeldItem {
   readonly changes: boolean;
   readonly documents: readonly { readonly name: string; readonly version: number }[];
-  readonly kind: "question" | "request";
+  readonly kind: "ask" | "request";
 }
 
 export function drawnVersions(approval: AskApproval | undefined): string {

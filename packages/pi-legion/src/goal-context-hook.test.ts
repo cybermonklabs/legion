@@ -467,7 +467,7 @@ test.skipIf(skip)(
     expect(body).toContain("Approved spec version: 3");
     expect(body).toContain(`Spec: dispatch://${root}/artifact/spec@v3`);
     expect(body).toContain(`Goal check: dispatch://${root}/artifact/goal-check-md`);
-    expect(body).toContain("## Requirement headlines");
+    expect(body).toContain("## Statement headlines");
     expect(body).toContain(
       "Could not be read: GET /legion/v1/state?view=goal failed with 502: goal task state unavailable"
     );

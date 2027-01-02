@@ -523,7 +523,7 @@ func openAPIResultsToken(jkt string) ciphertoken.Introspection {
 const acceptExpiry = ". Dispatch accepts a qualifying attempt within one minute of the delivery request. " +
 	"For an older attempt, first_handling and Idempotency-Key must match the listener's record of this attempt's first handoff to this session. " +
 	"Dispatch must verify that handoff occurred within the past minute. " +
-	"The header Prefer: wait=N says that the session still waits N whole seconds for the answer. " +
+	"The header Prefer: wait=N says that the agent still waits N whole seconds for the answer. " +
 	"Dispatch then waits for that record until one second before that time ends, counted from the request's arrival, " +
 	"and accepts nothing by the record after it. " +
 	"Connected-only deliveries (connected_only) and model or thinking switches expire one minute after the delivery request. " +

@@ -1206,7 +1206,7 @@ async function firstLoad(run: Run): Promise<void> {
     const drawnIds = Object.keys(margin);
     const everyCard = same([...drawnIds].sort(), [...cardIds].sort());
     const listed =
-      `the margin's Needs you list draws a card for each of the ${cardIds.length} open asks and ` +
+      `the margin's Open asks list draws a card for each of the ${cardIds.length} open asks and ` +
       `no other (it draws ${drawnIds.length})`;
     scoped(run, s3Failures, everyCard, listed);
     const unasked = Object.entries(world.first.blockAsks)

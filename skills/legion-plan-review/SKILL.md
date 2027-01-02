@@ -7,7 +7,7 @@ metadata:
 
 # Plan review
 
-Find faults that would prevent the work or make it miss a requirement or check.
+Find faults that would prevent the work or make it miss a statement or check.
 Decide each finding yourself.
 
 **Done when:** Both plan reviewers' approvals stand, or you completed step 5 after round three.
@@ -25,7 +25,7 @@ No blocker makes the work impossible, and the architect has answered each questi
    | Lens | How | What it gets |
    | --- | --- | --- |
    | The document (first round only) | `skill://ce-doc-review` with `mode:non-interactive` and its copy's path | Its own copy of the plan. |
-   | The goal and each requirement | `task(agent="plan-reviewer")` | The plan version and, for a conversation spec (`skill://dispatch-writing-specs` says which), its accepted requirement and check nodes, otherwise the agreed spec and its Verification document. Identify the owner's task block. Exclude that task from review and check that each other task block names it as `parent`. |
+   | The goal and each statement | `task(agent="plan-reviewer")` | The plan version and, for a conversation spec (`skill://dispatch-writing-specs` says which), its accepted statements and checks, otherwise the agreed spec and its Verification document. Identify the owner's task block. Exclude that task from review and check that each other task block names it as `parent`. |
    | The architecture | `task(agent="plan-reviewer")`, for architecture alone | The plan, the Design (for a conversation spec the `Design` part of the plan, otherwise the spec's) and the implementations and guides it cites. Give the components' `ARCHITECTURE.md` files and the relevant parts of the project's product description. |
    | The feedback loop | `task(agent="fresh-reader")`. Copy the four questions and finding criteria from `skill://legion-fast-feedback/references/plan-review.md` into the brief. | The plan and the measured durations of the repository's CI and each named check. |
 
@@ -47,9 +47,9 @@ No blocker makes the work impossible, and the architect has answered each questi
 
 3. **Decide each finding.** Check each one against the plan, the spec and the code.
 
-   - A blocker makes the work fail or miss a requirement or check. Fix blockers within the Design and the spec's scope.
+   - A blocker makes the work fail or miss a statement or check. Fix blockers within the Design and the spec's scope.
    - If the spec, code or a recorded decision disproves a finding, cite that evidence in your plan task thread.
-   - If fixing a finding would depart from the Design or change a goal, requirement or non-goal, ask the architect in your plan task thread.
+   - If fixing a finding would depart from the Design or change a goal, statement or non-goal, ask the architect in your plan task thread.
      Resolve the finding with the architect's recorded decision before handoff.
    - Treat each edit `ce-doc-review` makes to the copy as a finding.
      Check later fixes against its findings yourself.

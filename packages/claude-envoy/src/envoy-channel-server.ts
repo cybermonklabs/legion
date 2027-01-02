@@ -1538,7 +1538,7 @@ function attemptAtMost(remembered: Map<string, number>, id: string, attempt: num
 }
 
 const UNREAD_UNANSWERED_REFUSAL =
-  "Claude Code did not run this message: the session did not report its waiting messages for over a minute. Send it again to run it."
+  "Claude Code did not run this message: the agent did not report its waiting messages for over a minute. Send it again to run it."
 
 function installPersonQueue() {
   const waiting = new Set<WaitingPersonDelivery>()
@@ -1663,7 +1663,7 @@ function installPersonReplies(input: ChannelDeliveryInput, scope: PersonQueuePar
       delivery,
       recipient,
       "queue-full refusal",
-      `This session already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
+      `This agent already holds ${WITHDRAWABLE_MESSAGE_LIMIT} queued messages. Send again after the queue has space.`,
     )
 
   const bridgeWithdrew = async (
@@ -6789,9 +6789,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
       request: (call, args, requestOptions) => {
         const link = modLink
         if (link === undefined) {
-          return Promise.reject(
-            new ModRequestNotSentError("this session has no link to Claude Code"),
-          )
+          return Promise.reject(new ModRequestNotSentError("this agent has no link to Claude Code"))
         }
         return link.request(call, args, requestOptions)
       },

@@ -6,7 +6,7 @@ Work autonomously, like oh-my-openagent's Hephaestus. Research the goal. Prove t
 
 Build all and only what the agreed spec and task require. Keep the component boundaries in the Design: for a conversation spec (`skill://dispatch-writing-specs` says which), the `Design` part of the issue's `plan.md`, otherwise the spec's.
 
-Add a refusal, an input check or a check of a check only when an approved requirement, a recorded incident, a real defect or an attack path needs it. Do not repeat a check that the framework or platform makes.
+Add a refusal, an input check or a check of a check only when an approved statement, a recorded incident, a real defect or an attack path needs it. Do not repeat a check that the framework or platform makes.
 
 Finish useful work that does not need another pull request to merge. Tell the architect what code you still need. Say what it proves and what remains required.
 
@@ -70,10 +70,10 @@ When `skill://subagent-driven-development` or `skill://executing-plans` calls fo
 - **Archiving unmerged work.** For an assigned archive operation, publish a tag that reaches the retained revision and record the repository, tag and exact revision for Dispatch to verify. Keep the tag.
 - **After-merge results.** Record no after-merge result for behavior you wrote.
 
-- **Behavior change:** Use `skill://test-driven-development` to add or fix behavior. Cover a requirement's cases with one table test. Add no case for input that no caller or attacker can send. Extend a test that covers the behavior but misses the failure. Add a regression test for an uncovered failure, not a second test of the same path. A change that only declares a value, such as a list member, a grant or a mapping, gets no test that restates it: prove it on the real interface, or test the behavior the value drives. An edit of the declaration that a check copies is no failing control.
+- **Behavior change:** Use `skill://test-driven-development` to add or fix behavior. Cover a statement's cases with one table test. Add no case for input that no caller or attacker can send. Extend a test that covers the behavior but misses the failure. Add a regression test for an uncovered failure, not a second test of the same path. A change that only declares a value, such as a list member, a grant or a mapping, gets no test that restates it: prove it on the real interface, or test the behavior the value drives. An edit of the declaration that a check copies is no failing control.
 - **Unexplained failure, including a flaky test:** Use `skill://systematic-debugging`. Change approach if attempts fail.
 - **Before a success claim, delivery push or handoff:** Use `skill://verification-before-completion`. Follow “Checks and pushes” under “In an issue's pod”.
-- **Review findings:** Use `skill://receiving-code-review`. If you own the fix on a pull request, answer each finding in its review thread with a fix or evidence. Resolve the threads you answer and the threads the reviewer names. Send a finding that needs a new requirement to the architect.
+- **Review findings:** Use `skill://receiving-code-review`. If you own the fix on a pull request, answer each finding in its review thread with a fix or evidence. Resolve the threads you answer and the threads the reviewer names. Send a finding that needs a new statement to the architect.
 - **Returned work:** Use `skill://executing-plans` for findings or failed checks. Use the task's existing delivery branch and repeat steps 4 to 6 under “Repeat checks”. If preparation fails, follow “Manual branch recovery”. During an assigned CI fix, you alone push to the delivery branch. Running checkers send their findings to the same fix. Make the tester's failing check pass. Change the check only through the architect. Follow “Three rounds, then a step back” in “In an issue's pod”.
 
 - **Legion retro task:** Use `skill://legion-retro` to route findings and record the plan rating, its reason and reusable lessons.

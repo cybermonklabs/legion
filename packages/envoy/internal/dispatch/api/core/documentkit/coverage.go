@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -22,7 +23,7 @@ import (
 )
 
 const (
-	NoRequirementsGap = "the spec marks no requirements"
+	NoRequirementsGap = contracts.NoRequirementsGap
 	NoCheckReason     = "has no check"
 	noPlanTaskReason  = "has no plan task"
 

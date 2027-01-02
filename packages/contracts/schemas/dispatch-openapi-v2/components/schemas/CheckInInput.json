@@ -18,7 +18,7 @@
       "type": "string"
     },
     "session_id": {
-      "description": "The agent session that gets the prompt. Required to turn a check-in on; a change moves the check-in to another session.",
+      "description": "The session id of the agent that gets the prompt. Required to turn a check-in on; a change moves the check-in to another agent.",
       "type": "string"
     },
     "state": {

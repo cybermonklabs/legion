@@ -155,14 +155,14 @@ func TestOnlyTheFixAgentPushesToTheBranchDuringACIFix(t *testing.T) {
 func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 	t.Parallel()
 	specOrPlanApprovals := []string{
-		"Judge the work against the approved spec's goal and requirements.",
+		"Judge the work against the approved spec's goal and statements.",
 		"For a child issue, use the child spec version its parent architect approved.",
 		"Until then, use the parent's approved spec.",
 		"If no approval applies, use the spec at the issue's entry to `in_progress`.",
 		"Act on those requests only after the new spec version is approved.",
 		"The issue's architect decides scope, approved design, plan authority and departures.",
 		"A standing decision is an approval that Dispatch records for a spec or a plan, or a review that passed.",
-		"A person's spec approval lapses only when the requirement wording changes.",
+		"A person's spec approval lapses only when the wording of a statement changes.",
 	}
 	forwardMergeUntilB := []string{
 		"A merge of the base under a standing approval.",

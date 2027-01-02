@@ -253,12 +253,12 @@ function PriorityList({
       <ListboxHead htmlFor={list.searchProps.id}>
         <ListboxSearch
           {...list.searchProps}
-          aria-label="Search priorities"
-          placeholder="Search priorities"
+          aria-label="Search priority levels"
+          placeholder="Search priority levels"
           ref={search}
         />
       </ListboxHead>
-      <Listbox aria-label="Priorities" id={list.optionsId}>
+      <Listbox aria-label="Priority levels" id={list.optionsId}>
         {list.visible.map((word) => (
           <ListboxOption
             active={word === list.active}
@@ -274,7 +274,7 @@ function PriorityList({
         ))}
       </Listbox>
       <ListboxStatus>
-        {list.visible.length > 0 ? undefined : "No priority matches that."}
+        {list.visible.length > 0 ? undefined : "No priority level matches that."}
       </ListboxStatus>
     </>
   );
@@ -294,7 +294,7 @@ function PriorityPlace({
   const { level, source, write, chevron = true, onPriorityChange } = value;
   const sourceId = useId();
   const pending = write?.kind === "pending";
-  const word = level === null ? "No priority" : `P${level}`;
+  const word = level === null ? "No priority level" : `P${level}`;
   const selected = source !== undefined || level === null ? "Unset" : (`P${level}` as const);
   const [openedWith, setOpenedWith] = useState<string>();
   return (
@@ -305,7 +305,7 @@ function PriorityPlace({
       <PopoverTrigger
         aria-busy={pending || undefined}
         aria-describedby={source === undefined ? undefined : sourceId}
-        aria-label={`${issueKey === undefined ? "Priority" : `Priority of ${issueKey}`}: ${word}`}
+        aria-label={`${issueKey === undefined ? "Priority level" : `Priority level of ${issueKey}`}: ${word}`}
         className={`${buttonLook("ghost", false)} gap-1! px-1! font-semibold md:-mx-2 md:border-0 md:px-2! md:@max-card-head-tight/cardhead:-mr-1 ${afterMark ? AFTER_MARK : ""} ${
           reading ? "@max-card-head-tight/cardhead:max-md:px-0!" : ""
         } ${pending ? "opacity-50" : ""}`}
@@ -353,7 +353,7 @@ function PriorityPlace({
           )}
         </span>
       )}
-      <PopoverPopup align="start" aria-label="Priority" className="w-48">
+      <PopoverPopup align="start" aria-label="Priority level" className="w-48">
         <PriorityList
           onPick={(word) => {
             setOpenedWith(undefined);

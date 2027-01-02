@@ -20,7 +20,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"A pass of a check of any when whose negative_control is absent, empty or whitespace alone is 400 NEGATIVE_CONTROL_REQUIRED, asked once the check is resolved, so after 400 UNKNOWN_CHECK; the record asks it again after 409 ISSUE_CLOSED." +
 		"\n\n" +
 		"dispatch result --dry-run sends the record body to this route. It uses the record's pre-write " +
-		"refusals. On success it gives 200 {line} using the session's current role. It writes no result row " +
+		"refusals. On success it gives 200 {line} using the agent's current role. It writes no result row " +
 		"or event.\n\n" +
 		"A versioned reference must name the check's current words. If it does but the block index " +
 		"still holds different words after one retry, the dry run returns 409 BLOCK_INDEX_OWED.\n\n" +

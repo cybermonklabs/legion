@@ -491,16 +491,16 @@ type RouteIndexPosition struct {
 
 const RecipientPreference = `return=representation; include="dispatch-recipients"`
 
-const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +
+const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, agents and addressed roles. " +
 	"It is a write-time routing snapshot, not a delivery receipt. " +
 	"It leaves out the events of a project that the caller does not see. The report of an unsubscribe request is the exception: it names its own event. " +
-	"It leaves out each session, and each role of a project, that the caller does not see. " +
+	"It leaves out each agent, and each role of a project, that the caller does not see. " +
 	"One that the caller's own comment or message is addressed to stays, with the state of its delivery. " +
 	"For a role of a project that the caller does not see, that state is queued, whether or not a session holds the role. " +
 	"No session_id names a session that the caller does not see, and a role on the route that such a session holds reads as one that nobody holds. " +
 	"For a limited member the snapshot names only people visible on items in the event's project. An inbox subscription alone does not make a person visible. " +
 	"What a limited member writes reaches only a session whose login names the project in which it stands or, for a direct message, one that its writer sees. " +
-	"An event that also shows a limited member's question or answer counts as what they write, except for the session that asked the question: it gets each answer of a full member. " +
+	"An event that also shows a limited member's ask or answer counts as what they write, except for the agent that wrote the ask: it gets each answer of a full member. " +
 	"A session of which no login ever named such a project is left out, and a delivery addressed to it is failed. " +
 	"A role then reads will_keep, or queued in a delivery, without a session_id, because its holder's login is judged when the copy is handed over. " +
 	"An event-bearing write by a limited member never claims the audience is complete. " +

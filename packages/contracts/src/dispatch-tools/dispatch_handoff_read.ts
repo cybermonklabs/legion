@@ -7,7 +7,7 @@ export function dispatch_handoff_read() {
     example: { issue: "DSP-1", phase: "implement" },
     description:
       "Read a handoff for one phase of an issue, even if the issue is closed. " +
-      "The first line names its phase, version, ID, writer session and time. The stored body follows without changes. " +
+      "The first line names its phase, version, ID, writer and time. The stored body follows without changes. " +
       "HANDOFF_NOT_FOUND means the phase or version has no handoff. Check the phase or omit --version to try the latest.",
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE),

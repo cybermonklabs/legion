@@ -18,13 +18,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-// Report is what an agent session reports at a check-in.
+// Report is what an agent reports at a check-in.
 type Report struct {
 	Overall  string     `json:"overall" description:"Does the work meet the deadline: on time, late or stuck, by how much, and the main reason. Its words alone must make sense, since the Inbox shows this line without its links."`
 	Finished []string   `json:"finished" nullable:"false" description:"Each thing that the person can now use or see that is new since the last check-in, one short text for each. Empty where nothing is new."`
-	Doing    []string   `json:"doing" nullable:"false" description:"Each thing that is being made now, and the session's own next step, one short text for each."`
+	Doing    []string   `json:"doing" nullable:"false" description:"Each thing that is being made now, and the agent's own next step, one short text for each."`
 	Blocked  []Blocked  `json:"blocked" nullable:"false" description:"Each thing that stands still until a person or a system outside the team acts."`
-	FromYou  []string   `json:"from_you" nullable:"false" description:"Each decision or act the session needs from the person now, with its recommendation, one short text for each. Empty where it needs nothing."`
+	FromYou  []string   `json:"from_you" nullable:"false" description:"Each decision or act the agent needs from the person now, with its recommendation, one short text for each. Empty where it needs nothing."`
 	Tasks    []TaskLine `json:"tasks" nullable:"false" description:"One line for each task, by the task's id in the issue's plan."`
 }
 

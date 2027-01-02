@@ -56,11 +56,11 @@ interface ExpectedRow {
 }
 
 const HOOK_SENDERS_NOT_RECORDED =
-  "senders not recorded: a hook, a person, another session, Dispatch or a notice"
+  "senders not recorded: a hook, a person, another agent, Dispatch or a notice"
 const DEVELOPER_SENDERS_NOT_RECORDED =
-  "senders not recorded: Codex, a hook, a person, another session, Dispatch or a notice"
+  "senders not recorded: Codex, a hook, a person, another agent, Dispatch or a notice"
 const QUEUED_SENDER_NOT_RECORDED =
-  "sender not recorded: a person, another session, Dispatch or a notice"
+  "sender not recorded: a person, another agent, Dispatch or a notice"
 
 const expected: Record<string, readonly ExpectedRow[]> = {
   "msg_01a1d759-e45d-7e00-b915-a27f84684ee4": [

@@ -20,18 +20,18 @@ import (
 func servedRequirements(kind string, addresses []string, create bool) ([]string, error) {
 	if kind != graphstore.KindCheck {
 		if len(addresses) > 0 {
-			return nil, refuse(apicode.NodeOperationInput, "only a check serves requirements")
+			return nil, refuse(apicode.NodeOperationInput, "only a check serves statements")
 		}
 		return nil, nil
 	}
 	if len(addresses) == 0 && (create || addresses != nil) {
-		return nil, refuse(apicode.NodeOperationInput, "a check serves at least one requirement")
+		return nil, refuse(apicode.NodeOperationInput, "a check serves at least one statement")
 	}
 	var ids []string
 	for _, address := range addresses {
 		requirement, ok := parseNodeAddress(address)
 		if !ok || requirement.kind != graphstore.KindRequirement {
-			return nil, refuse(apicode.NodeOperationInput, "serves names %q, which is no requirement's address", address)
+			return nil, refuse(apicode.NodeOperationInput, "serves names %q, which is no statement's address", address)
 		}
 		if !slices.Contains(ids, requirement.id) {
 			ids = append(ids, requirement.id)
@@ -106,7 +106,7 @@ func (b *batch) unreadable(address string) error {
 func (b *batch) informedBy(ctx context.Context, key nodeKey, addresses []string) ([]nodeKey, error) {
 	if key.kind != graphstore.KindRequirement {
 		if addresses != nil {
-			return nil, refuse(apicode.NodeOperationInput, "only a requirement takes informed_by")
+			return nil, refuse(apicode.NodeOperationInput, "only a statement takes informed_by")
 		}
 		return nil, nil
 	}

@@ -89,7 +89,7 @@
       "type": "array"
     },
     "outside_writes": {
-      "description": "When sessions that Legion did not launch wrote to Dispatch on the issue or its documents: one span per session while its writes come less than 2 hours apart. A session is told as Legion's by a run in this answer, a role of one of its issues or the form of its title, and the title only where the reader sees the session: for another reader, a session that only its title marks as Legion's has spans. At most 200, the newest by from, in from order. null where the writes were not read.",
+      "description": "When agents that Legion did not launch wrote to Dispatch on the issue or its documents: one span per agent while its writes come less than 2 hours apart. An agent is told as Legion's by a run in this answer, a role of one of its issues or the form of its title, and the title only where the reader sees the agent: for another reader, an agent that only its title marks as Legion's has spans. At most 200, the newest by from, in from order. null where the writes were not read.",
       "items": {
         "$ref": "#/components/schemas/TimelineOutsideWrites"
       },

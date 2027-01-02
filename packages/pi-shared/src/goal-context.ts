@@ -25,7 +25,7 @@ export type GoalContextInput = {
   readonly now: () => number;
   /**
    * Why the plans and tasks of the root's tree could not be read. Where it is set, `state` holds the
-   * root's goal alone, and the context names this reason where the plans, the unlinked requirements
+   * root's goal alone, and the context names this reason where the plans, the unlinked statements
    * and the open tasks would stand.
    */
   readonly tasksUnreadable?: string;
@@ -404,15 +404,15 @@ async function collect(input: GoalContextInput, now: number): Promise<GoalBoard>
 
 const omittedNames: Readonly<Record<OmittedPart, string>> = {
   tasks: "task lines",
-  headlines: "requirement headlines",
-  unlinked: "unlinked requirements",
+  headlines: "statement headlines",
+  unlinked: "unlinked statements",
 };
 
 const commandReads: Readonly<Record<OmittedPart, string>> = {
   tasks: "read each issue's tasks with `dispatch steps --issue <issue>`",
   headlines: "read them in the spec above with `dispatch doc-read --ref <spec>`",
   unlinked:
-    "compare the spec's requirements with the `serves` of each task in the plans above, which `dispatch doc-read --ref <plan>` prints",
+    "compare the spec's statements with the `serves` of each task in the plans above, which `dispatch doc-read --ref <plan>` prints",
 };
 
 function omission(
@@ -486,8 +486,8 @@ function render(root: string, read: GoalBoard, byCommand: boolean) {
     `Spec: ${specLink}`,
     `Goal check: ${outcomeLink}`,
     unreadable === undefined
-      ? `${lines.headlines.length} requirements; ${lines.unlinked.length} unlinked; ${lines.tasks.length} open tasks`
-      : `${lines.headlines.length} requirements; the plans, unlinked requirements and open tasks could not be read`,
+      ? `${lines.headlines.length} statements; ${lines.unlinked.length} unlinked; ${lines.tasks.length} open tasks`
+      : `${lines.headlines.length} statements; the plans, unlinked statements and open tasks could not be read`,
   ];
   // An imported root that Dispatch selects no plan for runs no task at all, so it does not get the
   // default task's sentence: that would name work that does not run.
@@ -527,7 +527,7 @@ function render(root: string, read: GoalBoard, byCommand: boolean) {
   const unlinked =
     unreadable === undefined
       ? fitLines(
-          "Unlinked requirements",
+          "Unlinked statements",
           lines.unlinked,
           "unlinked",
           GOAL_CONTEXT_CAPS.unlinked,
@@ -536,7 +536,7 @@ function render(root: string, read: GoalBoard, byCommand: boolean) {
       : {
           shown: 0,
           note: "",
-          text: clippedText("Unlinked requirements", missing, GOAL_CONTEXT_CAPS.unreadable, link),
+          text: clippedText("Unlinked statements", missing, GOAL_CONTEXT_CAPS.unreadable, link),
         };
   const room =
     GOAL_CONTEXT_LIMIT -
@@ -546,7 +546,7 @@ function render(root: string, read: GoalBoard, byCommand: boolean) {
     characters(unlinked.text) -
     10;
   let headlines = fitLines(
-    "Requirement headlines",
+    "Statement headlines",
     lines.headlines,
     "headlines",
     Number.POSITIVE_INFINITY,
@@ -578,7 +578,7 @@ function render(root: string, read: GoalBoard, byCommand: boolean) {
     room
   ) {
     headlines = fitLines(
-      "Requirement headlines",
+      "Statement headlines",
       lines.headlines,
       "headlines",
       room - characters(tasks.text) - (tasks.note ? characters(tasks.note) + 2 : 0),

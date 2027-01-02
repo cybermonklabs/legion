@@ -33,7 +33,12 @@ function drawGroup({
 
 test.each([
   ["more than one page of a named group", 57, "P1", "Show 50 more in P1"],
-  ["less than one page of a named group", 7, "No priority", "Show 7 more in No priority"],
+  [
+    "less than one page of a named group",
+    7,
+    "No priority level",
+    "Show 7 more in No priority level",
+  ],
   ["a list in one group", 7, undefined, "Show 7 more"],
 ] as const)(
   "Show more says how many rows it adds and asks for its group: %s",

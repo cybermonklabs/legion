@@ -31,6 +31,7 @@ import type { DispatchScope } from "./dispatch-api-core";
 import { EVENT_TYPE_MEMBERS } from "./dispatch-api-event-members";
 import type { EventType } from "./dispatch-api-events";
 import type { MyReplyAgentRow, MyReplyThreadRow } from "./dispatch-api-inbox";
+import { NO_LIVE_SESSION } from "./dispatch-api-limits";
 import { outage } from "./http-status";
 
 /** The OAuth scopes a Dispatch credential can hold, mirroring Go's `model.ScopePerson`,
@@ -337,8 +338,8 @@ export function inboxThreadRow(row: MyReplyRow): MyReplyThreadRow | MyReplyAgent
  *  decision: a pending row, which a broker older than the expired rows sends with no `state` at
  *  all. An expired row - its deadline passed before anybody decided it, so the broker refuses
  *  every decision of it - stays listed until somebody dismisses it, but nothing waits on the
- *  viewer there: no `Needs you` count holds it, on the page or in `dispatch inbox`, and it does
- *  not keep the Inbox from saying that nothing needs them. */
+ *  viewer there: no `Asks waiting on you` count holds it, on the page or in `dispatch inbox`, and
+ *  it does not keep the Inbox from saying that nothing is waiting on them. */
 export function awaitsDecision(row: Pick<CredentialPendingRow, "state">): boolean {
   return row.state !== "expired";
 }
@@ -759,6 +760,13 @@ export const RECEIPT_TIMEOUT_CAUSE =
   "The listener didn't answer within the send window; the message may already have been delivered.";
 
 /**
+ * What a spec's coverage answers for a spec that marks no statement. Generated into Go as
+ * `contracts.NoRequirementsGap`, so a reader that puts today's word in its place compares with
+ * the sentence the server writes.
+ */
+export const NO_REQUIREMENTS_GAP = "the spec marks no requirements";
+
+/**
  * The error a delete settles each send of its post still pending with: the post's delete ended
  * the attempt, and nothing more - not whether its frame had already reached the session. Each
  * such attempt also gets a failed receipt carrying it. Generated into Go as
@@ -785,6 +793,22 @@ function timeTried(ms: number): string {
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
+export const CAUSE_SESSION_PATTERN =
+  "\\b(no|no live|no running|the|This|the recorded|the receiving|send to|go to) session\\b";
+
+const CAUSE_SESSIONS = new RegExp(
+  `${CAUSE_SESSION_PATTERN}(?:(?<=\\b(?:${NO_LIVE_SESSION}|(?:send|go) to session))|(?! (?:token|file|store|credential|cookie|key|id|ID)s?\\b|\\.\\w))`,
+  "g"
+);
+
+const MODE_REFUSAL = /^session (?=\S+ .*does not advertise )/s;
+
+export function deliveryCauseText(cause: string): string {
+  return MODE_REFUSAL.test(cause)
+    ? cause.replace(MODE_REFUSAL, "agent ")
+    : cause.replace(CAUSE_SESSIONS, "$1 agent");
+}
+
 /**
  * Why a send failed, and, where Dispatch kept the times of the attempt, when it first tried it
  * and when it gave up. The dashboard and the `dispatch` command both read a failed attempt by
@@ -793,11 +817,12 @@ function timeTried(ms: number): string {
  * ended.
  */
 export function failedSendText(
-  reason: string,
+  cause: string,
   { first_tried_at: tried, stopped_at: stopped }: FailedSendTimes,
   moment: (at: string) => string
 ): string {
-  if (stopped == null || reason === DELETED_POST_DELIVERY_ERROR) return reason;
+  const reason = deliveryCauseText(cause);
+  if (stopped == null || cause === DELETED_POST_DELIVERY_ERROR) return reason;
   const because = `${reason}${/[.!?]$/.test(reason) ? "" : "."}`;
   if (tried == null) {
     return `${because} Dispatch never tried to send it, and gave up at ${moment(stopped)}.`;

@@ -176,7 +176,7 @@ export function formatOpenAsksSummary(
     return (
       project === undefined
         ? [
-            "There are no unanswered asks for this session.",
+            "You have no unanswered asks.",
             "Scope: active open asks you authored on open issues and project documents.",
           ]
         : [
@@ -186,15 +186,15 @@ export function formatOpenAsksSummary(
     ).join("\n");
   }
   const asks = `${response.count} unanswered ${response.count === 1 ? "ask" : "asks"}`;
-  const waitingOnHuman = (response.asks ?? []).filter((ask) => ask.waiting_on === "human");
+  const waitingOnPerson = (response.asks ?? []).filter((ask) => ask.waiting_on === "human");
   const waitingOnAgent = (response.asks ?? []).filter((ask) => ask.waiting_on === "agent");
   return [
     project === undefined
       ? `${asks} you authored on active issues and project documents.`
       : `${asks} on the ${project} project's active issues and documents, whoever authored them.`,
     "",
-    `Waiting on human (${waitingOnHuman.length}):`,
-    ...waitingOnHuman.map((ask) => openAskLine(ask, linkBase, asOf)),
+    `Waiting on person (${waitingOnPerson.length}):`,
+    ...waitingOnPerson.map((ask) => openAskLine(ask, linkBase, asOf)),
     "",
     `Waiting on agent (${waitingOnAgent.length}):`,
     ...waitingOnAgent.map((ask) => openAskLine(ask, linkBase, asOf)),

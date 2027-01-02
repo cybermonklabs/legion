@@ -51,7 +51,7 @@ test("an issue and its ask show a cross-project message and structural backlinks
   await expect(issueReferences).not.toContainText("dispatch://");
   await expect(issueReferences).toContainText(`Child issue · ${child.key}`);
   await expect(issueReferences).toContainText("Child issue");
-  await expect(issueReferences).toContainText(`Attached document · ${target.key}`);
+  await expect(issueReferences).toContainText(`Attached artifact · ${target.key}`);
   await expect(issueReferences).toContainText("spec.md");
 
   const desktopFoot = testInfo.outputPath("referenced-by-issue-foot-1440.png");
@@ -118,7 +118,7 @@ test("an open backlink panel follows a mention added, replied to, and removed", 
   await foot.getByRole("button", { name: /^Referenced by/ }).click();
   const references = foot.getByRole("region", { name: "Referenced by" });
   const live = { timeout: 30_000 };
-  await expect(references).toContainText("Attached document", live);
+  await expect(references).toContainText("Attached artifact", live);
 
   await createMessage(source.key, { body: `Blocked on dispatch://${target.key} today.` });
   await page.clock.fastForward(MIN_REFETCH_INTERVAL_MS);

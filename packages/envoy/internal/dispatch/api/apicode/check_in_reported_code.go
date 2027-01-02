@@ -8,8 +8,8 @@ var CheckInReported = v2Only("CHECK_IN_REPORTED", http.StatusConflict, "The chec
 // CheckInReportedAlready is a report for a due time that has one.
 var CheckInReportedAlready = Condition{"a second report for one due time"}
 
-// CheckInReportOfAnotherSession is a report from a caller that is not the session the check-in names.
-var CheckInReportOfAnotherSession = Condition{"a report from a session the check-in does not name"}
+// CheckInReportOfAnotherSession is a report from a caller that is not the agent the check-in names.
+var CheckInReportOfAnotherSession = Condition{"a report from an agent the check-in does not name"}
 
 // CheckInReportOfRemoved is a report for a removed check-in.
 var CheckInReportOfRemoved = Condition{"a report for a removed check-in"}

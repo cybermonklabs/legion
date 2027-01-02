@@ -39,7 +39,7 @@ type sessionCheckInView struct {
 	ID            string     `json:"id"`
 	IssueKey      string     `json:"issue_key"`
 	ThreadID      string     `json:"thread_id" description:"The first comment of the thread."`
-	ThreadURL     string     `json:"thread_url" description:"dispatch://<issue_key>/comment/<thread_id>, the thread the session answers in."`
+	ThreadURL     string     `json:"thread_url" description:"dispatch://<issue_key>/comment/<thread_id>, the thread the agent answers in."`
 	State         string     `json:"state" enum:"active,paused"`
 	IssueOpen     bool       `json:"issue_open"`
 	IntervalHours int        `json:"interval_hours" enum:"1,2,4,12,24"`
@@ -56,7 +56,7 @@ type checkInReminderRecord struct {
 	ID         string    `json:"id" description:"The ID of the check_in.reminded event as decimal text."`
 	DueAt      time.Time `json:"due_at" description:"The due time the reminder answers: one interval after the start of the interval it ends."`
 	RecordedAt time.Time `json:"recorded_at" description:"Dispatch's check-in clock at the record; the next interval starts here."`
-	Message    string    `json:"message" description:"The whole text for the agent session, which Dispatch composes: the thread's address, the command that answers in it, and the check-in's prompt. Give it to the agent unchanged."`
+	Message    string    `json:"message" description:"The whole text for the agent, which Dispatch composes: the thread's address, the command that answers in it, and the check-in's prompt. Give it to the agent unchanged."`
 }
 
 type recordedCheckInReminder struct {
@@ -298,7 +298,7 @@ func visibleReminderCheckIn(ctx context.Context, q core.Queryer, id string, cred
 }
 
 func checkInReminderOtherSession(id string) error {
-	return core.Errorf(apicode.CheckInOtherSession, "check-in %s names another session, and only that session records its reminders", id)
+	return core.Errorf(apicode.CheckInOtherSession, "check-in %s names another agent, and only that agent records its reminders", id)
 }
 
 func checkInReminderMissing(id string) error {

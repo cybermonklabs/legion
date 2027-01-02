@@ -102,7 +102,7 @@ test("a child held by a session nothing names reads as the page's word for an un
 test("a child waiting on two issues reads them as two keys", () => {
   drawChild({ ...child, needs: ["CORE-7", "CORE-8"] });
   const line = screen.getByTestId("issue-child-blocked-by");
-  expect(line.textContent).toBe(" · Blocked by CORE-7, CORE-8");
+  expect(line.textContent).toBe(" · Needs CORE-7, CORE-8");
   expect(
     within(line)
       .getAllByRole("link")

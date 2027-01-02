@@ -72,7 +72,7 @@ that page; ask whoever runs that broker to upgrade it.
 
 A row marked **Expired** is a request or a machine login whose deadline passed before anybody
 decided it. Nobody can approve or deny it now, so it is not a link and it is not counted in
-**Needs you**; the line under it says when its deadline passed. It stays until you click
+**Asks waiting on you**; the line under it says when its deadline passed. It stays until you click
 **Dismiss**, which takes it out of the Inbox for good, and out of everyone's Inbox for a shared
 request. The agent asks again with a new request if it still needs the secret, and that request is
 a row of its own.

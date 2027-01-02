@@ -246,8 +246,8 @@ const SUMMARY_LEGEND =
   "the P0 issues holding a slot outside the cap and the P0 bound in force, with the value set " +
   "while the daemon runs that stands; active/waiting/trees/blocked/held, trees <root>... naming the root of every " +
   "live tree, blocked <issue> on <issue>... [cycle <issue>] one per issue a Dispatch link " +
-  "or an open child holds, cycle naming the issue above it that its own blocked_by link " +
-  "names while that issue waits for it, which no wait ends by itself: a person ends it by " +
+  "or an open child holds, cycle naming the issue above it that it needs " +
+  "while that issue waits for it, which no wait ends by itself: a person ends it by " +
   "removing that link, by closing, icing or moving the child, or by finishing the issue above, " +
   "and held <issue> <reason> [by <issue>...] one per issue the workflow holds that is " +
   "neither active nor waiting; wakes waiting <count> [next <earliest due time>], the " +
@@ -739,7 +739,7 @@ export function createLegionTool(deps: {
         "The result gives the source issue, canonical task key and Dispatch attempt. The task and its result stay on the source issue.\n" +
         "- Moving an issue to `backlog` in Dispatch stops its local team and keeps its tasks in the plan. " +
         "Ask a person or the project's controller to park a root. To park an active child you manage, follow the child instructions below.\n" +
-        "- `read_goal_context (part, after)`: Read the goal context's omitted task lines, requirement headlines, or unlinked requirements. " +
+        "- `read_goal_context (part, after)`: Read the goal context's omitted task lines, statement headlines, or unlinked statements. " +
         "The root architect can read the omitted records by naming `part` and copying `after` if the goal context gives a cursor.\n" +
         "- When a worker fails, its task stays at the current step. If the notice says the worker reached its restart limit, fix the cause. " +
         "Ask the controller to use `retry`, or the operator to use `legion claims retry`.\n" +
@@ -798,11 +798,11 @@ export function createLegionTool(deps: {
         "  - To fold a child, read its `last_seq` with `dispatch api --path '/api/v2/issues/<child>?exclude=artifacts'`. From the current parent's proven session run " +
         "`dispatch issue-update --issue <child> --status done --folded-into <carrier> --reason '<why>' --expected-sequence <last_seq>`. " +
         "If the reply is lost, repeat the same command with the original sequence. The carrier is the issue that takes over the work. " +
-        "For each issue that waits on this child, change its blocker before you message the child's architect: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
+        "For each issue that needs this child, make it need the carrier before you message the child's architect: `dispatch issue blocker add --issue <dependent> --blocked-by <carrier>`, " +
         "then `dispatch issue blocker remove --issue <dependent> --blocked-by <child>`. " +
-        "Dispatch counts a cancelled blocker as met, so work that waits on the child can start after the close: before an ended close, move or remove the link of each issue that waits on the child: " +
+        "Dispatch counts a need for a cancelled issue as met, so work that needs the child can start after the close: before an ended close, move or remove the link of each issue that needs the child: " +
         "point it at the issue that now carries the work, or remove the link only if it can run without the child's work. " +
-        "Find dependent issues under Referenced by in `dispatch read`. Leaving blockers on the child can let dependent work start too soon. " +
+        "Find these issues under Referenced by in `dispatch read`. A link left on the child can let their work start too soon. " +
         "Have the worker push any work the carrier needs before you message the child's architect.\n" +
         "  - For an administrative close, or when Dispatch refuses the ended close with `CLOSE_CALLER_FORBIDDEN`, ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch.\n" +
         "- If the child's open pull request should not merge, remove it from the merge queue first (`dequeuePullRequest` in GraphQL). " +
@@ -880,7 +880,7 @@ export function createLegionTool(deps: {
         "Stopping a root architect also leaves its claim queued. To keep the tree's work stopped, move the root to `backlog`.\n" +
         "- `retry`: Restart an agent that is queued, failed to start or is exhausted, with fresh launch budgets. It uses the recorded session, or a new one if none remains. " +
         "A phase worker resumes through its current phase. Its claim can remain queued, failed to start or exhausted until that phase starts. " +
-        "Check `read_state` before trying again. If `phaseNotRestarted` names an admission wait, wait for a slot. The result can name the issues it waits on. " +
+        "Check `read_state` before trying again. If `phaseNotRestarted` names an admission wait, wait for a slot. The result can name the issues that the issue needs. " +
         "Legion refuses `retry` while the claim is in a turn (`CLAIM_IN_A_TURN`).\n" +
         "- `compact`: Shorten a running Oh My Pi agent's session when a provider keeps refusing it. " +
         "The agent keeps its session and workspace. Check the result before assuming Legion redelivered its task. " +
@@ -905,7 +905,7 @@ export function createLegionTool(deps: {
         "Roles on issues in `backlog` stay stopped. " +
         "The result shows the ended pause and how many items it released. A project without an active pause does not resume.\n" +
         "- `set_p0_bound (bound or unbounded, reason)` and `clear_p0_bound (reason)`: Override or restore the configured limit on P0 slots. Neither takes an issue. " +
-        "Change it only on a person's instruction and cite it in `reason`. P0 priority comes from the issue or its nearest ancestor with a priority. " +
+        "Change it only on a person's instruction and cite it in `reason`. P0 comes from the issue or its nearest ancestor with a priority level. " +
         "P0 issues start outside the regular admission cap. The new limit applies on the change's admission pass without a restart. " +
         "A lower limit stops no running issue. At the limit, P0 issues wait in delivery-rank order. " +
         "The `p0 holders` line in `read_state` shows the effective limit and any live override. Read `configured` in the set or clear result for the configured limit.\n" +

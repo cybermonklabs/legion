@@ -2,6 +2,7 @@
 import { isIdPrefix } from "@legion/contracts";
 import type { Browser, Page } from "@playwright/test";
 
+import { DECISION_STATE_WORDS } from "../web/src/features/decision-card/decision-card-words";
 import { IDENTITY_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
@@ -187,7 +188,7 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
       });
       expect(rowOf(rows, D(4))).toMatchObject({
         state: "kept",
-        stateWord: `${NODE_STATE_WORDS.decision.kept} alice`,
+        stateWord: `${DECISION_STATE_WORDS.kept_by} alice`,
       });
       expect(rowOf(rows, D(6))).toMatchObject({
         state: "replaced",
@@ -239,7 +240,7 @@ test("the Decisions filter draws its four parts and quotes the person's answer",
         }
       )
       .toEqual({
-        kept: `${NODE_STATE_WORDS.decision.kept} alice`,
+        kept: `${DECISION_STATE_WORDS.kept_by} alice`,
         parent: seeded.answeredAskId,
         replaced: NODE_STATE_WORDS.decision.replaced,
         waiting: NODE_STATE_WORDS.decision.waiting_review,
@@ -486,7 +487,7 @@ test("the Decisions view draws Keep and Change on each decision that waits, and 
       .toEqual([newer]);
     expect(rowOf(await drawnRows(page), newer), `the kept decision ${at}`).toMatchObject({
       state: "kept",
-      stateWord: `${NODE_STATE_WORDS.decision.kept} alice`,
+      stateWord: `${DECISION_STATE_WORDS.kept_by} alice`,
     });
     const kept = ((await getIssueDecisions(seeded.key)).entries ?? []).find(
       (entry) => entry.document?.block_id === seeded.tiedNewer

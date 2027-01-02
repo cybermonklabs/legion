@@ -59,7 +59,7 @@ test("a shell line after Codex unloads the thread is refused without running", a
   await run.until("the refusal", () => run.dispatch.replies.length > 0)
   expect(existsSync(marker)).toBe(false)
   expect(run.dispatch.replies[0]?.body).toMatchObject({ command_outcome: "not_sent" })
-  expect(run.dispatch.replies[0]?.body["body"]).toContain("the session is no longer current")
+  expect(run.dispatch.replies[0]?.body["body"]).toContain("the agent is no longer current")
 })
 
 test("the next prompt keeps the waiting shell output after leaving and returning to a thread", async () => {

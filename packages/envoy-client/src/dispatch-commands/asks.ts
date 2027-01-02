@@ -120,9 +120,9 @@ export async function movedApprovalLine(
     summaryVersion: firstMoved.requested_version,
   });
   return (
-    "The reply did not hand the ask to the human: it is an open approval request, and " +
+    "The reply did not hand the ask to the person: it is an open approval request, and " +
     `${movedApprovalClauses(moved)}. No reply hands a moved approval request back. Once the ` +
-    `human has agreed to every point in it, run: ${command}`
+    `person has agreed to every point in it, run: ${command}`
   );
 }
 
@@ -215,7 +215,7 @@ async function sessionOpenAsks(
   client: DispatchClient,
   sessionId: string | undefined
 ): Promise<readonly Pick<OpenAsk, "id" | "question">[]> {
-  if (!sessionId) throw new Error("host session id is required to read this session's open asks");
+  if (!sessionId) throw new Error("host session id is required to read your open asks");
   return (await client.openAsks(sessionId)).asks ?? [];
 }
 
@@ -254,7 +254,7 @@ async function resolveAskArgument(
       asks === undefined ? askIdShapeProblem : `${askIdShapeProblem}; ${openAskHints(asks)}`,
     ]);
   }
-  const resolved = await resolveIdPrefix(tool, "ask", id, "this session", () =>
+  const resolved = await resolveIdPrefix(tool, "ask", id, undefined, () =>
     sessionOpenAsks(client, sessionId)
   );
   const reference = stringArg(args, "ask");
@@ -510,7 +510,7 @@ export async function setAskFollow(
   const answer = await client.followAsk(ask, sessionId, actor);
   return withWriteRecipients(
     {
-      text: `Following ask ${ask}: its answer and replies reach this session directly.`,
+      text: `Following ask ${ask}: its answer and replies reach you directly.`,
       details: await followedAskDetails(client, read.ask),
     },
     answer

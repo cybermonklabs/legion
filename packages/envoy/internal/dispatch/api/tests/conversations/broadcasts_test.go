@@ -309,7 +309,7 @@ func TestBroadcastWithNoReachableRecipientIsRefusedAndWritesNothing(t *testing.T
 		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 	}
 	if body := response.Body.String(); !strings.Contains(body, "Reviewer does not advertise steer") ||
-		!strings.Contains(body, "ghost "+contracts.NoLiveSession) {
+		!strings.Contains(body, "ghost no live agent") {
 		t.Fatalf("the refusal must name each reason: %s", body)
 	}
 	if got := sends.Targets(); len(got) != 0 {
@@ -440,7 +440,7 @@ func TestBroadcastLookupRefusalKeepsUpstreamCanaryOutOfTheAnswerAndAPILog(t *tes
 		t.Fatal("the broadcast refusal exposed the upstream canary in its answer or the API's own log")
 	}
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-	const message = "the Envoy listener did not answer for every session the broadcast names, so nothing was sent; send it again"
+	const message = "the Envoy listener did not answer for every agent the broadcast names, so nothing was sent; send it again"
 	const wantType = "application/problem+json"
 	if response.Code != http.StatusServiceUnavailable || refusal.Code != "ENVOY_UNAVAILABLE" ||
 		refusal.Error != message || response.Header().Get("Content-Type") != wantType {

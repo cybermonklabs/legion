@@ -740,9 +740,9 @@ func TestAStatusChangesCommentNamesItsCallerAsItsCredentialProvedIt(t *testing.T
 		}
 	})
 
-	t.Run("a session id the cleaning empties is a session", func(t *testing.T) {
+	t.Run("a session id the cleaning empties is an agent", func(t *testing.T) {
 		child, named := started(t, "Named by backticks alone", map[string]any{"kind": "session", "id": "``\n`\t`"}, shared)
-		requireComments(t, rig.Database, []string{child, named}, moved(child, named, "a session"), listed(child, named, "a session"))
+		requireComments(t, rig.Database, []string{child, named}, moved(child, named, "an agent"), listed(child, named, "an agent"))
 	})
 
 	t.Run("a session id is quoted with no bidirectional control and no zero-width character", func(t *testing.T) {
@@ -750,9 +750,9 @@ func TestAStatusChangesCommentNamesItsCallerAsItsCredentialProvedIt(t *testing.T
 		requireComments(t, rig.Database, []string{child, named}, moved(child, named, "`ses_evil_id`"), listed(child, named, "`ses_evil_id`"))
 	})
 
-	t.Run("a session id of format characters and other zero-width characters alone is a session", func(t *testing.T) {
+	t.Run("a session id of format characters and other zero-width characters alone is an agent", func(t *testing.T) {
 		child, named := started(t, "Named by zero-width characters alone", map[string]any{"kind": "session", "id": "\u202E\u200B\u2066\u200E\u061C\uFEFF\u034F\uFE0F\u3164"}, shared)
-		requireComments(t, rig.Database, []string{child, named}, moved(child, named, "a session"), listed(child, named, "a session"))
+		requireComments(t, rig.Database, []string{child, named}, moved(child, named, "an agent"), listed(child, named, "an agent"))
 	})
 
 	t.Run("a personal token names its owner, not the session its body names", func(t *testing.T) {

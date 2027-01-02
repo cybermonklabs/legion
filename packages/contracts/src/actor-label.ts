@@ -3,7 +3,11 @@ import { serviceSubjectLabel } from "./dispatch-api-constants";
 
 const COMMAND_BAR_AGENT = "command-bar";
 
-export function actorActText(person: string, act: ActorAct | WrittenActorAct | undefined): string {
+export function actorActText(
+  person: string,
+  act: ActorAct | WrittenActorAct | undefined,
+  agentWord: "agent" | "session" = "agent"
+): string {
   if (act === undefined) {
     return person;
   }
@@ -13,7 +17,7 @@ export function actorActText(person: string, act: ActorAct | WrittenActorAct | u
       : `${person}, through the command bar`;
   }
   if (act.session !== undefined && act.session !== "") {
-    return `${person}, acting through session ${act.session}`;
+    return `${person}, acting through ${agentWord} ${act.session}`;
   }
   if (act.token_name !== undefined && act.token_name !== "") {
     return `${person}, acting through token ${act.token_name}`;

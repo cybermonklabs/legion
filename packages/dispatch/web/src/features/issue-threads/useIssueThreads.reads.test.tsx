@@ -250,7 +250,7 @@ test("a first page whose threads the daemon started still offers the next page, 
   expect(screen.queryByText("No threads on this issue yet.")).toBeNull();
 });
 
-test("Waiting on me draws an unread reply's ask and comment from their own records", () => {
+test("Waiting on you draws an unread reply's ask and comment from their own records", () => {
   const read = askBody as unknown as AskRead;
   const answered: AskRead = {
     ...read,
@@ -358,7 +358,7 @@ function inboxAsk(overrides: Partial<Ask>): InboxRow {
 
 const UNREAD = [unread("message", "healthy-message"), unread("ask", "detail-ask")];
 
-test("Waiting on me draws every row at once while a thread's own record is still loading, and takes that thread as open", async () => {
+test("Waiting on you draws every row at once while a thread's own record is still loading, and takes that thread as open", async () => {
   const held = spyOn(api, "getAsk").mockImplementation(() => new Promise<AskRead>(() => {}));
   try {
     const list = hookOf("waiting", seededClient({ replies: UNREAD }));
@@ -398,7 +398,7 @@ test.each([
   }
 );
 
-test("a thread whose own record fails to load keeps every row of Waiting on me and says so in one line", async () => {
+test("a thread whose own record fails to load keeps every row of Waiting on you and says so in one line", async () => {
   const failed = spyOn(api, "getAsk").mockRejectedValue(new Error("server unavailable"));
   try {
     const client = seededClient({ replies: UNREAD });
@@ -2431,7 +2431,7 @@ test("All draws the issue read mark's unread dot on an ask row as on a thread ro
   expect(words(await rowDrawn("their-ask"))).toBe(words(await rowDrawn("reply:theirs")));
 });
 
-test("All's newest row on screen for a second marks the issue read through its newest event, and Waiting on me marks nothing", async () => {
+test("All's newest row on screen for a second marks the issue read through its newest event, and Waiting on you marks nothing", async () => {
   const viewport = installIntersectionObserver();
   const putIssueState = answerIssueStates().mockImplementation(async (_key, input) =>
     issueState(input.last_read_seq ?? 0)

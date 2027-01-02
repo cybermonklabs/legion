@@ -394,7 +394,7 @@ test("each open head has a row in the words of the command, and the merged ones 
   expect(screen.getAllByTestId("verification-check-head").map((row) => row.textContent)).toEqual([
     `#7 at ${commit}: yes, from tester. Pass result-pass decides it.`,
     `#8 at ${otherCommit}: no, as it holds no result.`,
-    `#9 at ${"c".repeat(40)}: yes, from a session with no role of the issue. Pass result-none decides it.`,
+    `#9 at ${"c".repeat(40)}: yes, from an agent with no role of the issue. Pass result-none decides it.`,
   ]);
   expect(screen.getByTestId("verification-check-merged").textContent).toBe(
     "The 1 merged pull request decides nothing while one is open."
@@ -423,8 +423,8 @@ test("a pass of a session with no role reads as such, beside the roles and alone
 
   await screen.findByTestId("verification-checks");
   expect(screen.getAllByTestId("verification-check-roles").map((row) => row.textContent)).toEqual([
-    "from tester and from a session with no role of the issue",
-    "from a session with no role of the issue",
+    "from tester and from an agent with no role of the issue",
+    "from an agent with no role of the issue",
   ]);
   expect(screen.getAllByTestId("verification-result-role").map((cell) => cell.textContent)).toEqual(
     ["no role of this issue", "tester", "no role of CORE-9"]

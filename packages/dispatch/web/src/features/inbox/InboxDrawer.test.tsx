@@ -890,7 +890,7 @@ test("Shift+F and Shift+V in the drawer open its Filter panel and its View menu,
 
     await user.keyboard("{Shift>}F{/Shift}");
     const panel = screen.getByRole("dialog", { name: "Filter" });
-    expect(within(panel).getByRole("button", { name: "Filter by priority" })).toHaveFocus();
+    expect(within(panel).getByRole("button", { name: "Filter by priority level" })).toHaveFocus();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
     expect(row).toHaveFocus();

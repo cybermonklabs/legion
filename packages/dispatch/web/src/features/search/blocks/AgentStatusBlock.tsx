@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import type { ReactNode } from "react";
 
 import {
@@ -21,7 +22,7 @@ export function AgentStatusBlock({
         <TableHead>
           <TableHeadCell>Agent</TableHeadCell>
           <TableHeadCell>State</TableHeadCell>
-          <TableHeadCell>Open asks</TableHeadCell>
+          <TableHeadCell>{DISPATCH_NAMES.open_asks}</TableHeadCell>
           <TableHeadCell>Last active</TableHeadCell>
         </TableHead>
         <TableBody>

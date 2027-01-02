@@ -4,6 +4,7 @@ import {
   DELIVERY_CAPABILITIES,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
   type DeliveryAttemptState,
+  deliveryCauseText,
   failedSendText,
   sendNeverTried,
 } from "@legion/contracts/dispatch-api-constants";
@@ -88,7 +89,7 @@ export const NO_DELIVERY_WORDS = {
     it: "it",
     they: "they",
   },
-  unlisted: "A session advertises none while its plugin cannot reach its conversation.",
+  unlisted: "An agent advertises none while its plugin cannot reach its conversation.",
 } as const;
 
 export function noDeliveryReasons(
@@ -116,7 +117,7 @@ export function noDeliveryReasons(
 
 export function noDeliveryLine(capabilities: readonly string[]): string | undefined {
   if (deliveryModesOf(capabilities).length > 0) return undefined;
-  return `This session advertises no delivery mode, so a message sent here records a failed attempt. ${noDeliveryReasons([{ capabilities, title: "This session" }])}`;
+  return `This agent advertises no delivery mode, so a message sent here records a failed attempt. ${noDeliveryReasons([{ capabilities, title: "This agent" }])}`;
 }
 
 export function deliveryOutcomeState(value: string): DeliveryOutcome["state"] {
@@ -254,7 +255,7 @@ export function resendable(deleted: PostDeletion | null | undefined): boolean {
 }
 
 export const duplicateText =
-  "Already sent, so not sent again unless the session restarted since it was sent";
+  "Already sent, so not sent again unless the agent restarted since it was sent";
 
 export const endedByDeleteText = "Ended by the post's delete";
 
@@ -284,10 +285,10 @@ export const unknownReadFact = "Dispatch does not know whether the agent read th
 
 export const unknownReadText = `${unknownReadFact} ${runsTwice}`;
 
-export const closedBeforeSeenText = `The session reported that it closed before the agent saw this message. ${runsTwice}`;
+export const closedBeforeSeenText = `The agent's program reported that it closed before the agent saw this message. ${runsTwice}`;
 
 export function answeredErrorText(error: string | null | undefined): string {
-  return `The session answered: ${error ?? "the attempt failed"}`;
+  return `The agent answered: ${deliveryCauseText(error ?? "the attempt failed")}`;
 }
 
 export const withdrawnText = "A stop withdrew this message before it ran.";
@@ -299,7 +300,7 @@ export function takenFailureText(attempt: {
 }): string | undefined {
   if (attempt.answeredWithError === true) return answeredErrorText(attempt.error);
   if (attempt.acceptedAs !== "user_turn") return undefined;
-  return `${acceptedTurn}. The attempt failed${attempt.error == null ? "." : `: ${attempt.error}`}`;
+  return `${acceptedTurn}. The attempt failed${attempt.error == null ? "." : `: ${deliveryCauseText(attempt.error)}`}`;
 }
 
 export function acceptedAttemptFailure(row: {
@@ -343,7 +344,7 @@ export const retryGuidance =
 export function failureGuidance(attempt: DeliveryOutcome): string | undefined {
   if (attempt.state !== "failed" || attempt.neverTried === true) return undefined;
   return attempt.answeredWithError === true
-    ? `The session answered with an error. ${retryGuidance}`
+    ? `The agent answered with an error. ${retryGuidance}`
     : retryGuidance;
 }
 

@@ -76,10 +76,10 @@ test("a copy the browser refuses after a newer copy does not copy over it", asyn
     render(
       <>
         <CopyWordsButton label="Copy session ID planner-0001" text="planner-0001" words="ID" />
-        <CopyWordsButton label="Copy session title Planner" text="Planner" words="title" />
+        <CopyWordsButton label="Copy agent title Planner" text="Planner" words="title" />
       </>
     );
-    const title = screen.getByRole("button", { name: "Copy session title Planner" });
+    const title = screen.getByRole("button", { name: "Copy agent title Planner" });
     fireEvent.click(screen.getByRole("button", { name: "Copy session ID planner-0001" }));
     fireEvent.pointerDown(title);
     fireEvent.click(title);
@@ -167,12 +167,10 @@ test("the text to select after a failure is the text of the press, not the text 
   const restoreCommand = installExecCommand(() => false);
   try {
     const { rerender } = render(
-      <CopyWordsButton label="Copy session title" text="Planner" words="title" />
+      <CopyWordsButton label="Copy agent title" text="Planner" words="title" />
     );
-    fireEvent.click(screen.getByRole("button", { name: "Copy session title" }));
-    rerender(
-      <CopyWordsButton label="Copy session title" text="Planner, second day" words="title" />
-    );
+    fireEvent.click(screen.getByRole("button", { name: "Copy agent title" }));
+    rerender(<CopyWordsButton label="Copy agent title" text="Planner, second day" words="title" />);
     held.reject(new Error("Clipboard permission denied"));
     expect(await screen.findByText("Copy failed")).toBeDefined();
     expect(screen.getByText("Planner").tagName).toBe("CODE");

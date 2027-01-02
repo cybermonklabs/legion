@@ -71,7 +71,7 @@ export function PendingSendStatus({
             {held.refusal instanceof SendMovedError
               ? held.refusal.message
               : (doubtedSendNote(held.refusal, held.request) ??
-                `Could not send: ${apiErrorMessage(held.refusal, "could not reach the session")}`)}
+                `Could not send: ${apiErrorMessage(held.refusal, "could not reach the agent")}`)}
           </p>
           {retryCanHelp(held.refusal) ? (
             <Button

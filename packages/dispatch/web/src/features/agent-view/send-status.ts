@@ -15,7 +15,7 @@ import {
 import { attemptParts } from "../conversation/delivery-headline";
 import type { DispatchMarks } from "./dispatch-marks";
 
-const THIS_SESSION = "this session";
+const THIS_AGENT = "this agent";
 
 const SESSION_CLOCK_MARGIN_MS = 60_000;
 
@@ -49,9 +49,7 @@ export function sendStateText(state: AgentStreamSendState): string {
 
 export function heldLine(count: number, reason: string | undefined): string {
   const messages = `${count} ${count === 1 ? "message" : "messages"} held`;
-  return reason === "record_unsaved"
-    ? `${messages}: the session's record cannot be saved`
-    : messages;
+  return reason === "record_unsaved" ? `${messages}: the agent's record cannot be saved` : messages;
 }
 
 interface UnacceptedWait {
@@ -146,10 +144,10 @@ export function sendStatusMarks(
   if (reportsSaved && seen && isUnsaved(source, latest, sessionId)) {
     return { sendStatus: "The agent has not read this yet. It waits until the agent can take it." };
   }
-  const [attempt] = deliveryAttempts([latest], THIS_SESSION);
+  const [attempt] = deliveryAttempts([latest], THIS_AGENT);
   if (attempt === undefined) return {};
   const knownMode = deliveryMode(latest.delivery) !== undefined;
-  const recipient = attempt.keptForRole === true ? latest.target : THIS_SESSION;
+  const recipient = attempt.keptForRole === true ? latest.target : THIS_AGENT;
   const words = attemptParts(attempt, recipient).join("");
   const taken = attempt.acceptedAs === "user_turn";
   const busy = turnRunning === true && now >= Date.parse(latest.created_at) + BUSY_TURN_AFTER_MS;

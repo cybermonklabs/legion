@@ -137,7 +137,7 @@ async function expectWithdrawn(
   await expect(decision.locator("[data-ask-answer]")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Awaiting approval" })).toHaveCount(0);
   await inbox.reload();
-  await expect(inbox.getByText("Nothing needs you")).toBeVisible();
+  await expect(inbox.getByText("Nothing is waiting on you")).toBeVisible();
   for (const id of seeded.askIds) {
     await expect(inboxRow(inbox, id)).toHaveCount(0);
   }

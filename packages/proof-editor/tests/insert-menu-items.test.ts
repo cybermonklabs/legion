@@ -47,7 +47,7 @@ const BLOCKS: readonly Block[] = [
     caretIn: ($head) => $head.node(-2).type.name === "ordered_list",
   },
   {
-    label: "Task list",
+    label: "Checklist",
     typed: "- [ ] ",
     caretIn: ($head) =>
       $head.node(-2).type.name === "bullet_list" && $head.node(-1).attrs.checked === false,
@@ -238,7 +238,7 @@ for (const block of BLOCKS) {
 
 for (const [label, seed] of [
   ["Bullet list", "- One\n\nBlank\n\nAfter"],
-  ["Task list", "- [ ] One\n\nBlank\n\nAfter"],
+  ["Checklist", "- [ ] One\n\nBlank\n\nAfter"],
   ["Numbered list", "1. One\n\nBlank\n\nAfter"],
   ["Quote", "> One\n\nBlank\n\nAfter"],
 ] as const) {
@@ -674,9 +674,9 @@ const STAGED_LIST_ITEMS: BlockSchema = {
   ],
 };
 
-const STAGED_LIST_ITEMS_OFFERED = INSERT_ITEMS.filter((label) => label !== "Task list");
+const STAGED_LIST_ITEMS_OFFERED = INSERT_ITEMS.filter((label) => label !== "Checklist");
 
-test("R8: an editor whose schema stages list items offers no Task list, and a forced pick of it writes nothing", async () => {
+test("R8: an editor whose schema stages list items offers no Checklist, and a forced pick of it writes nothing", async () => {
   await withMarksEditor(
     LINE,
     async ({ handle, view, ydoc }) => {
@@ -694,7 +694,7 @@ test("R8: an editor whose schema stages list items offers no Task list, and a fo
   );
 });
 
-for (const block of BLOCKS.filter(({ label }) => label !== "Task list")) {
+for (const block of BLOCKS.filter(({ label }) => label !== "Checklist")) {
   test(`R8: in an editor whose schema stages list items, ${block.label} from the menu stores what typing ${JSON.stringify(block.typed)} there stores`, async () => {
     const typed = await typedAt(LINE, block.typed, STAGED_LIST_ITEMS);
     await withMarksEditor(

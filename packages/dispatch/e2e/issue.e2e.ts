@@ -599,7 +599,7 @@ test("Back keeps a pending question visible while the previous document's ask re
     const failure = page
       .getByTestId("margin-sheet")
       .getByRole("alert")
-      .filter({ hasText: "Could not load this document's asks." });
+      .filter({ hasText: "Could not load this artifact's asks." });
     await expectQueriesSettled(page, traffic, () => expect(failure).toBeVisible());
     await expect(pendingCard).toBeVisible();
     await expect(answeredCard).toHaveCount(0);
@@ -738,7 +738,7 @@ test("a later-started document read keeps the pending question that an earlier r
     await comments.click();
     await expect(comments).toHaveAttribute("aria-selected", "true");
     const failure = margin.getByRole("alert").filter({
-      hasText: "Could not load this document's asks.",
+      hasText: "Could not load this artifact's asks.",
     });
     await expect(failure).toBeVisible();
     await page.unroute(inRace);
@@ -1226,7 +1226,7 @@ test("issue header keeps each group whole, its properties in Details, and the wh
 
     const stateRow = await top(listTrigger(header, "Status"));
     const statusPill = header.locator('[data-list-form="select-pill"]');
-    const priority = page.getByLabel(/^Priority of /);
+    const priority = page.getByLabel(/^Priority level of /);
     expect(await top(priority)).toBe(await top(statusPill));
     expect(await middle(listTrigger(header, "Status"))).toBe(await middle(priority));
     expect(await top(close)).toBe(await top(detailsButton));

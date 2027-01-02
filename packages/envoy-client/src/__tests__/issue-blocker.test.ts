@@ -136,7 +136,7 @@ describe("issue blocker add and remove", () => {
     expect(Object.keys(body).sort()).toEqual(["actor", "needs_add"]);
     expect(body["needs_add"]).toEqual(["ACME-2", "ACME-3"]);
     expect(stdout.split("\n")[0]).toBe(
-      "ACME-1: blocked by ACME-2, ACME-3, ACME-4; added ACME-2; already blocked by ACME-3"
+      "ACME-1: needs ACME-2, ACME-3, ACME-4; added ACME-2; already needed ACME-3"
     );
   });
 
@@ -159,9 +159,7 @@ describe("issue blocker add and remove", () => {
     const body = patchBody();
     expect(Object.keys(body).sort()).toEqual(["actor", "needs_remove"]);
     expect(body["needs_remove"]).toEqual(["ACME-3", "ACME-4"]);
-    expect(stdout.split("\n")[0]).toBe(
-      "ACME-1: blocked by ACME-2; removed ACME-3; not blocked by ACME-4"
-    );
+    expect(stdout.split("\n")[0]).toBe("ACME-1: needs ACME-2; removed ACME-3; not needed ACME-4");
   });
 
   // If this test fails because it is brittle, delete it.
@@ -171,9 +169,7 @@ describe("issue blocker add and remove", () => {
     const { code, stdout } = await run([...REMOVE, "--blocked-by", "ACME-2"]);
 
     expect(code, stdout).toBe(0);
-    expect(stdout.split("\n")[0]).toBe(
-      "ACME-1: blocked by none; removed none; not blocked by ACME-2"
-    );
+    expect(stdout.split("\n")[0]).toBe("ACME-1: needs none; removed none; not needed ACME-2");
   });
 
   test("the list is the answer's needs where it holds one", async () => {
@@ -186,7 +182,7 @@ describe("issue blocker add and remove", () => {
     const { code, stdout } = await run([...ADD, "--blocked-by", "ACME-5"]);
 
     expect(code, stdout).toBe(0);
-    expect(stdout.split("\n")[0]).toBe("ACME-1: blocked by ACME-2, ACME-5; added ACME-5");
+    expect(stdout.split("\n")[0]).toBe("ACME-1: needs ACME-2, ACME-5; added ACME-5");
   });
 });
 
@@ -292,7 +288,7 @@ describe("a PATCH whose answer is lost", () => {
       );
       expect(stdout).toContain(`(${landed}), so this command cannot print what it made`);
       expect(stdout).toEndWith(
-        ` Without the answer's needs_change, this command cannot tell whether the links of ACME-1 changed: a Dispatch older than dispatch issue blocker ${verb} ignores ${member} and changes no link. Read the issue's blocked-by links with dispatch read --issue ACME-1.\n`
+        ` Without the answer's needs_change, this command cannot tell whether the issues that ACME-1 needs changed: a Dispatch older than dispatch issue blocker ${verb} ignores ${member} and changes nothing. Read the issues that it needs with dispatch read --issue ACME-1.\n`
       );
     }
   );

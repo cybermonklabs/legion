@@ -294,7 +294,7 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 		neverAnswered("75 hours", "73 hours")(t, rig, post)
 	}
 	const (
-		sendAgain = "To deliver it, find the session that should hold this role, and send it the work again."
+		sendAgain = "To deliver it, find the agent that should hold this role, and send it the work again."
 		lookFirst = rolesend.MayHaveArrivedAdvice
 	)
 	for index, row := range []struct {
@@ -304,7 +304,7 @@ func TestAnUndeliveredPostsCommentSaysWhatIsKnown(t *testing.T) {
 	}{
 		{"kept, and nobody took it", keptUntilItsEnd(false),
 			"Dispatch did not deliver POST to the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
-				"no session took it in time (`expired`). " + sendAgain},
+				"no agent took it in time (`expired`). " + sendAgain},
 		{"kept, and forwarded without an answer", keptUntilItsEnd(true),
 			"Dispatch does not know whether POST reached the role `ROLE`. It was first tried at FIRST, and Dispatch stopped at STOPPED: " +
 				"Envoy did not confirm it, so it may have arrived. " + lookFirst},

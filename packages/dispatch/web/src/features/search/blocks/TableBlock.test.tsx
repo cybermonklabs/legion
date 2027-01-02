@@ -52,13 +52,13 @@ test("a table of issues by priority shows each priority as Dispatch writes it", 
   expect(cellWords()).toEqual([
     ["P1", "5"],
     ["P2", "2"],
-    ["No priority", "1"],
+    ["No priority level", "1"],
   ]);
   expect(
     within(screen.getByTestId("going-block-table"))
       .getAllByRole("columnheader")
       .map((head) => head.textContent)
-  ).toEqual(["Priority", "Bugs"]);
+  ).toEqual(["Priority level", "Bugs"]);
   const issuePage = render(
     <PriorityEditor
       issueKey="DEMO-1"
@@ -100,7 +100,11 @@ test("a table row that inherits its priority shows it with the issue it comes fr
       <TableBlock block={block} />
     </MemoryRouter>
   );
-  expect(cellWords().map((cells) => cells[1])).toEqual(["P0 · from ACME-1", "P2", "No priority"]);
+  expect(cellWords().map((cells) => cells[1])).toEqual([
+    "P0 · from ACME-1",
+    "P2",
+    "No priority level",
+  ]);
   const table = screen.getByTestId("going-block-table");
   expect(within(table).getAllByRole("link")).toHaveLength(1);
   expect(within(table).getByRole("link", { name: "ACME-1" })).toHaveAttribute(

@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import {
   ASK_APPROVAL_WORDS,
   ASK_CARD_WORDS,
@@ -27,7 +28,7 @@ export const DASHBOARD_WORDS = freeze({
     agents: "Agents at work",
     phase: "Phase",
     progress: "Progress",
-    waiting: "Waiting on you",
+    waiting: DISPATCH_NAMES.waiting_on_you,
   },
   next_five: "Show the next five",
   left: "left",
@@ -35,7 +36,7 @@ export const DASHBOARD_WORDS = freeze({
     children: "Children done",
     met: "Statements met",
     passed: "Checks passed",
-    questions: "Questions waiting on others",
+    questions: "Asks waiting on others",
   },
   next_twenty: "Show the next 20",
   thread_link: "Open the whole thread",
@@ -141,7 +142,7 @@ const DECISION_CARD_ANSWERS = freeze({
 export default {
   add: {
     EMPTY_STATE_LINES: {
-      dashboard: "Nothing waits on you.",
+      dashboard: `${DISPATCH_NAMES.nothing_is_waiting_on_you}.`,
     },
   },
   unasked: [DASHBOARD_WORDS, PHASE_WORDS, ROLE_STATE_WORDS, ASK_BODY_WORDS, DECISION_CARD_WORDS],

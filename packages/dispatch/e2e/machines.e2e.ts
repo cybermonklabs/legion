@@ -85,7 +85,7 @@ test.describe("@machines-draw", () => {
       await expect(shared.getByRole("link", { name: "Tester" })).toBeVisible();
       await expect(shared.getByText("Stray")).toHaveCount(0);
       await expect(shared.locator('[data-testid="window-pane-others"]')).toHaveText(
-        "1 other session names this pane"
+        "1 other agent names this pane"
       );
 
       const empty = boxes.nth(3);

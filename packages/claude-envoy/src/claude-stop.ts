@@ -15,7 +15,7 @@ const TMUX_STOP_MS = 3_000
 const TMUX_ANSWER_MS = 4_000
 const NOT_TAKEN = "Claude Code did not end the turn after the interrupt; the turn runs on."
 export const NO_CLAUDE_STOP_PATH =
-  "this Claude Code session has no verified tmux pane and is not behind the Legion bridge"
+  "this Claude Code agent has no verified tmux pane and is not behind the Legion bridge"
 
 export type ClaudeStopOutcome =
   | { readonly outcome: "stopped"; readonly withdrawn: readonly string[] }
@@ -144,7 +144,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
   let current: BridgeTurn | undefined
   let turnRevision = 0
   let interactive = false
-  const unverified = "this session's tmux pane has not been verified"
+  const unverified = "this agent's tmux pane has not been verified"
   let paneReason: string | undefined = unverified
   let paneCheck = 0
   let paneCheckOut = false
@@ -250,8 +250,8 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       revision === turnRevision &&
       session === host.sessionId()
     const send = async (): Promise<ClaudeStopOutcome> => {
-      if (!mod.connected()) throw new Error("this session has no reachable Claude Code mod")
-      if (!interactive) throw new Error("the Claude Code session is not interactive")
+      if (!mod.connected()) throw new Error("this agent has no reachable Claude Code mod")
+      if (!interactive) throw new Error("the Claude Code agent is not interactive")
       if (current?.running !== true || current.turn !== turn || ended) return { outcome: "nothing" }
       const waiting = (await marked.ids?.()) ?? []
       const sent = await pane.key(
@@ -306,7 +306,7 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
   return {
     get capability(): ClaudeStopCapability {
       if (!mod.connected()) {
-        return { stoppable: false, reason: "this session has no reachable Claude Code mod" }
+        return { stoppable: false, reason: "this agent has no reachable Claude Code mod" }
       }
       if (!interactive) {
         return { stoppable: false, reason: "the mod has not reported an interactive session" }

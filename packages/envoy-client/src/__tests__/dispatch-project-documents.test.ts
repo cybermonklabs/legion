@@ -410,7 +410,7 @@ describe("listProjectDocuments of a list that changes while it is read", () => {
       if (list % 2 === 0) remove(`id-${list}`);
     };
     await expect(client().listProjectDocuments("DSP")).rejects.toThrow(
-      "The list of project DSP's documents changed during each of 3 readings, so this command did not read all of it. Run the command again."
+      "The list of project DSP's artifacts changed during each of 3 readings, so this command did not read all of it. Run the command again."
     );
     expect(lists).toHaveLength(6);
   });
@@ -539,8 +539,8 @@ describe("dispatch doc-read against a server that does not declare reference=", 
     held = [...documents(201), document(202, deleted)];
     const { code, stdout } = await readDocument("absent.md");
     expect(code).not.toBe(0);
-    expect(stdout).toContain('document "absent.md" not found by slug');
-    expect(stdout).toContain("this project's 201 documents and files include: slug-201 (Name 201)");
+    expect(stdout).toContain('artifact "absent.md" not found by slug');
+    expect(stdout).toContain("this project's 201 artifacts include: slug-201 (Name 201)");
     expect(lists).toEqual([
       "issue=none&reference=absent.md&limit=200&offset=0",
       liveV1List,
@@ -570,6 +570,6 @@ test("a name is not called absent when its deleted documents kept changing on a 
   };
   const { code, stdout } = await readDocument("absent.md");
   expect(code).not.toBe(0);
-  expect(stdout).toContain("documents changed during each of 3 readings");
+  expect(stdout).toContain("artifacts changed during each of 3 readings");
   expect(stdout).not.toContain("not found");
 });

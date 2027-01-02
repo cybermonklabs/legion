@@ -291,7 +291,7 @@ describe("dispatch followers refuses before any request", () => {
     [
       "both a comment and an issue",
       { comment: COMMENT, issue: "LEG-1" },
-      "Name exactly one of comment and issue: comment for the sessions that follow a comment thread, issue for the sessions subscribed to an issue.",
+      "Name exactly one of comment and issue: comment for the agents that follow a comment thread, issue for the agents subscribed to an issue.",
     ],
     [
       "neither, where no LEGION_ISSUE names an issue",

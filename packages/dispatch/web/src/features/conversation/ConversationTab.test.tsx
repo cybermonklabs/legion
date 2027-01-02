@@ -932,7 +932,7 @@ test("offers a message's mention Retry and Reply on a closed issue", async () =>
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient, true));
 
   try {
-    await screen.findByText(new RegExp(`failed · ${NO_LIVE_SESSION} s1`));
+    await screen.findByText(/failed · no live agent s1/);
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     const turns = screen.getByRole("list", { name: "Conversation turns" });
     expect(within(turns).getByRole("button", { name: "Reply" })).toBeTruthy();
@@ -986,7 +986,7 @@ test("a message's attempt its session answered with an error offers Retry and a 
   try {
     await screen.findByText(
       wholeText(
-        `session:s1… · failed · side turn failed. The session answered with an error. ${retryGuidance}`
+        `session:s1… · failed · side turn failed. The agent answered with an error. ${retryGuidance}`
       )
     );
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
@@ -1042,7 +1042,7 @@ test("a mention its session answered with an error offers Retry, as one that rea
   try {
     await screen.findByText(
       wholeText(
-        `session:worker… · failed · worker failed. The session answered with an error. ${retryGuidance}`
+        `session:worker… · failed · worker failed. The agent answered with an error. ${retryGuidance}`
       )
     );
     expect(document.querySelector('[data-agent-name="worker"] a')?.getAttribute("href")).toBe(
@@ -1056,7 +1056,7 @@ test("a mention its session answered with an error offers Retry, as one that rea
     view = render(tab({ "CORE-1": issueState() }, true, queryClient, true));
     await screen.findByText(
       wholeText(
-        `session:worker… · failed · worker failed. The session answered with an error. ${retryGuidance}`
+        `session:worker… · failed · worker failed. The agent answered with an error. ${retryGuidance}`
       )
     );
     screen.getByText(wholeText(`session:reviewer… · failed · reviewer failed. ${retryGuidance}`));
@@ -2546,7 +2546,7 @@ test.each([
 );
 
 interface ConversationRead {
-  readonly what: "comments" | "handoffs" | "questions";
+  readonly what: "comments" | "handoffs" | "asks";
   readonly list: "listCommentThreads" | "listHandoffs" | "listIssueAskThreads";
   readonly queryKey: readonly string[];
   readonly answer: (row: "kept" | "late") => unknown;
@@ -2567,7 +2567,7 @@ const CONVERSATION_READS: ConversationRead[] = [
     answer: (row) => [askRow({ id: row, question: row === "kept" ? "Ship it?" : "Hold it?" })],
     list: "listIssueAskThreads",
     queryKey: ["asks", "CORE-1", "thread"],
-    what: "questions",
+    what: "asks",
     words: { kept: "Ship it?", late: "Hold it?" },
   },
   {
@@ -2839,19 +2839,19 @@ test("each of three failed reads has its own line, and a Retry takes away its li
     screen.getAllByRole("alert").map((line) => line.querySelector("p")?.textContent);
   try {
     await screen.findByText(failedLoad("comments"));
-    expect(said()).toEqual(["comments", "questions", "handoffs"].map(failedLoad));
-    const line = screen.getByText(failedLoad("questions")).closest<HTMLElement>('[role="alert"]');
-    if (line === null) throw new Error("expected the questions' line");
+    expect(said()).toEqual(["comments", "asks", "handoffs"].map(failedLoad));
+    const line = screen.getByText(failedLoad("asks")).closest<HTMLElement>('[role="alert"]');
+    if (line === null) throw new Error("expected the asks' line");
     (api.listIssueAskThreads as Mock<() => Promise<unknown>>).mockResolvedValue([
       askRow({ id: "late", question: "Hold it?" }),
     ]);
     const before = readCounts();
-    act(() => within(line).getByRole("button", { name: "Retry loading the questions" }).focus());
+    act(() => within(line).getByRole("button", { name: "Retry loading the asks" }).focus());
     await user.keyboard("{Enter}");
     await screen.findByText("Hold it?");
     await afterFrameAndTasks();
     expect(said()).toEqual(["comments", "handoffs"].map(failedLoad));
-    expect(readCounts()).toEqual({ ...before, questions: (before.questions ?? 0) + 1 });
+    expect(readCounts()).toEqual({ ...before, asks: (before.asks ?? 0) + 1 });
     expect(document.activeElement).not.toBe(document.body);
     expect(screen.getByRole("region", { name: "Conversation" })).toContainElement(
       document.activeElement as HTMLElement
@@ -4850,7 +4850,7 @@ test("a comment-delivery retry disables when the target no longer advertises the
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
+    await screen.findByText(/no live agent worker/);
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByText(wholeText("Worker no longer supports Send."))).toBeTruthy();
   } finally {
@@ -4876,7 +4876,7 @@ test("a comment-delivery retry stays offered when the target is known by its rec
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} worker`));
+    await screen.findByText(/no live agent worker/);
     await waitFor(() =>
       expect(
         queryClient.getQueriesData({ queryKey: ["agent-states"] }).map(([, rows]) => rows)
@@ -4955,7 +4955,7 @@ test("a comment-delivery retry to a role target checks the role's current live h
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
 
   try {
-    await screen.findByText(new RegExp(`${NO_LIVE_SESSION} reviewer`));
+    await screen.findByText(/no live agent reviewer/);
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(screen.getByText(/role:reviewer no longer supports Send\./)).toBeTruthy();
   } finally {
@@ -5304,7 +5304,7 @@ for (const location of ["root", "reply"] as const) {
           scope.getByRole("list", { name: "Mention deliveries" })
         ).getAllByRole("listitem");
         expect(attempts).toHaveLength(2);
-        expect(attempts[0]).toHaveTextContent("failed · no live session s1");
+        expect(attempts[0]).toHaveTextContent("failed · no live agent s1");
         expect(attempts[1]).toHaveTextContent("sent");
         await afterFrameAndTasks();
         const surviving = [...scope.getAllByRole("button"), ...scope.getAllByRole("link")];

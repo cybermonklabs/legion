@@ -121,7 +121,7 @@ test("a holder confirmed gone by the issue read has a takeable claim", async () 
   const view = header({ ...base, claim }, { holder_state: "gone" });
   try {
     expect(await screen.findByText("not running")).toBeDefined();
-    expect(screen.getByTitle(/no longer running, so anyone may claim it/)).toBeDefined();
+    expect(screen.getByTitle(/no longer running, so anyone may claim the issue/)).toBeDefined();
     const chip = screen.getByTestId("issue-claim");
     expect(
       chip.querySelector('[data-agent-name="session-one"]')?.getAttribute("data-agent-state")
@@ -511,7 +511,7 @@ test("an unsubscribe answered SUBSCRIBER_NOT_FOUND says that it was not taken, a
   const agents = spyOn(api, "listAgentStates").mockImplementation(statesOf([]));
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockImplementation(async () => {
     listed = [];
-    throw new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "session is not subscribed" });
+    throw new ApiError(404, { code: "SUBSCRIBER_NOT_FOUND", error: "the agent is not subscribed" });
   });
   const view = header(base);
   try {

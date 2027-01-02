@@ -32,7 +32,7 @@ function startWait(read: IssueReadV2, wait: NonNullable<IssueReadV2["start_wait"
       return `Dispatch cannot read the project's Legion daemon${error === undefined ? "" : `: ${error}`}`;
     }
     case "dependency":
-      return (state && blockers(state)) ?? "it waits for its blockers";
+      return (state && blockers(state)) ?? "it waits for the issues it needs";
     case "capacity":
       return (state && line(state)) ?? "it waits for a free place";
     case "approval":
@@ -59,11 +59,11 @@ function standing(state: LegionState): string {
 }
 
 function blockers({ blocked_by: keys }: LegionState): string | undefined {
-  return keys === null || keys.length === 0 ? undefined : `it waits for ${keys.join(", ")}`;
+  return keys === null || keys.length === 0 ? undefined : `it needs ${keys.join(", ")}`;
 }
 
 function line({ waiting_line: at }: LegionState): string | undefined {
   return at === null
     ? undefined
-    : `it waits for a free place, as number ${at.place} of ${at.length} in the line`;
+    : `it waits for a free place, as number ${at.place} of ${at.length} in the queue`;
 }

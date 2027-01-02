@@ -12,7 +12,7 @@ Audit a diff for correctness and security across callers, contracts and consumer
 
 **Done when:** you have completed each applicable check and reported the verdict for the head you reviewed.
 
-If you wrote the diff, send it to another session for review instead of reviewing it yourself.
+If you wrote the diff, send it to another agent for review instead of reviewing it yourself.
 Use `skill://thermonuclear-code-quality` to create and remove your private scratch directory.
 
 ## Scope

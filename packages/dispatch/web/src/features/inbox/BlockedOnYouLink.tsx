@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
@@ -17,7 +18,7 @@ export function BlockedOnYou({
       className={`${className ?? ""} inline-flex min-h-11 items-center rounded-full px-3 text-xs font-medium md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
       to="/"
     >
-      Blocked on you · {count}
+      {DISPATCH_NAMES.asks_waiting_on_you} · {count}
     </Link>
   );
 }

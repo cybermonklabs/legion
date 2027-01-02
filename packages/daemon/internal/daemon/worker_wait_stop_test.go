@@ -356,7 +356,7 @@ type stoppedWaitEnd struct {
 var (
 	aWaitsTimeComes       = stoppedWaitEnd{name: "its time comes", ends: (*stoppedWaiters).timeComes, text: "The time of your wait " + waiterWait + " came."}
 	aWaitsBlockerFinishes = stoppedWaitEnd{name: "its blocker finishes", blocked: true, ends: (*stoppedWaiters).blockerFinishes,
-		text: "Every issue that blocked yours when you declared your wait " + waiterWait + " is done"}
+		text: "Every issue that yours needed when you declared your wait " + waiterWait + " is done"}
 )
 
 func requireAWaitReachesAStoppedWorker(t *testing.T, c stoppedWaitEnd) {
@@ -515,7 +515,7 @@ func TestARetriedWorkerOfABlockedIssueHearsOfItsWaitOnceTheBlockerIsDone(t *test
 	heard := r.starts(worker, 0, false)
 	r.heardOnce(worker, heard, "The time of your wait "+waiterWait+" came.")
 	for _, text := range heard {
-		if strings.Contains(text, "Every issue that blocked yours") {
+		if strings.Contains(text, "Every issue that yours needed") {
 			t.Errorf("the implementer heard of the end of one wait twice: %q", text)
 		}
 	}
@@ -546,7 +546,7 @@ func TestAFreshRetryOfABlockedIssuesWorkerStartsOnceTheBlockerIsDone(t *testing.
 	r.blockerFinishes()
 	heard := r.starts(worker, 0, true)
 	for _, text := range heard {
-		if strings.Contains(text, "The time of your wait") || strings.Contains(text, "Every issue that blocked yours") {
+		if strings.Contains(text, "The time of your wait") || strings.Contains(text, "Every issue that yours needed") {
 			t.Errorf("the new session heard of a wait that the old one declared: %q", text)
 		}
 	}

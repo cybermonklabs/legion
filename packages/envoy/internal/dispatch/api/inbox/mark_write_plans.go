@@ -151,7 +151,7 @@ func (s *Server) planThreadMark(w http.ResponseWriter, r *http.Request, actor mo
 }
 
 func planMessageMark(w http.ResponseWriter, r *http.Request, id string, input messageMarkV2Input, dismissals *markDismissals) (markStep, bool) {
-	const takes = "dismissed true takes newest_reply and unread_replies, each a message id: the newest session reply " +
+	const takes = "dismissed true takes newest_reply and unread_replies, each a message id: the agent's newest reply " +
 		"the page drew in the thread and the replies it drew as unread"
 	switch {
 	case input.Dismissed == nil:

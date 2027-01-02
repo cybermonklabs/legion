@@ -130,7 +130,7 @@ function createCodexMailHarness(
     carryOut(message, begin) {
       const run = async (work: PlacedWork<PersonEnd>): Promise<void> => {
         const turns = host.turns()
-        if (turns?.carryOut === undefined) throw new Error("this session takes no messages yet")
+        if (turns?.carryOut === undefined) throw new Error("this agent takes no messages yet")
         await turns.carryOut(message, begin, work)
       }
       const isAnswered = message.delivery.mode === "btw" || isCommand(message.delivery.body)

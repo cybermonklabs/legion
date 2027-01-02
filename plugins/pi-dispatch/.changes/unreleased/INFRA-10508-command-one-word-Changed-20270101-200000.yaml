@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The help and the output of `dispatch` give each thing the one word that Dispatch's pages give it.
+  An issue "needs" another and is "needed by" it, where it said "blocked by" and "blocks". What a spec says must be true is a "statement", not a "requirement". P0 to P3 is the "priority level".
+  An ask waits on a "person", not on a "human". The `- [ ]` lines of a spec are its "checklist", and `dispatch read` lists an issue's or a project's "Artifacts".
+  No command, flag, exit code or field of `--json` changed. A script that reads the text of an answer must take the new words, or read `--json`.
+time: 2027-01-01T20:00:00Z
+custom:
+  Issue: INFRA-10508

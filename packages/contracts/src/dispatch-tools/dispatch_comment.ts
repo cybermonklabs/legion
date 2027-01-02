@@ -13,7 +13,7 @@ export function dispatch_comment() {
     order: 1500,
     example: { issue: "DSP-1", body: "Step 3 never stops retrying when the list is empty." },
     description:
-      "Comment on an issue or document, reply in a comment thread or under an ask, or post to one agent session with --session. " +
+      "Comment on an issue or document, reply in a comment thread or under an ask, or post to one agent with --session. " +
       "Use dispatch suggest for an exact replacement. " +
       "Ask for clarification in the ask's thread, or use dispatch edit-ask to reword it. " +
       "A comment does not answer an ask. Use dispatch answer only with the person's authorization to answer for them. " +
@@ -39,7 +39,7 @@ export function dispatch_comment() {
       under: z
         .string()
         .describe(
-          "Pass the dispatch:// address of the issue, or of an ask, comment, message, requirement or check of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply."
+          "Pass the dispatch:// address of the issue, or of an ask, comment, message, statement or check of it, to write under that node of the issue's conversation tree: under an ask, comment or message the comment is a reply."
         )
         .optional(),
       after: z
@@ -76,22 +76,22 @@ export function dispatch_comment() {
             "or a reference: dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<document>/comment/<id>. " +
             "Add #b-<block id> to a reference to reply to a passage. " +
             "Give a whole ID without issue, project, artifact, quote or ref to post in that comment's conversation, including a direct conversation. " +
-            "Replies can reach thread participants and the issue's routed session. Use --reply-to-ask to reply directly to an ask."
+            "Replies can reach thread participants and the issue's routed agent. Use --reply-to-ask to reply directly to an ask."
         )
         .optional(),
       session: z
         .string({ min: 1 })
         .describe(
-          "Bare session ID for a direct post in that session's conversation, with no issue or document. " +
+          "Bare session ID for a direct post in that agent's conversation, with no issue or document. " +
             "Omit issue, project, artifact, quote, ref, reply_to_ask, turn, under, after and responds_to. With reply_to, continues that conversation. " +
-            "Needs the person scope. Mentions only that session."
+            "Needs the person scope. Mentions only that agent."
         )
         .optional(),
       delivery: z
         .enum(["btw", "aside", "steer"])
         .describe(
-          "btw is answered in a side turn. aside is picked up at the session's next step. " +
-            "steer, the default, reaches a mentioned session as a comment card, and the session of a direct post as if you had typed it."
+          "btw is answered in a side turn. aside is picked up at the agent's next step. " +
+            "steer, the default, reaches a mentioned agent as a comment card, and the agent of a direct post as if you had typed it."
         )
         .optional(),
       reply_to_ask: z
@@ -109,7 +109,7 @@ export function dispatch_comment() {
         .enum(["agent", "human"])
         .describe(
           "With --reply-to-ask on an open ask, use agent to wait on the agent or human (the default) to wait on the person. " +
-            "Neither changes an active snooze. The ask stays under Snoozed in the web Inbox and Later in dispatch inbox. " +
+            "Neither changes an active snooze. The ask stays under Snoozed in the web Inbox and in dispatch inbox. " +
             "If a new version moved an approval request to you, only dispatch request-approval returns it to the person."
         )
         .optional(),
@@ -119,7 +119,7 @@ export function dispatch_comment() {
           "Add role:<name>, session:<id> or person:<login> targets. Use lowercase letters, digits or hyphens in role names. " +
             "Session IDs may use letters, digits, underscores or hyphens. For a person who has signed in, use a lowercase email with a dotted domain, such as bob@example.com. " +
             "List each target once. Body links dispatch://agent/<id> and dispatch://role/<name> in authored prose also send the comment. Links in quotes, code and footnote definitions remain citations. " +
-            "The limit is 10 distinct role or session targets across the list and body. Person mentions put the thread in the person's Inbox and do not count toward the limit. " +
+            "The limit is 10 distinct role or agent targets across the list and body. Person mentions put the thread in the person's Inbox and do not count toward the limit. " +
             "Dispatch uses --delivery (default steer) to deliver comment cards, not typed input. " +
             "Dispatch can retry temporary delivery failures. Read each attempt's state and role holder in the result. " +
             "Kept means Envoy queued the attempt. Correct a refused target, or put the reference in a quote or code."
@@ -127,7 +127,7 @@ export function dispatch_comment() {
         .optional(),
       images: imagesArgument(
         z,
-        "the issue (or the project document's project; for session, that session's conversation, dispatch://agent/<session id>; for a reply_to in a direct conversation, your own conversation, dispatch://agent/<your session id>)"
+        "the issue (or the project document's project; for session, that agent's conversation, dispatch://agent/<session id>; for a reply_to in a direct conversation, your own conversation, dispatch://agent/<your session id>)"
       ),
     }),
     validation: commentValidation,

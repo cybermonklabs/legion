@@ -453,7 +453,7 @@ func blockLines(step record.DesignStep, blocks []record.BlockChange) []string {
 func blockKind(blockType string) string {
 	switch blockType {
 	case "requirement":
-		return "Requirements"
+		return "Statements"
 	case "check":
 		return "Checks"
 	case "plan_task":

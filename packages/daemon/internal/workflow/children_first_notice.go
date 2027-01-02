@@ -12,7 +12,7 @@ import (
 const ChildrenFirstNoticeKind = record.NoticeKind("children-first")
 
 func ChildCycleReason(child, ancestor string) string {
-	return fmt.Sprintf("%s is blocked_by %s, which stands above it on its own Dispatch parent chain, so neither can start until a person takes that link off", child, ancestor)
+	return fmt.Sprintf("%s needs %s, which stands above it on its own Dispatch parent chain, so neither can start until a person takes that link off", child, ancestor)
 }
 
 func childCycleSentences(open []record.OpenChild) string {

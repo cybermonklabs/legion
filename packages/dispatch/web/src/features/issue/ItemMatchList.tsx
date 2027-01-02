@@ -17,7 +17,7 @@ import { textSourceKind, textSourceOf } from "../refs/text-references";
 import type { ItemRoute } from "./useItemLanding";
 
 const candidateNoun: Record<IDCandidate["kind"], string> = {
-  artifact: "Document",
+  artifact: "Artifact",
   ask: "Ask",
   block: "Block",
   comment: "Comment",

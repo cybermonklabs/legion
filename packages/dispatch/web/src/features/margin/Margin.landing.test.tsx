@@ -1024,7 +1024,7 @@ test("a reader who lands on a comment link can still select another card", async
   }
 });
 
-test("a reader who lands on a comment link can select a Needs you ask", async () => {
+test("a reader who lands on a comment link can select an open ask", async () => {
   const user = userEvent.setup();
   const restoreMatchMedia = stubViewport(DESKTOP_WIDTH);
   const scrollTo = stubScrollTo();

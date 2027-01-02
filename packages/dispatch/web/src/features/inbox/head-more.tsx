@@ -150,7 +150,7 @@ export function AskMoreMenu({
     sessionAuthor && copyRow("Copy ID", "session ID", sessionAuthor.id),
     sessionAuthor?.title === undefined
       ? undefined
-      : copyRow("Copy title", "session title", sessionAuthor.title),
+      : copyRow("Copy title", "agent title", sessionAuthor.title),
     sessionAuthor?.tmux === undefined
       ? undefined
       : {

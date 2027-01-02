@@ -56,21 +56,21 @@ var MarkArms = map[string]reflect.Type{
 const markText = "A mark is the caller's own state on one object, a field that is null left " +
 	"out: issue (id an issue key), pinned_items the markers of the issue's " +
 	"pinned items; agent (id a session) {cleared_before, read_through, unread_replies, pinned, pinned_at}, " +
-	"unread_replies the session's replies to the caller's direct messages newer than both marks and not read by id; " +
+	"unread_replies the agent's replies to the caller's direct messages newer than both marks and not read by id; " +
 	"document (id a document); thread (id an ask, or the root of a comment or an issue " +
 	"message thread), a row only for a thread the caller wrote in or was mentioned in; " +
 	"message (id the root of a direct conversation); ask snoozed_until"
 
 const hiddenAgentMarkText = "While a project is private, only the person's own sign-in writes the mark of an agent " +
-	"session that the credential does not read: any other credential gets 403 SESSION_SCOPE, whether or not the " +
-	"session exists."
+	"that the credential does not read: any other credential gets 403 SESSION_SCOPE, whether or not the " +
+	"agent exists."
 
 const markWriteText = "issue: each field replaces the stored " +
 	"one (last_read_seq from 0 to 2147483647, the largest event position the store holds), and a seq not above the " +
 	"stored one is 409 STATE_STALE with the stored mark as " +
 	"state; every write appends user_state.updated. agent, " +
 	"at least one: cleared_before replaces, read_through moves forward only, each RFC3339 and no more than a minute " +
-	"ahead of the server, read_replies marks the session's own replies read by id, and pinned pins the session to the " +
+	"ahead of the server, read_replies marks the agent's own replies read by id, and pinned pins the agent to the " +
 	"caller's sidebar or unpins it. " + hiddenAgentMarkText + " document read_version: replaces, from 0 to 2147483647 (the largest version " +
 	"number the store holds). thread, at least one of " +
 	"read_through, dismissed and muted: read_through moves forward only, and dismissed true, which takes the version " +
@@ -79,7 +79,7 @@ const markWriteText = "issue: each field replaces the stored " +
 	"muted true, which takes that version too, dismisses a Reply thread and keeps it dismissed and read through " +
 	"later writes, and an ask waiting on the caller takes no mute; muted false ends the mute and leaves the thread " +
 	"dismissed, dismissed false ends it too, and muted true beside dismissed false is 400 INVALID_STATE. " +
-	"message: dismissed true, which takes the newest session reply and the " +
+	"message: dismissed true, which takes the agent's newest reply and the " +
 	"unread replies the page drew in the thread, takes it out of the Inbox only while those are still the thread's; " +
 	"dismissed false puts it back. ask snoozed_until: an RFC3339 time in the future replaces the snooze, and null " +
 	"un-snoozes. A field of the wrong JSON type is 400 INVALID_JSON, a value its field refuses 400 INVALID_STATE, but " +

@@ -149,6 +149,7 @@ export function ArtifactHeader({
     shownVersion === undefined
       ? undefined
       : artifactVersionUrl(artifact.id, shownVersion.number, { download: true });
+  const downloadName = `Download version ${shownVersion?.number}`;
   const agentRoute = documentRoute(artifact);
   const agentSession = agentRoute.kind === "agent-artifact" ? agentRoute.session : undefined;
   const drawn = useRef<string | undefined>(undefined);
@@ -319,7 +320,7 @@ export function ArtifactHeader({
   const menuActions: BarActionProps[] = [
     ...(downloadUrl === undefined
       ? []
-      : [{ label: "Download", onPress: () => download(downloadUrl) }]),
+      : [{ label: downloadName, onPress: () => download(downloadUrl) }]),
     ...(comparisonAction === undefined ? [] : [comparisonAction]),
     ...(correctTitle === null || titleDraft !== undefined
       ? []
@@ -414,11 +415,7 @@ export function ArtifactHeader({
             {inMenu || comparison === undefined ? null : (
               <div className={`flex flex-wrap items-center gap-3 ${pressClearance}`}>
                 {downloadUrl === undefined ? null : (
-                  <ButtonLink
-                    download=""
-                    href={downloadUrl}
-                    title={`Download version ${shownVersion?.number}`}
-                  >
+                  <ButtonLink download="" href={downloadUrl} title={downloadName}>
                     Download
                   </ButtonLink>
                 )}

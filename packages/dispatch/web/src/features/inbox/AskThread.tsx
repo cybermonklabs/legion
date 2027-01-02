@@ -232,7 +232,7 @@ export function useUnsentReply(ask: Pick<Ask, "id" | "state">): string {
 }
 
 const UNSENT_REPLY_WHY =
-  "This question opened again before you sent your reply, so it was not sent. Your text is here to copy.";
+  "This ask opened again before you sent your reply, so it was not sent. Your text is here to copy.";
 
 export const REPLY_WORDS = {
   ...REPLY_SEND_WORDS,
@@ -412,7 +412,7 @@ export function AskReplyComposer({
   const heldPress = heldPressWords(useHeldPress(ask.id), {
     changes: false,
     documents: [],
-    kind: ask.kind === "approval" ? "request" : "question",
+    kind: ask.kind === "approval" ? "request" : "ask",
   });
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   const readWait = useReadWait();

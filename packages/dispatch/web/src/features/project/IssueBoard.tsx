@@ -10,6 +10,7 @@ import {
   useSensor,
   useSensors,
 } from "@dnd-kit/core";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import {
@@ -691,7 +692,7 @@ export function IssueBoard({
       effect: "moves the reader",
       id: "priority",
       keys: "p",
-      label: "Focus the card's priority",
+      label: "Focus the card's priority level",
       run: () =>
         cardAround(document.activeElement)
           ?.querySelector<HTMLElement>(PRIORITY_TRIGGER_SELECTOR)
@@ -759,7 +760,7 @@ export function IssueBoard({
               searchLabel: "Search labels",
               selected: labels,
             },
-            flagField("needs-you", "Needs you", filters.needsYou, filters.setNeedsYou),
+            flagField("needs-you", DISPATCH_NAMES.open_asks, filters.needsYou, filters.setNeedsYou),
             flagField("unread", "Unread", filters.unread, filters.setUnread),
             flagField("unclaimed", "Unclaimed", filters.unclaimed, filters.setUnclaimed),
             flagField("roots", "Roots", filters.roots, filters.setRoots),

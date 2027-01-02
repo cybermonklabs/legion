@@ -10,7 +10,7 @@
       "type": "string"
     },
     "title": {
-      "description": "The session's title; null where Dispatch holds none or the reader may not see the session.",
+      "description": "The agent's title; null where Dispatch holds none or the reader may not see the agent.",
       "type": [
         "null",
         "string"

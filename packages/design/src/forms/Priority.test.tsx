@@ -7,7 +7,7 @@ test.each([
   [1, "P1"],
   [2, "P2"],
   [3, "P3"],
-  [null, "No priority"],
+  [null, "No priority level"],
 ] as const)("%s draws neutral priority words (%s) without urgency", (level, word) => {
   const { container } = render(<Priority value={{ level }} />);
   expect(screen.getByText(word).closest(".text-danger")).toBeNull();

@@ -165,13 +165,13 @@ test("a session that cannot switch here shows what it reports, no picker, and wh
       { thinking: null },
       {
         modelPicker: false,
-        notice: "This session switches its model and thinking level only at its own terminal.",
+        notice: "This agent switches its model and thinking level only at its own terminal.",
         thinkingPicker: false,
       }
     ),
   });
   expect(screen.getByTestId("agent-settings-notice").textContent).toBe(
-    "This session switches its model and thinking level only at its own terminal."
+    "This agent switches its model and thinking level only at its own terminal."
   );
   expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/model-a");
   expect(screen.getByTestId("agent-session-thinking").textContent).toBe("no adjustable thinking");
@@ -183,12 +183,12 @@ test("a session that cannot switch here shows what it reports, no picker, and wh
     view: {
       model: "anthropic/old-model",
       notice:
-        "This session does not report its model and thinking level. Restart it on a newer pi-envoy to show and switch them here.",
+        "This agent does not report its model and thinking level. Restart it on a newer pi-envoy to show and switch them here.",
       reported: false,
     },
   });
   expect(screen.getByTestId("agent-settings-notice").textContent).toBe(
-    "This session does not report its model and thinking level. Restart it on a newer pi-envoy to show and switch them here."
+    "This agent does not report its model and thinking level. Restart it on a newer pi-envoy to show and switch them here."
   );
   expect(screen.getByTestId("agent-session-model").textContent).toBe("anthropic/old-model");
   expect(screen.queryByTestId("agent-session-thinking")).not.toBeInTheDocument();
@@ -387,7 +387,7 @@ test("a held picker's steps survive the switch, and Enter after it ends picks th
     "Switching model to openai/model-c…"
   );
 
-  header.update({ pending: false, status: "The session answered: Model set to openai/model-c." });
+  header.update({ pending: false, status: "The agent answered: Model set to openai/model-c." });
   expect(held(thinking)).toBe(false);
   expect(highlighted(thinking)).toEqual(["high"]);
   expect(header.onPick).toHaveBeenCalledTimes(1);
@@ -412,7 +412,7 @@ test("the line draws the session's reply through the renderer, with a working li
           questionDocument: null,
           tree: undefined,
         },
-        words: "The session answered: ",
+        words: "The agent answered: ",
       }}
     />
   );
@@ -420,7 +420,7 @@ test("the line draws the session's reply through the renderer, with a working li
     const status = screen.getByTestId("agent-switch-status");
     await waitFor(() =>
       expect(status.textContent).toBe(
-        "The session answered: Model set to openai/model-c, see the notes."
+        "The agent answered: Model set to openai/model-c, see the notes."
       )
     );
     expect(status.querySelector("strong")?.textContent).toBe("openai/model-c");

@@ -29,9 +29,9 @@ test.each([
     plain: "This ask was closed, so your answer was not saved.",
   },
   {
-    after: "The last try was not saved, because the question changed.",
+    after: "The last try was not saved, because the ask changed.",
     code: "ASK_EDITED",
-    plain: "Your answer was not saved, because the question changed.",
+    plain: "Your answer was not saved, because the ask changed.",
   },
   { after: "the document is too large", code: "CAP_EXCEEDED" },
   {

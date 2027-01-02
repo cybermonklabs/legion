@@ -1,5 +1,8 @@
 import type { CommentDelivery, DisplayTree } from "@legion/contracts";
-import { DELETED_POST_DELIVERY_ERROR } from "@legion/contracts/dispatch-api-constants";
+import {
+  DELETED_POST_DELIVERY_ERROR,
+  deliveryCauseText,
+} from "@legion/contracts/dispatch-api-constants";
 import { MENTION_SIGN } from "@legion/contracts/dispatch-mention-sign";
 import { isMentionWords } from "@legion/contracts/dispatch-mentions";
 import { Button } from "@legion/design/ui";
@@ -117,10 +120,10 @@ export function CommentDeliveryList({
         const withdrawn = delivery.withdrawn_at != null;
         const retries = canRetry && actionable && (delivery.state === "failed" || withdrawn);
         const failure =
-          delivery.error === null || ended
+          delivery.error == null || ended
             ? undefined
             : line
-              ? delivery.error
+              ? deliveryCauseText(delivery.error)
               : failedSendWords(delivery.error, delivery);
         return (
           <li
@@ -148,7 +151,7 @@ export function CommentDeliveryList({
               {failure === undefined
                 ? ""
                 : ` · ${guidance === undefined ? failure : withGuidance(failure, guidance)}`}
-              {delivery.error === null && guidance !== undefined ? ` · ${guidance}` : ""}
+              {delivery.error == null && guidance !== undefined ? ` · ${guidance}` : ""}
             </span>
             {!retries ? null : line ? (
               <>

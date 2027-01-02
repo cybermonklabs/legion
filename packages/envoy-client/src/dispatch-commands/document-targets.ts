@@ -9,6 +9,7 @@ import {
   ProjectDocumentsMovedError,
 } from "../dispatch-http";
 import { dispatchDocumentRef, type Owner } from "../dispatch-owner";
+import { turnWord } from "../stored-words";
 import { normalizeUUID } from "../uuid";
 import { orLeftOut, type Reading } from "./as-of";
 import {
@@ -410,14 +411,11 @@ function documentReferenceProblem(
       owner.kind === "issue"
         ? `dispatch read --issue ${owner.issue}`
         : `dispatch read --project ${owner.project}`;
-    const counted = documents.every((document) => (document.kind ?? "doc") === "doc")
-      ? "documents"
-      : "documents and files";
-    return `document "${reference}" not found by slug; this ${scope}'s ${documents.length} ${counted} include: ${list}; ${read} lists them all`;
+    return `artifact "${reference}" not found by slug; this ${scope}'s ${documents.length} artifacts include: ${list}; ${read} lists them all`;
   }
   return ambiguous
-    ? `"${reference}" names ${documents.length} documents on this ${scope}; use a slug: ${list}`
-    : `document "${reference}" not found by slug; this ${scope}'s documents: ${list}`;
+    ? `"${reference}" names ${documents.length} artifacts on this ${scope}; use a slug: ${list}`
+    : `artifact "${reference}" not found by slug; this ${scope}'s artifacts: ${list}`;
 }
 
 function documentsNearest<T extends Pick<Artifact, "slug" | "name">>(
@@ -575,7 +573,8 @@ export function approvalLine(
   const approver = approverName(by, approval.kind);
   switch (approval.state) {
     case "awaiting": {
-      const turn = approval.waiting_on === undefined ? "" : `, waiting on ${approval.waiting_on}`;
+      const turn =
+        approval.waiting_on === undefined ? "" : `, waiting on ${turnWord(approval.waiting_on)}`;
       return `Approval: awaiting${turn} (requested by ${approval.requested_by?.id ?? "unknown"}, ask ${approval.ask_id ?? "?"})`;
     }
     case "approved":
@@ -598,7 +597,7 @@ export function approvalLine(
       if (approval.kind === "parent_owner") {
         return `${changed} - the parent architect can approve the new version if it divides approved work and keeps each approved check unchanged${content}`;
       }
-      return `${changed} - request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
+      return `${changed} - request approval again once the person has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
     }
     case "changes_requested":
       return `Approval: changes requested on v${approval.version} by ${by}: ${approval.reason ?? ""}${content}`;
@@ -614,7 +613,7 @@ export function retiredLine(resolved: ResolvedArtifact): string {
     latest === 0
       ? ""
       : `; each version it saved stays readable, the latest at ${dispatchDocumentRef(resolved.issue?.key ?? artifact.project, artifact.slug)}@v${latest}`;
-  return `Retired: Dispatch retired this document, so no list of this ${resolved.owner.kind}'s documents names it and it takes no new text${saved}.`;
+  return `Retired: Dispatch retired this document, so no list of this ${resolved.owner.kind}'s artifacts names it and it takes no new text${saved}.`;
 }
 
 export interface LiveBlocks {

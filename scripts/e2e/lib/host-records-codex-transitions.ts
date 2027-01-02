@@ -158,7 +158,7 @@ export async function legacyTakeover(scenarios: CodexScenarios, dir: string): Pr
     );
     const answer =
       state === "missing"
-        ? `${message.body} was not run: a Codex session runs only the commands typed at its own terminal; nothing was sent`
+        ? `${message.body} was not run: a Codex agent runs only the commands typed at its own terminal; nothing was sent`
         : `${message.body}: its result is not known.`;
     if (state !== "answered")
       assert(

@@ -6,6 +6,7 @@ import {
   type CommentWriteResponse,
   type CreateCommentInput,
   DELIVERY_DUPLICATE_WINDOW_HOURS,
+  deliveryCauseText,
   type Message,
   type MessageDelivery,
   type MessageDeliveryMode,
@@ -31,6 +32,7 @@ import {
   type Owner,
   parseDispatchRef,
 } from "../dispatch-owner";
+import { turnWord } from "../stored-words";
 import { ToolInputError } from "../tool-input-errors";
 import { normalizeUUID } from "../uuid";
 import { legionRunsPostedIssue, renderAdvice } from "./advice";
@@ -313,7 +315,7 @@ async function setFollow(context: CommandContext, follow: boolean): Promise<Disp
     const answer = await client.unfollowCommentThread(id, sessionId, actor).catch(missing);
     return withWriteRecipients(
       {
-        text: `Left the thread of comment ${id}: its replies no longer reach this session; a reply that mentions it still does, the session that holds the issue's claim still gets every reply (dispatch claim --release ends that for later replies), and so does a session the issue is routed to.`,
+        text: `Left the thread of comment ${id}: its replies no longer reach you; a reply that mentions you still does, the agent that holds the issue's claim still gets every reply (dispatch claim --release ends that for later replies), and so does an agent the issue is routed to.`,
         details: { comment: id },
       },
       answer
@@ -322,7 +324,7 @@ async function setFollow(context: CommandContext, follow: boolean): Promise<Disp
   const answer = await client.followCommentThread(id, sessionId, actor).catch(missing);
   return withWriteRecipients(
     {
-      text: `Following the thread of comment ${id}: its replies reach this session directly.`,
+      text: `Following the thread of comment ${id}: its replies reach you directly.`,
       details: { comment: id },
     },
     answer
@@ -549,7 +551,7 @@ async function directPostCommand(
   const readBack = commentConversationReadBack(post.reply_to ?? post.id);
   return withWriteRecipients(
     {
-      text: `Posted comment ${post.id} to session ${session}; ${arrivalText(attempt, "post")}. ${readBack}`,
+      text: `Posted comment ${post.id} to the agent of session ${session}; ${arrivalText(attempt, "post")}. ${readBack}`,
       details: {
         session,
         comment: post.id,
@@ -627,7 +629,7 @@ async function replyParent(context: CommandContext, id: string): Promise<ReplyPa
 }
 
 const ANSWERS_FOR_ITS_SESSION =
-  "dispatch comment --reply-to answers a direct post only for the session it was sent to";
+  "dispatch comment --reply-to answers a direct post only for the agent it was sent to";
 
 function replyResult(
   reply: { readonly id: string; readonly body: string; readonly duplicate?: boolean | undefined },
@@ -885,7 +887,9 @@ async function ownedComment(
   });
   if (askReplied !== undefined) {
     const askState =
-      comment.ask_waiting_on === undefined ? "" : `; ask now waiting on ${comment.ask_waiting_on}`;
+      comment.ask_waiting_on === undefined
+        ? ""
+        : `; ask now waiting on ${turnWord(comment.ask_waiting_on)}`;
     const moved =
       requestedTurn !== "agent" && comment.ask_waiting_on === "agent"
         ? await movedApprovalLine(client, askReplied)
@@ -1060,13 +1064,13 @@ function arrivalText(
 ): string {
   if (attempt === undefined) return "Dispatch recorded no delivery attempt for it";
   if (attempt.state === "failed") {
-    return `its delivery failed: ${attempt.error ?? "the listener gave no reason"}`;
+    return `its delivery failed: ${deliveryCauseText(attempt.error ?? "the listener gave no reason")}`;
   }
   if (attempt.state === "pending") return "its delivery is still on its way";
   if (attempt.state === "queued") {
-    return `that session is stopped, so its delivery is queued: it gets the ${post} if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
+    return `that agent is stopped, so its delivery is queued: it gets the ${post} if it runs again within ${DELIVERY_DUPLICATE_WINDOW_HOURS} hours`;
   }
-  return `it reached that session as ${attempt.delivery}`;
+  return `it reached that agent as ${attempt.delivery}`;
 }
 
 export async function sendToAgentCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -1083,7 +1087,7 @@ export async function sendToAgentCommand(context: CommandContext): Promise<Dispa
   const arrival = arrivalText(attempt);
   return withWriteRecipients(
     {
-      text: `Sent message ${message.id} to session ${session}; ${arrival}. ${readBack}`,
+      text: `Sent message ${message.id} to the agent of session ${session}; ${arrival}. ${readBack}`,
       details: {
         session,
         message: message.id,

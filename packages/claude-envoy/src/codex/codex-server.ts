@@ -577,7 +577,7 @@ function retiredToolRefusal(name: string): string | undefined {
   const command = retiredCommand(name)
   if (command === undefined) return undefined
   if (command.method === undefined) return retiredCommandRefusal(command, { sessionId: undefined })
-  const refusal = `dispatch ${name} was not called: this command is gone, and a Codex session cannot do its job.`
+  const refusal = `dispatch ${name} was not called: this command is gone, and a Codex agent cannot do its job.`
   if (command.comment === undefined) return refusal
   const comment = commandLine("dispatch_comment", { body: command.comment, issue: "DSP-1" })
   return `${refusal} With your own values in it, this comment leaves the text for a reader: ${comment}`

@@ -31,6 +31,7 @@ import {
   pageWordsText,
 } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { DECISION_STATE_WORDS } from "../decision-card/decision-card-words";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -62,7 +63,6 @@ import { authorText, pageChrome } from "./page-structure";
 import {
   ANSWER_LINES,
   type AuthorKind,
-  BLOCK_TYPE_NAMES,
   CONTROL_LABELS,
   CURRENT_POINT,
   GAP_LINES,
@@ -543,7 +543,7 @@ const ROW_LABEL_PLACE: RowLabelPlace = {
 function kindOf(node: TreeNode, tone: Tone): RowLabelKind | undefined {
   if (UNTYPED[node.type] === true) return undefined;
   if (node.type === "requirement" && !isStatement(node)) {
-    return { name: BLOCK_TYPE_NAMES.requirement, tone };
+    return { name: NODE_TYPE_NAMES.requirement, tone };
   }
   return { glyph: GLYPH_TOKENS.types[node.type], name: NODE_TYPE_NAMES[node.type], tone };
 }
@@ -565,6 +565,8 @@ export function RowMargin({
     GLYPH_TOKENS.states;
   const stateGlyph = node.state === undefined ? undefined : stateGlyphs[node.type]?.[node.state];
   const agentText = useAgentText(node, context);
+  const keeper =
+    node.state === "kept" && node.keptBy !== undefined ? agentText.author(node.keptBy) : undefined;
   if (node.child !== undefined) {
     return (
       <RowLabel place={ROW_LABEL_PLACE}>
@@ -595,11 +597,8 @@ export function RowMargin({
               glyph: stateGlyph,
               tone: context ? undefined : stateTone(node),
               value: node.state,
-              word: nodeStateWord(node.state),
-              by:
-                node.state === "kept" && node.keptBy !== undefined
-                  ? agentText.author(node.keptBy)
-                  : undefined,
+              word: keeper === undefined ? nodeStateWord(node.state) : DECISION_STATE_WORDS.kept_by,
+              by: keeper,
             }
       }
     />

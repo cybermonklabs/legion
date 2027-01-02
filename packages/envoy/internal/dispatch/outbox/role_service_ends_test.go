@@ -572,7 +572,7 @@ func TestEachEndOfARoleSendIsTold(t *testing.T) {
 		word, opens, says, advice string
 	}{
 		{"expired", noReadSeen, "was recorded", lookFirst},
-		{"recipient_refused", notDelivered, "the session that held the role could not take it", sendAgain},
+		{"recipient_refused", notDelivered, "the agent that held the role could not take it", sendAgain},
 		{rolesend.TooLarge, mayBeThere, "it is too large for Envoy", lookFirst},
 		{"a_later_word", mayBeThere, inTheServersLog, lookFirst},
 	} {

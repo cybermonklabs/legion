@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightOwn,
 		Read:  core.ReadNoHistory,
 		Description: "One of the caller's own definitions (POST /definitions). It is defining until the model finishes, " +
-			"then defined or failed. The asking session's answer appears once it comes. Another person's definition " +
+			"then defined or failed. The asking agent's answer appears once it comes. Another person's definition " +
 			"or one that does not exist answers 404 DEFINITION_NOT_FOUND. It needs the person scope.\n\n" +
 			"A request whose Accept names text/event-stream gets the definition's draft in its place, as server-sent events. " +
 			"A draft frame carries the meanings so far as {\"definitions\":[{\"words\",\"meaning\"}]}, or null when a new " +

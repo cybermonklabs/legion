@@ -1,3 +1,3 @@
 MENTION_INPUT mentions invalid
 POST_DELETED post deleted
-THREAD_FORBIDDEN direct conversation read as a session outside it
+THREAD_FORBIDDEN direct conversation read as an agent outside it

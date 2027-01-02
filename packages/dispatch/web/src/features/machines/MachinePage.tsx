@@ -42,12 +42,12 @@ import {
 } from "./machine-model";
 import { type PaneCounts, WindowDrawing } from "./WindowDrawing";
 
-const NO_SESSION_REPORTS_IT = "No live session reports this machine, so there is nothing to draw.";
+const NO_SESSION_REPORTS_IT = "No live agent reports this machine, so there is nothing to draw.";
 const WINDOWS_WITH_AGENTS =
   "This server shows only the windows that hold an agent: a window with no agent reports nothing.";
 const DRAWING_STALE = "This drawing is stale: its oldest report is over three minutes old.";
 const SHARED_NAME =
-  "This machine name is one a deployment chose, not one host: its sessions report more than one directory.";
+  "This machine name is one a deployment chose, not one host: its agents report more than one directory.";
 
 const OUTSIDE_TMUX = "Not in tmux";
 
@@ -72,7 +72,7 @@ export function MachinePage(): ReactNode {
 }
 
 function MachineView({ machine }: { machine: string }): ReactNode {
-  useDocumentTitle(`${machine} · Machines · Dispatch`);
+  useDocumentTitle(`${machine} · Dispatch`);
   const { agents, error, isError, isPending } = useAgentRows();
   const [picked] = useCappedAddressParam("window");
   const sessionCounts = useSessionAskCounts().data;

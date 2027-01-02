@@ -123,7 +123,7 @@ export function PaneFrame({
   after,
   children,
   content,
-  label = "Selected question",
+  label = "Selected ask",
   scroller,
   sectionBar,
 }: {

@@ -26,7 +26,7 @@ const (
 
 type timelineOutsideWrites struct {
 	SessionID string    `json:"session_id"`
-	Title     *string   `json:"title" required:"true" description:"The session's title; null where Dispatch holds none or the reader may not see the session."`
+	Title     *string   `json:"title" required:"true" description:"The agent's title; null where Dispatch holds none or the reader may not see the agent."`
 	From      time.Time `json:"from" description:"The span's first write."`
 	To        time.Time `json:"to" description:"The span's last write; equal to from for a single write."`
 	Writes    int       `json:"writes" description:"The span's writes; the events that one request appends are one write."`

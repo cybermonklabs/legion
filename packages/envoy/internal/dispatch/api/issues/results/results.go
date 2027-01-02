@@ -181,7 +181,7 @@ func noResultRoleReason(issueKey string, stored legionkit.IssueActorRole, sessio
 	case stored.Role != "" || session == "":
 		return ""
 	case stored.Unproven:
-		return fmt.Sprintf("Project %s records proven sessions, and the credential of this call does not prove session %s, so Dispatch took no role of %s for this call. A credential that proves the session, such as its broker token, records the role that the session holds.",
+		return fmt.Sprintf("Project %s records proven sessions, and the credential of this call does not prove session %s, so Dispatch took no role of %s for this call. A credential that proves the session, such as its broker token, records the role that the agent holds.",
 			stored.Project, session, issueKey)
 	case stored.UnprovenRole != "":
 		return legionkit.UnprovenRoleHolderNotice(issueKey, stored.UnprovenRole, session)

@@ -340,6 +340,10 @@ func TestAStepBeforeTheImplementerReadsInputsWithoutOpeningTheTaskBranch(t *test
 	}
 }
 
+const savedViewSentence = "LEGION-208 is a view on LEGION-100: the requirements of LEGION-208 are the parts of the requirements of LEGION-100 " +
+	"that the Delivers: line in the spec of LEGION-208 names, so Dispatch's Coverage line for LEGION-208 reads \"the spec marks no requirements\", " +
+	"which is no gap in its work: LEGION-208's checks count in LEGION-100's Coverage."
+
 func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *testing.T) {
 	const taskCopy = "Working copy: branch legion/LEGION-208.b, directory /old/LEGION-208.b.\n"
 	const issueCopy = "Working copy: branch legion/LEGION-208, directory /work/LEGION-208.\n"
@@ -367,14 +371,19 @@ func TestSavedBriefsBeforeTheImplementerReplaceOnlyTheirBranchInstructions(t *te
 	for _, tc := range []struct {
 		role, oldOffer, oldInputs, opening string
 		place                              record.TaskPlace
+		viewOf                             string
 	}{
-		{"planner", preparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
-		{"planner with the program looked up on PATH", strings.Replace(preparation, "legion", `"$(which legion)"`, 1), oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
-		{"planner with refreshed instructions", refreshedPreparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
-		{"planner with a legacy conflict", "", legacyConflict, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1)},
-		{"critic", checkout, "", "Phase: step. Task: b. Step 2 of 4: critic.", stepPlace(2)},
+		{"planner", preparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1), ""},
+		{"planner with the program looked up on PATH", strings.Replace(preparation, "legion", `"$(which legion)"`, 1), oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1), ""},
+		{"planner with refreshed instructions", refreshedPreparation, oldInputs, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1), ""},
+		{"planner with a legacy conflict", "", legacyConflict, "Phase: planning. Task: b. Step 1 of 4: planner.", stepPlace(1), ""},
+		{"planner of a view", preparation, oldInputs, "Phase: planning. " + viewTaskSentence + " Task: b. Step 1 of 4: planner.", stepPlace(1), "LEGION-100"},
+		{"planner of a view told in an earlier release", preparation, oldInputs, "Phase: planning. " + savedViewSentence + " Task: b. Step 1 of 4: planner.", stepPlace(1), "LEGION-100"},
+		{"critic", checkout, "", "Phase: step. Task: b. Step 2 of 4: critic.", stepPlace(2), ""},
 	} {
 		t.Run(tc.role, func(t *testing.T) {
+			issue := issue
+			issue.ViewOf = tc.viewOf
 			const steps = " Steps: 1 planner, 2 critic, 3 implementer, 4 reviewer then Legion's retro and merge."
 			opening := "Continue old title. Issue: LEGION-208. " + tc.opening[:strings.Index(tc.opening, " Task:")] +
 				" is part of the title. Issue: LEGION-208. " + tc.opening + steps
@@ -932,6 +941,15 @@ func TestOwnerAcceptanceInstructionsPreserveLaterPlanText(t *testing.T) {
 	got := WithOwnerAcceptanceGuidance(WithTaskText(withGuidance, current))
 	if got != want {
 		t.Fatalf("redelivered acceptance = %q; want %q", got, want)
+	}
+	const now, was = "If a statement is unmet, use `request_backward_move`. Give the approved version and statement.",
+		"If a requirement is unmet, use `request_backward_move`. Give the approved version and requirement."
+	saved := strings.Replace(withGuidance, now, was, 1)
+	if saved == withGuidance {
+		t.Fatalf("the guidance %q does not end with %q", withGuidance, now)
+	}
+	if got := WithOwnerAcceptanceGuidance(WithTaskText(saved, current)); got != want {
+		t.Fatalf("redelivered acceptance that an earlier daemon saved = %q; want %q", got, want)
 	}
 	if malformed := task + ownerAcceptanceGuidance; WithTaskText(malformed, current) != malformed {
 		t.Fatal("control: a task with guidance appended after the fence unexpectedly accepts new plan text")

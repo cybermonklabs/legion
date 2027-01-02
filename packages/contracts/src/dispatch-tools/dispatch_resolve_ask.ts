@@ -7,11 +7,11 @@ export function dispatch_resolve_ask() {
     example: {
       ask: "01234567-0000-4000-8000-000000000001",
       kind: "retracted",
-      reason: "A newer question supersedes this one.",
+      reason: "A newer ask supersedes this one.",
     },
     description:
       "Close an open ask without recording a person's answer. Dispatch also closes its ask block, if any. " +
-      "A session with write access may close another session's ordinary ask by its full ID. " +
+      "An agent with write access may close another agent's ordinary ask by its full ID. " +
       "Only the author or the person may close an approval request. " +
       "To close an approval request as the person, use a person-scope credential that is not a pod credential. " +
       "Resolve an issue's ask only while the issue is open. Closing the issue withdraws its open asks. " +
@@ -25,7 +25,7 @@ export function dispatch_resolve_ask() {
       kind: z
         .enum(["retracted", "resolved"])
         .describe(
-          "Use retracted when the question no longer applies. Use resolved when you found the answer."
+          "Use retracted when the ask no longer applies. Use resolved when you found the answer."
         ),
       reason: z
         .string({ min: 1 })

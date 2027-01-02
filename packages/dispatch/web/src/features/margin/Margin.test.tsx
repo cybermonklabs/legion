@@ -545,7 +545,7 @@ test("Margin hides an open ask composer when its issue closes", async () => {
   );
 
   try {
-    await screen.findByText("No comments, asks, or suggestions on this document.");
+    await screen.findByText("No comments, asks, or suggestions on this artifact.");
     await user.click(screen.getByRole("button", { name: "Open ask composer" }));
     await screen.findByRole("form", { name: "Comment composer" });
 
@@ -649,7 +649,7 @@ test("Margin hides an open composer when navigating to a different artifact", as
   );
 
   try {
-    await screen.findByText("No comments, asks, or suggestions on this document.");
+    await screen.findByText("No comments, asks, or suggestions on this artifact.");
     await user.click(screen.getByRole("button", { name: "Open ask composer" }));
     await screen.findByRole("form", { name: "Comment composer" });
     await user.click(screen.getByText("Open second issue"));
@@ -693,7 +693,7 @@ test("Margin surfaces and retries a failed read of the document's asks", async (
 
   try {
     const alert = await screen.findByRole("alert");
-    expect(alert).toHaveTextContent("Could not load this document's asks.");
+    expect(alert).toHaveTextContent("Could not load this artifact's asks.");
     await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await marginAskCard(anchoredAsk.id, "needs-you")).toBeVisible();
     expect(alert).not.toBeInTheDocument();
@@ -708,7 +708,7 @@ test("Margin surfaces and retries a failed read of the document's asks", async (
   }
 });
 
-test("Margin puts an unanchored open ask under Needs you and sends its answer", async () => {
+test("Margin puts an unanchored open ask under Open asks and sends its answer", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -745,7 +745,7 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
   );
 
   try {
-    expect(await screen.findByRole("heading", { name: "Needs you" })).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Open asks" })).toBeTruthy();
     const needsYou = await marginAskCard(unanchoredAsk.id, "needs-you");
     expect(await within(needsYou).findByText(unanchoredAsk.question)).toBeTruthy();
     expect(within(needsYou).getAllByRole("time")).toHaveLength(1);
@@ -776,7 +776,7 @@ test("Margin puts an unanchored open ask under Needs you and sends its answer", 
   }
 });
 
-test("Margin shows a visible High urgency cue only on the high-urgency ask under Needs you", async () => {
+test("Margin shows a visible High urgency cue only on the high-urgency ask under Open asks", async () => {
   const highAsk: Ask = {
     ...unanchoredAsk,
     id: "ask-high-urgency",
@@ -804,7 +804,7 @@ test("Margin shows a visible High urgency cue only on the high-urgency ask under
   );
 
   try {
-    expect(await screen.findByRole("heading", { name: "Needs you" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Open asks" })).toBeVisible();
     const mediumCard = within(await marginAskCard(mediumAsk.id, "needs-you")).getByRole("article");
     const highCard = within(await marginAskCard(highAsk.id, "needs-you")).getByRole("article");
     expect(mediumCard).toBeVisible();
@@ -829,7 +829,7 @@ function OpenConversationTab(): ReactNode {
   );
 }
 
-test("a change of an issue's tab keeps the shown document's ask read and its Needs you card", async () => {
+test("a change of an issue's tab keeps the shown document's ask read and its Open asks card", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
@@ -877,7 +877,7 @@ test("a change of an issue's tab keeps the shown document's ask read and its Nee
   }
 });
 
-test("an open question stays in Needs you while the asks of another document of the issue are read", async () => {
+test("an open question stays in Open asks while the asks of another document of the issue are read", async () => {
   const user = userEvent.setup();
   const notes = {
     ...specArtifact,
@@ -931,7 +931,7 @@ test("an open question stays in Needs you while the asks of another document of 
   }
 });
 
-test("Margin's Needs you card keeps Dispatch's form refusal of Approve through its redraw, with Request changes picked and the reason filled", async () => {
+test("Margin's Open asks card keeps Dispatch's form refusal of Approve through its redraw, with Request changes picked and the reason filled", async () => {
   const user = userEvent.setup();
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -994,7 +994,7 @@ test("Margin's Needs you card keeps Dispatch's form refusal of Approve through i
   }
 });
 
-test("Margin moves an answered anchored ask out of Needs you in place, without the live event feed", async () => {
+test("Margin moves an answered anchored ask out of Open asks in place, without the live event feed", async () => {
   const user = userEvent.setup();
   const queryClient = new DispatchQueryClient({
     defaultOptions: {
@@ -1055,7 +1055,7 @@ test("Margin moves an answered anchored ask out of Needs you in place, without t
 
     await act(async () => refetched.resolve([askRow(answeredAsk)]));
     await waitFor(() =>
-      expect(screen.queryByRole("heading", { name: "Needs you" })).not.toBeInTheDocument()
+      expect(screen.queryByRole("heading", { name: "Open asks" })).not.toBeInTheDocument()
     );
     expect(screen.getByRole("button", { name: "Open review panel (0 open asks)" })).toBeTruthy();
     const decided = await marginAskCard(anchoredAsk.id, "decided");
@@ -1158,7 +1158,7 @@ test("an answered question anchored to the previous document stays out when Back
     expect(needsYou()).toBeNull();
     await act(async () => notesRead.reject(new Error("Cannot read notes asks")));
     expect(await screen.findByRole("alert")).toHaveTextContent(
-      "Could not load this document's asks."
+      "Could not load this artifact's asks."
     );
     expect(queryClient.getQueryState(notesAsks)?.status).toBe("error");
     expect(needsYou()).toBeNull();
@@ -1460,7 +1460,7 @@ test("a reply typed into an answered ask's thread survives leaving the Comments 
   );
 
   try {
-    await screen.findByRole("heading", { name: "Needs you" });
+    await screen.findByRole("heading", { name: "Open asks" });
     await user.click(await screen.findByRole("radio", { name: "Ship" }));
     await user.click(screen.getByRole("button", { name: "Answer" }));
     const field = await screen.findByRole("textbox", { name: "Reply" });
@@ -2940,7 +2940,7 @@ test("the desktop margin takes no width on a route that has no margin", async ()
     expect(screen.queryByTestId("desktop-margin-shell")).not.toBeInTheDocument();
     expect(screen.queryByRole("separator", { name: "Resize margin" })).not.toBeInTheDocument();
     expect(
-      screen.queryByText("Open an issue or document to review its margin.")
+      screen.queryByText("Open an issue or artifact to review its margin.")
     ).not.toBeInTheDocument();
   } finally {
     inbox.unmount();
@@ -3104,7 +3104,7 @@ test("margin keeps an ask draft through parent, width, and viewport layout updat
   );
 
   try {
-    await screen.findByText("No comments, asks, or suggestions on this document.");
+    await screen.findByText("No comments, asks, or suggestions on this artifact.");
     await user.click(screen.getByRole("button", { name: "Open ask composer" }));
     const question = await screen.findByLabelText("Question");
     await user.click(question);
@@ -4277,7 +4277,7 @@ test("Answer and Comments stay scoped through the answer's refresh, and Pinned r
     act(() => onlineManager.setOnline(true));
     expect(await margin.findByText(answered.question)).toBeVisible();
     expect(margin.getByRole("button", { name: "Unpin" })).toBeVisible();
-    expect(margin.queryByRole("heading", { name: "Needs you" })).not.toBeInTheDocument();
+    expect(margin.queryByRole("heading", { name: "Open asks" })).not.toBeInTheDocument();
     expect(margin.queryByText("Could not load this issue's asks.")).not.toBeInTheDocument();
     expect(listIssueAsks.mock.calls).toEqual([scopedCall, wholeCall, wholeCall]);
     expect(queryClient.getQueryData<IssueAskRow[]>(pinnedKey)).toEqual(pinnedRows);

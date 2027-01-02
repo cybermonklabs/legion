@@ -375,13 +375,13 @@ func queueStaySummary(v HeadVerdict, stays []int) string {
 
 // rankText is a rank as a line prints it, private saying whether the repository is private: its
 // issue at its board rank, and, where the issue inherits a higher rank from an unfinished issue
-// that waits on it through blocked_by, that issue at its board rank, as in "ACME-3 at board rank V,
-// inheriting the rank of ACME-1 at board rank A, which waits on it through blocked_by"; "no
+// that needs it, that issue at its board rank, as in "ACME-3 at board rank V,
+// inheriting the rank of ACME-1 at board rank A, which needs it"; "no
 // Dispatch issue"; or the fact not read. GitHub shows the run to every reader of the repository,
 // so it names nothing of an issue of a private project, neither its key nor its board rank: "an
-// issue of a private project, inheriting the rank of ACME-1 at board rank A, which waits on it
-// through blocked_by" where the pull request's own issue is of one, and "ACME-3 at board rank V,
-// inheriting a higher rank from an unfinished issue that waits on it through blocked_by" where the
+// issue of a private project, inheriting the rank of ACME-1 at board rank A, which needs it"
+// where the pull request's own issue is of one, and "ACME-3 at board rank V,
+// inheriting a higher rank from an unfinished issue that needs it" where the
 // issue it inherits from is. On a public repository, whose run anyone may read, a pull request
 // whose own issue is of a private project and one with no Dispatch issue both print
 // noPublicIssue, true of both and the same bytes for both; the pass's log names the issue
@@ -421,9 +421,9 @@ func rankWords(r DeliveryRank, place func(deliveryrank.Base) (string, bool)) str
 	}
 	source := r.Ranked.Effective
 	if at, named := place(source); named {
-		return words + fmt.Sprintf(", inheriting the rank of %s at %s, which waits on it through blocked_by", source.Issue, at)
+		return words + fmt.Sprintf(", inheriting the rank of %s at %s, which needs it", source.Issue, at)
 	}
-	return words + ", inheriting a higher rank from an unfinished issue that waits on it through blocked_by"
+	return words + ", inheriting a higher rank from an unfinished issue that needs it"
 }
 
 // effectiveRankText is pull request i's rank as a line prints it: its own (rankText), then each

@@ -26,7 +26,7 @@ import (
 func goneNotPermitted(target stateTarget) error {
 	return core.Errorf(apicode.StateNotPermitted,
 		"this credential may not move the %s %s to gone: a person alone takes a lens, a finding, a risk or a constraint to gone, with everything that stands under it, and its author marks it overtaken instead",
-		target.kind, target.address)
+		graphstore.KindWord(target.kind), target.address)
 }
 
 func itemBlockRefusal(target stateTarget, asked string) error {
@@ -36,7 +36,7 @@ func itemBlockRefusal(target stateTarget, asked string) error {
 	}
 	return core.Errorf(apicode.NodeStateNotWritable,
 		"the %s %s is %s and takes no %s: the store keeps no node of a block of an ask, a comment or a message, so every read answers such a block live and no write stores its state",
-		target.kind, target.address, graphstore.StateLive, asked)
+		graphstore.KindWord(target.kind), target.address, graphstore.StateLive, graphstore.StateWord(asked))
 }
 
 type stateTarget struct {
@@ -72,11 +72,11 @@ func askHoldsState(ctx context.Context, q store.Queryer, reads model.Viewer, who
 	ask, held := questions.Questions[blockID]
 	if !held {
 		return core.Errorf(apicode.AskHoldsState,
-			"the %s %s is an :::ask block, and an ask holds the question's state, not the block: no ask holds this question yet, so nothing was written",
+			"the %s %s is an :::ask block, and an ask holds its state, not the block: no ask stands for this block yet, so nothing was written",
 			target.kind, target.address)
 	}
 	return core.Errorf(apicode.AskHoldsState,
-		"the %s %s is an :::ask block: the ask %s holds the question's state. Write the state on the ask. Nothing was written.",
+		"the %s %s is an :::ask block: the ask %s holds its state. Write the state on the ask. Nothing was written.",
 		target.kind, target.address, refs.AskRef(ask))
 }
 
@@ -86,7 +86,7 @@ func resultRefusal(target stateTarget, held, asked string) error {
 	}
 	return core.Errorf(apicode.NodeStateNotWritable,
 		"the %s %s is %s and takes no %s: a recorded result is immutable, and only its retraction route changes its standing",
-		target.kind, target.address, held, asked)
+		graphstore.KindWord(target.kind), target.address, graphstore.StateWord(held), graphstore.StateWord(asked))
 }
 
 var goneNodeUnderIssueQuery = `
@@ -242,11 +242,11 @@ type nodeStateInput struct {
 func stateRefusal(target stateTarget, held, asked string) error {
 	refused := func(why string) error {
 		return core.Errorf(apicode.NodeStateNotWritable, "the %s %s is %s and takes no %s here: %s",
-			target.kind, target.address, held, asked, why)
+			graphstore.KindWord(target.kind), target.address, graphstore.StateWord(held), graphstore.StateWord(asked), why)
 	}
 	switch {
 	case asked == graphstore.StateSettled:
-		return refused("a proposed node is settled by POST /api/v1/issues/{key}/nodes/{id}/settle alone")
+		return refused("a proposed node is accepted by POST /api/v1/issues/{key}/nodes/{id}/settle alone")
 	case asked == graphstore.StateGone && !slices.Contains(refs.StandingKinds(), target.kind):
 		return refused("a document's own write removes its block and its own routes take out an issue, a document, an ask, " +
 			"a comment or a message, so this route writes gone only on a lens, a finding, a risk or a constraint")
@@ -277,8 +277,8 @@ func (s *Server) writeNodeStateFrom(w http.ResponseWriter, r *http.Request, acto
 			}
 			if takesTheSettleRule(stored.State, asked) && !graphstore.IsConversationKind(stored.Type.Kind()) && !maySettle(proving, stored.MadeBy) {
 				return core.Errorf(apicode.StateNotPermitted,
-					"this credential may not move the %s %s from %s to %s: a person makes any move into or out of proposed or settled, and any other caller only on a node whose author is the author this credential proves",
-					target.kind, target.address, stored.State, asked)
+					"this credential may not move the %s %s from %s to %s: a person makes any move into or out of proposed or accepted, and any other caller only on a node whose author is the author this credential proves",
+					graphstore.KindWord(target.kind), target.address, graphstore.StateWord(stored.State), graphstore.StateWord(asked))
 			}
 			return nil
 		},
@@ -291,7 +291,7 @@ func (s *Server) writeNodeStateFrom(w http.ResponseWriter, r *http.Request, acto
 			}
 			return core.Errorf(apicode.NodeStateNotWritable,
 				"the %s %s is %s and takes no %s yet: the store holds no row of it, which envoy-dispatch backfill-graph-store writes",
-				target.kind, target.address, graphstore.StateLive, asked)
+				graphstore.KindWord(target.kind), target.address, graphstore.StateLive, graphstore.StateWord(asked))
 		},
 	})
 }
@@ -333,8 +333,8 @@ func (s *Server) settleNode(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) settleNodeFrom(w http.ResponseWriter, r *http.Request, actor *model.Actor) {
 	notProposed := func(target stateTarget, held string) error {
-		return core.Errorf(apicode.NodeNotProposed, "the %s %s is %s, and only a proposed node is settled",
-			target.kind, target.address, held)
+		return core.Errorf(apicode.NodeNotProposed, "the %s %s is %s, and only a proposed node is accepted",
+			graphstore.KindWord(target.kind), target.address, graphstore.StateWord(held))
 	}
 	s.writeNodeStateAs(w, r, actor, graphstore.StateSettled, nodeStateRule{
 		refused: func(target stateTarget, stored graphstore.Node, proving model.Actor) error {
@@ -343,8 +343,8 @@ func (s *Server) settleNodeFrom(w http.ResponseWriter, r *http.Request, actor *m
 			}
 			if !graphstore.IsConversationKind(stored.Type.Kind()) && !maySettle(proving, stored.MadeBy) {
 				return core.Errorf(apicode.SettleNotPermitted,
-					"this credential may not settle the %s %s: a person settles any proposal, and any other caller only a proposal whose author is the author this credential proves",
-					target.kind, target.address)
+					"this credential may not accept the %s %s: a person accepts any proposal, and any other caller only a proposal whose author is the author this credential proves",
+					graphstore.KindWord(target.kind), target.address)
 			}
 			return nil
 		},

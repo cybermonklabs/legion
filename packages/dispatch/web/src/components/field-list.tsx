@@ -73,6 +73,7 @@ export interface ChoiceRowsProps {
   readonly picked: (value: string) => boolean;
   readonly shortcutOf?: (value: string) => string | undefined;
   readonly spokenDetailOf?: (value: string) => string | undefined;
+  readonly unmarked?: string | undefined;
   readonly values: readonly string[];
   readonly whole?: boolean;
 }
@@ -94,6 +95,7 @@ export function ChoiceRows({
   picked,
   shortcutOf,
   spokenDetailOf,
+  unmarked,
   values,
   whole,
 }: ChoiceRowsProps): ReactNode {
@@ -121,7 +123,7 @@ export function ChoiceRows({
             disabled={disabled}
             id={optionId(value)}
             key={value}
-            mark={mark}
+            mark={value === unmarked ? "none" : mark}
             onClick={(event) => onChoose(value, event)}
             onClickCapture={
               onChooseCapture === undefined ? undefined : (event) => onChooseCapture(value, event)

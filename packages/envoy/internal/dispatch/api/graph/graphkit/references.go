@@ -358,7 +358,11 @@ func ParseRequestRef(raw string, origins text.Origins) (text.Ref, error) {
 		return text.Ref{}, core.Errorf(apicode.InvalidReference, "%q is not a dispatch:// reference to an issue, document, block, ask, comment, message, component, interaction, lens, lens finding, risk, constraint, or lens kind", raw)
 	}
 	if _, stored := refs.TargetOf(ref); !stored {
-		return text.Ref{}, core.Errorf(apicode.InvalidReference, "%q names a %s, which the reference graph holds no node for", raw, ref.Kind)
+		word := ref.Kind
+		if word == "session" {
+			word = "agent"
+		}
+		return text.Ref{}, core.Errorf(apicode.InvalidReference, "%q names %s, which the reference graph holds no node for", raw, graphstore.WithArticle(word))
 	}
 	return ref, nil
 }

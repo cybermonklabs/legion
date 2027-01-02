@@ -88,6 +88,7 @@ export function VersionMenu({
         ...(hasMore ? [ALL_VERSIONS] : []),
       ]}
       searchLabel="Search versions"
+      unmarkedOption={ALL_VERSIONS}
       value={value === undefined ? "" : String(value)}
       wide
     />

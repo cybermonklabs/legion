@@ -9,9 +9,9 @@ export function dispatch_steps() {
       "Read an issue's planned tasks and recorded Legion runs, including on closed issues. " +
       "The task total includes tasks that have not run. The report names the newest run's experiment and variant if available. " +
       "Tasks in the newest plan come first in plan order. Other tasks follow in the order they first ran. " +
-      "A task line lists dependencies and planned steps with their state in that plan run. " +
+      "A task line lists the tasks it needs and planned steps with their state in that plan run. " +
       "A step is not started, running or marked with its latest result within that plan run. " +
-      "For dependencies, `[]` means none and `-` means the plan did not record them. " +
+      "For the tasks it needs, `[]` means none and `-` means the plan did not record them. " +
       "\n\nEach run shows the step, kind, role, type, attempt, agent claim, last model, start, end and result. " +
       "Kind is step, retro or merge. Step numbers start at 1. A retrospective or merge uses step 0. " +
       "Attempts count from 1 for each task, step and kind. " +

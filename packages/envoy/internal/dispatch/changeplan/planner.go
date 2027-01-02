@@ -189,7 +189,7 @@ func (p *planner) plan() (*agentwire.PlanProposal, error) {
 		return nil, err
 	}
 	if !asked.changes() {
-		return nil, ask("I can create or split issues, and change their status, priority, assignee, labels, parent, blockers, title, due date or claim. What should change, and on which issue?")
+		return nil, ask("I can create or split issues, and change their status, priority level, assignee, labels, parent, the issues they need, title, due date or claim. What should change, and on which issue?")
 	}
 	if asked.beyond {
 		if err := p.source.Note(p.ctx, "Left out: I cannot write comments, messages or specs, or delete anything, yet"); err != nil {

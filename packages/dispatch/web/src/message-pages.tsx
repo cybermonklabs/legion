@@ -41,7 +41,7 @@ export function SignInPage(): ReactNode {
   return (
     <ShellMessagePage title="Make the next decision clear.">
       <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
-        Sign in to review your team&apos;s open decisions.
+        Sign in to review your team&apos;s open asks.
       </p>
       <div className="mt-6 flex">
         <ButtonLink

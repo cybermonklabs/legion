@@ -176,7 +176,7 @@ export function createRecordedUserTurns<Effort>(
 
   const askAside = async (question: string): Promise<DeliveryReplyArgs> => {
     try {
-      if (!mod.connected()) throw new Error("this session has no link to Claude Code")
+      if (!mod.connected()) throw new Error("this agent has no link to Claude Code")
       return { body: await mod.fork(question) }
     } catch (error) {
       return { error: messageFor(error) }
@@ -203,7 +203,7 @@ export function createRecordedUserTurns<Effort>(
     const value = body.slice(typed?.[0].length ?? 0).trim()
     const effort = name === "effort" ? mod.effort(value) : undefined
     const launched = !mod.connected()
-      ? Promise.reject(new Error("this session has no link to Claude Code"))
+      ? Promise.reject(new Error("this agent has no link to Claude Code"))
       : name === "model" && value !== ""
         ? mod.pickModel(value, inPane)
         : effort !== undefined
@@ -591,7 +591,7 @@ export function createRecordedUserTurns<Effort>(
               work: () =>
                 work(() =>
                   answerOnce({
-                    body: "This session accepted the line without queuing a shell command. Send it again to run it.",
+                    body: "This agent accepted the line without queuing a shell command. Send it again to run it.",
                     command_outcome: "not_sent",
                   }),
                 ),

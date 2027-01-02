@@ -251,7 +251,7 @@ test("a session whose work was cleared says so in the pane", () => {
   cleanup();
   render(<ActivityPane id="pane" />);
   expect(screen.getByTestId("agent-activity-pane")).toHaveTextContent(
-    "Nothing to show until the session reports its work."
+    "Nothing to show until the agent reports its work."
   );
 });
 

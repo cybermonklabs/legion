@@ -18,9 +18,9 @@ export function dispatch_check() {
       negative_control: "Drop the last row on save: the count must fail.",
     },
     description:
-      "Propose one check that proves requirements of an issue's spec. " +
-      "--serves names each requirement it proves; the check stands under the first one, " +
-      `unless --under names another source on this issue: ${CONVERSATION_SOURCES}, or a requirement it serves. ` +
+      "Propose one check that proves statements of an issue's spec. " +
+      "--serves names each statement it proves; the check stands under the first one, " +
+      `unless --under names another source on this issue: ${CONVERSATION_SOURCES}, or a statement it serves. ` +
       "A before_merge check, the default --when, needs --negative-control, the change that must make the check fail: " +
       "without it Dispatch refuses with 400 NEGATIVE_CONTROL_REQUIRED. " +
       "With --node dispatch://check/<uuid>, change its --text, its fields, its --serves list, move it --under another source, or --delete it. " +
@@ -36,7 +36,7 @@ export function dispatch_check() {
       under: z
         .string({ min: 1 })
         .describe(
-          "The source address the check stands under, when not the first requirement it serves."
+          "The source address the check stands under, when not the first statement it serves."
         )
         .optional(),
       ...checkArguments(z),
@@ -48,7 +48,7 @@ export function dispatch_check() {
       delete: z
         .boolean()
         .describe(
-          "With --node: delete the check. A session deletes only a proposal it wrote that a person never accepted; for any other check Dispatch refuses with DELETE_NOT_PERMITTED, and a person rejects it in the issue's Conversation tab."
+          "With --node: delete the check. An agent deletes only a proposal it wrote that a person never accepted; for any other check Dispatch refuses with DELETE_NOT_PERMITTED, and a person rejects it in the issue's Conversation tab."
         )
         .optional(),
     }),

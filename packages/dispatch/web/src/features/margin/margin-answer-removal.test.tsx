@@ -104,7 +104,7 @@ function renderAnswerRemoval() {
   };
 }
 
-test("an unanchored margin ask leaves Needs you while its answer is still out", async () => {
+test("an unanchored margin ask leaves Open asks while its answer is still out", async () => {
   const { answerAsk, close, listIssueAsks, margin, queryClient, user } = renderAnswerRemoval();
   try {
     const card = await margin.findByTestId(`ask-${unanchoredAsk.id}`);
@@ -153,7 +153,7 @@ test("a stale document read cannot restore an answered ask while its refresh fai
 
     await act(async () => refresh.reject(new Error("Ask lists unavailable")));
     const alert = await margin.findByRole("alert");
-    expect(alert).toHaveTextContent("Could not load this document's asks.");
+    expect(alert).toHaveTextContent("Could not load this artifact's asks.");
     expect(queryClient.getQueryData<IssueAskRow[]>(documentAsks)).toEqual(earlierRows);
     expect(shownAsk()).toBeNull();
 

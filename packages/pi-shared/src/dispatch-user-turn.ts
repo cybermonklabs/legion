@@ -187,14 +187,14 @@ export function typedInputReply(text: string, outcome: TypedInputOutcome): strin
   if ("hostVersion" in outcome) {
     return typed === undefined
       ? undefined
-      : `${typed} was not run: this session's agent, version ${outcome.hostVersion}, cannot run commands sent from Dispatch; nothing was sent.`;
+      : `${typed} was not run: this agent's program, version ${outcome.hostVersion}, cannot run commands sent from Dispatch; nothing was sent.`;
   }
   if (outcome.handled === "withdrawn") return undefined;
   if (outcome.handled === "terminal-only") {
     return `${command} runs only in the session's own terminal; nothing was sent.`;
   }
   if (outcome.handled === "unavailable") {
-    return `${command} was not run: this session's host cannot run typed input from Dispatch; nothing was sent.`;
+    return `${command} was not run: this agent's program cannot run typed input from Dispatch; nothing was sent.`;
   }
   return outcome.output?.trim() ? outcome.output : undefined;
 }

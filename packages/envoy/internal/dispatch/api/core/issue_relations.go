@@ -104,7 +104,7 @@ func (input IssueWaitsInput) NotFound(target string) error {
 
 func (input IssueWaitsInput) SelfRefused(issue string) error {
 	if input.Field == BlockedByMember {
-		return Errorf(input.Code(), "%s cannot be blocked by itself", issue)
+		return Errorf(input.Code(), "%s cannot need itself", issue)
 	}
 	return Errorf(input.Code(), "needs cannot name %s itself", issue)
 }

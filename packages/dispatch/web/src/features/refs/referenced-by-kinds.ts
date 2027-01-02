@@ -22,7 +22,7 @@ export const NODE_LABELS: Record<GraphEdge["node"]["kind"], string> = {
   result: "Result",
   risk: "risk",
   role: "Agent",
-  session: "Session",
+  session: "Agent",
 };
 
 export const RENDERED_EDGE_KINDS: Record<GraphEdge["kind"], true> = {

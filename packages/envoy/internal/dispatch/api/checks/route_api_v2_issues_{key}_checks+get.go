@@ -70,8 +70,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"with that reason). A branch name in branches matches in every repository " +
 			"of the issue; `<owner>/<repo>:<branch>` matches only in that repository. Repository names ignore case. " +
 			"Branch names match exactly. Each check carries " +
-			"pass_stands, yes with the roles whose passes stand, and no_role true where a pass of a session that held " +
-			"no role of its recording issue stands, which roles never names as an empty role; no; or unknown. A " +
+			"pass_stands, yes with the roles whose passes stand, and no_role true where a pass recorded " +
+			"with no role stands, which roles never names as an empty role; no; or unknown. A " +
 			"before_merge check compared " +
 			"with pull request heads names its subjects, the heads a pass must stand at: the head of each open pull " +
 			"request in scope, or with none open the final head of the newest merged one in scope, the one that merged " +

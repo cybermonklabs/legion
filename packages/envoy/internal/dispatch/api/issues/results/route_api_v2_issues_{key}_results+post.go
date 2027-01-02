@@ -24,9 +24,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Dispatch accepts an agent's result only when it verifies that the named CI job had no runs or only skipped runs at the tested repository and commit. " +
 			checkkit.WholeCIJobAbsentText +
 			"For a check with a named CI job, Dispatch returns 409 CHECK_PROVED_BY_CI unless it can record an absent-job result. " +
-			"Dispatch refuses and logs a body that names role (400 RESULT_INPUT). The stored role is the role the recording session " +
+			"Dispatch refuses and logs a body that names role (400 RESULT_INPUT). The stored role is the role the recording agent " +
 			"holds on {key}, as the Legion daemon last published it (GET /api/v2/issues/{key}/role-holder-session-set), and " +
-			"the empty string for a session that holds none and for a person. While the project of {key} records " +
+			"the empty string for an agent that holds none and for a person. While the project of {key} records " +
 			"proven sessions (PATCH /api/v2/projects/<project>), a credential must prove the session and the daemon " +
 			"must have published the holder with its own proof. Otherwise Dispatch records with no role. " +
 			"A versioned check reference that does not name the current words is 400 UNKNOWN_CHECK. " +
@@ -64,7 +64,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"version at each of the two attempts this write makes " +
 			"is 409 CHECK_CONTENDED with Retry-After: 1, and nothing recorded: read the check and retry. " +
 			"Dispatch returns 201 with the stored result and its line. It appends result.recorded on the check's issue. " +
-			"The role_notice field explains why a session recorded without a role. " +
+			"The role_notice field explains why an agent recorded without a role. " +
 			"The caller must prove the session, the daemon must republish the holder with proof, or the daemon " +
 			"has not listed the session. " +
 			checkkit.ResultLineText + " 404 ISSUE_NOT_FOUND.",

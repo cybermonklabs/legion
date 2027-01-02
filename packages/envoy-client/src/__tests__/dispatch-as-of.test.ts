@@ -122,7 +122,7 @@ const ISSUE_FIELDS = [
   "why the route stands as it does now",
   "whether the claim's holder runs now",
   "when the claim's holder was last seen",
-  "when another session may take the claim",
+  "when another agent may take the claim",
   ...DOCUMENT_ISSUE_FIELDS,
 ];
 
@@ -380,10 +380,10 @@ describe("each read command with and without --as-of", () => {
       fields: ["the question of each ask whose wording a restore changed"],
     });
     expect(body(present.stdout)[0]).toBe(
-      "1 item people wrote to this session in the last 72 hours, newest first, word for word:"
+      "1 item people wrote to you in the last 72 hours, newest first, word for word:"
     );
     expect(body(past.stdout)[0]).toBe(
-      `1 item people wrote to this session in the 72 hours before ${CUT}, newest first, word for word:`
+      `1 item people wrote to you in the 72 hours before ${CUT}, newest first, word for word:`
     );
     expect(body(present.stdout)).toContain("Question: Which way should the release go?");
     expect(body(past.stdout)).toContain(`Question: left out at ${CUT}`);
@@ -401,13 +401,8 @@ describe("each read command with and without --as-of", () => {
     });
     expect(past.code).toBe(0);
     expect(callsAtCutProblems(past, CUT)).toEqual([]);
-    expect(leftOutParts(past.stdout, CUT)).toEqual([
-      "the session's answers list",
-      "the total count",
-    ]);
-    expect(body(past.stdout)).toEqual([
-      `People's answers for this session were left out at ${CUT}.`,
-    ]);
+    expect(leftOutParts(past.stdout, CUT)).toEqual(["the agent's answers list", "the total count"]);
+    expect(body(past.stdout)).toEqual([`People's answers for you were left out at ${CUT}.`]);
     expect(past.stdout).not.toContain(requested);
   });
 
@@ -423,7 +418,7 @@ describe("each read command with and without --as-of", () => {
       }).toEqual({
         failed: [],
         calls: [],
-        head: `1 item people wrote to this session in the 72 hours before ${spelling}, newest first, word for word:`,
+        head: `1 item people wrote to you in the 72 hours before ${spelling}, newest first, word for word:`,
         recent: true,
         old: false,
       });
@@ -468,7 +463,7 @@ describe("each read command with and without --as-of", () => {
     ]);
   });
 
-  test("inbox at a cut lists each ask under whose turn it is, prints a left-out question, and leaves out Later, threads and credential requests", async () => {
+  test("inbox at a cut lists each ask under whose turn it is, prints a left-out question, and leaves out Snoozed, threads and credential requests", async () => {
     const { present, past } = await readBothWays(READ_FORMS.inbox, {
       noHistory: ["GET /api/v2/credential-requests"],
       parts: [LEFT_OUT.unreadThreads, LEFT_OUT.credentialRequests, LEFT_OUT.snoozes],
@@ -479,7 +474,7 @@ describe("each read command with and without --as-of", () => {
         "the total count",
         "the waiting ask count",
         "the unread thread count",
-        "the Needs you count",
+        "the count of Waiting on you",
         "the counts by type",
       ],
     });
@@ -491,14 +486,14 @@ describe("each read command with and without --as-of", () => {
     const agent = ask("DSP-14", "44444444-4444-4444-8444-444444444444");
     const agentAtCut = ask("DSP-14", "44444444-4444-4444-8444-444444444444", `left out at ${CUT}`);
     expect(body(present.stdout)).toEqual([
-      "Needs you 2",
+      "Asks waiting on you 2",
       human,
       deferralEnded,
       "",
       "Waiting on agents 1",
       agent,
       "",
-      "Later 1",
+      "Snoozed 1",
       deferred,
       "",
       "Unread threads 1",
@@ -507,7 +502,7 @@ describe("each read command with and without --as-of", () => {
       "Credential requests 0",
     ]);
     expect(body(past.stdout)).toEqual([
-      "Needs you 3",
+      "Asks waiting on you 3",
       human,
       deferred,
       deferralEnded,
@@ -515,7 +510,7 @@ describe("each read command with and without --as-of", () => {
       "Waiting on agents 1",
       agentAtCut,
       "",
-      `Later left out at ${CUT}`,
+      `Snoozed left out at ${CUT}`,
     ]);
   });
 
@@ -585,7 +580,7 @@ describe("kinds and approvals left out by the real producer at the cut", () => {
       expect(result.stdout).not.toContain("undefined");
       const actual = capture.runs["project-list"];
       if (actual === undefined) throw new Error("Missing base invocation project-list");
-      expect(outputOf(actual).stdout).toContain(`Project: ${project}\nDocuments:\n${line}`);
+      expect(outputOf(actual).stdout).toContain(`Project: ${project}\nArtifacts:\n${line}`);
       expect({ code: result.code, stdout: result.stdout, stderr: result.stderr }).toEqual(
         outputOf(actual)
       );

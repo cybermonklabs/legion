@@ -192,7 +192,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 		cause = "timeout"
 		core.OutsideWriteMayStand(ctx)
 		s.answerStop(ctx, w, r, sessionID, func() {
-			writeAgentInterruptNoAnswer(w, r, "the session did not answer the stop request in time. The turn may still stop.", cause)
+			writeAgentInterruptNoAnswer(w, r, "the agent did not answer the stop request in time. The turn may still stop.", cause)
 		})
 		return
 	case err != nil:
@@ -207,7 +207,7 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 		cause = "unreadable"
 		core.OutsideWriteMayStand(ctx)
 		s.answerStop(ctx, w, r, sessionID, func() {
-			writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
+			writeAgentInterruptNoAnswer(w, r, "the agent returned an invalid stop answer", cause)
 		})
 		return
 	}
@@ -251,7 +251,7 @@ func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 }
 
-const noStopResponder = "no session is listening for the stop request"
+const noStopResponder = "no agent is listening for the stop request"
 
 func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {
 	core.WriteBody(w, r, apicode.AgentNoAnswer, 0, func(name string) any {

@@ -33,7 +33,7 @@ export function useIssuePalette({
       effect: "moves nothing" as const,
       id: `set-p${level}`,
       keys: [],
-      label: `Set priority P${level}`,
+      label: `Set priority level P${level}`,
       run: () => priorityWrite.submit(level),
       when: () => !isClosed,
     })),

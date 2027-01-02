@@ -36,7 +36,7 @@ export function loginHelp(): string {
     "      Request these scopes as a comma-separated list. Omit the flag for a machine login.",
     "        person        Act as the person.",
     "        p0            Make work P0, including by filing or moving it under a P0 issue.",
-    "                      This also covers clearing a priority so the issue inherits P0.",
+    "                      This also covers clearing a priority level so the issue inherits P0.",
     "                      The approver must select p0. The page leaves it clear by default.",
     "        issue-create  Create issues within existing project access. This does not grant the person scope.",
     "      Use --scope none to request no scopes. Do not combine none with another scope.",
