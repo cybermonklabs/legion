@@ -52,7 +52,7 @@ func (n shapeNeighbourHours) void(replayStart *time.Time, profileSHA256 string) 
 // load carries the lighter one, but the lighter hour can still hold a higher minute, and a miss can be the
 // heavier load's own doing.
 func (n shapeNeighbourHours) undecided(run shapeRun, missedOther bool) string {
-	if n.Record == nil || !n.Record.Heavier {
+	if n.Record == nil || n.Record.AgeS >= 0 {
 		return ""
 	}
 	c := n.AgainCPU

@@ -335,7 +335,7 @@ func (f *neighbourHoursFile) judge(newer *neighbourSnapshotRef) {
 		week = fmt.Sprintf("; the busiest hour of the 7 days is %s", f.Hours[i])
 	}
 	apart := f.Busiest != nil && aFifth(f.Ratio-1)
-	f.Heavier = apart && f.Ratio < 1
+	f.Heavier = false
 	if f.WholeHours < neighbourHoursFewest {
 		not = append(not, fmt.Sprintf("the window from %s to %s holds %s, fewer than %d", stampUTC(f.WindowStart), stampUTC(f.WindowEnd), plural(f.WholeHours, "whole hour"), neighbourHoursFewest))
 	}
