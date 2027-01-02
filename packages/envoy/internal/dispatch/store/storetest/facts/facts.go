@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -88,11 +89,72 @@ func RowWithoutFacts(t testing.TB, database Database, into any, statement string
 	}
 }
 
+// Request is a request of the command bar. The graph alone holds its words and its times.
+type Request struct {
+	// Author is a JSON text.
+	Author, Project, Words string
+	CreatedAt, EndsAt      time.Time
+}
+
+// AddRequest stores a request as the server does and returns its id.
+func AddRequest(t testing.TB, database Database, request Request) string {
+	t.Helper()
+	var id string
+	if err := pgx.BeginFunc(t.Context(), database, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(t.Context(), `
+			insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+			values ('interaction', gen_random_uuid()::text, 'interaction', 'author', 'live',
+				jsonb_build_object('source', 'going_requests', 'words', $1::text, 'ends_at', `+storedTime("$2")+`), $3, $4::text::jsonb, 0, nullif($5, ''))
+			returning id`, request.Words, request.EndsAt, request.CreatedAt, request.Author, request.Project).Scan(&id); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), `insert into going_requests (id) values ($1::text::uuid)`, id)
+		return err
+	}); err != nil {
+		t.Fatalf("store a request of the command bar: %v", err)
+	}
+	return id
+}
+
+// EndRequest sets the time at which a request ends.
+func EndRequest(t testing.TB, database Execer, id string, at time.Time) {
+	t.Helper()
+	changeRequest(t, database, `attributes = attributes || jsonb_build_object('ends_at', `+storedTime("$2")+`)`, id, at)
+}
+
+// BeginRequest sets the time at which a request was made.
+func BeginRequest(t testing.TB, database Execer, id string, at time.Time) {
+	t.Helper()
+	changeRequest(t, database, `made_at = $2`, id, at)
+}
+
+func changeRequest(t testing.TB, database Execer, change, id string, at time.Time) {
+	t.Helper()
+	changed, err := database.Exec(t.Context(), `update graph_nodes set `+change+` where kind = 'interaction' and id = $1`, id, at)
+	if err != nil || changed.RowsAffected() != 1 {
+		t.Fatalf("change the request %s: %d rows, %v", id, changed.RowsAffected(), err)
+	}
+}
+
+func storedTime(value string) string {
+	return `to_char(` + value + `::timestamptz at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`
+}
+
+// AddPart stores a part of a request's answer. Its data is a JSON text.
+func AddPart(t testing.TB, database Execer, requestID string, sequence int, name, data string) {
+	t.Helper()
+	if _, err := database.Exec(t.Context(), `
+		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+		values ('interaction', $1, 'frame', 'value', jsonb_build_object('sequence', $2::int, 'name', $3::text, 'data', $4::text::jsonb)::text,
+			now(), '{"kind":"system","id":"going"}', 0)`, requestID, sequence, name, data); err != nil {
+		t.Fatalf("store a part of a request's answer: %v", err)
+	}
+}
+
 const followTheRows = `
 create temporary view command_bar_rows as
-select r.id::text as id, r.author as made_by, coalesce(r.created_at, node.made_at, now()) as made_at, nullif(r.project, '') as project_key,
-  jsonb_strip_nulls(jsonb_build_object('source', 'going_requests', 'words', r.words,
-    'ends_at', to_char(r.ends_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'))) as attributes
+select r.id::text as id, r.author as made_by, coalesce(node.made_at, now()) as made_at, nullif(r.project, '') as project_key,
+  '{"source":"going_requests"}'::jsonb as attributes
 from going_requests r left join graph_nodes node on node.kind = 'interaction' and node.id = r.id::text
 union all
 select r.id::text, jsonb_build_object('kind', 'user', 'id', r.author_login), r.created_at, nullif(r.context ->> 'project', ''),
@@ -109,9 +171,8 @@ set made_by = r.made_by, made_at = r.made_at, project_key = r.project_key, attri
 from command_bar_rows r
 where node.kind = 'interaction' and node.id = r.id
   and (case when r.attributes ->> 'source' = 'going_runs' then node.made_by - 'proven' else node.made_by end,
-      node.made_at, node.project_key, node.attributes ->> 'words', (node.attributes ->> 'ends_at')::timestamptz, node.attributes ->> 'conversation')
-    is distinct from (r.made_by, r.made_at, r.project_key, (node.attributes || r.attributes) ->> 'words',
-      ((node.attributes || r.attributes) ->> 'ends_at')::timestamptz, (node.attributes || r.attributes) ->> 'conversation');
+      node.made_at, node.project_key, node.attributes ->> 'conversation')
+    is distinct from (r.made_by, r.made_at, r.project_key, (node.attributes || r.attributes) ->> 'conversation');
 
 insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 select 'interaction', r.id, 'conversation', 'value', r.attributes ->> 'conversation', r.made_at, r.made_by, 0
@@ -120,15 +181,5 @@ where r.attributes ->> 'conversation' is distinct from (
   select fact.to_id from graph_tuples fact
   where fact.from_kind = 'interaction' and fact.from_id = r.id and fact.kind = 'conversation' and fact.to_kind = 'value'
   order by fact.seq desc limit 1);
-
-insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-select 'interaction', e.request_id::text, 'frame', 'value',
-  jsonb_build_object('sequence', e.sequence, 'name', e.name, 'data', e.data)::text, e.created_at, '{"kind":"system","id":"going"}', 0
-from going_events e
-where not exists (
-  select from graph_tuples fact
-  where fact.from_kind = 'interaction' and fact.from_id = e.request_id::text and fact.kind = 'frame' and fact.to_kind = 'value'
-    and (fact.to_id::jsonb ->> 'sequence')::integer = e.sequence)
-order by e.request_id, e.sequence;
 
 drop view command_bar_rows`

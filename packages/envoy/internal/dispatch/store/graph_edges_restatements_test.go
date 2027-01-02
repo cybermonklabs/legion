@@ -73,6 +73,11 @@ func TestTheViewFromTheFactsAnswersWhatTheViewBeforeItAnswered(t *testing.T) {
 	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
 	writeEveryGraphEdgesArm(t, tx)
 	stateTheFactsOfEveryRow(t, tx)
+	if _, err := tx.Exec(t.Context(), `
+		insert into ask_followers (ask_id, session_id, node_kind, node_address)
+		values ($1::uuid, $2, 'ask', $1::uuid::text), ($3::uuid, $4, 'ask', $3::uuid::text)`, restatedPartedAsk, restatedSession, restatedStoredAsk, restatedStoredFollower); err != nil {
+		t.Fatalf("store the followers as rows: %v", err)
+	}
 	read := func() (edges []string, rights string, kinds map[string]int) {
 		t.Helper()
 		answers := graphEdgeAnswers(t, tx)
@@ -118,11 +123,8 @@ func stateTheFactsOfEveryRow(t *testing.T, tx pgx.Tx) {
 			from asks where node_kind is null) item
 		cross join lateral (values ('anchored_to', item.quoted), ('owned_by', item.artifact_id)) stated (relation, document)
 		join artifacts document on document.id = stated.document;
-		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		select 'ask', ask_id::text, 'followed_by', 'session', session_id, since, '{}', 0 from ask_followers where node_kind is null;
 		update comments set node_kind = 'comment', node_address = id::text where node_kind is null;
-		update asks set node_kind = 'ask', node_address = id::text where node_kind is null;
-		update ask_followers set node_kind = 'ask', node_address = ask_id::text where node_kind is null`); err != nil {
+		update asks set node_kind = 'ask', node_address = id::text where node_kind is null`); err != nil {
 		t.Fatalf("state the facts of the rows that name no node: %v", err)
 	}
 }
@@ -271,12 +273,9 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		values ('@ownedAsk', '@notes', '{"kind":"user","id":"alice"}', 'owned?');
 		insert into asks (id, issue_key, author, question)
 		values ('@partedAsk', 'CORE-1', '{"kind":"user","id":"alice"}', 'parted?');
-		insert into ask_followers (ask_id, session_id) values ('@partedAsk', 's1');
 		insert into asks (id, artifact_id, author, question, anchor, node_kind, node_address)
 		values ('@storedAsk', '@notes', '{"kind":"user","id":"alice"}', 'held?',
 		        '{"artifact_id": "@notes"}', 'ask', '@storedAsk');
-		insert into ask_followers (ask_id, session_id, node_kind, node_address)
-		values ('@storedAsk', 's-stored', 'ask', '@storedAsk');
 
 		insert into comments (id, issue_key, author, body, anchor, created_at)
 		values ('@anchoredComment', 'CORE-1', '{"kind":"user","id":"alice"}', 'anchored',
@@ -365,6 +364,7 @@ func writeEveryGraphEdgesArm(t *testing.T, tx pgx.Tx) {
 		{"ask", restatedStoredAsk, "anchored_to", "artifact", "CORE/notes", true, 0},
 		{"ask", restatedStoredAsk, "owned_by", "artifact", "CORE/notes", true, 0},
 		{"ask", restatedStoredAsk, "followed_by", "session", restatedStoredFollower, true, 0},
+		{"ask", restatedPartedAsk, "followed_by", "session", restatedSession, true, 0},
 		{"ask", restatedStoredAsk, "shaped", "block", restatedNotesFirstBlock, true, 0},
 
 		{"lens", restatedLens, "part_of", "issue", "CORE-1", true, 0},
