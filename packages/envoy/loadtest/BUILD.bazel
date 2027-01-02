@@ -1115,7 +1115,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_copy_pause_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "copy_dump_test.go",
         "copy_pause_test.go",
@@ -1533,6 +1533,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    tags = ["cpu:4"],
 )
 
 # keep
@@ -1560,6 +1561,7 @@ go_test_part(
 # keep
 go_test_part(
     name = "loadtest_mix_fetch_surplus_test",
+    size = "medium",
     of = "loadtest_test",
     args = [
         "-test.run",
@@ -1740,7 +1742,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_copy_resume_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "copied_fixture_test.go",
         "copy_resume_test.go",
@@ -1781,7 +1783,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_copy_complete_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "copy_complete_test.go",
         "copy_guard_test.go",
@@ -1826,7 +1828,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_copy_private_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "copy_dump_test.go",
         "copy_private_ids_test.go",
@@ -1917,6 +1919,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+    tags = ["cpu:4"],
 )
 
 # gazelle:exclude copy_census_test.go
@@ -2006,7 +2009,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_copy_restore_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "bootwork_named_test.go",
         "copy_boot_rows_test.go",
@@ -2270,7 +2273,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_copy_login_case_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "copy_login_case_test.go",
         "copy_one_reader_test.go",
@@ -2832,6 +2835,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+    tags = ["cpu:4"],
 )
 
 # gazelle:exclude copy_catalog_rules_test.go
@@ -3150,7 +3154,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_copy_identity_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "copy_dump_test.go",
         "copy_identity_test.go",
@@ -3182,7 +3186,7 @@ go_test(
 # keep
 go_test(
     name = "loadtest_copy_public_projects_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "copy_dump_test.go",
         "copy_public_projects_test.go",
@@ -3299,6 +3303,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+    tags = ["cpu:4"],
 )
 
 # gazelle:exclude copy_replica_fixture_test.go
@@ -3353,6 +3358,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+    tags = ["cpu:4"],
 )
 
 # gazelle:exclude copy_typed_json_test.go
@@ -3377,6 +3383,7 @@ go_test(
         "//packages/envoy/internal/testpg/testdb",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+    tags = ["cpu:4"],
 )
 
 # gazelle:exclude copy_event_ids_test.go
@@ -3431,6 +3438,7 @@ go_test(
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+    tags = ["cpu:4"],
 )
 
 # gazelle:exclude copy_stored_times_test.go
@@ -3462,6 +3470,7 @@ go_test(
         "//packages/envoy/internal/gosource",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
+    tags = ["cpu:4"],
 )
 
 # gazelle:exclude copy_index_sessions_test.go
@@ -3498,7 +3507,7 @@ go_test(
 
 go_test(
     name = "loadtest_copy_step_order_test",
-    size = "small",
+    size = "medium",
     srcs = [
         "copy_empty_columns_test.go",
         "copy_source_test.go",
@@ -4321,6 +4330,7 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+    tags = ["cpu:4"],
 )
 
 # keep
@@ -4739,27 +4749,38 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "ci-lane-backfill-run",
     "daemons",
     "derive",
+    "disturbed-pods",
     "hub-store",
     "layout-samples",
     "named-shape",
     "open-docs",
     "prepare",
+    "prepare-copy-check",
     "prepare-deadlock-stops",
+    "prepare-fill-paused",
+    "prepare-graph-stops",
     "prepare-index-builds",
+    "prepare-instance-checks",
+    "prepare-keyword-option-none",
     "prepare-m1-life",
+    "prepare-multiplied-paused",
     "prepare-multiplied-resume-failed",
+    "prepare-no-build",
     "prepare-ready-tier",
+    "prepare-scope-questions",
     "prepare-scrub-first",
     "prepare-scrub-first-stops",
     "prepare-scrubbed-dump",
     "prepare-scrubbed-dump-stops",
     "prewindow-failures",
+    "replay-mix-window-pods",
     "requests-shape",
     "shape-after-hour-lost",
     "shape-agents-order",
     "shape-connection-memory",
     "shape-connection-memory-split",
     "shape-data-cache",
+    "shape-image-restarts",
     "shape-long-prewarm",
     "shape-long-restarts",
     "shape-long-upkeep",
@@ -4772,7 +4793,9 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "shape-production-env-unlisted",
     "shape-swap-index",
     "shape-three-restarts",
+    "sql-proxy-shape",
     "tenfold-github-fake",
+    "typing",
     "units",
     "waits",
 ]
