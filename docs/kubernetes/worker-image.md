@@ -34,8 +34,9 @@ It carries:
   Neither is linked into the OMP profile: a plugin both installed and named by `--extension` loads twice, and the image probe refuses an image whose Envoy plugin does.
   A human debugging inside a pod with a bare `omp` has the CodeGraph tool and the repository's extensions but no Legion or Envoy tools unless it passes `--extension /opt/legion/pi-envoy --extension /opt/legion/pi-legion`;
 
-- `not-dumpable.ts` at `/opt/legion/preload`, the module that the launcher of a microVM pod preloads into the agent (`AgentPreloadModule`, `packages/daemon/internal/launcher/sessionpeer.go`).
-  Its source is in `packages/pi-legion/preload`, and it needs no plugin;
+- `not-dumpable.ts` at `/opt/legion/bin`, the module that the launcher of a microVM pod preloads into the agent (`AgentPreloadModule`, `packages/daemon/internal/launcher/sessionpeer.go`).
+  Its source is in `packages/pi-legion/preload`, and it needs no plugin.
+  An image that copies Legion's files from this one must hold it too: the daemon's boot probe refuses an image without it (`CheckAgentPreload`, same file);
 
 - no Oh My Pi rule as a file.
   Legion's GitHub API budget rule, `packages/daemon/internal/runtime/omprules/rules/github-api-budget.md`, is compiled into the daemon (`legiond`) by design, and the daemon writes it at each launch of an Oh My Pi role, as the start file `omp-rules/rules/github-api-budget.md` under the generation's private directory (`launcherCommand`, `packages/daemon/internal/runtime/sandbox/launcher.go`).

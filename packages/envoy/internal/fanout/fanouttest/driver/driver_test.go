@@ -410,6 +410,20 @@ func TestASendEndsWhereTheLogDoesNotAnswer(t *testing.T) {
 	}
 }
 
+func TestTheRecordNamesTheTopicsThatWaitAndThoseThatWaitNoLonger(t *testing.T) {
+	p := returned(t)
+	p.Tell(nativeclient.Word{Kind: nativeclient.WordTopicsWait, Topics: []string{"notifications.team.a", "notifications.team.b"}})
+	p.Tell(nativeclient.Word{Kind: nativeclient.WordTopicsAnswered, Topics: []string{"notifications.team.b"}})
+	words := map[string]string{}
+	for _, row := range p.rows(WordsFile) {
+		words[row["word"]] = row["about"]
+	}
+	want := map[string]string{"topics_wait": "notifications.team.a notifications.team.b", "topics_answered": "notifications.team.b"}
+	if words["topics_wait"] != want["topics_wait"] || words["topics_answered"] != want["topics_answered"] {
+		t.Errorf("the words are %v, want %v among them", words, want)
+	}
+}
+
 func TestTheRecordSaysWhichGapCameWhichWayAndEachNumberOfAMessage(t *testing.T) {
 	p := returned(t)
 	gap := nativeclient.SessionGap{Gap: native.SessionMailPageGap{GapID: "the-gap", Kind: "lost", Since: 1_798_000_000_123, LastLost: 7}}

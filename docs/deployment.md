@@ -1147,8 +1147,10 @@ The retro that Dispatch adds follows the implementer.
 A retro that a plan defines follows the role of its type.
 A role of a type that the deployment defines runs on Oh My Pi.
 
-On Kubernetes, the architect in `acp_roles` needs `runtime.kubernetes.agent_secrets`.
-Its agent registers a plan, takes a task of another issue and asks for the close of its issue with `dispatch plan register`, `dispatch task take` and `dispatch issue close`.
+On Kubernetes, every role in `acp_roles` but the controller needs `runtime.kubernetes.agent_secrets.exchange_audience`.
+The daemon registers the key of each agent process with the secrets broker, and Dispatch then gives the task only to the process with that key.
+Until the broker has confirmed the key, the agent hears of no task. The daemon tries the registration again by itself.
+The architect's agent registers a plan, takes a task of another issue and asks for the close of its issue with `dispatch plan register`, `dispatch task take` and `dispatch issue close`.
 `dispatch read --issue` shows it why an issue does not start.
 Each of the first three commands signs its request to the daemon with the key of the agent's own process, and the daemon finds the agent by that key.
 Under tmux the launcher in the agent's pane makes that key at each start and keeps it in the agent's own Claude Code directory.
@@ -1675,18 +1677,20 @@ Legion reports the number of model calls for Codex steps as unknown because the 
 ## A role on Oh My Pi, run by the pod's launcher
 
 `acp_roles` takes `architect`, `planner`, `implementer`, `tester`, `reviewer`, `merger` and `controller`, one of them or several.
-Where such a role runs on Oh My Pi, the pod's launcher runs Oh My Pi itself over the Agent Client Protocol (`omp acp`), and the role reads its task with `dispatch task start`.
+Where such a role runs on Oh My Pi, the launcher in the pod, or in the role's tmux pane, runs Oh My Pi itself over the Agent Client Protocol (`omp acp`), and the role reads its task with `dispatch task start`.
 The controller has no task and gets its first words as a message.
-The deployment must run under Kubernetes.
 Where `acp_roles` names `implementer`, `codex_issues` must be empty.
 The model, the provider keys, both extensions and the settings files are those of any other Oh My Pi role: `PI_CONFIG_FILES` names the operator's files, then those that `role_config_files` gives the role, then the `config_files` of the project's `memory`.
 In a pod whose launcher does not run Oh My Pi, the role runs through the worker shim, as without `acp_roles`, and it moves with its first start in a newer pod.
-The pod's Oh My Pi must say that it keeps the launcher's message IDs. An older one does not, and the launcher then refuses the start.
+Oh My Pi must say that it keeps the launcher's message IDs. An older one does not, and the launcher then refuses the start.
 Oh My Pi keeps the conversation in the session database (`session_store`), as it does without `acp_roles`, so a new pod goes on with it, and so does a role whose conversation began before you set `acp_roles`.
+Under tmux, without a session database, Oh My Pi keeps the conversation in its files in the home of the panes' user, and the role goes on with the one that it had in the worker shim.
+Under tmux, the agent and its launcher present the token of `dispatch_token_file` to Dispatch, so the daemon refuses `acp_roles` without that file.
 When the daemon stops the role, Oh My Pi gets up to 12 seconds, and never more than `worker_stop_timeout_seconds`, to save what it has not saved yet.
-Where the database does not have the conversation, the role does not start, the next starts are refused, and the claim fails.
+Where neither the database nor, under tmux, a file has the conversation, the role does not start, the next starts are refused, and the claim fails.
 The claim keeps the ID of the conversation, and its failure names it.
 Legion never replaces the conversation on its own: only `legion claims retry --claim <claim> --fresh-session` starts the role in a new one.
+Under tmux there is one exception, as in the worker shim: where the file of a conversation from the worker shim is gone, the role starts in a new one.
 
 ## No limit on a session's GitHub REST calls
 

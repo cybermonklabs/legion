@@ -2,11 +2,13 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -40,7 +42,7 @@ func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 	defer server.Close()
 	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil), WritesAs("legion-daemon:LEGION"))
 	ctx := context.Background()
-	if err := client.ReplyToMessage(ctx, "m-1", 2, "ses_tester", "Plum."); err != nil {
+	if err := client.ReplyToMessage(ctx, "m-1", "session:ses_tester", 2, "ses_tester", "Plum."); err != nil {
 		t.Fatal(err)
 	}
 	if err := client.ReplyToComment(ctx, "c-1", "role:legion-legion-legion-9-tester", 1, "ses_tester", "Pear."); err != nil {
@@ -59,6 +61,75 @@ func TestAnAnswerIsPostedAsTheAgentsSession(t *testing.T) {
 	}
 	if len(got) != 6 {
 		t.Fatalf("routes called = %v, want all five, the direct reply twice", got)
+	}
+}
+
+func TestAnAnswerToAMessageGoesToItsCommentOnlyWhereTheAddressEnded(t *testing.T) {
+	const message, comment = "/api/v2/messages/m-1/replies", "/api/v2/comments/m-1/replies"
+	const agent = `"actor":{"kind":"session","id":"ses_tester"}`
+	for _, tc := range []struct {
+		name, target, code string
+		status             int
+		commentStatus      int
+		asked              []string
+		fails              string
+		refusal            int
+	}{
+		{name: "a message that Dispatch takes the answer of", target: "session:ses_tester", status: http.StatusCreated, asked: []string{message}},
+		{name: "an address that ended, for a session", target: "session:ses_tester", status: http.StatusGone, code: "API_ROUTE_ENDED",
+			commentStatus: http.StatusCreated, asked: []string{message, comment}},
+		{name: "an address that ended, for a role", target: "role:legion-legion-legion-9-tester", status: http.StatusGone, code: "API_ROUTE_ENDED",
+			commentStatus: http.StatusCreated, asked: []string{message, comment}},
+		{name: "an address that ended, and a comment that refuses the answer", target: "session:ses_tester", status: http.StatusGone, code: "API_ROUTE_ENDED",
+			commentStatus: http.StatusForbidden, asked: []string{message, comment}, fails: "refused the comment", refusal: http.StatusForbidden},
+		{name: "an address that ended, for a message whose target is not known", status: http.StatusGone, code: "API_ROUTE_ENDED",
+			asked: []string{message}, fails: "answer Dispatch message m-1 as a comment: the message's event names no target", refusal: http.StatusGone},
+		{name: "a message that Dispatch does not have", target: "session:ses_tester", status: http.StatusNotFound, code: "MESSAGE_NOT_FOUND",
+			asked: []string{message}, fails: "refused the message", refusal: http.StatusNotFound},
+		{name: "a session that may not answer", target: "session:ses_tester", status: http.StatusForbidden, code: "REPLY_FORBIDDEN",
+			asked: []string{message}, fails: "refused the message", refusal: http.StatusForbidden},
+		{name: "a Dispatch that failed", target: "session:ses_tester", status: http.StatusInternalServerError, code: "INTERNAL",
+			asked: []string{message}, fails: "refused the message", refusal: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bodies := map[string]string{
+				message: `{"attempt":2,"body":"Plum.",` + agent + `}`,
+				comment: `{"target":"` + tc.target + `","attempt":2,"body":"Plum.",` + agent + `}`,
+			}
+			var asked []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assertBearer(t, r)
+				asked = append(asked, r.URL.Path)
+				if body, err := io.ReadAll(r.Body); r.Method != http.MethodPost || err != nil || string(body) != bodies[r.URL.Path] {
+					t.Errorf("%s %s sent the body\n%s\nwant a POST of\n%s (%v)", r.Method, r.URL.Path, body, bodies[r.URL.Path], err)
+				}
+				status, code, refused := tc.status, tc.code, "refused the message"
+				if r.URL.Path == comment {
+					status, code, refused = tc.commentStatus, "REPLY_FORBIDDEN", "refused the comment"
+				}
+				if status == http.StatusCreated {
+					writeJSONStatus(t, w, status, map[string]any{"id": "reply"})
+					return
+				}
+				writeJSONStatus(t, w, status, map[string]string{"code": code, "error": refused})
+			}))
+			defer server.Close()
+			client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+			err := client.ReplyToMessage(context.Background(), "m-1", tc.target, 2, "ses_tester", "Plum.")
+			if !slices.Equal(asked, tc.asked) {
+				t.Errorf("addresses asked = %v, want %v", asked, tc.asked)
+			}
+			if tc.fails == "" {
+				if err != nil {
+					t.Fatalf("the answer = %v, want it stored", err)
+				}
+				return
+			}
+			var refusal *Error
+			if err == nil || !strings.Contains(err.Error(), tc.fails) || !errors.As(err, &refusal) || refusal.Status != tc.refusal {
+				t.Fatalf("the answer = %v, want %q with Dispatch's %d", err, tc.fails, tc.refusal)
+			}
+		})
 	}
 }
 
