@@ -2252,13 +2252,17 @@ func TestWindowRereadsAPageWhenAStatusReadProvesTheHead(t *testing.T) {
 
 func TestWindowPullFactsWritesShareAnExchange(t *testing.T) {
 	t.Parallel()
-	for _, reject := range []bool{false, true} {
-		name := "one exchange"
-		if reject {
-			name = "last write fails"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, test := range []struct {
+		name            string
+		reject, missing bool
+	}{
+		{name: "one exchange"},
+		{name: "last write fails", reject: true},
+		{name: "missing fact row", missing: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			ctx := t.Context()
+			reject := test.reject
 			r, _ := newWindowTestReconcileWithoutRateLedger(t, &windowTestCI{present: true})
 			seedWindowRepository(t, ctx, r.pool)
 			if err := r.Pass(ctx); err != nil {
@@ -2289,6 +2293,31 @@ func TestWindowPullFactsWritesShareAnExchange(t *testing.T) {
 				return head, mergeable, reviews
 			}
 			oldHead, oldMergeable, oldReviews := readStored()
+			if test.missing {
+				tag, err := r.pool.Exec(ctx, `delete from pull_request_window_facts where repo = $1 and number = $2`, repo.full, number)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("remove the pre-existing fact row: deleted %d rows, error=%v", tag.RowsAffected(), err)
+				}
+			}
+			var emptyNotifiers, otherInsertTriggers, generatedKeys int
+			if !reject && !test.missing {
+				if err := r.pool.QueryRow(ctx, `select
+					count(*) filter (where tgname = 'merge_window_notify_insert' and tgnewtable = 'changed'
+						and tgfoid = 'public.merge_window_notify()'::regprocedure),
+					count(*)
+					from pg_trigger
+					where tgrelid = 'pull_request_window_facts'::regclass and (tgtype::int & 4) <> 0
+						and ((tgtype::int & 2) <> 0 or (tgtype::int & 1) = 0)`).Scan(&emptyNotifiers, &otherInsertTriggers); err != nil {
+					t.Fatalf("inspect pull-fact insert triggers: %v", err)
+				}
+				otherInsertTriggers -= emptyNotifiers
+				if err := r.pool.QueryRow(ctx, `select count(*)
+					from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
+					where a.attrelid = 'pull_request_window_facts'::regclass
+						and (a.attidentity in ('a','d') or pg_get_expr(d.adbin, d.adrelid) like '%nextval(%')`).Scan(&generatedKeys); err != nil {
+					t.Fatalf("inspect pull-fact insert defaults: %v", err)
+				}
+			}
 			var pull windowGitHubPull
 			if err := json.Unmarshal([]byte(`{"number":7,"state":"OPEN","headRefOid":"wire-control-head",
 				"headRefName":"test","baseRefName":"wire-control-base","mergeable":"MERGEABLE",
@@ -2327,11 +2356,18 @@ func TestWindowPullFactsWritesShareAnExchange(t *testing.T) {
 			if blind := sent.Blind(); len(blind) != 0 {
 				t.Fatalf("wire observer missed %v", blind)
 			}
+			var factStatements []string
 			var operations []string
 			var exchanges []int
 			for i, trip := range trips {
 				for _, statement := range trip.Statements {
 					sql := strings.Join(strings.Fields(statement.SQL), " ")
+					if strings.HasPrefix(sql, "insert into pull_request_window_facts (repo, number, head_sha)") {
+						factStatements = append(factStatements, "insert")
+					}
+					if strings.Contains(sql, "from pull_request_window_facts where repo = $1 and number = $2 for update") {
+						factStatements = append(factStatements, "lock")
+					}
 					var operation string
 					switch {
 					case strings.HasPrefix(sql, "delete from pull_request_reviews "):
@@ -2359,6 +2395,20 @@ func TestWindowPullFactsWritesShareAnExchange(t *testing.T) {
 				t.Fatalf("pull-fact writes ran in separate exchanges %v after storing the correct facts", exchanges)
 			}
 			t.Logf("verified pull-fact write order and rollback=%t in exchanges %v", reject, exchanges)
+			wantStatements := []string{"lock"}
+			if test.missing {
+				wantStatements = []string{"lock", "insert", "lock"}
+			}
+			if !slices.Equal(factStatements, wantStatements) {
+				t.Fatalf("pull-fact row missing=%t sent %v, want %v", test.missing, factStatements, wantStatements)
+			}
+			if !reject && !test.missing {
+				if emptyNotifiers != 1 || otherInsertTriggers != 0 || generatedKeys != 0 {
+					t.Fatalf("pull-fact insert side effects: empty transition notifiers=%d other insert-side triggers=%d sequence defaults=%d", emptyNotifiers, otherInsertTriggers, generatedKeys)
+				}
+				t.Logf("verified pull-fact insert catalog empty transition notifiers=%d other insert-side triggers=%d sequence defaults=%d", emptyNotifiers, otherInsertTriggers, generatedKeys)
+			}
+			t.Logf("verified pull-fact row presence missing=%t statements=%v", test.missing, factStatements)
 		})
 	}
 }

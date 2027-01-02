@@ -1764,24 +1764,34 @@ func (r *WindowReconcile) writePull(ctx context.Context, repo windowRepo, p wind
 		return false, err
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	inserted, err := tx.Exec(ctx, `
-		insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
-		on conflict do nothing`, repo.full, p.Number, p.Head)
-	if err != nil {
-		return false, err
-	}
 	var older, queueBaseChanged, headApart, factsHeadChanged bool
-	if err := tx.QueryRow(ctx, `
+	lockFacts := func() error {
+		return tx.QueryRow(ctx, `
 		select updated_at < $3,
 			(queued or queue_request is not null) and stack_base <> '' and stack_base <> $4,
 			not exists (select from pull_request_heads h
 				where lower(h.repo) = lower($1) and h.number = $2 and h.state = 'open' and h.head_sha = $5),
 			head_sha <> $5
 		from pull_request_window_facts where repo = $1 and number = $2 for update`,
-		repo.full, p.Number, started, p.BaseRef, p.Head).Scan(&older, &queueBaseChanged, &headApart, &factsHeadChanged); err != nil {
+			repo.full, p.Number, started, p.BaseRef, p.Head).Scan(&older, &queueBaseChanged, &headApart, &factsHeadChanged)
+	}
+	err = lockFacts()
+	inserted := false
+	if errors.Is(err, pgx.ErrNoRows) {
+		tag, insertErr := tx.Exec(ctx, `
+		insert into pull_request_window_facts (repo, number, head_sha) values ($1, $2, $3)
+		on conflict do nothing`, repo.full, p.Number, p.Head)
+		if insertErr != nil {
+			return false, insertErr
+		}
+		inserted = tag.RowsAffected() != 0
+		// A concurrent insert can win the conflict, so read the row in a new statement.
+		err = lockFacts()
+	}
+	if err != nil {
 		return false, err
 	}
-	if !older && inserted.RowsAffected() == 0 {
+	if !older && !inserted {
 		if err := notifyFencedReviewRead(ctx, tx, repo, p.Number); err != nil {
 			return false, err
 		}
