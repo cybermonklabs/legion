@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/sjawhar/envoy/cipherfake/accountsession"
 )
 
 func TestAgentSecretsTradesAnEC2RoleIdentity(t *testing.T) {
@@ -19,13 +19,13 @@ func TestAgentSecretsTradesAnEC2RoleIdentity(t *testing.T) {
 	const (
 		role          = "arn:aws:iam::123456789012:role/workloads/agent"
 		profile       = "GITHUB_FIXTURE"
-		audience      = accountsessiontest.AWSAudience
+		audience      = accountsession.AWSAudience
 		region        = "us-west-2"
 		metadataToken = "fixture-imds-v2-token"
 		accessKey     = "AKIDEXAMPLEINSTANCE"
 		secret        = "sensitive-fixture-value"
 	)
-	rig := accountsessiontest.NewAWSRoleRig(t, role)
+	rig := accountsession.NewAWSRoleRig(t, role)
 	identity := rig.AWSRoleToken(role)
 	imds := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPut && r.URL.Path == "/latest/api/token" {

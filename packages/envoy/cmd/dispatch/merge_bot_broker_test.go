@@ -21,10 +21,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/cipherfake/accountsession"
 	"github.com/sjawhar/envoy/ciphertest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
@@ -761,7 +761,7 @@ func TestAServerThatWaitsForTheBrokerIsNotReady(t *testing.T) {
 	})
 	t.Run("AWS token file is late", func(t *testing.T) {
 		const role = "arn:aws:iam::123456789012:role/workloads/dispatch"
-		rig := accountsessiontest.NewAWSRoleRig(t, role)
+		rig := accountsession.NewAWSRoleRig(t, role)
 		token := rig.AWSRoleToken(role)
 		dir := t.TempDir()
 		path := filepath.Join(dir, "sts.jwt")

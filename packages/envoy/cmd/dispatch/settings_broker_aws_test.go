@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/cipherclient/accountsessiontest"
+	"github.com/sjawhar/envoy/cipherfake/accountsession"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 )
 
@@ -34,7 +34,7 @@ func TestDispatchAWSRoleUsesAirlock(t *testing.T) {
 	)
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
-	rig := accountsessiontest.NewAWSRoleRig(t, role)
+	rig := accountsession.NewAWSRoleRig(t, role)
 	rig.GitHub(host)
 	proxyURL, proxyRoot := rig.TLSProxy()
 	tunnelRoot, err := os.ReadFile(rig.CAFile)
@@ -131,7 +131,7 @@ func TestDispatchAWSRoleUsesAirlock(t *testing.T) {
 	if rig.Trades() != 1 || len(requests) != 1 || requests[0].Enrollment == "" || len(requests[0].Profiles) != 1 || requests[0].Profiles[0] != profile {
 		t.Fatalf("wanted one successful exchange and one enrolled request for %s, got %d exchanges and %+v", profile, rig.Trades(), requests)
 	}
-	if len(tunnels) != 1 || tunnels[0] != (accountsessiontest.Tunnel{Host: host, Profile: profile}) || len(reads) != 1 || reads[0] != (accountsessiontest.Read{Repo: repo, Profile: profile}) {
+	if len(tunnels) != 1 || tunnels[0] != (accountsession.Tunnel{Host: host, Profile: profile}) || len(reads) != 1 || reads[0] != (accountsession.Read{Repo: repo, Profile: profile}) {
 		t.Fatalf("wanted one authenticated HTTPS proxy tunnel and repository read, got %+v and %+v", tunnels, reads)
 	}
 	for _, row := range []struct {
@@ -162,7 +162,7 @@ func TestDispatchAWSRoleUsesAirlock(t *testing.T) {
 				t.Fatalf("probe with the repaired trust bundle: %v", err)
 			}
 			reads := rig.Reads()
-			if len(reads) != beforeReads+1 || reads[beforeReads] != (accountsessiontest.Read{Repo: repo, Profile: profile}) {
+			if len(reads) != beforeReads+1 || reads[beforeReads] != (accountsession.Read{Repo: repo, Profile: profile}) {
 				t.Fatalf("the repaired bundle did not reach the repository through the proxy: %+v", reads)
 			}
 		})

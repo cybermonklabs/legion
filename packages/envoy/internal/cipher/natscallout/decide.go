@@ -84,7 +84,7 @@ type Deps struct {
 	// decided again. Nil is one that always may.
 	MayServe func() (waited bool)
 	// wakeReaders are the readers the wake-advisories subscriber's grant enrolls
-	// (BROKER_NATS_WAKE_READERS, Settings.WakeReaders, natsgrant.WakeAdvisories). start and
+	// (BROKER_NATS_WAKE_READERS, Settings.WakeReaders, natsgrant.WakeAdvisories). prepare and
 	// answerSizes set them from the settings (hubDeps).
 	wakeReaders []string
 	// LetsIn are the paths on which a session gets in at these servers, and nil lets each path in. It is

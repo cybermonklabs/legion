@@ -28,12 +28,12 @@ var _ = declareSettingGroup(settingGroup{
 				" For an AWS role token, use the full role ARN with `DISPATCH_OIDC_AWS_ISSUER` and `DISPATCH_OIDC_AWS_AUDIENCE`." +
 				" For service accounts, startup refuses an entry with no subject, an issuer name beside one bare issuer URL or none, no " +
 				"issuer name beside named issuers, and a name `DISPATCH_OIDC_ISSUER` does not hold." +
-				" Every other caller with a credential, a broker token whose service is one of these subjects " +
-				"included, is refused `403 PROJECT_REPOSITORY_READER_REQUIRED` there; unset, every caller is. " +
-				"When any service-account list has entries, a verified token is admitted only on the routes for a list " +
+				" A caller admitted to either repository route without the required service token receives " +
+				"`403 PROJECT_REPOSITORY_READER_REQUIRED`, including when the list is empty or the caller holds a broker token." +
+				" When any service-account list has entries, a verified service-account or AWS role token is admitted only on routes for a list " +
 				"that names its subject and issuer: repository reads here, membership and person reads for " +
 				"`DISPATCH_ACCESS_ACCOUNTS`, consume and assign for `DISPATCH_SESSION_MOVE_CONSUMERS`, and privacy state and " +
-				"acknowledgements for `DISPATCH_PRIVACY_STORES`. Other API routes and `GET /ws/live` return `401 UNAUTHORIZED`. " +
+				"acknowledgements for `DISPATCH_PRIVACY_STORES`. A token outside a route's list receives `401 UNAUTHORIZED`, as it does at `GET /ws/live`. " +
 				"Paths that read no credentials are unchanged. With all lists empty, a token from one bare issuer URL is " +
 				"not restricted by these lists outside the privacy-store routes, which always require an entry. With named issuers, " +
 				"only listed tokens are admitted: an actor records its subject alone, and two clusters can run " +

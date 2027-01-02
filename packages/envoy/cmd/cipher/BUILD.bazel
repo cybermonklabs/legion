@@ -517,6 +517,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherfake/accountsession",
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/buildversion",
@@ -550,7 +551,6 @@ go_test(
         "//packages/envoy/internal/cipher/secretstore/onepassword/onepasswordtest",
         "//packages/envoy/internal/cipher/settingsfields",
         "//packages/envoy/internal/cipherclient",
-        "//packages/envoy/internal/cipherclient/accountsessiontest",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/dpopproof/dpopprooftest",
