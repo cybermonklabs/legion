@@ -67,8 +67,11 @@ func ErrorOf(ctx huma.Context, status int, message string, errs ...error) huma.S
 	if err == nil {
 		err = errors.New(message)
 	}
-	if request, ok := RequestOf(ctx.Context()); ok && !request.handling && status < http.StatusInternalServerError {
-		err = readFault(err, errs)
+	if request, ok := RequestOf(ctx.Context()); ok {
+		request.MarkRefused()
+		if !request.handling && status < http.StatusInternalServerError {
+			err = readFault(err, errs)
+		}
 	}
 	problem := ProblemFor(ctx.Context(), ctx.Operation().OperationID, err)
 	var given http.Header
