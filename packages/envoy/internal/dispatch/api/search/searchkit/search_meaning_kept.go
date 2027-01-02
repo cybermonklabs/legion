@@ -142,13 +142,13 @@ func (a meaningItemArm) keptStatement(filters meaningFilters) meaningItemStateme
   select v.id as meaning_id, v.owner_id as meaning_owner, v.project_key as meaning_project, v.meaning_distance
     from ` + vectors + ` v` + k.reads + meaningVectorSourceRead(k.kind, "$11") + `, q
    where ` + k.live(searchParam(a.seen)) + `
-     and ` + k.readable + k.filters(a.window) + `
+     and ` + k.readable + k.filters(a.window) + a.seenTest(first+2, "v.owner_id") + `
    order by v.meaning_distance
    ` + searchWindowLimit + `
 ),
 `
 	answer := "select " + gate + ", case when " + within + " then " + meaningItemRows(k.name+"_kept") + " else '" + MeaningKeptPastBound + "' end"
 	text := "/* meaning " + meaningItemMarker[meaningKeptItem] + " " + k.graph.Key + " */" + a.opener + body
-	unread := searchParamsUnread(text+answer, first+1)
+	unread := searchParamsUnread(text+answer, first+1+a.seenParams(meaningKeptItem))
 	return meaningItemStatement{sql: text + meaningArmsUnreadSQL(unread) + answer, first: first, unread: unread}
 }

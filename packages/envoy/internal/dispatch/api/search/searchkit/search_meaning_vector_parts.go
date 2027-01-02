@@ -178,18 +178,19 @@ type meaningItemStatement struct {
 }
 
 type meaningItemArm struct {
-	arm    *meaningVectorArmKind
-	opener string
-	window searchWindow
-	seen   int
+	arm     *meaningVectorArmKind
+	opener  string
+	window  searchWindow
+	seen    int
+	limited bool
 }
 
-func meaningItemArmOf(arm *meaningVectorArmKind, window searchWindow, projects searchProjectScope) meaningItemArm {
+func meaningItemArmOf(arm *meaningVectorArmKind, window searchWindow, projects searchProjectScope, limited bool) meaningItemArm {
 	seen := searchMeaningSeenParam
 	if window == searchUntil {
 		seen = searchMeaningSeenParamUntil
 	}
-	return meaningItemArm{arm: arm, opener: searchQOpenerIn(12, window, true, projects), window: window, seen: seen}
+	return meaningItemArm{arm: arm, opener: searchQOpenerIn(12, window, true, projects), window: window, seen: seen, limited: limited}
 }
 
 type meaningItemFormKey struct {
@@ -197,16 +198,17 @@ type meaningItemFormKey struct {
 	kind     core.MeaningItemKind
 	window   searchWindow
 	projects searchProjectScope
+	limited  bool
 }
 
 var meaningItemForms sync.Map
 
-func meaningItemSQL(arm *meaningVectorArmKind, kind core.MeaningItemKind, window searchWindow, projects searchProjectScope) meaningItemStatement {
-	key := meaningItemFormKey{arm: arm, kind: kind, window: window, projects: projects}
+func meaningItemSQL(arm *meaningVectorArmKind, kind core.MeaningItemKind, window searchWindow, projects searchProjectScope, limited bool) meaningItemStatement {
+	key := meaningItemFormKey{arm: arm, kind: kind, window: window, projects: projects, limited: limited}
 	if built, ok := meaningItemForms.Load(key); ok {
 		return built.(meaningItemStatement)
 	}
-	built, _ := meaningItemForms.LoadOrStore(key, meaningItemArmOf(arm, window, projects).statement(kind))
+	built, _ := meaningItemForms.LoadOrStore(key, meaningItemArmOf(arm, window, projects, limited).statement(kind))
 	return built.(meaningItemStatement)
 }
 
@@ -219,9 +221,10 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 	first := a.seen + 4
 	param := func(offset int) string { return searchParam(first + offset) }
 	credential := searchParam(a.seen)
+	own := meaningItemOwn[kind]
 	tests := `
      and ` + k.live(credential) + `
-     and ` + k.readable + k.filters(a.window)
+     and ` + k.readable + k.filters(a.window) + a.seenTest(first+own, "v.owner_id")
 	source := meaningVectorSourceRead(k.kind, "$11")
 	scope := ` and v.kind = '` + k.kind + `' and v.model = $11`
 	row := func(distance string) string {
@@ -229,11 +232,9 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 	}
 	marker := "/* meaning " + meaningItemMarker[kind] + " " + k.graph.Key
 	var body, answer string
-	own := 0
 	switch kind {
 	case meaningWalkItem:
 		project, order := param(0), k.walkOrder(param(1))
-		own = 3
 		body = `meaning_vector_graphs as materialized (
   ` + meaningGraphCurrentSQL("array["+project+"::text]", k.graph.Key) + `
 ),
@@ -248,14 +249,12 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 		answer = "select (select current from meaning_vector_graphs), " + meaningItemRows(k.name+"_walk")
 	case meaningExactItem, meaningShortItem:
 		projects := ` = any(` + param(0) + `::text[])`
-		own = 1
 		copies := `select v.project_key, v.kind, v.id, v.owner_id, v.model, v.embedding <=> $9::vector::halfvec(1536) as distance
             from meaning_vectors v
            where v.project_key` + projects + scope
 		flag, where := "true", "true"
 		if kind == meaningShortItem {
 			walked := param(1)
-			own = 2
 			body = `counted as materialized (
   select count(*) as n from (
     select 1
@@ -278,7 +277,6 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 `
 		answer = "select " + flag + ", " + meaningItemRows(k.name+"_exact")
 	case meaningCandidatesItem:
-		own = 8
 		body = `meaning_keyed as (
   select w.project_key, w.id, w.owner_id, m.embedding <=> $9::vector::halfvec(1536) as distance
     from unnest(` + param(0) + `::text[], ` + param(1) + `::text[], ` + param(2) + `::text[]) as w(project_key, id, owner_id)
@@ -299,8 +297,25 @@ func (a meaningItemArm) statement(kind core.MeaningItemKind) meaningItemStatemen
 		answer = "select true, coalesce((select jsonb_agg(to_jsonb(a) order by " + meaningArmOrder + ") from " + k.name + " a(" + meaningArmColumnNames + ")), '[]')::text"
 	}
 	text := marker + " */" + a.opener + body
-	unread := searchParamsUnread(text+answer, first+own-1)
+	unread := searchParamsUnread(text+answer, first+own+a.seenParams(kind)-1)
 	return meaningItemStatement{sql: text + meaningArmsUnreadSQL(unread) + answer, first: first, unread: unread}
+}
+
+var meaningItemOwn = map[core.MeaningItemKind]int{meaningWalkItem: 3, meaningExactItem: 1, meaningShortItem: 2, meaningCandidatesItem: 8}
+
+func (a meaningItemArm) seenTest(at int, owner string) string {
+	if !a.limited {
+		return ""
+	}
+	return `
+     and ` + searchSeenItem(a.arm.kind, owner, searchParam(at), searchParam(at+1), searchParam(at+2))
+}
+
+func (a meaningItemArm) seenParams(kind core.MeaningItemKind) int {
+	if !a.limited || kind == meaningCandidatesItem {
+		return 0
+	}
+	return len(searchSeen{}.arguments())
 }
 
 func meaningGraphCurrentSQL(projects, key string) string {

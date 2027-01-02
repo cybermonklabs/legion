@@ -53,7 +53,7 @@ func (s *Server) RelatedOtherProjects(
 }
 
 var relatedOtherProjectsBoundSQL = `with ` + relatedOtherProjectsArm.name + ` as (
-  select * from jsonb_to_recordset($1::jsonb) as a(` + meaningArmColumns + `)
+  select * from jsonb_to_recordset($1::jsonb) as a(` + meaningArmColumns + `)` + searchSeenReadSQL + `
 )
 ` + relatedOtherProjectsAnswer("$2")
 

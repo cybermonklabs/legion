@@ -236,8 +236,12 @@ func (s *Server) BeginSearchScan(ctx context.Context, scan []string, bound time.
 
 func (s *Server) beginSearchScan(ctx context.Context, scan []string, bound time.Duration, seeing bool) (pgx.Tx, searchSeen, error) {
 	settings := searchScanSettings(scan, bound)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
+	if err != nil {
+		return nil, searchSeen{}, err
+	}
 	var seen *searchSeen
-	if seeing {
+	if seeing && store.RunsAsRequest(tx) {
 		seen = &searchSeen{}
 	}
 	read := func() searchSeen {
@@ -245,10 +249,6 @@ func (s *Server) beginSearchScan(ctx context.Context, scan []string, bound time.
 			return searchSeen{}
 		}
 		return *seen
-	}
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
-	if err != nil {
-		return nil, searchSeen{}, err
 	}
 	if _, atCut := asof.CutFrom(ctx); atCut {
 		if err := s.setSearchScanAtACut(ctx, tx, settings, seen); err != nil {

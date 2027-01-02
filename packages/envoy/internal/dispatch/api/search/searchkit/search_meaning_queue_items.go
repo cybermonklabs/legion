@@ -213,9 +213,9 @@ const meaningWalkSearchRestored = "400"
 
 func (q *meaningQueue) statement(item *meaningItem) meaningItemStatement {
 	if item.kind == meaningPassItem || item.kind == meaningCodeItem || item.kind == meaningKeptItem {
-		return meaningFilteredSQL(item.arm, item.kind, q.window, q.form, meaningFiltersOf(q.parameters))
+		return meaningFilteredSQL(item.arm, item.kind, q.window, q.form, meaningFiltersOf(q.parameters), q.parameters.seen.limited)
 	}
-	return meaningItemSQL(item.arm, item.kind, q.window, q.form)
+	return meaningItemSQL(item.arm, item.kind, q.window, q.form, q.parameters.seen.limited)
 }
 
 func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meaningItem) []any {
@@ -240,6 +240,9 @@ func (q *meaningQueue) itemArguments(statement meaningItemStatement, item *meani
 			slices.Sorted(maps.Keys(item.filtered.counted)), q.walkDepth(item.arm))
 	case meaningKeptItem:
 		arguments = append(arguments, item.project, MeaningWalkBreakEvenVectors(q.walkDepth(item.arm), item.copies))
+	}
+	if q.parameters.seen.limited && item.kind != meaningCandidatesItem {
+		arguments = append(arguments, q.parameters.seen.arguments()...)
 	}
 	for _, unread := range statement.unread {
 		if unread <= len(arguments) {
