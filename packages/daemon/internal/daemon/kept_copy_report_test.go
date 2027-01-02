@@ -178,13 +178,13 @@ func (s *reportAtRetry) take(lastErr string) func(ctx context.Context, tx pgx.Tx
 	return report
 }
 
-func (s *reportAtRetry) RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error {
+func (s *reportAtRetry) RetryLeasedOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) (bool, error) {
 	if report := s.take(lastErr); report != nil {
 		if err := report(ctx, tx, id); err != nil {
-			return err
+			return false, err
 		}
 	}
-	return s.Store.RetryOutbox(ctx, tx, id, leaseToken, nextAt, lastErr, awaitsPodAt)
+	return s.Store.RetryLeasedOutbox(ctx, tx, id, leaseToken, nextAt, lastErr, awaitsPodAt)
 }
 
 func TestAReportBetweenTheSendersWaitAndItsRetryWriteKeepsTheRowDue(t *testing.T) {
@@ -308,6 +308,64 @@ func TestAKeptHookPromptWithNoReportByItsBoundEndsWithNoWordOfItsDelivery(t *tes
 	if strings.Count(comments[0], firedHook.Prompt) != 1 || strings.Contains(comments[0], "got no decision") || strings.Contains(comments[0], keptCopyNoHolderCause) {
 		t.Fatalf("the comment on the issue is\n\t%s\nwant the prompt named once, for the report that did not come by the bound, not for the late dead letter or an attempt with no decision", comments[0])
 	}
+}
+
+func TestAKeptHookPromptsTimelyReceiptWinsIfItCommitsBeforeTheTimeoutFinishes(t *testing.T) {
+	t.Parallel()
+	runner, pool, key := keptHookRunner(t, record.NewStore(), keepingPublisher(t))
+	began := runner.now()
+	runner.now = func() time.Time { return began }
+	runOutbox(t, runner, "run the prompt")
+
+	until := began.Add(keptCopyReportBound)
+	runner.now = func() time.Time { return until.Add(time.Minute) }
+	row := claimedRow(t, runner, noticeRowID(t, pool))
+	result := runner.execute(t.Context(), row)
+	if !errors.Is(result, errKeptRoleMessageUnreported) {
+		t.Fatalf("UNKNOWN: the overdue row returned %v before the receipt committed, want the timeout path", result)
+	}
+	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		issue, _, err := record.EndKeptCopy(ctx, tx, row.ID, key, "", until.Add(-time.Minute))
+		if err == nil && issue == "" {
+			return errors.New("the timely receipt did not match the leased row")
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("UNKNOWN: record the timely receipt between the timeout read and settlement: %v", err)
+	}
+	runner.settle(t.Context(), row, result)
+
+	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
+		t.Fatalf("hook prompt rows left = %d, want the timely receipt to end the row", left)
+	}
+	if comments := issueMessages(t, pool); len(comments) != 0 {
+		t.Fatalf("comments on the issue = %q, want none because the timely receipt committed before settlement", comments)
+	}
+}
+
+func TestAKeptHookPromptIgnoresAReceiptThatArrivesAfterItsDeadline(t *testing.T) {
+	t.Parallel()
+	runner, pool, key := keptHookRunner(t, record.NewStore(), keepingPublisher(t))
+	began := runner.now()
+	runner.now = func() time.Time { return began }
+	runOutbox(t, runner, "run the prompt")
+	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 1 {
+		t.Fatalf("UNKNOWN: hook prompt rows = %d after the listener kept the prompt, want one waiting for a report", left)
+	}
+
+	after := began.Add(keptCopyReportBound + time.Minute)
+	runner.now = func() time.Time { return after }
+	settleReport(t, runner, intake.KeptCopyEnded{Key: key, Taken: true})
+	runOutbox(t, runner, "run the overdue prompt after the late receipt")
+
+	if left := rowsOf(t, pool, record.OutboxKindHookPrompt); left != 0 {
+		t.Fatalf("hook prompt rows left = %d, want the row ended at its deadline", left)
+	}
+	comments := issueMessages(t, pool)
+	if len(comments) != 1 {
+		t.Fatalf("comments on the issue = %q, want one because the receipt arrived after the deadline", comments)
+	}
+	requireSays(t, comments[0], "does not know whether its words reached a session of the implementer", firedHook.Prompt)
 }
 
 func TestADeadLetterWithAnotherCauseSaysWhyTheDaemonDoesNotKnowOfTheDelivery(t *testing.T) {
