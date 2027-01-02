@@ -18,8 +18,10 @@ import (
 // found it, front first, with QueueUnread naming the queue where no read of it is recorded ("" where
 // one is), the queue cap (QueueCaps.Apply), and the route's check producer.
 // Unread says why the GitHub facts cannot be trusted as a whole ("" when they can).
-// GitHubReadinessCompleteAt is the start of the last read of the readiness facts that listed every
-// open pull request, nil before one; only whether it is set counts, not its age. GiveWay is whether
+// GitHubReadinessCompleteAt is the start of the last readiness read that came to the end of its
+// full read of the open pull requests, also where each confirming list saw the open pull requests
+// move; each open pull request that read did not answer is unread. It is nil before one; only
+// whether it is set counts, not its age. GiveWay is whether
 // GitHubReadBound
 // has passed since the last read made while the window's events were caught up, or with no complete
 // read (BuildSnapshot, GiveWayUnreadSince): every subject not queued then gives way (GivesWay). A
