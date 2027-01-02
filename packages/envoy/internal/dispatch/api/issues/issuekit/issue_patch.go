@@ -126,17 +126,22 @@ func StatusWriteLocksDependencies(prior string, open bool, status string) bool {
 	return status == "done" || !open || ParkPlansStop(prior, status)
 }
 
-// IssuesWaitingOn is every issue, closed ones too, that a blocked_by link makes wait on one of
-// blockers. A write that can change what they wait for locks their owners with its own: a closed one
-// that reopens beside it then reads the blocker after this write, or gets its notice.
-func IssuesWaitingOn(ctx context.Context, q store.Queryer, blockers []string) ([]string, error) {
-	rows, err := q.Query(ctx, `
-		select distinct issue_key from issue_links where kind = 'blocked_by' and target_key = any($1) order by issue_key
-	`, blockers)
-	if err != nil {
-		return nil, fmt.Errorf("read the issues that wait on %v: %w", blockers, err)
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[string])
+// IssuesWaitingOn is every issue that a blocked_by link makes wait on one of blockers, closed ones and
+// those that the writer does not see too. A write that can change what they wait for locks their owners
+// with its own: a closed one that reopens beside it then reads the blocker after this write, or gets its
+// notice.
+func IssuesWaitingOn(ctx context.Context, q store.Queryer, blockers []string) (waiting []string, err error) {
+	err = store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
+			select distinct issue_key from issue_links where kind = 'blocked_by' and target_key = any($1) order by issue_key
+		`, blockers)
+		if err != nil {
+			return fmt.Errorf("read the issues that wait on %v: %w", blockers, err)
+		}
+		waiting, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		return err
+	})
+	return waiting, err
 }
 
 // issueEligibilityActor writes the issue.eligibility_changed notice on each open issue a blocker

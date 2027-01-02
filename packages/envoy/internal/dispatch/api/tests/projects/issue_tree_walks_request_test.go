@@ -153,6 +153,10 @@ func TestTheWalksOfTheIssueTreeGoThroughIssuesThatTheirReaderDoesNotSee(t *testi
 		if err := issuekit.ValidateIssueParent(ctx, q, lastBlocker, core.ProjectTie{}, deepest); err == nil || !strings.HasPrefix(err.Error(), "moving "+lastBlocker+" under "+deepest+" would put") {
 			t.Errorf("%s puts %s under %s, %d links below its root: %v, want it refused as too deep", who, lastBlocker, deepest, core.ParentDepthCap, err)
 		}
+		waiting, err := issuekit.IssuesWaitingOn(ctx, q, []string{lastBlocker})
+		if err != nil || !slices.Equal(waiting, []string{hiddenBlocker}) {
+			t.Errorf("%s: %v wait for %s (%v), want %s", who, waiting, lastBlocker, err, hiddenBlocker)
+		}
 		delivered := func(issue string) workflowstore.DependencyNode {
 			return workflowstore.DependencyNode{Issue: issue, Milestone: workflowstore.IssueDelivery}
 		}
