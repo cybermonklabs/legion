@@ -142,7 +142,7 @@ func fillWriteMatrixAlone(t *testing.T, families ...string) storetest.Filled {
 var writeMatrixClasses = []string{
 	"browser", "person-broker", "person-pod", "project-scoped", "service-broker", "box-sign-in", "results-only", "approve-only",
 	"delegated", "read-only-broker", "cut", "read-only-personal", "writing-personal", "shared-agent", "service-token",
-	"project-scoped-unseen", "project-scoped-restricted",
+	"project-scoped-unseen", "project-scoped-restricted", "project-scoped-listed",
 }
 
 var walkedRefusals = map[string]string{
@@ -167,6 +167,7 @@ type writeMatrixCase struct {
 	delegated  *apitest.CallWant
 	unseen     *apitest.CallWant
 	restricted *apitest.CallWant
+	listed     *apitest.CallWant
 }
 
 func matrixWantOf(each writeMatrixCase, class apitest.CredentialClass) apitest.CallWant {
@@ -199,54 +200,44 @@ func matrixWantOf(each writeMatrixCase, class apitest.CredentialClass) apitest.C
 		}
 		scoped := class
 		scoped.Name = "project-scoped"
-		want := each.want(scoped)
-		switch {
-		case want.NoRoute:
+		if want := each.want(scoped); want.NoRoute || matrixAsksNoProject(each, want) {
 			return want
-		case matrixRowsHiddenAtTheGate[each.tool], matrixTargetHiddenAtTheGate(each),
-			each.tool == "dispatch_result" && each.targets["issue"] == "":
-			return apitest.CallRefused("PROJECT_SCOPE")
-		case each.tool == "dispatch_artifact" && each.targets["issue"] != "" && want.Code != "PROJECT_SCOPE":
-			return targetHidden
 		}
-		return want
+		return apitest.CallRefused("PROJECT_SCOPE")
+	case "project-scoped-listed":
+		switch {
+		case each.listed != nil:
+			return *each.listed
+		case each.restricted != nil && *each.restricted == apitest.CallRefused("RESTRICTED_MEMBER"):
+			return *each.restricted
+		}
+		scoped := class
+		scoped.Name = "project-scoped"
+		return each.want(scoped)
 	}
 	return each.want(class)
 }
 
-func matrixBodyBeforeTheTarget(code string) *apitest.CallWant {
-	return new(apitest.CallRefused(code))
+func matrixAsksNoProject(each writeMatrixCase, want apitest.CallWant) bool {
+	return want.Code == "ISSUE_CREATE_SCOPE_REQUIRED" || each.tool == "dispatch_artifact_delete" ||
+		each.tool == "dispatch_comment" && each.targets["session"] != ""
 }
 
-var matrixRowsHiddenAtTheGate = map[string]bool{
-	"dispatch_edit_comment": true, "dispatch_delete_comment": true, "dispatch_resolve_comment": true,
-	"dispatch_edit_ask": true, "dispatch_resolve_ask": true,
-}
+const (
+	matrixRestrictedPerson = "matrix-restricted@example.com"
+	matrixListedPerson     = "matrix-listed@example.com"
+)
 
-func matrixTargetHiddenAtTheGate(each writeMatrixCase) bool {
-	switch each.tool {
-	case "dispatch_edit_ask", "dispatch_resolve_ask":
-		return true
-	case "dispatch_follow", "dispatch_unfollow":
-		return each.targets["comment"] == ""
-	case "dispatch_comment", "dispatch_suggest":
-		return each.targets["issue"] != ""
-	}
-	return false
-}
-
-const matrixRestrictedPerson = "matrix-restricted@example.com"
-
-func restrictedCredentialClass(t *testing.T, project string, rig *testserver.BrokerTokenRig) apitest.CredentialClass {
+func restrictedCredentialClass(t *testing.T, name, person, project string, rig *testserver.BrokerTokenRig) apitest.CredentialClass {
 	t.Helper()
 	caller := testserver.NewBrokerCaller(t)
 	answer := apitest.LiveNamedToken(caller.Jkt)
-	answer.Person, answer.Projects = matrixRestrictedPerson, []string{project}
+	answer.Person, answer.Projects = person, []string{project}
 	apitest.SeedExec(t, rig.Database, "the restricted member", `insert into people (email, member_kind) values ($1, $2)
-		on conflict (email) do update set member_kind = excluded.member_kind`, matrixRestrictedPerson, string(model.MemberRestricted))
-	rig.Broker.Says("restricted", answer)
-	return apitest.CredentialClass{Name: "project-scoped-restricted", Session: apitest.BrokerTestSession, Request: func(t *testing.T, method, path string, body any) *http.Request {
-		return caller.Presenting(t, method, path, "restricted", body)
+		on conflict (email) do update set member_kind = excluded.member_kind`, person, string(model.MemberRestricted))
+	rig.Broker.Says(name, answer)
+	return apitest.CredentialClass{Name: name, Session: apitest.BrokerTestSession, Request: func(t *testing.T, method, path string, body any) *http.Request {
+		return caller.Presenting(t, method, path, name, body)
 	}}
 }
 
@@ -333,7 +324,10 @@ func newWriteMatrixRig(t *testing.T, family writeMatrixFamily, name string) writ
 	if public == "" {
 		public = apitest.BrokerTestProject
 	}
-	rig.Classes = append(rig.Classes, testserver.UnseenCredentialClass(t, private, rig.BrokerTokenRig), restrictedCredentialClass(t, public, rig.BrokerTokenRig))
+	rig.Classes = append(rig.Classes, testserver.UnseenCredentialClass(t, private, rig.BrokerTokenRig),
+		restrictedCredentialClass(t, "project-scoped-restricted", matrixRestrictedPerson, public, rig.BrokerTokenRig),
+		restrictedCredentialClass(t, "project-scoped-listed", matrixListedPerson, public, rig.BrokerTokenRig))
+	testserver.SeedMember(t, rig.Database, rig.Deps, matrixListedPerson, string(model.MemberRestricted), public)
 	var names []string
 	for _, class := range rig.Classes {
 		names = append(names, class.Name)

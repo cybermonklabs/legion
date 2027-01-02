@@ -1198,7 +1198,19 @@ test("a store call that never ends holds a shutdown no longer than its limit", a
   f.release()
 })
 
-async function sessionWithShownMessage() {
+const SHOWN_MAIL = peerMail("evt-shown", "shown before the end")
+const SHOWN_MENTION = {
+  ...SHOWN_MAIL,
+  raw: personPostFrame({
+    session: FIRST,
+    eventId: "evt-mention",
+    postId: MESSAGE,
+    body: "Which flag gates it?",
+    owner: { direct_session_id: null, issue_key: "CORE-1", artifact_id: null },
+  }),
+}
+
+async function sessionWithShownMessage(mail = SHOWN_MAIL) {
   const pod = await launcherPod()
   const shown = Promise.withResolvers<string>()
   const start = (nats: FakeNats, notifier: ChannelSessionOptions["notifier"]) =>
@@ -1215,7 +1227,6 @@ async function sessionWithShownMessage() {
       shown.resolve(content)
     },
   })
-  const mail = peerMail("evt-shown", "shown before the end")
   nats.emitRelay(FIRST, { ...mail, reply: "_INBOX.first" })
   const content = await shown.promise
   return {
@@ -1250,14 +1261,19 @@ test("a shutdown waits for no row, neither of a shown message nor of one behind 
   expect(answersOn(f.nats, "_INBOX.first")).toEqual(["nak"])
 })
 
-test.each([
-  { row: "written before the end", isBefore: true, isAfter: false, more: 0 },
-  { row: "written after the end", isBefore: false, isAfter: true, more: 0 },
-  { row: "never written", isBefore: false, isAfter: false, more: 1 },
-])(
-  "a message that was shown before a shutdown, its row $row, shows $more times more at the next start",
-  async ({ isBefore, isAfter, more }) => {
-    const f = await sessionWithShownMessage()
+test.each(
+  [
+    { what: "a session's message", mail: SHOWN_MAIL },
+    { what: "a mention", mail: SHOWN_MENTION },
+  ].flatMap((shown) => [
+    { ...shown, row: "written before the end", isBefore: true, isAfter: false, more: 0 },
+    { ...shown, row: "written after the end", isBefore: false, isAfter: true, more: 0 },
+    { ...shown, row: "never written", isBefore: false, isAfter: false, more: 1 },
+  ]),
+)(
+  "$what that was shown before a shutdown, its row $row, shows $more times more at the next start",
+  async ({ mail, isBefore, isAfter, more }) => {
+    const f = await sessionWithShownMessage(mail)
     if (isBefore) await f.write()
     await f.session.shutdown()
     if (isAfter) await f.write()

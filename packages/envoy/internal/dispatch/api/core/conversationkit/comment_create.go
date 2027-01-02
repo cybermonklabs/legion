@@ -64,35 +64,42 @@ type commentWrite struct {
 	tx                pgx.Tx
 	lock              store.OwnerLock
 	status            *string
+	place             commentPlace
+	marksAgentRead    string
 	CommentResolution `dispatch:"private"`
 }
 
 //carry:part comment_delivery_route.go
 
 func (s *Server) beginCommentWrite(
-	ctx context.Context, owner core.Owner, resolved CommentResolution, write core.ClosedWrite, marks, place func(context.Context, pgx.Tx) error,
+	ctx context.Context, owner core.Owner, resolved CommentResolution, write core.ClosedWrite, validated ValidatedComment,
 ) (commentWrite, error) {
-	var lock store.OwnerLock
-	var status *string
+	begun := commentWrite{CommentResolution: resolved}
+	placed := func(ctx context.Context, tx pgx.Tx) (err error) {
+		begun.place, err = s.commentPlaceOf(ctx, tx, validated.Actor, validated.Reader, owner, validated.Input)
+		return err
+	}
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if lock, status, err = s.lockCommentOwner(ctx, tx, owner, resolved.route, write); err != nil {
+		if begun.lock, begun.status, err = s.lockCommentOwner(ctx, tx, owner, resolved.route, write); err != nil {
 			return err
 		}
-		if owner.SessionID != nil {
-			return marks(ctx, tx)
+		if owner.SessionID == nil {
+			return placed(ctx, tx)
 		}
-		return place(ctx, tx)
+		begun.marksAgentRead, err = lockOwnAgentReplyMarks(ctx, tx, validated.Actor, validated.Input.ReplyTo)
+		return err
 	})
 	if err != nil {
 		return commentWrite{}, err
 	}
 	if owner.SessionID != nil {
-		if err := place(ctx, tx); err != nil {
+		if err := placed(ctx, tx); err != nil {
 			_ = tx.Rollback(ctx)
 			return commentWrite{}, err
 		}
 	}
-	return commentWrite{tx: tx, lock: lock, status: status, CommentResolution: resolved}, nil
+	begun.tx = tx
+	return begun, nil
 }
 
 type commentPlace struct {
@@ -129,8 +136,31 @@ func (s *Server) CreateCommentFor(w http.ResponseWriter, r *http.Request, owner 
 }
 
 func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, input core.CommentInput, direct *DirectPost, recovery core.RecoveryHandle[core.CommentRecovery]) {
+	s.validateAndWrite(w, r, owner, input, direct, nil, recovery)
+}
+
+// CommentReport makes the comment that a write adds an agent session's report at a check-in. Mark
+// runs in the write's transaction after the lock of the comment's owner, and answers the comment's
+// mark or the write's refusal. Advice goes into the answer's advice as it is.
+type CommentReport struct {
+	Mark   func(context.Context, pgx.Tx) (*model.CheckInReportMark, error) `json:"-" dispatch:"private"`
+	Advice []string                                                        `json:"-" dispatch:"private"`
+}
+
+// ValidateAndWriteReport is ValidateAndWriteComment for a comment that report makes a check-in
+// report. A report is never a direct post.
+func (s *Server) ValidateAndWriteReport(
+	w http.ResponseWriter, r *http.Request, owner core.Owner, input core.CommentInput, report *CommentReport, recovery core.RecoveryHandle[core.CommentRecovery],
+) {
+	s.validateAndWrite(w, r, owner, input, nil, report, recovery)
+}
+
+func (s *Server) validateAndWrite(
+	w http.ResponseWriter, r *http.Request, owner core.Owner, input core.CommentInput, direct *DirectPost, report *CommentReport,
+	recovery core.RecoveryHandle[core.CommentRecovery],
+) {
 	if s.AnsweredUnderWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
-		s.ValidateAndWriteComment(w, r, owner, input, direct, recovery)
+		s.validateAndWrite(w, r, owner, input, direct, report, recovery)
 	}) {
 		return
 	}
@@ -213,7 +243,9 @@ func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request,
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteComment(w, r, owner, ValidatedComment{Input: input, Actor: actor, Visibility: visibility, Delivery: delivery, Parties: parties, Reader: reader, direct: direct}, recovery)
+	s.WriteComment(w, r, owner, ValidatedComment{
+		Input: input, Actor: actor, Visibility: visibility, Delivery: delivery, Parties: parties, Reader: reader, Report: report, direct: direct,
+	}, recovery)
 }
 
 // addressReply gives a person's reply on an issue the recipient of its thread (Comment.AddressedTo of
@@ -250,7 +282,8 @@ type ValidatedComment struct {
 	Delivery   string            `json:"-" dispatch:"private"`
 	Parties    threads.Parties   `json:"-" dispatch:"private"`
 	direct     *DirectPost
-	Reader     model.Actor `json:"-" dispatch:"private"`
+	Reader     model.Actor    `json:"-" dispatch:"private"`
+	Report     *CommentReport `json:"-" dispatch:"private"`
 }
 
 func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core.Owner, validated ValidatedComment, recovery core.RecoveryHandle[core.CommentRecovery]) {
@@ -269,20 +302,12 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			return
 		}
 	}
-	var place commentPlace
-	var marksAgentRead string
 	start, err := core.ResolveThenLock(r.Context(),
 		func(ctx context.Context) (CommentResolution, error) {
 			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
 		},
 		func(ctx context.Context, resolved CommentResolution) (commentWrite, error) {
-			return s.beginCommentWrite(ctx, owner, resolved, write, func(ctx context.Context, tx pgx.Tx) (err error) {
-				marksAgentRead, err = lockOwnAgentReplyMarks(ctx, tx, direct, actor, input.ReplyTo)
-				return err
-			}, func(ctx context.Context, tx pgx.Tx) (err error) {
-				place, err = s.commentPlaceOf(ctx, tx, actor, validated.Reader, owner, input)
-				return err
-			})
+			return s.beginCommentWrite(ctx, owner, resolved, write, validated)
 		},
 		core.Errorf(apicode.RouteChanged,
 			"the issue's delivery route changed while this comment was being written; post it again"),
@@ -297,12 +322,19 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	tx, status, resolvedMentions := start.tx, start.status, start.Mentions
 	mentions := append([]model.Mention{}, resolvedMentions...)
 	defer tx.Rollback(r.Context())
+	var reported *model.CheckInReportMark
+	if report := validated.Report; report != nil {
+		if reported, err = report.Mark(r.Context(), tx); err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	documentCtx, ledger := s.Deps.Docs.Join(r.Context(), tx)
 	defer ledger.Discard()
 	if !isSuggestion {
 		documentCtx = docs.WithCommentMarks(documentCtx)
 	}
-	responds, threadTarget, repair := place.responds, place.thread, place.repair
+	responds, threadTarget, repair := start.place.responds, start.place.thread, start.place.repair
 	if repair.Owed() {
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			repair.Queue(b)
@@ -320,7 +352,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	input.AskID = threadTarget.AskID
 	replyRoot := threadTarget.ReplyRoot
 	turn := threadTarget.ReplyTurn(actor, input.Turn)
-	if marksAgentRead != "" {
+	if start.marksAgentRead != "" {
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			queueOwnAgentReplyRootLock(b, replyRoot.ID)
 			return nil
@@ -380,6 +412,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		ID: rowID, IssueKey: owner.IssueKey, ArtifactID: owner.ArtifactID, DirectSessionID: owner.SessionID, Author: actor,
 		Body: input.Body, Anchor: anchor, ReplyTo: input.ReplyTo, Answers: threadTarget.Answers, AskID: input.AskID, Turn: turn,
 		Suggestion: suggestion, Mentions: mentions, Deliveries: []model.CommentDelivery{}, RepliesToBlock: threadTarget.ReplyBlock.NodeID(),
+		CheckInReport: reported,
 	}
 	if threadTarget.ReplyBlock != nil {
 		issueKey, project, slug, err := s.OwnerAddress(r.Context(), tx, owner)
@@ -443,8 +476,8 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		if err != nil {
 			return err
 		}
-		if marksAgentRead != "" {
-			statement, args := core.HeldStatement(r.Context(), ownAgentReplyMarksRead, seenOwnAgentReplyMarksRead, marksAgentRead, actor.ID, nil, replyRoot.ID)
+		if start.marksAgentRead != "" {
+			statement, args := core.HeldStatement(r.Context(), ownAgentReplyMarksRead, seenOwnAgentReplyMarksRead, start.marksAgentRead, actor.ID, nil, replyRoot.ID)
 			b.Queue("mark the writer's Agent thread read", statement, args...)
 		}
 		if keepsMessageMark {
@@ -657,6 +690,12 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	}
 	if _, message := core.MessageRouteOf(r); message {
 		s.awaitOneAttemptSettled(r.Context(), &comment, intentIDs)
+	}
+	if report := validated.Report; report != nil && len(report.Advice) > 0 {
+		if advice == nil {
+			advice = &displaymodel.WriteAdvice{}
+		}
+		advice.CheckInReport = report.Advice
 	}
 	AnswerPost(w, r, http.StatusCreated, displaymodel.WithAdvice(core.CommentWriteResponse{
 		ShapedComment: texttrees.NewShapedComment(comment, texttrees.Wanted(r)), AskWaitingOn: waitingOn, People: people,

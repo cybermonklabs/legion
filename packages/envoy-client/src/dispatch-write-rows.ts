@@ -316,6 +316,10 @@ const milestone = /* @__PURE__ */ lazySchema("milestone", () =>
     expected_first_at: z.string().nullable().optional(),
     expected_set_at: z.string().nullable().optional(),
     expected_set_by: InboundActorSchema.nullable().optional(),
+    status: z.string().nullable().optional(),
+    status_note: z.string().nullable().optional(),
+    status_set_at: z.string().nullable().optional(),
+    status_set_by: InboundActorSchema.nullable().optional(),
   })
 );
 
@@ -584,6 +588,14 @@ export const WRITE_ROWS = {
       nodes: z.array(
         z.looseObject({ address: z.string(), state: z.string(), revision: z.string() })
       ),
+    })
+  ),
+  checkInReport: /* @__PURE__ */ lazySchema("WRITE_ROWS.checkInReport", () =>
+    writeObject({
+      id: commentFields.id,
+      issue_key: commentFields.issue_key,
+      body: z.string(),
+      advice: z.looseObject({ check_in_report: z.array(z.string()).nullish() }).nullish(),
     })
   ),
   recordCheckInReminder: /* @__PURE__ */ lazySchema("WRITE_ROWS.recordCheckInReminder", () =>

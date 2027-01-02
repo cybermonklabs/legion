@@ -225,9 +225,9 @@ const personsMessage = "a direct post: the post that starts the session's conver
 
 func fromPerson(t testing.TB, id, person, text string) listenerwire.Envelope {
 	t.Helper()
-	e := changed(t, dispatchFrame(t, personsMessage), func(event, message, _ map[string]any) {
-		event["actor"].(map[string]any)["id"], message["author"].(map[string]any)["id"] = person, person
-		message["id"], message["body"] = id, text
+	e := changed(t, dispatchFrame(t, personsMessage), func(event, post, delivery map[string]any) {
+		event["actor"].(map[string]any)["id"], post["author"].(map[string]any)["id"] = person, person
+		post["id"], post["body"], delivery["comment_id"] = id, text, id
 	})
 	e.EventID, e.SourceEventID, e.DedupeKey, e.PayloadSummary = "event-"+id, "source-"+id, "agent."+ownSession+"."+id+":steer", text
 	return e
@@ -611,6 +611,28 @@ func TestTheControllerSeesEachDispatchEvent(t *testing.T) {
 		i.Receive(frame(t, uint64(n+1), e))
 	}
 	i.waitPut("e1", "e2", "e3", "e4")
+}
+
+func TestACheckInChangeStartsNoTurn(t *testing.T) {
+	t.Parallel()
+	for _, every := range []bool{false, true} {
+		t.Run(fmt.Sprintf("every event=%t", every), func(t *testing.T) {
+			t.Parallel()
+			i := startMail(t)
+			i.cfg.EveryEvent = every
+			forTheAgent := eventsNotForTheAgent(t)[3]
+			change, later := forTheAgent, forTheAgent
+			change.EventID, change.DedupeKey = "check-in", "check-in"
+			change.Payload = strings.Replace(change.Payload, `"comment.created"`, `"check_in.changed"`, 1)
+			later.EventID = "comment"
+			i.Receive(frame(t, 1, change))
+			i.Receive(frame(t, 2, later))
+			i.waitPut("comment")
+			i.read(func() {
+				require.Equal(t, []string{"reply-1 received", "reply-1 done", "reply-2 received"}, i.replies)
+			})
+		})
+	}
 }
 
 // eventsNotForTheAgent are the agent's own event, a quiet one, one for another session, and then one for the agent.

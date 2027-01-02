@@ -16,12 +16,12 @@ import (
 const sourceDispatch = "dispatch"
 
 type dispatchEvent struct {
-	Type     string           `json:"type"`
-	IssueKey *string          `json:"issue_key"`
-	Actor    dispatchActor    `json:"actor"`
-	Notify   *bool            `json:"notify"`
-	Quiet    *bool            `json:"quiet"`
-	Delivery *json.RawMessage `json:"-"`
+	Type     string            `json:"type"`
+	IssueKey *string           `json:"issue_key"`
+	Actor    dispatchActor     `json:"actor"`
+	Notify   *bool             `json:"notify"`
+	Quiet    *bool             `json:"quiet"`
+	Delivery *dispatchDelivery `json:"-"`
 	Payload  struct {
 		ID          string   `json:"id"`
 		SessionID   string   `json:"session_id"`
@@ -30,6 +30,7 @@ type dispatchEvent struct {
 		Truncated   bool     `json:"body_truncated"`
 		Omitted     bool     `json:"payload_omitted"`
 		AskID       *string  `json:"ask_id"`
+		Artifact    *string  `json:"artifact_id"`
 		AskQuestion string   `json:"ask_question"`
 		Question    string   `json:"question"`
 		Answer      *struct {
@@ -43,6 +44,13 @@ type dispatchEvent struct {
 		EditedAt    string        `json:"edited_at"`
 	} `json:"-"`
 	Raw json.RawMessage `json:"payload"`
+}
+
+type dispatchDelivery struct {
+	Attempt int    `json:"attempt"`
+	Mode    string `json:"mode"`
+	Comment string `json:"comment_id"`
+	Target  string `json:"target"`
 }
 
 type dispatchActor struct {
@@ -60,8 +68,8 @@ func (a dispatchActor) String() string {
 
 func readDispatchEvent(payload string) dispatchEvent {
 	var aimed struct {
-		Event    json.RawMessage  `json:"event"`
-		Delivery *json.RawMessage `json:"delivery"`
+		Event    json.RawMessage   `json:"event"`
+		Delivery *dispatchDelivery `json:"delivery"`
 	}
 	if json.Unmarshal([]byte(payload), &aimed) != nil {
 		return dispatchEvent{}

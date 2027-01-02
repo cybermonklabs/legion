@@ -295,6 +295,14 @@ export function issueResultsBody() {
   };
 }
 
+export type ChecksBody = Readonly<Record<string, unknown>> & {
+  readonly checks: readonly unknown[];
+};
+
+export function checksPageBody({ checks, ...around }: ChecksBody) {
+  return { ...around, items: checks, total: checks.length, limit: 200, offset: 0 };
+}
+
 export function checkResultRecordedBody() {
   return {
     result: checkResultBody(),

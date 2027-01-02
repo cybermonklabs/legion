@@ -234,7 +234,7 @@ const server = Bun.serve({
       return Response.json({ items, total: items.length, limit: 100, offset: 0 });
     }
     if (pathname === "/api/v1/issues/DSP-1/events") return Response.json([]);
-    if (pathname === "/api/v1/issues/DSP-1/coverage") return Response.json({ gaps: [] });
+    if (pathname === "/api/v2/issues/DSP-1/coverage") return Response.json({ gaps: [] });
     if (pathname === "/api/v2/references") {
       return Response.json({ node: { kind: "issue", id: "DSP-1" }, items: [], total: 0 });
     }

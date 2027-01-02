@@ -105,7 +105,7 @@ test.each([
   const entry = resolve(import.meta.dir, "../../envoy-client/bin/dispatch.ts")
   const result = await run.settled(
     "Dispatch's refusal to use the empty projected token",
-    runDispatchCommand(entry, ["api", "--path", "/api/v1/whoami"], "", { cwd: run.root, env }),
+    runDispatchCommand(entry, ["api", "--path", "/api/v2/me"], "", { cwd: run.root, env }),
   )
   expect(result.code).not.toBe(0)
   expect(result.output).toContain(blankToken)
@@ -333,7 +333,7 @@ test("the Codex dispatch command signs in as the recorded pod session, not the c
   const entry = resolve(import.meta.dir, "../../envoy-client/bin/dispatch.ts")
   const result = await run.settled(
     "the Dispatch identity response",
-    runDispatchCommand(entry, ["api", "--path", "/api/v1/whoami"], "", { cwd: run.root, env }),
+    runDispatchCommand(entry, ["api", "--path", "/api/v2/me"], "", { cwd: run.root, env }),
   )
   expect(run.refusedSessions).toEqual([])
   expect(result.code).toBe(0)

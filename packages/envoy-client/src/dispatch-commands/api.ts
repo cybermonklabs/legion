@@ -60,6 +60,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["comment", "suggest"],
   },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/comments", commands: ["comment", "suggest"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/check-in/reports", commands: ["check-in"] },
   { method: "POST", pattern: "/api/v2/artifacts/{id}/comments", commands: ["comment", "suggest"] },
   {
     method: "PUT",
@@ -134,8 +135,8 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/markdown-round-trips", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v2/markdown-file-round-trips", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v2/projects/{key}/related-searches", commands: ["related"] },
-  { method: "POST", pattern: "/api/v1/delivery-rank", commands: ["delivery-rank", "next-issue"] },
-  { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
+  { method: "POST", pattern: "/api/v2/delivery-rank", commands: ["delivery-rank", "next-issue"] },
+  { method: "POST", pattern: "/api/v2/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   {
     method: "POST",
     pattern: "/api/v2/projects/{key}/architecture-syncs",
@@ -168,6 +169,7 @@ const V1_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
     ["/api/v1/projects/{key}/proven-sessions", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/legion/daemon", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", ["PUT", "DELETE"]],
+    ["/api/v1/projects/{key}/spec-sources/{owner}/{repo}", ["PUT", "DELETE"]],
   ] as const
 ).flatMap(([pattern, methods]) =>
   methods.map((method) => ({ method, pattern, commands: ["config"] }))
@@ -183,6 +185,8 @@ const V1_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v1/issues/{key}/status-change", commands: ["issue-update"] },
   { method: "POST", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
   { method: "DELETE", pattern: "/api/v1/issues/{key}/claim", commands: ["claim"] },
+  { method: "POST", pattern: "/api/v1/delivery-rank", commands: ["delivery-rank", "next-issue"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/delivery-rank", commands: ["delivery-rank"] },
   { method: "POST", pattern: "/api/v1/projects", commands: ["project"] },
   {
     method: "POST",

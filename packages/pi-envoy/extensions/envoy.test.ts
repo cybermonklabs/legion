@@ -4106,19 +4106,17 @@ describe("envoy OMP extension", () => {
 
   test.each([
     {
-      name: "a session that the host leaves while Dispatch stores its 1 and then resumes stores 0 while the last 0 of its earlier run is not answered",
-      shutsDown: false,
+      name: "a session that the host leaves while Dispatch stores its 1 keeps the 1 until the first report of its resumed run stores 0",
+      stops: false,
     },
     {
-      name: "a session that the host leaves while Dispatch stores its 1, then resumes and at once shuts down while the last 0 of its earlier run waits for a 503 at 250 ms, stores 0 when the shutdown returns",
-      shutsDown: true,
+      name: "a session that shuts down while Dispatch stores its 1 keeps the 1",
+      stops: true,
     },
-  ])("$name", async ({ shutsDown }) => {
-    const slug = shutsDown ? "held-resume-shutdown" : "held-resume-view";
+  ])("$name", async ({ stops }) => {
+    const slug = stops ? "held-stop-keeps" : "held-resume-view";
     const stored = new Map<string, unknown>();
-    const departing = Promise.withResolvers<Response>();
-    const last = { asked: false, count: undefined as unknown, answered: false };
-    let hasLeft = false;
+    const asked: unknown[] = [];
     let host = "ses_delivery";
     const { agent, context, fixture } = await bootDirectSession(slug, {
       accept: () => ({ accepted: true, body: DIRECT_MESSAGE_BODY }),
@@ -4128,15 +4126,9 @@ describe("envoy OMP extension", () => {
         const session = init?.method === "PATCH" ? HELD_REPORT.exec(url.pathname)?.[1] : undefined;
         if (session === undefined) return undefined;
         const { held_messages: held } = JSON.parse(init?.body?.toString() ?? "{}");
-        let answer = Response.json({ outcome: "changed" });
-        if (session === "ses_delivery" && hasLeft && !last.asked) {
-          last.asked = true;
-          last.count = held?.count;
-          answer = await departing.promise;
-          last.answered = true;
-        }
-        if (answer.ok) stored.set(session, held?.count);
-        return answer;
+        if (session === "ses_delivery") asked.push(held?.count);
+        stored.set(session, held?.count);
+        return Response.json({ outcome: "changed" });
       },
     });
     const push = fixture.entries.push;
@@ -4172,43 +4164,39 @@ describe("envoy OMP extension", () => {
           30_000,
           250
         );
-        hasLeft = true;
+        if (stops) return;
         await clock.stepping(
           "the host to leave",
           switchTo("ses_held_elsewhere", "new"),
           60_000,
           10
         );
-        await clock.steppingUntil("the last 0 of the earlier run", () => last.asked, 30_000, 10);
+        await clock.steppingUntil(
+          "the report of the session that the host took",
+          () => stored.has("ses_held_elsewhere"),
+          30_000,
+          10
+        );
+        await clock.steps(30_000, 250);
+        expect(asked).toEqual([0, 1]);
         append.mockRestore();
         await clock.stepping("the host to resume", switchTo("ses_delivery", "resume"), 60_000, 10);
-        if (!shutsDown) {
-          await clock.steppingUntil(
-            "Dispatch to store the resumed session's 0",
-            () => stored.get("ses_delivery") === 0,
-            30_000,
-            250
-          );
-          expect(last.answered).toBe(false);
-        }
+        await clock.steppingUntil(
+          "the first report of the resumed run",
+          () => asked.length > 2,
+          30_000,
+          250
+        );
       });
-      if (shutsDown) {
-        await shutdownOnFakeClock(() => {
-          setTimeout(() => {
-            departing.resolve(
-              Response.json({ code: "UNAVAILABLE", error: "starting" }, { status: 503 })
-            );
-          }, 250);
-          return fixture.handlers.get("session_shutdown")?.({}, context);
-        });
+      if (stops) {
+        await shutdownOnFakeClock(() => fixture.handlers.get("session_shutdown")?.({}, context));
       }
-      expect(last).toMatchObject({ asked: true, count: 0 });
-      expect(stored.get("ses_delivery")).toBe(0);
+      expect(asked).toEqual(stops ? [0, 1] : [0, 1, 0]);
+      expect(stored.get("ses_delivery")).toBe(stops ? 1 : 0);
     } finally {
       append.mockRestore();
-      departing.resolve(Response.json({ outcome: "changed" }));
     }
-    if (!shutsDown) {
+    if (!stops) {
       await shutdownOnFakeClock(() => fixture.handlers.get("session_shutdown")?.({}, context));
     }
   });
@@ -25741,15 +25729,6 @@ describe("envoy OMP extension", () => {
       restoredEntries?: readonly unknown[]
     ) => {
       const fixture = createPi();
-      await envoyExtension(
-        sendMessage === undefined
-          ? fixture.pi
-          : {
-              ...fixture.pi,
-              sendMessage: (message, options) =>
-                sendMessage(message.content, message.details, options),
-            }
-      );
       const initial = sessionWithTranscript(id, file, heartbeats);
       const context =
         restoredEntries === undefined
@@ -25762,6 +25741,28 @@ describe("envoy OMP extension", () => {
                 getEntries: () => [...restoredEntries, ...fixture.entries],
               },
             };
+      if (sendMessage === undefined) {
+        const send = fixture.pi.sendMessage;
+        const sendWithWrite: TestPi["sendMessage"] = (message, options) => {
+          send(message, options);
+          if (message.details?.subagentIdentity !== undefined) {
+            void fixture.handlers.get("message_end")?.(
+              { message: { role: "custom", ...message } },
+              context
+            );
+          }
+        };
+        Object.assign(fixture.pi, { sendMessage: sendWithWrite });
+      }
+      await envoyExtension(
+        sendMessage === undefined
+          ? fixture.pi
+          : {
+              ...fixture.pi,
+              sendMessage: (message, options) =>
+                sendMessage(message.content, message.details, options),
+            }
+      );
       await fixture.handlers.get("session_start")?.({}, context);
       return { ...fixture, context };
     };
@@ -26278,6 +26279,88 @@ describe("envoy OMP extension", () => {
       for (const child of [first, second, host.parent]) {
         await child.handlers.get("session_shutdown")?.({}, child.context);
       }
+      fixture.remove();
+    }
+  });
+
+  test("an ending subagent's waiting and handed unsaved cards are answered done and logged", async () => {
+    const fixture = transcriptFixture();
+    recordingRegistrations();
+    const gaveUp = "envoy: a topic event could not be written to its subagent";
+    const warnings: string[] = [];
+    rowLogSink(({ level, message }) => {
+      if (level === "warn" && message === gaveUp) warnings.push(message);
+    });
+    const host = await subagentProcess(
+      "subagent-shutdown-waiting",
+      "ses_parent",
+      fixture.transcript
+    );
+    const cards: { content: string; details: Readonly<Record<string, unknown>> }[] = [];
+    const child = await host.boot(
+      "ses_child",
+      fixture.transcript("2026-09-23T00-00-00-000Z_ses_parent/Scout.jsonl"),
+      (content, details) => {
+        if (details?.subagentIdentity !== undefined) cards.push({ content, details });
+      }
+    );
+    const endChild = rowSessionShutdown(child, child.context);
+    const endParent = rowSessionShutdown(host.parent, host.parent.context);
+    try {
+      const topic = "notifications.team.child";
+      const subscribe = child.tools.find(({ name }) => name === "envoy_subscribe");
+      expect(
+        (await subscribe?.execute("", { topics: [topic] }, undefined, undefined, child.context))
+          ?.isError
+      ).toBeFalsy();
+      const relay = natsState.controls.get(topic);
+      if (relay === undefined) throw new Error("the child topic was not registered");
+      const post = (source: string, label: string, content = label): string => {
+        const inbox = `_INBOX.subagent-shutdown.${label}`;
+        relay.push(
+          JSON.stringify({
+            event_id: label,
+            source,
+            topic,
+            issued_at: 1,
+            payload_summary: label,
+            payload: content,
+          }),
+          inbox
+        );
+        return inbox;
+      };
+      const answers = (inbox: string) =>
+        natsState.published
+          .filter(({ subject }) => subject === inbox)
+          .map(({ data }) => new TextDecoder().decode(data))
+          .filter((answer) => answer === "done" || answer.startsWith("nak"));
+      const handed = post("human", "room-filler", "room-filler\n".padEnd(131_072, "p"));
+      const occupying = await until("the room-filling card is handed over", () => cards[0]);
+      expect(Buffer.byteLength(occupying.content)).toBeGreaterThanOrEqual(131_072);
+      const waiting = post("github", "waiting-card");
+      const priority = post("human", "priority-card");
+      const control = await until("the card after the waiting event is handed over", () =>
+        cards.find(({ content }) => content.includes("priority-card"))
+      );
+      expect(cards.some(({ content }) => content.includes("waiting-card"))).toBe(false);
+      const message = { role: "custom", customType: "envoy-message", ...control };
+      await child.handlers.get("message_end")?.({ message }, child.context);
+      expect(await until("the written priority card is answered", () => answers(priority)[0])).toBe(
+        "done"
+      );
+      const unsaved = [waiting, handed];
+      expect(unsaved.map(answers)).toEqual([[], []]);
+      expect(warnings).toEqual([]);
+      await endChild();
+      await until("both unsaved cards are answered", () =>
+        unsaved.every((inbox) => answers(inbox).length > 0)
+      );
+      expect(unsaved.map(answers)).toEqual([["done"], ["done"]]);
+      expect(warnings).toHaveLength(2);
+    } finally {
+      await endChild();
+      await endParent();
       fixture.remove();
     }
   });
@@ -29897,7 +29980,7 @@ describe("the send and publish answers", () => {
 
   for (const tool of ["envoy_send", "envoy_publish"] as const) {
     // If this test fails because it is brittle, delete it.
-    test(`${tool} reports a key another sender's message holds as not delivered`, async () => {
+    test(`${tool} reports a key another message holds as not delivered`, async () => {
       const taken = {
         event_id: "evt_alice",
         source: "",
@@ -29924,7 +30007,7 @@ describe("the send and publish answers", () => {
           );
 
         expect(result?.content[0]?.text).toBe(
-          `not delivered: another sender's message (evt_alice) already holds this idempotency_key, so Envoy stored nothing for you; ${tool === "envoy_send" ? "send it again without an idempotency_key; Envoy gives it a new one" : "publish it again; Envoy gives every publish a new idempotency_key"}`
+          `not delivered: another message (evt_alice) already holds this idempotency_key, so Envoy stored nothing for you; ${tool === "envoy_send" ? "send it again without an idempotency_key; Envoy gives it a new one" : "publish it again; Envoy gives every publish a new idempotency_key"}`
         );
         expect(result?.details).toStrictEqual({
           event_id: "evt_alice",

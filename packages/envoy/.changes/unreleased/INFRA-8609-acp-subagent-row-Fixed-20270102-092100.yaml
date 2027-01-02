@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Dispatch's live view of an Oh My Pi agent that answers over ACP titles a subagent by the words of its task instead of its ID, and shows how many tools it has called and the one it runs now.
+  Its to-do list has the headings of the phases, where Oh My Pi names them.
+time: 2027-01-02T09:21:00Z
+custom:
+  Issue: INFRA-8609
