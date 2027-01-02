@@ -24,15 +24,18 @@ function focusedRow(page: Page): Promise<string | null> {
   );
 }
 
-async function scrollUntilGone(page: Page, within: Page | Locator, box: Locator, id: string) {
+async function scrollUntilGone(within: Page | Locator, box: Locator, id: string) {
   let assigned = await box.evaluate((scroller) => scroller.scrollTop);
   for (let step = 0; step < 40; step += 1) {
     if ((await row(within, id).count()) === 0) break;
-    assigned = await box.evaluate((scroller) => {
+    assigned = await box.evaluate(async (scroller) => {
       scroller.scrollTop += 400;
-      return scroller.scrollTop;
+      const position = scroller.scrollTop;
+      const done = Promise.withResolvers<void>();
+      requestAnimationFrame(() => setTimeout(done.resolve, 0));
+      await done.promise;
+      return position;
     });
-    await frameAndTask(page);
     expect(await box.evaluate((scroller) => scroller.scrollTop)).toBe(assigned);
   }
   await expect(row(within, id)).toHaveCount(0);
@@ -64,7 +67,7 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     await page.locator("body").focus();
     await tabWalk(page, 120)(mark(page, fifth), "Tab reaches the fifth row's checkbox");
     const pageAt = await page.evaluate(() => window.scrollY);
-    const listAt = await scrollUntilGone(page, page, box, fifth);
+    const listAt = await scrollUntilGone(page, box, fifth);
     await frameAndTask(page);
     expect(await box.evaluate((scroller) => scroller.scrollTop)).toBe(listAt);
     expect(await page.evaluate(() => window.scrollY)).toBe(pageAt);
@@ -91,14 +94,14 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     await row(page, fifth).focus();
     await page.keyboard.press("l");
     await expect(pane).toBeFocused();
-    await scrollUntilGone(page, page, box, fifth);
+    await scrollUntilGone(page, box, fifth);
     await expect(row(page, selected)).toHaveCount(0);
     await expect(pane).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(row(page, fifth)).toBeFocused();
 
     await pane.focus();
-    await scrollUntilGone(page, page, box, selected);
+    await scrollUntilGone(page, box, selected);
     await expect(pane).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(row(page, selected)).toBeFocused();
@@ -118,7 +121,7 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
       "Tab reaches the fifth row's checkbox in the drawer"
     );
     const pageBefore = await page.evaluate(() => window.scrollY);
-    const drawerAt = await scrollUntilGone(page, peek, peek, fifth);
+    const drawerAt = await scrollUntilGone(peek, peek, fifth);
     await frameAndTask(page);
     expect(await holdsFocus(peek), `the focus is on ${await describeFocus(page)}`).toBe(true);
     expect(await peek.evaluate((scroller) => scroller.scrollTop)).toBe(drawerAt);
@@ -131,7 +134,7 @@ test("a focused row scrolled out of the window is no loss of focus", async ({ br
     await expect(fourth).toBeFocused();
     await expect(fourth).toBeInViewport();
 
-    await scrollUntilGone(page, peek, peek, fourthId);
+    await scrollUntilGone(peek, peek, fourthId);
     await expect(peek).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(peek).toHaveCount(0);
