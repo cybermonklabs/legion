@@ -53,7 +53,7 @@ func (s *Server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, led
 				subject = "dispatch://" + issue
 			}
 		}
-		for _, need := range waiter.Needs {
+		for _, need := range waiter.Needs[:0] {
 			if selected.TaskByKey(need.TaskKey) != nil {
 				continue
 			}
