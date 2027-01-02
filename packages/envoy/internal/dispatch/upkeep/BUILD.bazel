@@ -62,7 +62,7 @@ go_test(
         "testhelpers_test.go",
         "windows_test.go",
     ],
-    data = glob(["testdata/**"]) + [
+    data = [
         "//packages/envoy/cmd/dispatch-seed",  # keep
         "//packages/envoy/internal/dispatch/embedqueue:testdata/head_coverage_query.sql",  # keep
     ],
