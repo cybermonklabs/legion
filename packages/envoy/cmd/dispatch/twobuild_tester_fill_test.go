@@ -62,6 +62,8 @@ type fillWorld struct {
 	docs    []*fillDoc
 	asks    []answeredAsk
 	log     agreementLog
+	old     map[string]agreementLog
+	oldDocs map[string]map[string]*fillDoc
 	people  []string
 
 	mu      sync.Mutex
@@ -148,7 +150,7 @@ func (w *fillWorld) keyOf(by agreer, doc *fillDoc, block string) agreementKey {
 
 func newFillWorld(t *testing.T, b *twoBuilds) *fillWorld {
 	t.Helper()
-	w := &fillWorld{b: b, log: agreementLog{}}
+	w := &fillWorld{b: b, log: agreementLog{}, old: map[string]agreementLog{}, oldDocs: map[string]map[string]*fillDoc{}}
 	began := time.Now()
 	p := b.startCurrent(t, fillQuick("tester seed"))
 	for n := range fillIssues {
@@ -194,6 +196,15 @@ func newFillWorld(t *testing.T, b *twoBuilds) *fillWorld {
 	for _, log := range logs {
 		maps.Copy(w.log, log)
 	}
+	oldLogs, oldDocs := make([]agreementLog, fillClients), make([]map[string]*fillDoc, fillClients)
+	if err := w.agreeEarly(p, oldLogs, oldDocs); err != nil {
+		t.Fatal(err)
+	}
+	for n := range fillClients {
+		login := fmt.Sprintf("client%d", n)
+		w.old[login], w.oldDocs[login] = oldLogs[n], oldDocs[n]
+		maps.Copy(w.log, oldLogs[n])
+	}
 	for deadline := time.Now().Add(2 * time.Minute); ; time.Sleep(time.Second) {
 		if named := fillRead[int](t, w, `select count(*)::int from key_fills`); named > 150 {
 			break
@@ -204,6 +215,42 @@ func newFillWorld(t *testing.T, b *twoBuilds) *fillWorld {
 	stop(t, p)
 	t.Logf("seeded through the server after %s", time.Since(began).Round(time.Second))
 	return w
+}
+
+func (w *fillWorld) agreeEarly(p *dispatchProcess, logs []agreementLog, docs []map[string]*fillDoc) error {
+	return fillTogether(fillClients, func(n int) error {
+		logs[n], docs[n] = agreementLog{}, map[string]*fillDoc{}
+		by := agreer{login: fmt.Sprintf("client%d", n)}
+		for _, ask := range w.asks {
+			if err := markAnswer(p, logs[n], by, ask, true); err != nil {
+				return err
+			}
+		}
+		for d := n; d < len(w.docs); d += 3 {
+			doc := w.docs[d]
+			made, err := w.scene(doc).keep(p, by, doc.name+"b", postKeep)
+			if err != nil {
+				return err
+			}
+			logs[n].agree(w.keyOf(by, doc, doc.name+"b"), made)
+			docs[n][doc.name+"b"] = doc
+		}
+		return nil
+	})
+}
+
+func (w *fillWorld) withoutKeys(login, thing string, doc *fillDoc, ask answeredAsk) string {
+	var keyless bool
+	var err error
+	if doc != nil {
+		err = w.b.database.Pool.QueryRow(context.Background(), `select project_key is null and owner is null from agreements where login = $1 and artifact_id = $2 and block_id = $3`, login, doc.id, thing).Scan(&keyless)
+	} else {
+		err = w.b.database.Pool.QueryRow(context.Background(), `select project_key is null and owner is null from agreements where login = $1 and answer_event_id = $2`, login, ask.event).Scan(&keyless)
+	}
+	if err == nil && keyless {
+		return ", its own row without keys"
+	}
+	return ""
 }
 
 func (w *fillWorld) readSums(t *testing.T, p *dispatchProcess, docs []*fillDoc) {
@@ -298,6 +345,8 @@ func (w *fillWorld) bulk(t *testing.T, files, blocks, questions int) string {
 	w.exec(t, `update key_fills set started_at = null, done_at = null, next_block = 0, stale = 0, filled = 0, unsourced = null where done_at is null`)
 	t.Logf("the steps that ended before the fill: %s", fillRead[string](t, w, `select coalesce(string_agg(table_name, ', ' order by table_name), '') from key_fills where done_at is not null`))
 	w.exec(t, `update key_fills set done_at = now() where table_name = 'search_items' and started_at is null and next_block = 0 and done_at is null`)
+	w.exec(t, `create index tester_mixed on agreements (md5(id::text)); cluster agreements using tester_mixed; drop index tester_mixed;
+		create index tester_mixed_keeps on decision_keeps (md5(artifact_id::text || block_id)); cluster decision_keeps using tester_mixed_keeps; drop index tester_mixed_keeps`)
 	w.exec(t, `vacuum analyze`)
 	sizes := fillRead[string](t, w, `select string_agg(format('%s %s rows in %s blocks', c.relname, c.reltuples::bigint, pg_relation_size(c.oid) / 8192), ', ' order by c.relname)
 		from pg_class c where c.relname in ('agreements', 'decision_keeps', 'artifacts', 'asks', 'artifact_versions', 'events', 'graph_tuples') and c.relkind in ('r', 'p')`)
@@ -356,6 +405,7 @@ type fillLoad struct {
 	stopped chan struct{}
 	done    sync.WaitGroup
 	logs    []agreementLog
+	logins  []string
 }
 
 func (w *fillWorld) start(t *testing.T, prefix string, withState func(p *dispatchProcess) bool, servers ...*dispatchProcess) *fillLoad {
@@ -375,25 +425,31 @@ func (w *fillWorld) start(t *testing.T, prefix string, withState func(p *dispatc
 		login := fmt.Sprintf("%s%d", prefix, n)
 		agent := (&agreementScene{b: w.b}).agentOf(t, servers[n%len(servers)], login)
 		makers, log, random := []agreer{{login: login}, agent}, agreementLog{}, rand.New(rand.NewPCG(seed, uint64(n)))
-		w.people, load.logs = append(w.people, login), append(load.logs, log)
+		maps.Copy(log, w.old[login])
+		w.people, load.logs, load.logins = append(w.people, login), append(load.logs, log), append(load.logins, login)
 		kept := map[string]*fillDoc{}
+		maps.Copy(kept, w.oldDocs[login])
 		load.done.Go(func() {
 			for going() {
 				server, by := servers[random.IntN(len(servers))], makers[random.IntN(2)]
 				began, roll := time.Now(), random.IntN(100)
 				switch {
 				case roll < 45:
-					agreed := random.IntN(3) > 0
-					err := markAnswer(server, log, by, w.asks[random.IntN(len(w.asks))], agreed)
-					w.note(map[bool]string{true: "agree with an answer", false: "take back from an answer"}[agreed], began, err)
+					agreed, ask := random.IntN(3) > 0, w.asks[random.IntN(len(w.asks))]
+					row := w.withoutKeys(login, "", nil, ask)
+					began = time.Now()
+					err := markAnswer(server, log, by, ask, agreed)
+					w.note(map[bool]string{true: "agree with an answer", false: "take back from an answer"}[agreed]+row, began, err)
 				case roll < 85 || len(kept) == 0:
 					doc := w.docs[random.IntN(len(w.docs))]
 					block, route := doc.name+string(rune('a'+random.IntN(2))), postKeep
 					if by.token == "" && withState(server) {
 						route = agreementRoute(random.IntN(2))
 					}
+					row := w.withoutKeys(login, block, doc, answeredAsk{})
+					began = time.Now()
 					made, err := w.scene(doc).keep(server, by, block, route)
-					w.note("agree with a decision", began, err)
+					w.note("agree with a decision"+row, began, err)
 					if err == nil {
 						log.agree(w.keyOf(by, doc, block), made)
 						kept[block] = doc
@@ -402,8 +458,10 @@ func (w *fillWorld) start(t *testing.T, prefix string, withState func(p *dispatc
 					blocks := slices.Sorted(maps.Keys(kept))
 					block := blocks[random.IntN(len(blocks))]
 					doc := kept[block]
+					row := w.withoutKeys(login, block, doc, answeredAsk{})
+					began = time.Now()
 					err := w.takeBack(makers[0], doc, block)
-					w.note("take back from a decision (store)", began, err)
+					w.note("take back from a decision (store)"+row, began, err)
 					if err == nil {
 						log.takeBack(makers[0], "the decision "+block+" of "+doc.id)
 						delete(kept, block)
@@ -449,7 +507,8 @@ func (w *fillWorld) start(t *testing.T, prefix string, withState func(p *dispatc
 func (l *fillLoad) end() {
 	close(l.stopped)
 	l.done.Wait()
-	for _, log := range l.logs {
+	for n, log := range l.logs {
+		maps.DeleteFunc(l.w.log, func(key agreementKey, _ agreementRow) bool { return key.login == l.logins[n] })
 		maps.Copy(l.w.log, log)
 	}
 }
@@ -493,7 +552,7 @@ func (w *fillWorld) report(t *testing.T, name string, from, to time.Time) (refus
 		at := func(share float64) time.Duration {
 			return g.took[int(share*float64(len(g.took)-1))].Round(time.Millisecond)
 		}
-		fmt.Fprintf(&out, "\n  %-36s %6d writes, %d refused, %d over 3 s, median %s, 99%% %s, longest %s", kind, len(g.took), g.refused, g.slow, at(0.5), at(0.99), at(1))
+		fmt.Fprintf(&out, "\n  %-60s %6d writes, %d refused, %d over 3 s, median %s, 99%% %s, longest %s", kind, len(g.took), g.refused, g.slow, at(0.5), at(0.99), at(1))
 		for _, err := range g.errs {
 			fmt.Fprintf(&out, "\n      %s", err)
 		}
