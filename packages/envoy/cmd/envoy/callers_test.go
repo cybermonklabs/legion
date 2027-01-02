@@ -55,6 +55,8 @@ var notCommands = []notCommand{
 	{"packages/envoy/internal/bus/role_lane.go", "envoy role lane:", "a log message of the listener's role lane"},
 	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy message ID key`", "the startup log line of each NATS client that reads the message ID key"},
 	{"packages/envoy/cmd/envoy/examples_test.go", "envoy topic follow --no-such-flag notifications.team.example", "a test that holds envoy to refuse an unknown flag"},
+	{"packages/envoy/cmd/envoy/args_table_test.go", `"envoy session send --token"`, "the control of TestNoFlagTakesASecret, which names the flag it plants in a fixture catalogue; no program runs it"},
+	{"packages/envoy/cmd/envoy/args_table_test.go", `"envoy session send --auth"`, "the control of TestNoFlagTakesASecret, which names the second flag it plants in a fixture catalogue; no program runs it"},
 	{"packages/claude-envoy/.changes/unreleased/INFRA-3469-Removed-20261231-025838.yaml", "`bin/envoy-send.ts` is gone", "this change's release note, which says that envoy-send is gone"},
 	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats keeper restored the stream`", "the stream keeper's success log"},
 	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats keeper raised a bucket`", "the stream keeper's bucket replication log"},
@@ -140,13 +142,13 @@ func skippedPath(path string) bool {
 
 type formCheck struct {
 	root    *cobra.Command
-	program *clikit.Program
+	program func() *clikit.Program
 	table   []clikit.MigrationRow
 }
 
 func newFormCheck(table []clikit.MigrationRow) formCheck {
-	program := newProgram(table)
-	return formCheck{root: program.Root, program: program, table: table}
+	program := func() *clikit.Program { return newProgram(table) }
+	return formCheck{root: program().Root, program: program, table: table}
 }
 
 func oldCommand(row clikit.MigrationRow) string {
@@ -165,19 +167,98 @@ func (c formCheck) retires(command string) bool {
 	return slices.ContainsFunc(c.table, func(row clikit.MigrationRow) bool { return retiresCommand(row, command) })
 }
 
-func (c formCheck) tableRefusal(args []string, group *cobra.Command, words []string) []string {
+func (c formCheck) tableRefusal(args []string) []string {
 	if c.program == nil {
 		return nil
 	}
-	_, err := c.program.Before(args)
-	if err == nil && c.program.GroupError != nil && group != nil && len(words) > 0 {
-		err = c.program.GroupError(group, words)
-	}
 	var refusal *clikit.CommandError
-	if !errors.As(err, &refusal) {
+	if !errors.As(callProgram(c.program(), args).table, &refusal) {
 		return nil
 	}
 	return refusalLines(refusal)
+}
+
+type programStep int
+
+const (
+	runs programStep = iota
+	retiredRefuses
+	noCommand
+	flagRefused
+	printsHelp
+	groupRefuses
+	groupRunRefuses
+	hiddenFlagRefuses
+)
+
+type programAnswer struct {
+	step    programStep
+	cmd     *cobra.Command
+	refusal error
+	table   error
+}
+
+func callProgram(program *clikit.Program, args []string) programAnswer {
+	program.Root.SetOut(io.Discard)
+	program.Root.SetErr(io.Discard)
+	program.Settings = new(clikit.Settings)
+	var retired *cobra.Command
+	if program.Retired != nil && len(args) > 0 {
+		first := args[0]
+		if first == "help" && len(args) > 1 {
+			first = args[1]
+		}
+		if retired = program.Retired(first); retired != nil {
+			retired.Hidden = true
+			program.Root.AddCommand(retired)
+		}
+	}
+	var fromTable error
+	if groupError := program.GroupError; groupError != nil {
+		program.GroupError = func(cmd *cobra.Command, words []string) error {
+			fromTable = groupError(cmd, words)
+			return fromTable
+		}
+	}
+	cmd, rest, err := program.Root.Find(args)
+	switch {
+	case err != nil:
+		return programAnswer{step: noCommand, cmd: cmd, refusal: err}
+	case retired != nil && cmd == retired:
+		if err := cmd.ValidateArgs(rest); err != nil {
+			return programAnswer{step: retiredRefuses, cmd: program.Root, refusal: err, table: err}
+		}
+		return programAnswer{step: runs, cmd: program.Root}
+	}
+	if err := cmd.ParseFlags(rest); err != nil {
+		return programAnswer{step: flagRefused, cmd: cmd, refusal: err}
+	}
+	if help, _ := cmd.Flags().GetBool("help"); help {
+		return programAnswer{step: printsHelp, cmd: cmd}
+	}
+	words := cmd.Flags().Args()
+	switch {
+	case cmd.HasSubCommands():
+		if err := cmd.ValidateArgs(words); err != nil {
+			return programAnswer{step: groupRefuses, cmd: cmd, refusal: err, table: fromTable}
+		}
+		if cmd.RunE != nil {
+			if err := cmd.RunE(cmd, words); err != nil {
+				return programAnswer{step: groupRunRefuses, cmd: cmd, refusal: err, table: err}
+			}
+		}
+	case setsHiddenFlag(cmd):
+		if err := cmd.ValidateArgs(words); err != nil {
+			return programAnswer{step: hiddenFlagRefuses, cmd: cmd, refusal: err, table: err}
+		}
+	}
+	return programAnswer{step: runs, cmd: cmd}
+}
+
+func setsHiddenFlag(cmd *cobra.Command) bool {
+	set := false
+	cmd.Flags().Visit(func(f *pflag.Flag) { set = set || f.Hidden })
+	return set
 }
 
 func refusalLines(refusal *clikit.CommandError) []string {
@@ -260,7 +341,7 @@ func argument(w word, p place) string {
 			return noWord
 		}
 		return "--"
-	case placeholderWord(w, p):
+	case placeholderArgument(w, p):
 		return noWord
 	case isFlag(w):
 		if before, after, ok := strings.Cut(w.text, "="); ok {
@@ -317,7 +398,7 @@ func unknownFlagName(err error) string {
 
 var metavariable = regexp.MustCompile(`^[A-Z][A-Z0-9_]*$`)
 
-func placeholderWord(w word, p place) bool {
+func placeholderArgument(w word, p place) bool {
 	return w.opaque || (p != shellCommand && !w.quoted && (w.text == "..." || w.text == "…" || metavariable.MatchString(trimmed(w.text))))
 }
 
@@ -351,20 +432,14 @@ func (c formCheck) problem(words []word, p place) formVerdict {
 	for i, w := range words {
 		args[i] = argument(w, p)
 	}
-	cmd, rest, findErr := c.root.Find(args)
+	cmd, rest, _ := c.root.Find(args)
 	loose := flagsOf(cmd)
 	loose.ParseErrorsAllowlist.UnknownFlags = true
 	_ = loose.Parse(rest)
 	strict := flagsOf(cmd)
 	strictErr := strict.Parse(rest)
 	unknown := unknownFlagName(strictErr)
-	refusal := sync.OnceValue(func() []string {
-		var group *cobra.Command
-		if findErr == nil && cmd.HasSubCommands() && strictErr == nil {
-			group = cmd
-		}
-		return c.tableRefusal(args, group, strict.Args())
-	})
+	refusal := sync.OnceValue(func() []string { return c.tableRefusal(args) })
 	retiredGroup := func() (formVerdict, bool) {
 		if c.retires(cmd.Name()) && cmd.Parent() == c.root && cmd.HasSubCommands() {
 			return c.oldForm(cmd.Name(), refusal()), true
@@ -825,30 +900,29 @@ func TestAValuedFlagTakesTheNextWord(t *testing.T) {
 }
 
 func programRefuses(args []string) (bool, string) {
-	program := newProgram(migration)
-	if _, err := program.Before(args); err != nil {
+	answer := callProgram(newProgram(migration), args)
+	path, err := answer.cmd.CommandPath(), answer.refusal
+	switch answer.step {
+	case retiredRefuses:
 		return true, "refuses it by the migration table: " + refusalReason(err)
-	}
-	cmd, rest, err := program.Root.Find(args)
-	if err != nil {
+	case noCommand:
 		return true, "finds no command: " + err.Error()
-	}
-	if err := cmd.ParseFlags(rest); err != nil {
+	case flagRefused:
 		var unknown *pflag.NotExistError
 		if errors.As(err, &unknown) {
-			return true, "refuses a flag of " + cmd.CommandPath() + ": " + err.Error()
+			return true, "refuses a flag of " + path + ": " + err.Error()
 		}
-		return false, "runs " + cmd.CommandPath() + " with a flag value that the contract does not judge: " + err.Error()
+		return false, "runs " + path + " with a flag value that the contract does not judge: " + err.Error()
+	case printsHelp:
+		return false, "prints the help of " + path
+	case groupRefuses:
+		return true, "refuses a word after " + path + ": " + refusalReason(err)
+	case groupRunRefuses:
+		return true, "refuses " + path + " with no word after it: " + refusalReason(err)
+	case hiddenFlagRefuses:
+		return true, "refuses a hidden flag of " + path + ": " + refusalReason(err)
 	}
-	if help, _ := cmd.Flags().GetBool("help"); help {
-		return false, "prints the help of " + cmd.CommandPath()
-	}
-	if cmd.HasSubCommands() {
-		if err := cmd.ValidateArgs(cmd.Flags().Args()); err != nil {
-			return true, "refuses a word after " + cmd.CommandPath() + ": " + refusalReason(err)
-		}
-	}
-	return false, "runs " + cmd.CommandPath()
+	return false, "runs " + path
 }
 
 func refusalReason(err error) string {
@@ -981,18 +1055,20 @@ func TestAnAgreementExceptionExcusesOnlyItsOwnDisagreement(t *testing.T) {
 }
 
 // TestProgramRefusesQuotesTheTableRefusal holds the reason that the agreement test prints to the
-// lines that envoy prints (refusalLines) for an old form, for a bare envoy role and for a word that
-// a group does not know, of envoy role and of envoy session: each problem, then each line of the
-// hint, such as the new form and the note of envoy ps --json.
+// lines that envoy prints (refusalLines) for an old form, for a bare envoy role, for a word that a
+// group does not know, of envoy role and of envoy session, and for --source envoy, a hidden flag of
+// envoy topic publish: each problem, then each line of the hint, such as the new form and the note
+// of envoy ps --json.
 func TestProgramRefusesQuotesTheTableRefusal(t *testing.T) {
 	for _, tc := range []struct {
 		args []string
 		want string
 	}{
 		{[]string{"ps", "--json"}, "refuses it by the migration table: The old command envoy ps is retired. Use its new form: envoy session list --json One page keeps the bare JSON array."},
-		{[]string{"role"}, "refuses it by the migration table: envoy role names no ROLE. Use envoy role view ROLE to look up a role, or envoy role --help for the role commands."},
+		{[]string{"role"}, "refuses envoy role with no word after it: envoy role names no ROLE. Use envoy role view ROLE to look up a role, or envoy help role for the role commands."},
 		{[]string{"role", "ops-lead"}, "refuses a word after envoy role: Unknown command \"ops-lead\" for \"envoy role\". The old command envoy role is retired. Use its new form: envoy role view ROLE"},
 		{[]string{"session", "zz"}, "refuses a word after envoy session: Unknown command \"zz\" for \"envoy session\"."},
+		{[]string{"topic", "publish", "example", "--source", "envoy", "--message-file", "-"}, "refuses a hidden flag of envoy topic publish: Remove --source envoy: every message has source agent. Use: envoy topic publish TOPIC --message-file -"},
 	} {
 		if refused, why := programRefuses(tc.args); !refused || why != tc.want {
 			t.Errorf("envoy %s: programRefuses gave %t, %q, want true, %q", strings.Join(tc.args, " "), refused, why, tc.want)
@@ -1015,8 +1091,10 @@ func TestTheFormCheckReadsTheMigrationTable(t *testing.T) {
 
 // TestTheFormCheckNamesTheCommandPathsWhereTheProgramPicksNoRow builds the check from a fixture
 // table, whose new forms no real table holds, and reads old forms for which the program picks no
-// row of it: envoy broadcast alone, and envoy role --json with no ROLE. The check names the command
-// path of each new form of the command's rows, each path once and in the order of the table.
+// row of it: a retired word after a root flag, envoy --version broadcast, whose first word the
+// program's Retired does not take, and two words after envoy role, which no row of envoy role takes.
+// The check names the command path of each new form of the command's rows, each path once and in
+// the order of the table.
 func TestTheFormCheckNamesTheCommandPathsWhereTheProgramPicksNoRow(t *testing.T) {
 	check := newFormCheck([]clikit.MigrationRow{
 		{Old: "envoy broadcast WORD...", Class: retired, New: []string{"envoy zz yy --message TEXT"}},
@@ -1025,8 +1103,8 @@ func TestTheFormCheckNamesTheCommandPathsWhereTheProgramPicksNoRow(t *testing.T)
 		{Old: "envoy role --json ROLE", Class: retired, New: []string{"envoy ww ROLE --json"}},
 	})
 	for _, tc := range []struct{ path, text, want string }{
-		{"cmd/a/main.go", "cmd := exec.Command(\"envoy\", \"broadcast\")\n", "envoy broadcast is retired: use envoy zz yy"},
-		{"docs/a.md", "Run `envoy role --json`.\n", "envoy role is split: use envoy zz xx or envoy ww"},
+		{"cmd/a/main.go", "cmd := exec.Command(\"envoy\", \"--version\", \"broadcast\")\n", "envoy broadcast is retired: use envoy zz yy"},
+		{"docs/a.md", "Run `envoy role a b`.\n", "envoy role is split: use envoy zz xx or envoy ww"},
 	} {
 		if found := check.text(tc.path, []byte(tc.text)); len(found.forms) != 1 || found.forms[0].problem != tc.want {
 			t.Errorf("the check found %+v in %q, want one form: %s", found.forms, tc.text, tc.want)
@@ -1034,20 +1112,26 @@ func TestTheFormCheckNamesTheCommandPathsWhereTheProgramPicksNoRow(t *testing.T)
 	}
 }
 
-// TestTheFormCheckAsksForTheProgramsRefusalOnce counts the check's calls of the program's Before
-// while it judges one old form: a bare envoy role in a shell command, an old form of the root, an
-// old group with an unknown flag and an old group with a word that the group does not know. The
-// check asks for the program's refusal of the words once for each.
+// TestTheFormCheckAsksForTheProgramsRefusalOnce counts the check's calls of the program's Retired,
+// the first step of the program's refusal of a call, while it judges one old form: a bare envoy role
+// in a shell command, an old form of the root, an old group with an unknown flag and an old group
+// with a word that the group does not know. The check asks for the program's refusal of the words
+// once for each.
 func TestTheFormCheckAsksForTheProgramsRefusalOnce(t *testing.T) {
 	for _, text := range []string{"envoy role", "envoy ps --json", "envoy role --json", "envoy role ops-lead"} {
 		check := newFormCheck(migration)
-		before, calls := check.program.Before, 0
-		check.program.Before = func(args []string) (*cobra.Command, error) {
-			calls++
-			return before(args)
+		fresh, calls := check.program, 0
+		check.program = func() *clikit.Program {
+			program := fresh()
+			retired := program.Retired
+			program.Retired = func(first string) *cobra.Command {
+				calls++
+				return retired(first)
+			}
+			return program
 		}
 		if found := check.text("scripts/a.sh", []byte("#!/bin/sh\n"+text+"\n")); len(found.forms) != 1 || calls != 1 {
-			t.Errorf("%s: the check found %+v and called Before %d times, want one form and one call", text, found.forms, calls)
+			t.Errorf("%s: the check found %+v and called Retired %d times, want one form and one call", text, found.forms, calls)
 		}
 	}
 }

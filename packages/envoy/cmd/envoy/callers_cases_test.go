@@ -637,7 +637,7 @@ var callerCases = []callerCase{
 	pass("c-yaml-values", "deploy/a.yaml", "values: [-i, envoy, get, --output=json]\n"),
 	pass("c-json-in-string", "src/a.ts", "const data = \"[\\\"-i\\\", \\\"envoy\\\", \\\"get\\\", \\\"--output=json\\\"]\""),
 	limited(byVariable, "c-which-unknown", "scripts/a.py", "subprocess.run([shutil.which(\"envoy\"), \"unknown\", \"--flag\"])"),
-	findExact("c-bare-role-shell", "scripts/a.sh", "#!/bin/sh\nenvoy role\n", 2, "envoy role is refused: envoy role names no ROLE. Use envoy role view ROLE to look up a role, or envoy role --help for the role commands."),
+	findExact("c-bare-role-shell", "scripts/a.sh", "#!/bin/sh\nenvoy role\n", 2, "envoy role is refused: envoy role names no ROLE. Use envoy role view ROLE to look up a role, or envoy help role for the role commands."),
 	limited(byMention, "c-bare-role-fence", "docs/a.md", "```sh\nenvoy role\n```\n"),
 	pass("c-python-name-current", "scripts/example.py", "ENVOY = \"envoy\"\nsubprocess.run([ENVOY, \"session\", \"list\", \"--json\"])\n"),
 }
