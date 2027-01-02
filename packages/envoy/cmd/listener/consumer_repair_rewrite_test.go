@@ -581,7 +581,11 @@ func repairRewriteRefusals(t *testing.T) {
 	r.deleter.rewrites.stopping()
 	r.deleter.rewrites.await(testwait.Context(t))
 	r.wire.syncConsumer(t, r.deleter.deps.consumers.consumers)
-	_, outcomes := r.window.sent()
+	var outcomes map[string]int
+	testwait.Eventually(t, "the compare-and-swap that the context's end cut off to return", func() bool {
+		_, outcomes = r.window.sent()
+		return outcomes["refused"] >= int(attempts.Load())
+	})
 	if outcomes["refused"] < 2 {
 		t.Errorf("the rewrite loop had %d refused compare-and-swaps, want repeated refusals before its context ended", outcomes["refused"])
 	}
