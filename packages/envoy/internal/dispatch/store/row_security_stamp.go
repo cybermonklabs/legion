@@ -93,6 +93,7 @@ func (l RowSecurityList) oneStampSQL(name string, form stampForm) (string, error
 		return "", err
 	}
 	body.WriteString(twin)
+	body.WriteString(l.keptFactsSQL(name))
 	left := l.leftToFill(name)
 	if left != "" && !table.TargetOnly {
 		body.WriteString("if tg_name = 'zz_row_security_stamp_unfilled' and not (" + l.unfilledKeys(name, "old") + ") and " + left + " then\n  return new;\nend if;\n")
@@ -140,7 +141,13 @@ func (l RowSecurityList) oneStampSQL(name string, form stampForm) (string, error
 				return "", err
 			}
 		}
+		if table.FactsKeptWhen != "" {
+			body.WriteString("if not facts_kept then\n")
+		}
 		fmt.Fprintf(&body, "t := new;\nif tg_op = 'INSERT' or replacing then\n  new.writer_origin := null;\n  if nullif(current_setting('dispatch.viewer_open', true), '') is not null then\n    new.writer_project := public.dispatch_viewer_project();\n    new.writer_person := public.dispatch_viewer_person();\n    new.writer_recorded := true;\n  else\n    new.writer_project := (%s)->>'project';\n    new.writer_person := case when (%s)->>'kind' = 'user' then (%s)->>'id' end;\n    new.writer_recorded := false;\n  end if;\nelse\n  new.writer_origin := old.writer_origin;\nend if;\n%st := new;\nif tg_op = 'INSERT' or replacing or was_unfilled or new.writer_project_known is null then\n  select * into recorded_writer from %s;\n  awaited := recorded_writer.awaited%s;\nend if;\nif tg_op = 'INSERT' or replacing or new.writer_project_known is null then\n  new.writer_project := recorded_writer.writer_project;\n  new.writer_project_known := recorded_writer.writer_project_known;\n%send if;\n", actor, actor, actor, decision, writer, addressed, recipient)
+		if table.FactsKeptWhen != "" {
+			body.WriteString("end if;\n")
+		}
 	}
 	body.WriteString("t := new;\n")
 	guardParent := l.stampGuardsParent(name)
@@ -246,6 +253,9 @@ func (l RowSecurityList) oneStampSQL(name string, form stampForm) (string, error
 	fmt.Fprintf(&renderedBody, "create or replace function public.%s_row_security_stamp() returns trigger\nlanguage plpgsql volatile security definer set search_path = pg_catalog, public, pg_temp%s as $$\ndeclare\n  t public.%s%%rowtype;\n%s  k record;\n  recorded_writer record;\n  replacing boolean := false; copy_replacing boolean := false; was_unfilled boolean := true; copy_pending boolean := false;\n", name+form.suffix(), table.planSettings(), name, opened)
 	if twin != "" || table.ErrorAuthorFrom != "" {
 		renderedBody.WriteString("  twin record;\n")
+	}
+	if table.FactsKeptWhen != "" {
+		renderedBody.WriteString("  facts_kept boolean := false;\n")
 	}
 	switch {
 	case name == "message_deliveries" || name == "comment_deliveries":
@@ -438,6 +448,9 @@ func changedColumns(columns []string) string {
 
 func (l RowSecurityList) replacedColumns(name string, form stampForm) ([]string, error) {
 	table, replaced := l[name], slices.Clone(replacedContent[name+form.suffix()])
+	if !slices.Contains(messageTables, name) && !table.readsMessage() {
+		replaced = slices.DeleteFunc(replaced, func(column string) bool { return column == "message_id" })
+	}
 	if !table.Writer || table.TargetOnly {
 		return replaced, nil
 	}

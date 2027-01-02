@@ -41,7 +41,6 @@ func TestAKindReservableForItsAuthorIsNamedInEachIndexThatHoldsIt(t *testing.T) 
 		{"artifact", []string{"document graph: artifact at author", "word counts: artifact at author"}},
 		{"ask", []string{"ask graph: ask at author", "word counts: ask at author"}},
 		{"comment", []string{"comment graph: comment at author", "word counts: comment at author"}},
-		{"message", []string{"message graph: message at author"}},
 		{"block", []string{"document graph: block at author"}},
 		{"comment_block", []string{"comment graph: comment_block at author"}},
 		{graphstore.KindLens, nil},

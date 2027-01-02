@@ -35,7 +35,6 @@ var callersTriggers = map[string]string{
 	"backlink_mark_block_refs":         ownerWithTheKeptCounts,
 	"backlink_mark_comment_block_refs": ownerWithTheKeptCounts,
 	"backlink_mark_graph_tuples":       ownerWithTheKeptCounts,
-	"backlink_mark_message_block_refs": ownerWithTheKeptCounts,
 	"backlink_mark_refs":               ownerWithTheKeptCounts,
 	"search_text_versions_inserted": "only the fill of the keyword index inserts into search_text_versions, as the tables' owner. " +
 		"Once a request writes there, it runs as its owner, since it ends the item's earlier versions",

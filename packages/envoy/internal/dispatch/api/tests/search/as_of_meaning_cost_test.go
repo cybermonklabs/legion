@@ -140,7 +140,7 @@ func asOfSyntheticUnit(random *rand.Rand, components []float64) {
 }
 
 var asOfSyntheticVectorIndexes = []string{
-	"embeddings_cosine_issue", "embeddings_cosine_ask_part", "embeddings_cosine_message_block",
+	"embeddings_cosine_issue", "embeddings_cosine_ask_part",
 }
 
 func dropAsOfSyntheticVectorIndexes(t testing.TB, database *store.Store) {

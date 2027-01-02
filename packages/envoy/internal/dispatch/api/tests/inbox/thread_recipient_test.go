@@ -4,13 +4,10 @@ package inbox_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
@@ -28,9 +25,8 @@ import (
 // after an edit by either build gives the post another mention. A reply keeps the session it was
 // written to in the same way, whichever build wrote it, and one written to nobody has none. A
 // session's answer, whose comment is written to nobody, has the target of the attempt it answers, and
-// a Retry goes there, as the release before copied it into the answer. A base post keeps its
-// message's target, and a release-one post has no message. The comment's read marks the added mention
-// alone with added_at, and says of the comment of a message alone that it moved; the edit's event
+// a Retry goes there, as the release before copied it into the answer. The comment's read marks the
+// added mention alone with added_at, and says of a base post alone that it moved; the edit's event
 // carries neither member.
 //
 // Production change that fails it: a reader that counts the mentions the post holds now, one that
@@ -44,16 +40,18 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 		t.Helper()
 		var id string
 		if err := rig.Database.Pool.QueryRow(ctx, `
-			insert into messages (issue_key, author, body, in_reply_to, target)
-			values ($1, '{"kind":"user","id":"alice"}', 'Can this ship?', $2, $3) returning id::text`, rig.Issue, parent, target).Scan(&id); err != nil {
+			insert into comments (issue_key, author, body, reply_to, answers, moved)
+			values ($1, '{"kind":"user","id":"alice"}', 'Can this ship?', $2, $2, true) returning id::text`, rig.Issue, parent).Scan(&id); err != nil {
 			t.Fatalf("write the base's message: %v", err)
 		}
 		if target == nil {
 			return id
 		}
+		apitest.SeedExec(t, rig.Database, "the mention of the base's message", `
+			insert into comment_mentions (comment_id, target, delivery, resolved_session_id) values ($1, $2, 'steer', $3)`, id, *target, apitest.DirectSession)
 		if _, err := rig.Database.Pool.Exec(ctx, `
-			insert into message_deliveries (message_id, attempt, delivery, session_id, state, envelope_id, requested_by)
-			values ($1, 1, 'steer', $2, 'sent', 'envelope-base', '{"kind":"user","id":"alice"}')`, id, apitest.DirectSession); err != nil {
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state, envelope_id, requested_by, queues_unknown_session)
+			values ($1, $2, 1, 'steer', $3, 'sent', 'envelope-base', '{"kind":"user","id":"alice"}', true)`, id, *target, apitest.DirectSession); err != nil {
 			t.Fatalf("write the attempt of the base's message: %v", err)
 		}
 		return id
@@ -116,34 +114,28 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 		target, want *string
 		edit         func(*testing.T, string)
 		reply        bool
-		alone        bool
+		moved        bool
 	}{
-		{name: "a base message to a session, edited on release one", write: base, target: new(written), want: new(written), edit: releaseOneEdit},
-		{name: "a base message to a session, edited on the base", write: base, target: new(written), want: new(written), edit: baseEdit},
-		{name: "a base message to nobody, edited on release one", write: base, edit: releaseOneEdit},
-		{name: "a base message to nobody, edited on the base", write: base, edit: baseEdit},
-		{name: "a message route's post to a session, edited on release one", write: route, target: new(written), want: new(written), edit: releaseOneEdit, alone: true},
-		{name: "a message route's post to nobody, edited on release one", write: route, edit: releaseOneEdit, alone: true},
-		{name: "a base reply to a session, edited on release one", write: baseReply, target: new(written), want: new(written), edit: releaseOneEdit, reply: true},
-		{name: "a base reply to a session, edited on the base", write: baseReply, target: new(written), want: new(written), edit: baseEdit, reply: true},
-		{name: "a base reply to nobody, edited on release one", write: baseReply, edit: releaseOneEdit, reply: true},
-		{name: "a base reply to nobody, edited on the base", write: baseReply, edit: baseEdit, reply: true},
-		{name: "a release-one reply to a session, edited on release one", write: releaseOneReply, target: new(written), want: new(written), edit: releaseOneEdit, reply: true, alone: true},
-		{name: "a release-one reply to a session, edited on the base", write: releaseOneReply, target: new(written), want: new(written), edit: baseEdit, reply: true, alone: true},
-		{name: "a release-one reply to nobody, edited on release one", write: releaseOneReply, edit: releaseOneEdit, reply: true, alone: true},
-		{name: "a release-one reply to nobody, edited on the base", write: releaseOneReply, edit: baseEdit, reply: true, alone: true},
-		{name: "a session's answer, edited on the base", write: answer, want: new(written), edit: baseEdit, reply: true, alone: true},
+		{name: "a base message to a session, edited on release one", write: base, target: new(written), want: new(written), edit: releaseOneEdit, moved: true},
+		{name: "a base message to a session, edited on the base", write: base, target: new(written), want: new(written), edit: baseEdit, moved: true},
+		{name: "a base message to nobody, edited on release one", write: base, edit: releaseOneEdit, moved: true},
+		{name: "a base message to nobody, edited on the base", write: base, edit: baseEdit, moved: true},
+		{name: "a message route's post to a session, edited on release one", write: route, target: new(written), want: new(written), edit: releaseOneEdit},
+		{name: "a message route's post to nobody, edited on release one", write: route, edit: releaseOneEdit},
+		{name: "a base reply to a session, edited on release one", write: baseReply, target: new(written), want: new(written), edit: releaseOneEdit, reply: true, moved: true},
+		{name: "a base reply to a session, edited on the base", write: baseReply, target: new(written), want: new(written), edit: baseEdit, reply: true, moved: true},
+		{name: "a base reply to nobody, edited on release one", write: baseReply, edit: releaseOneEdit, reply: true, moved: true},
+		{name: "a base reply to nobody, edited on the base", write: baseReply, edit: baseEdit, reply: true, moved: true},
+		{name: "a release-one reply to a session, edited on release one", write: releaseOneReply, target: new(written), want: new(written), edit: releaseOneEdit, reply: true},
+		{name: "a release-one reply to a session, edited on the base", write: releaseOneReply, target: new(written), want: new(written), edit: baseEdit, reply: true},
+		{name: "a release-one reply to nobody, edited on release one", write: releaseOneReply, edit: releaseOneEdit, reply: true},
+		{name: "a release-one reply to nobody, edited on the base", write: releaseOneReply, edit: baseEdit, reply: true},
+		{name: "a session's answer, edited on the base", write: answer, want: new(written), edit: baseEdit, reply: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			want := core.DerefForTest(row.want)
 			post := row.write(t, row.target)
 			row.edit(t, post)
-
-			var side *string
-			err := rig.Database.Pool.QueryRow(ctx, `select target from messages where id = $1`, post).Scan(&side)
-			if row.alone != errors.Is(err, pgx.ErrNoRows) || err != nil && !row.alone || core.DerefForTest(side) != want && !row.alone {
-				t.Errorf("the message's target = %q (%v), want %q", core.DerefForTest(side), err, want)
-			}
 
 			single := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+rig.Issue+"/messages/"+post, nil, "alice")
 			apitest.RequireTaken(t, "read the post at its issue's message route", single, http.StatusOK)
@@ -166,8 +158,8 @@ func TestAThreadsRecipientIsTheMentionItsFirstPostWasWrittenWith(t *testing.T) {
 			comment := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/comments/"+post, nil, "alice")
 			apitest.RequireTaken(t, "read the comment", comment, http.StatusOK)
 			read := apitest.DecodeBody[conversationkit.CommentReadForTest](t, comment).Comment
-			if read.Moved == row.alone {
-				t.Errorf("the comment's read gives moved %v, want %v", read.Moved, !row.alone)
+			if read.Moved != row.moved {
+				t.Errorf("the comment's read gives moved %v, want %v", read.Moved, row.moved)
 			}
 			marks := map[string]bool{}
 			for _, mention := range read.Mentions {

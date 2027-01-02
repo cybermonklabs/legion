@@ -994,7 +994,6 @@ func cutReadsShowOneItemIn(t *testing.T, database *store.Store, items int) {
 			{"artifact", "select ref_key as id from public.artifacts"},
 			{"comment", "select id::text from public.comments"},
 			{"ask", "select id::text from public.asks"},
-			{"message", "select id::text from public.messages"},
 		} {
 			if _, err := database.Pool.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 			select $1, s.id, case $1 when 'artifact' then 'document' else $1 end, case when hashtext('visibility:' || s.id) % $2 = 0 then 'project' else 'author' end,

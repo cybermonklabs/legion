@@ -104,8 +104,9 @@ func plantMessageBy(t *testing.T, f *routedrives.SightFixture, writer string, an
 	t.Helper()
 	id := uuid.NewString()
 	apitest.SeedExec(t, f.Rig.Database, "keep a direct post as a message", `
-		insert into messages (id, in_reply_to, target, author, body) values ($1, $2, $3, $4, 'A note')
-	`, id, answers, target, plantedAuthor(author, writer))
+		insert into comments (id, direct_session_id, reply_to, answers, author, body, moved)
+		values ($1, $2, coalesce((select answered.reply_to from comments answered where answered.id = $3), $3), $4, $5, 'A note', true)
+	`, id, strings.TrimPrefix(target, "session:"), answers, answers, plantedAuthor(author, writer))
 	return id
 }
 

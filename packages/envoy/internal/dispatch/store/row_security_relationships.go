@@ -9,7 +9,7 @@ var relationshipRelations = []string{
 	"delivery_session_groups", "delivery_settings", "deploys", "graph_edges",
 	"graph_edges_ask_block_refs", "graph_edges_asks", "graph_edges_block_refs", "graph_edges_blocks",
 	"graph_edges_comment_block_refs", "graph_edges_comments", "graph_edges_components", "graph_edges_issue_components",
-	"graph_edges_issue_links", "graph_edges_message_block_refs", "graph_edges_messages", "graph_edges_parents",
+	"graph_edges_issue_links", "graph_edges_parents",
 	"graph_edges_refs", "graph_edges_tuples",
 	"graph_nodes", "graph_tuples", "issue_resolved",
 	"merge_bot_build_journal", "merge_bot_first_readiness", "merge_bot_groups", "merge_bot_judgements", "merge_bot_marks", "merge_bot_merges", "merge_bot_outcome_claims",

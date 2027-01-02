@@ -41,7 +41,6 @@ var productionSearchIndexes = []string{
 	`CREATE INDEX search_items_name_bm25_document ON public.search_items USING bm25 (name) WITH (text_config=english) WHERE ((kind = 'document'::text) AND (name <> ''::text))`,
 	`CREATE INDEX search_items_name_bm25 ON public.search_items USING bm25 (((name || ''::text))) WITH (text_config=english) WHERE (name <> ''::text)`,
 	`CREATE INDEX search_items_bm25_ask ON public.search_items USING bm25 (text) WITH (text_config=english) WHERE (kind = 'ask'::text)`,
-	`CREATE INDEX search_items_bm25_message ON public.search_items USING bm25 (text) WITH (text_config=english) WHERE (kind = 'message'::text)`,
 	`CREATE INDEX search_items_bm25_issue ON public.search_items USING bm25 (text) WITH (text_config=english) WHERE (kind = 'issue'::text)`,
 	`CREATE INDEX search_items_bm25_comment ON public.search_items USING bm25 (text) WITH (text_config=english) WHERE (kind = 'comment'::text)`,
 	`CREATE INDEX search_items_bm25_document ON public.search_items USING bm25 (text) WITH (text_config=english) WHERE (kind = 'document'::text)`,

@@ -478,7 +478,7 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 		alter table public.workflow_task_attempts owner to %[1]s;
 		alter table public.workflow_task_attempt_keys owner to %[1]s;
 		alter table public.workflow_task_attempt_keys_fill owner to %[1]s;
-		grant select on public.moved_posts_copy, public.projects, public.workflow_step_fill to %[1]s;
+		grant select on public.projects, public.workflow_step_fill to %[1]s;
 		grant execute on function public.dispatch_equal_request_roles(), public.dispatch_rule_is_false(pg_node_tree, boolean) to %[1]s`, role))
 	exec(t, admin, "grant select on public.release_pass_receipts, public.key_fills to "+role)
 	exec(t, admin, `
@@ -486,9 +486,6 @@ func openAttemptKeysUpgrade(t *testing.T) (admin, old, migrator *store.Store) {
 		insert into public.issues (key, project_key, number, title, created_by, rank)
 			values ('SYN-1', 'SYN', 1, 'First issue', '{"kind":"session","id":"older"}', 'U'),
 			       ('SYN-2', 'SYN', 2, 'Second issue', '{"kind":"session","id":"older"}', 'V')`)
-	if err := readiness.RecordPassReceipt(t.Context(), admin.Pool, readiness.PassMovedPostWritersCopy, attemptKeysRelease); err != nil {
-		t.Fatal(err)
-	}
 	if err := readiness.RecordPassReceipt(t.Context(), admin.Pool, readiness.PassPersonNodesFill, attemptKeysRelease); err != nil {
 		t.Fatal(err)
 	}

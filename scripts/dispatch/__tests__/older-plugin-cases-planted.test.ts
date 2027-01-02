@@ -8,19 +8,19 @@ import { SQL } from "bun";
 import {
   commentId,
   DAY_AFTER,
-  DAY_BEFORE,
   PLANTED,
-  plantBeforeTheRelease,
+  plant,
   RELEASE_AT,
-  release,
 } from "../__fixtures__/older-plugin-cases/planted.ts";
 import {
   type CommentRecord,
   DATABASE_VARIABLE,
   readComments,
+  readEvents,
 } from "../older-plugin-cases/dispatch-records.ts";
 
 const SCRIPT = join(import.meta.dir, "..", "older-plugin-cases.ts");
+const COUNT_BEFORE = join(import.meta.dir, "../__fixtures__/older-plugin-cases/count-before.json");
 const gate = hostGate({
   ...(process.env.LEGION_TEST_PG_DSN
     ? {}
@@ -28,13 +28,11 @@ const gate = hostGate({
 });
 const scratch = temporaryDirectory("older-plugin-cases");
 
-const hoursOf = (day: string) => ({ from: `${day}T10:00:00.000Z`, to: `${day}T16:00:00.000Z` });
+const HOURS = { from: `${DAY_AFTER}T10:00:00.000Z`, to: `${DAY_AFTER}T16:00:00.000Z` };
 
 gate.describe("the count over planted posts", () => {
   let database: OwnDatabase;
-  let after: CommentRecord[];
-  let before: CommentRecord[];
-  let beforeWithoutTheRelease: CommentRecord[];
+  let read: CommentRecord[];
 
   const connect = () => new SQL(database.url, { max: 1 });
 
@@ -42,11 +40,9 @@ gate.describe("the count over planted posts", () => {
     database = await ownDatabase("older_plugin_cases");
     const sql = connect();
     try {
-      await sql.begin(plantBeforeTheRelease);
-      beforeWithoutTheRelease = await readComments(connect, hoursOf(DAY_BEFORE), false);
-      await sql.begin(release);
-      before = await readComments(connect, hoursOf(DAY_BEFORE), false);
-      after = await readComments(connect, hoursOf(DAY_AFTER), true);
+      await sql.begin(plant);
+      const events = await readEvents(connect, HOURS.from, HOURS.to, async () => {});
+      read = await readComments(connect, HOURS, events);
     } finally {
       await sql.close();
     }
@@ -57,25 +53,20 @@ gate.describe("the count over planted posts", () => {
 
   for (const { name, day, reads = {} } of PLANTED) {
     const id = commentId(name);
-    test(`${day === "never" ? "leaves out" : `reads in the day ${day}`} ${name}`, () => {
-      expect(after.filter((comment) => comment.id === id)).toMatchObject(
+    test(`${day === "never" ? "leaves out" : "reads"} ${name}`, () => {
+      expect(read.filter((comment) => comment.id === id)).toMatchObject(
         day === "after" ? [reads] : []
-      );
-      expect(before.filter((comment) => comment.id === id)).toMatchObject(
-        day === "before" ? [reads] : []
       );
     });
   }
 
-  test("reads the day before alike in the schema without the release", () => {
-    expect(beforeWithoutTheRelease).toEqual(before);
-  });
-
-  test("prints the day after the release beside the day before it", async () => {
+  test("prints the day after the release beside the day that a saved count holds", async () => {
     const shown = [
       { sessionId: "s-copy", post: "a comment with a copy, a refused copy and an edit" },
-      { sessionId: "s-comment", post: "a comment of the day before" },
-      { sessionId: "s-message", post: "a message of the day before, with a Retry" },
+      {
+        sessionId: "s-worker",
+        post: "a role's mention that waited, was withdrawn, and got a Retry with no intent",
+      },
     ];
     const lines = (rows: readonly object[]) =>
       rows.map((row) => `${JSON.stringify(row)}\n`).join("");
@@ -105,7 +96,8 @@ gate.describe("the count over planted posts", () => {
     const child = Bun.spawn(
       [
         ...[process.execPath, SCRIPT, "--release-at", RELEASE_AT, "--day", DAY_AFTER],
-        ...["--sessions-attached", lists],
+        ...["--sessions-attached", lists, "--before", COUNT_BEFORE],
+        ...["--counted-at", "2026-12-29T01:00:00.000Z"],
       ],
       {
         env: {
@@ -127,8 +119,8 @@ gate.describe("the count over planted posts", () => {
       `After the release: ${RELEASE_AT} to 2026-12-29T00:00:00.000Z, 5 comments sent to a session.`
     );
     expect(stdout).toContain(
-      `Before the release: ${DAY_BEFORE}T00:00:00.000Z to 2026-12-26T00:00:00.000Z, 3 comments sent to a session.`
+      "Before the release: 2026-12-25T00:00:00.000Z to 2026-12-26T00:00:00.000Z, 3 comments sent to a session."
     );
-    expect(stdout).toContain("| Shown once | 1 / 2 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 1 / 2 |");
+    expect(stdout).toContain("| Shown once | 2 / 2 | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 | 2 / 2 |");
   });
 });

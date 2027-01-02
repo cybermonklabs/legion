@@ -157,7 +157,7 @@ var Rows = []*Row{
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &PullRequestHeadIdentity, &MergeWindowPostBudget, &PriorityMembers,
 	&PersonNodesSession, &PersonNodesPerson, &SourceValue,
 	&MeaningVectorIndexBuild, &MeaningGraphBuilds, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &CommandBarItem, &GitHubSnippetCache, &MergeBotStagingStart,
-	&SessionMoves, &CILaneControls, &CILoss, &GitHubSendAllowances, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&SessionMoves, &CILaneControls, &CILoss, &GitHubSendAllowances, &MergeWindowBase, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &MessageDrop, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 	&IssueCreateExternal, &RecipientsCatchUp,
 	&KeyFillBatchTurn, &SessionFirstUse, &SearchUpkeepRecount, &LegionFenceActivation, &LegionFenceGate,

@@ -34,7 +34,7 @@ func TestWhatBecameOfAHiddenCommentIsForItsReaders(t *testing.T) {
 		name, id string
 		hidden   bool
 	}{
-		{"a post to a hidden agent", agentPost{author: carolWrites, session: agentOfPrivate, body: "Words."}.storeAs(t, request, &writer, "comments"), true},
+		{"a post to a hidden agent", agentPost{author: carolWrites, session: agentOfPrivate, body: "Words."}.store(t, request, &writer), true},
 		{"a comment on a hidden issue", onIssue("DIRPRIV-1"), true},
 		{"a comment on a public issue", onIssue("DIRPUB-1"), false},
 	} {
@@ -104,6 +104,9 @@ func TestARequestWritesACommentBesideTheClosedTables(t *testing.T) {
 func requireCommentWritesBesideClosedTables(t *testing.T, database *Store, request *Pool) {
 	t.Helper()
 	for _, table := range commentCopyTables {
+		if _, stands := RowSecurityClasses[table]; !stands {
+			continue
+		}
 		var rows int
 		if err := request.QueryRow(WithViewer(t.Context(), Viewer{Person: "carol", Open: true, Sees: everyDirectProject}), `select count(*) from `+table).Scan(&rows); !deniedTo(err) {
 			t.Errorf("a request reads %d rows of %s (%v), want its right denied", rows, table, err)
@@ -116,18 +119,27 @@ func requireCommentWritesBesideClosedTables(t *testing.T, database *Store, reque
 		t.Errorf("a direct post: %v", err)
 	}
 
-	changeRow(t, database, `create function owe_texts() returns trigger language plpgsql as $$
+	changeRow(t, database, `create function note_the_copy() returns trigger language plpgsql as $$
 		begin
-			insert into public.comment_block_texts_owed (comment_id, revision, body_sha256, blocks) values (new.id, 1, 'sum', '[]') on conflict do nothing;
+			insert into public.moved_posts_copy (done) values (true) on conflict do nothing;
 			return null;
 		end $$;
-		create trigger owe_texts after update of body on comments for each row execute function owe_texts()`)
+		create trigger note_the_copy after update of body on comments for each row execute function note_the_copy()`)
 	if err := writeAComment(t, request, "d4000000-0000-4000-8000-000000000003", "direct_session_id", agentOfPrivate); !deniedTo(err) {
 		t.Errorf("control: a trigger with the rights of the request writes the closed table: %v, want its right denied", err)
 	}
-	changeRow(t, database, `alter function owe_texts() security definer`)
+	changeRow(t, database, `alter function note_the_copy() security definer`)
 	if err := writeAComment(t, request, "d4000000-0000-4000-8000-000000000004", "direct_session_id", agentOfPrivate); err != nil {
 		t.Errorf("a trigger with the rights of its owner: %v", err)
 	}
-	changeRow(t, database, `drop trigger owe_texts on comments`)
+	changeRow(t, database, `drop trigger note_the_copy on comments`)
+}
+
+func readsRow(t *testing.T, request *Pool, viewer Viewer, table, where, id string) (reads bool) {
+	t.Helper()
+	var role string
+	if err := request.QueryRow(WithViewer(t.Context(), viewer), "select current_user::text, exists (select from "+table+" where "+where+")", id).Scan(&role, &reads); err != nil || role != RequestRole {
+		t.Fatalf("%+v reads %s as %q: %v", viewer, table, role, err)
+	}
+	return reads
 }

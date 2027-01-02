@@ -11,8 +11,7 @@ import (
 )
 
 // TestABroadcastIsStoredBeforeItsCopies: a copy passes the projects of its agent on to the broadcast when it is stored, so
-// the broadcast has to stand by then, whether a copy is a message or a comment. No foreign key says so for a comment, and the
-// trigger here refuses a copy that comes first in either table.
+// the broadcast has to stand by then. No foreign key says so for a comment, and the trigger here refuses a copy that comes first.
 func TestABroadcastIsStoredBeforeItsCopies(t *testing.T) {
 	t.Parallel()
 	listener, _ := apitest.NewBroadcastListener(t, apitest.BroadcastSessions)
@@ -21,11 +20,10 @@ func TestABroadcastIsStoredBeforeItsCopies(t *testing.T) {
 		create function copy_after_its_broadcast() returns trigger language plpgsql as $$
 		begin
 			if new.broadcast_id is not null and not exists (select from public.broadcasts b where b.id = new.broadcast_id) then
-				raise exception 'the copy in % comes before its broadcast', tg_table_name;
+				raise exception 'the copy comes before its broadcast';
 			end if;
 			return new;
 		end $$;
-		create trigger copy_after_its_broadcast before insert on messages for each row execute function copy_after_its_broadcast();
 		create trigger copy_after_its_broadcast before insert on comments for each row execute function copy_after_its_broadcast();`)
 	sent := apitest.PostBroadcast(t, handler, map[string]any{
 		"body": "Status?", "delivery": "btw", "session_ids": []string{"planner", "tester"},
@@ -34,8 +32,7 @@ func TestABroadcastIsStoredBeforeItsCopies(t *testing.T) {
 		t.Fatalf("send the broadcast: status=%d body=%s", sent.Code, sent.Body.String())
 	}
 	var copies int
-	if err := database.Pool.QueryRow(t.Context(), `select count(distinct id) from (select id, broadcast_id from messages union all select id, broadcast_id from comments) copied
-		where broadcast_id = $1::uuid`, apitest.DecodeBody[apitest.BroadcastResponse](t, sent).ID).Scan(&copies); err != nil || copies != 2 {
+	if err := database.Pool.QueryRow(t.Context(), `select count(*) from comments where broadcast_id = $1::uuid`, apitest.DecodeBody[apitest.BroadcastResponse](t, sent).ID).Scan(&copies); err != nil || copies != 2 {
 		t.Errorf("the broadcast has %d copies (%v), want one for each agent", copies, err)
 	}
 

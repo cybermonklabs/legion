@@ -445,7 +445,8 @@ sampled_items() {
       (select count(*) from graph_edges e where e.to_kind = 'ask' and e.to_id = a.id::text) desc, a.created_at desc
   ),
   message_picks as (
-    select distinct on (m.issue_key) m.issue_key || ' newest' as label, m.id from messages m join sampled s on s.key = m.issue_key
+    select distinct on (m.issue_key) m.issue_key || ' newest' as label, m.id from comments m join sampled s on s.key = m.issue_key
+    where m.moved
     order by m.issue_key, m.created_at desc
   ),
   artifact_picks as (

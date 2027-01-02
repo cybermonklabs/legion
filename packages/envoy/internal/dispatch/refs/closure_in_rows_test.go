@@ -140,7 +140,7 @@ func seedManyBlocksAndFewLinks(t *testing.T, pool *store.Pool) manyBlocksAndFewL
 				owner = "OPS-" + strconv.Itoa(index%100+1)
 			}
 			id := seededUUID(random).String()
-			add(tables.items, id, owner, edgesFixtureActor, "Item "+strconv.Itoa(index))
+			add(tables.items, fixtureItemRow(item.kind, id, owner, "Item "+strconv.Itoa(index))...)
 			for position := range item.parts {
 				blockID, part := "b"+strconv.Itoa(position+1), "paragraph"
 				if item.kind == ItemAsk {

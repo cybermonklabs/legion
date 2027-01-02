@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type messageCaller struct {
@@ -557,24 +556,20 @@ func readDirectMessagesOfAHiddenAgent(t *testing.T, version, events string, belo
 	readAnswers("HIDDEN is private again", false, begunByHidden.word, joinedByHidden.word, "hiddenwordnine")
 }
 
-// plantMovedConversation stores conversation's first message, by the hidden agent, and its answer as the older build did, and runs
-// the copy that keeps both as comments.
+// plantMovedConversation stores the comments of conversation's first message, by the hidden agent, and of its answer, with the
+// events that the older build wrote of both.
 func plantMovedConversation(t *testing.T, f *routedrives.SightFixture, conversation messageConversation, session string) {
 	t.Helper()
 	execute := func(what, statement string, args ...any) {
 		apitest.SeedExec(t, f.Rig.Database, what, statement, args...)
 	}
-	execute("no bridge for a message", `alter table messages disable trigger write_comment_of_message`)
-	execute(conversation.name, `insert into messages (id, author, body, target, in_reply_to, created_at) values
-			($1, jsonb_build_object('kind', 'user', 'id', $3::text, 'act', jsonb_build_object('session', $4::text)), 'The start: ' || $6, 'session:' || $5::text, null, now() - interval '2 minutes'),
-			($2, jsonb_build_object('kind', 'session', 'id', $5::text), 'Heard: ' || $6, 'session:' || $5::text, $1, now() - interval '1 minute')`,
+	execute(conversation.name, `insert into comments (id, author, body, direct_session_id, reply_to, answers, answer_target, created_at, moved) values
+			($1, jsonb_build_object('kind', 'user', 'id', $3::text, 'act', jsonb_build_object('session', $4::text)), 'The start: ' || $6, $5::text, null, null, null, now() - interval '2 minutes', true),
+			($2, jsonb_build_object('kind', 'session', 'id', $5::text), 'Heard: ' || $6, $5::text, $1, $1, 'session:' || $5::text, now() - interval '1 minute', true)`,
 		conversation.ids[0], conversation.ids[1], apitest.SightControl, apitest.SightHiddenSession, session, conversation.word)
 	execute("the events of "+conversation.name, `insert into events (seq, type, actor, payload, notify)
-		select 0, case when in_reply_to is null then 'message.created' else 'message.answered' end, author, jsonb_build_object('id', id, 'target', target, 'body', body), false
-		from messages where id = any($1::uuid[]) order by created_at`, conversation.ids)
-	execute("the bridge for a message", `alter table messages enable trigger write_comment_of_message`)
-	execute("the copy, not yet run", `update moved_posts_copy set step = '', cursor = null, done = false`)
-	storetest.CopyMovedPosts(t, f.Rig.Database)
+		select 0, case when answers is null then 'message.created' else 'message.answered' end, author, jsonb_build_object('id', id, 'target', 'session:' || direct_session_id, 'body', body), false
+		from comments where id = any($1::uuid[]) order by created_at`, conversation.ids)
 }
 
 // TestWhyADeliveryFailedIsHiddenWithTheAgentThatSaidIt: the hidden agent took over from the visible one, and reports for it that a

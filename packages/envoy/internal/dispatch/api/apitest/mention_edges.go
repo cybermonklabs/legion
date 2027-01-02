@@ -30,9 +30,6 @@ func EdgeRowsTo(t *testing.T, database *store.Store, key string) string {
 		select 'comment_block_refs ' || comment_id::text || '#' || block_id || ' ' || kind
 		from comment_block_refs where to_kind = 'issue' and to_id = $1
 		union all
-		select 'message_block_refs ' || message_id::text || '#' || block_id || ' ' || kind
-		from message_block_refs where to_kind = 'issue' and to_id = $1
-		union all
 		select 'ask_block_refs ' || ask_id::text || '#' || block_id || ' ' || kind
 		from ask_block_refs where to_kind = 'issue' and to_id = $1
 		order by 1

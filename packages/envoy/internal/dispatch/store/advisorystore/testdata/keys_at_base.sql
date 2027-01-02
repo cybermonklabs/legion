@@ -926,6 +926,11 @@ select pg_advisory_xact_lock(hashtext('github_send_allowances'), locks.h)
 \echo '# captured at 072ce90e (internal/dispatch/githubsend/allowances.go:86-90)'
 select 'github-send-allowances', 'exclusive', 'transaction', 'share=' || :'share', * from fixture_advisory_locks;
 rollback;
+-- 30e0e88c9ed, the lock of the drop of the message tables, which that commit's code does not take
+select pg_try_advisory_lock(0x4D53475442445250) \g /dev/null
+\echo '# captured at 30e0e88c9ed (standalone SQL capture on an isolated database)'
+select 'message-drop', 'tried', 'session', '', * from fixture_advisory_locks;
+select pg_advisory_unlock_all() \g /dev/null
 
 -- c67bbc91ab6a, the lock of one session and of one person that person_nodes_lock takes
 -- (internal/dispatch/store/migrations/20261231213000_person_nodes.up.sql), which that commit's code

@@ -59,7 +59,12 @@ const keyLookupHeader = `-- Each function here serves one index over an expressi
 func RowSecurityKeyLookupSQL(classes RowSecurityList) (string, error) {
 	var sql strings.Builder
 	sql.WriteString(keyLookupHeader)
+	postsAlone := classes["comments"].FactsKeptWhen != ""
 	for _, lookup := range keyLookups {
+		postsToo := lookup.function == "dispatch_direct_message_keys" && classes.holdDirectPosts()
+		if postsToo && postsAlone {
+			lookup.table, lookup.condition = "comments", directRootOfPerson
+		}
 		predicate, err := RowSecurityPredicate(classes, lookup.table, "t", requestRowViewer.forFewRows())
 		if err != nil {
 			return "", err
@@ -75,7 +80,7 @@ func RowSecurityKeyLookupSQL(classes RowSecurityList) (string, error) {
      and (not (select public.dispatch_request_role()) or (%s))`, strings.Join(columns, ", "), table, condition, predicate)
 		}
 		body := search(lookup.table, lookup.condition, predicate)
-		if lookup.function == "dispatch_direct_message_keys" && classes.holdDirectPosts() {
+		if postsToo && !postsAlone {
 			posts, err := RowSecurityPredicate(classes, "comments", "t", requestRowViewer.forFewRows())
 			if err != nil {
 				return "", err

@@ -499,7 +499,7 @@ func (w *hiddenTwinWorld) requireWholeGraphsWalked(t *testing.T) {
 	}
 	w.itemsMu.Lock()
 	defer w.itemsMu.Unlock()
-	for _, kind := range walkTwinSearchedKinds() {
+	for _, kind := range store.MeaningGraphKinds {
 		if !w.walked[kind.Key] {
 			t.Errorf("%s: no compared reader walked the %s graph", w.side, kind.Key)
 		}

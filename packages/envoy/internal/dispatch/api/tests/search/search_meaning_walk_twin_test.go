@@ -695,7 +695,7 @@ func (f *walkTwinFiltered) listAs(t *testing.T, target, graph string, rows int64
 func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	t.Parallel()
 	compare, wait := walkTwinsSideBySide(t)
-	for _, kind := range walkTwinSearchedKinds() {
+	for _, kind := range store.MeaningGraphKinds {
 		if !slices.Contains(filteredKinds, kind.Key) {
 			compare("present search of "+kind.Key, comparePresentWalkTwins(kind))
 		}
@@ -730,17 +730,13 @@ func TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk(t *testing.T) {
 	wait()
 }
 
-func walkTwinSearchedKinds() []store.MeaningGraphKind {
-	return slices.DeleteFunc(slices.Clone(store.MeaningGraphKinds), func(kind store.MeaningGraphKind) bool { return kind.Key == "message" })
-}
-
 // TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk holds what
 // TestHiddenVectorsChangeNoMeaningResultOfAnApproximateWalk does, for documents and comments, in a
 // search of the present and in filtered slices.
 func TestHiddenVectorsChangeNoDocumentOrCommentResultOfAnApproximateWalk(t *testing.T) {
 	t.Parallel()
 	compare, wait := walkTwinsSideBySide(t)
-	for _, kind := range walkTwinSearchedKinds() {
+	for _, kind := range store.MeaningGraphKinds {
 		if slices.Contains(filteredKinds, kind.Key) {
 			compare("present search of "+kind.Key, comparePresentWalkTwins(kind))
 		}
@@ -930,7 +926,7 @@ func TestHiddenVectorsMadeReadableAppearInEachMeaningResult(t *testing.T) {
 	holdsHidden := func(answer walkTwinAnswer) bool {
 		return slices.ContainsFunc(answer.named, func(item string) bool { return slices.Contains(fixture.hidden, item) })
 	}
-	for _, kind := range walkTwinSearchedKinds() {
+	for _, kind := range store.MeaningGraphKinds {
 		target := walkTwinPresentForms(kind.Key)[0].target
 		if answer := fixture.meaningList(t, target, false); !holdsHidden(answer) {
 			t.Errorf("the %s arm answers %v once PRIV is public, want a row of PRIV among them", kind.Key, answer.named)

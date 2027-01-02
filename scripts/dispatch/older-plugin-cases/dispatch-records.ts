@@ -1,6 +1,6 @@
 import type { SQL } from "bun";
 import { z } from "zod";
-import { partsOf, type TimeWindow } from "./windows.ts";
+import { HOUR_MS, partsOf, type TimeWindow } from "./windows.ts";
 
 export const DATABASE_VARIABLE = "OLDER_PLUGIN_CASES_DATABASE_URL";
 
@@ -23,22 +23,21 @@ const AttemptRow = z.object({
   withdrawnAt: instant.nullable(),
   mentionAddedAt: instant.nullable(),
 });
+const EventRow = z.object({
+  post: z.string(),
+  id: z.string(),
+  type: z.string(),
+  createdAt: instant,
+  publishedAt: instant.nullable(),
+  publishedDestinations: z.array(z.string()),
+  refusedDestinations: z.record(z.string(), z.string()),
+});
 const CommentRow = z.object({
   id: z.string(),
   authorKind: z.string(),
   authorId: z.string(),
   createdAt: instant,
   askId: z.string().nullable(),
-  events: z.array(
-    z.object({
-      id: z.string(),
-      type: z.string(),
-      createdAt: instant,
-      publishedAt: instant.nullable(),
-      publishedDestinations: z.array(z.string()),
-      refusedDestinations: z.record(z.string(), z.string()),
-    })
-  ),
   attempts: z.array(AttemptRow),
 });
 
@@ -49,8 +48,13 @@ const DirectRow = CommentRow.extend({
 });
 
 export type Attempt = z.infer<typeof AttemptRow>;
-export type CommentRecord = z.infer<typeof CommentRow>;
-export type DirectPost = z.infer<typeof DirectRow>;
+type PostEvent = Omit<z.infer<typeof EventRow>, "post">;
+type EventsByPost = ReadonlyMap<string, readonly PostEvent[]>;
+interface WithEvents {
+  readonly events: readonly PostEvent[];
+}
+export type CommentRecord = z.infer<typeof CommentRow> & WithEvents;
+export type DirectPost = z.infer<typeof DirectRow> & WithEvents;
 
 const AGENT_SUBJECT =
   /^notifications\.(?:agent\.(?:[^.]+\.)?|dispatch\.agent\.[^.]+\.)(?<session>[^.]+)$/;
@@ -87,95 +91,51 @@ function sentSince<Post extends CommentRecord>(comment: Post, from: number): Pos
   };
 }
 
-const MOVED = "coalesce((to_jsonb(c) ->> 'moved')::boolean, false)";
-const WRITTEN_AS_A_MESSAGE = "coalesce((to_jsonb(d) ->> 'queues_unknown_session')::boolean, false)";
-
 const written = (table: string): string =>
   `${table}.created_at >= $1::text::timestamptz and ${table}.created_at < $2::text::timestamptz`;
 
-const settledAt = (postKinds: string): string => `(
-    select i.settled_at from delivery_intents i
-    where i.post_kind in (${postKinds}) and i.post_id = p.id and i.target = a.target
-      and i.attempt = a.attempt
-  )`;
-
 const COMMENTS = `
-  select c.id, c.author, c.created_at, c.ask_id, null as target from comments c
-  where (c.issue_key is not null or c.artifact_id is not null)`;
-
-const COMMENTS_BEFORE = `${COMMENTS} and ${written("c")} and not ${MOVED}`;
-
-const COMMENTS_AFTER = `${COMMENTS} and (${written("c")} or c.id in (
+  select c.id, c.author, c.created_at, c.ask_id from comments c
+  where (c.issue_key is not null or c.artifact_id is not null) and (${written("c")} or c.id in (
     select m.comment_id from comment_mentions m
     where m.added_at >= $1::text::timestamptz and m.added_at < $2::text::timestamptz
-  ) and c.created_at < $1::text::timestamptz and c.issue_key is not null and ${MOVED})`;
-
-const MESSAGES = `
-  select m.id, m.author, m.created_at, null::uuid as ask_id, m.target from messages m
-  where m.issue_key is not null and ${written("m")}`;
+  ) and c.created_at < $1::text::timestamptz and c.issue_key is not null and c.moved)`;
 
 const DIRECT_COMMENTS = `
-  select c.id, c.author, c.created_at, c.ask_id, null as target, c.body,
-    to_jsonb(c) ->> 'broadcast_id' as broadcast_id
-  from comments c
+  select c.id, c.author, c.created_at, c.ask_id, c.body, c.broadcast_id from comments c
   where c.issue_key is null and c.artifact_id is null and c.id in (
     select d.comment_id from comment_deliveries d where ${written("d")}
-  )`;
-
-const DIRECT_MESSAGES = `
-  select m.id, m.author, m.created_at, null::uuid as ask_id, m.target, m.body, m.broadcast_id
-  from messages m
-  where m.issue_key is null and m.id in (
-    select d.message_id from message_deliveries d where ${written("d")}
   )`;
 
 const OF_A_DIRECT_POST = `,
     'broadcast', p.broadcast_id is not null, 'command', p.body ~ '^(/|!\\s*\\S)',
     'words', encode(sha256(convert_to(btrim(p.body, E' \\t\\r\\n'), 'UTF8')), 'hex')`;
 
-const COMMENT_ATTEMPTS = `
+const ATTEMPTS = `
   select d.target, d.attempt, d.delivery, d.session_id, m.resolved_session_id, d.envelope_id,
-    d.state, d.error, d.resolve_error, d.reply_id, d.created_at, m.added_at,
-    to_jsonb(d) ->> 'withdrawn_at' as withdrawn_at,
-    case when d.attempt > 1 or not ${WRITTEN_AS_A_MESSAGE} then d.requested_by end as retried_by
+    d.state, d.error, d.resolve_error, d.reply_id, d.created_at, m.added_at, d.withdrawn_at,
+    case when d.attempt > 1 or not d.queues_unknown_session then d.requested_by end as retried_by
   from comment_deliveries d
   left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
   where d.comment_id = p.id`;
 
-const MESSAGE_ATTEMPTS = `
-  select p.target, d.attempt, d.delivery, nullif(d.session_id, '') as session_id,
-    null as resolved_session_id, d.envelope_id, d.state, d.error, null as resolve_error,
-    d.reply_id, d.created_at, null as added_at, d.withdrawn_at,
-    case when d.attempt > 1 then d.requested_by end as retried_by
-  from message_deliveries d
-  where d.message_id = p.id`;
+const EVENTS = `
+  select coalesce(json_agg(json_build_object(
+    'post', e.payload ->> 'id', 'id', e.id::text,
+    'type', case when e.type like '%.edited' then 'comment.edited' else 'comment.created' end,
+    'createdAt', e.created_at, 'publishedAt', e.published_at,
+    'publishedDestinations', e.published_destinations,
+    'refusedDestinations', coalesce(e.refused_destinations, '{}'::jsonb)
+  ) order by e.id), '[]'::json)::text as records
+  from event_delivery e
+  where e.type in (
+      'comment.created', 'comment.edited', 'message.created', 'message.answered', 'message.edited'
+    ) and ${written("e")}`;
 
-const eventsOf = (types: string): string => `
-  select id, case when type like '%.edited' then 'comment.edited' else 'comment.created' end as type,
-    created_at, published_at, published_destinations, refused_destinations
-  from event_delivery
-  where type in (${types}) and payload ->> 'id' = p.id::text`;
-
-const recordsOf = (
-  posts: string,
-  attempts: string,
-  postKinds: string,
-  more: string = ""
-): string => `
+const recordsOf = (posts: string, more: string = ""): string => `
   select coalesce(json_agg(json_build_object(
     'id', p.id, 'authorKind', p.author ->> 'kind', 'authorId', coalesce(p.author ->> 'id', ''),
     'createdAt', p.created_at, 'askId', p.ask_id,
-    'events', (
-      select coalesce(json_agg(json_build_object(
-        'id', e.id::text, 'type', e.type, 'createdAt', e.created_at, 'publishedAt', e.published_at,
-        'publishedDestinations', e.published_destinations,
-        'refusedDestinations', coalesce(e.refused_destinations, '{}'::jsonb)
-      ) order by e.id), '[]'::json)
-      from (
-        ${eventsOf("'comment.created', 'comment.edited'")}
-        union all ${eventsOf("'message.created', 'message.answered', 'message.edited'")}
-      ) e
-    ),
     'attempts', (
       select coalesce(json_agg(json_build_object(
         'target', a.target, 'attempt', a.attempt, 'delivery', a.delivery,
@@ -183,37 +143,72 @@ const recordsOf = (
         'envelopeId', a.envelope_id, 'state', a.state, 'error', a.error,
         'resolveError', a.resolve_error, 'replyId', a.reply_id,
         'requestedByKind', a.retried_by ->> 'kind', 'createdAt', a.created_at,
-        'settledAt', ${settledAt(postKinds)},
+        'settledAt', (
+          select i.settled_at from delivery_intents i
+          where i.post_kind = 'comment' and i.post_id = p.id and i.target = a.target
+            and i.attempt = a.attempt
+        ),
         'withdrawnAt', a.withdrawn_at, 'mentionAddedAt', a.added_at
       ) order by a.target, a.attempt), '[]'::json)
-      from (${attempts}) a
+      from (${ATTEMPTS}) a
     )${more}
   ) order by p.created_at, p.id), '[]'::json)::text as records
   from (${posts}) p
   where p.author ->> 'kind' in ('user', 'session')`;
 
-async function readRecords<Post extends CommentRecord>(
+async function readPart(connect: () => SQL, { from, to }: TimeWindow, query: string) {
+  const sql = connect();
+  let rows: { records: string }[] = [];
+  try {
+    await sql.begin("isolation level repeatable read read only", async (transaction) => {
+      rows = await transaction.unsafe(query, [from, to]);
+    });
+  } finally {
+    await sql.close();
+  }
+  return rows[0]?.records ?? "[]";
+}
+
+const HOURS_A_SLICE = 2;
+
+export async function readEvents(
+  connect: () => SQL,
+  postsSince: string,
+  until: string,
+  pause: () => Promise<void>
+): Promise<EventsByPost> {
+  const events = new Map<string, PostEvent[]>();
+  const from = new Date(Date.parse(postsSince) - HOUR_MS).toISOString();
+  let found = 0;
+  for (const slice of partsOf({ from, to: until }, HOURS_A_SLICE)) {
+    if (found > 0) await pause();
+    const read = z.array(EventRow).parse(JSON.parse(await readPart(connect, slice, EVENTS)));
+    found = read.length;
+    for (const { post, ...event } of read) {
+      const known = events.get(post);
+      if (known === undefined) events.set(post, [event]);
+      else known.push(event);
+    }
+  }
+  for (const known of events.values()) known.sort((a, b) => Number(a.id) - Number(b.id));
+  return events;
+}
+
+async function readRecords<Row extends z.infer<typeof CommentRow>>(
   connect: () => SQL,
   window: TimeWindow,
-  queries: readonly string[],
-  row: z.ZodType<Post>
-): Promise<Post[]> {
-  const comments = new Map<string, Post>();
-  for (const { from, to } of partsOf(window)) {
-    const sql = connect();
-    const texts: string[] = [];
-    try {
-      await sql.begin("isolation level repeatable read read only", async (transaction) => {
-        for (const query of queries) {
-          const rows: { records: string }[] = await transaction.unsafe(query, [from, to]);
-          texts.push(rows[0]?.records ?? "[]");
-        }
-      });
-    } finally {
-      await sql.close();
-    }
-    for (const read of texts.flatMap((text) => z.array(row).parse(JSON.parse(text)))) {
-      const comment = sentSince(read, Date.parse(window.from));
+  query: string,
+  row: z.ZodType<Row>,
+  events: EventsByPost
+): Promise<(Row & WithEvents)[]> {
+  const comments = new Map<string, Row & WithEvents>();
+  for (const part of partsOf(window)) {
+    const text = await readPart(connect, part, query);
+    for (const read of z.array(row).parse(JSON.parse(text))) {
+      const comment = sentSince(
+        { ...read, events: events.get(read.id) ?? [] },
+        Date.parse(window.from)
+      );
       if (comment.askId !== null || sessionsOf(comment).length > 0) {
         comments.set(comment.id, comment);
       }
@@ -225,32 +220,13 @@ async function readRecords<Post extends CommentRecord>(
 export const readComments = (
   connect: () => SQL,
   window: TimeWindow,
-  after: boolean
+  events: EventsByPost
 ): Promise<CommentRecord[]> =>
-  readRecords(
-    connect,
-    window,
-    after
-      ? [recordsOf(COMMENTS_AFTER, COMMENT_ATTEMPTS, "'comment'")]
-      : [
-          recordsOf(COMMENTS_BEFORE, COMMENT_ATTEMPTS, "'comment'"),
-          recordsOf(MESSAGES, MESSAGE_ATTEMPTS, "'message'"),
-        ],
-    CommentRow
-  );
+  readRecords(connect, window, recordsOf(COMMENTS), CommentRow, events);
 
 export const readDirectPosts = (
   connect: () => SQL,
   window: TimeWindow,
-  after: boolean
+  events: EventsByPost
 ): Promise<DirectPost[]> =>
-  readRecords(
-    connect,
-    window,
-    [
-      after
-        ? recordsOf(DIRECT_COMMENTS, COMMENT_ATTEMPTS, "'comment'", OF_A_DIRECT_POST)
-        : recordsOf(DIRECT_MESSAGES, MESSAGE_ATTEMPTS, "'message', 'broadcast'", OF_A_DIRECT_POST),
-    ],
-    DirectRow
-  );
+  readRecords(connect, window, recordsOf(DIRECT_COMMENTS, OF_A_DIRECT_POST), DirectRow, events);

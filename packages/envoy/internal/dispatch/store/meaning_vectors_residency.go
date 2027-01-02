@@ -319,7 +319,7 @@ type MeaningVectorPrewarmSet struct {
 
 var meaningPrewarmOwnerTables = []string{
 	"public.embeddings", "public.artifacts", "public.issues", "public.projects", "public.document_search",
-	"public.artifact_deletions", "public.comments", "public.messages", "public.asks", "public.graph_nodes", "public.search_items",
+	"public.artifact_deletions", "public.comments", "public.asks", "public.graph_nodes", "public.search_items",
 }
 
 // ReadMeaningVectorPrewarmSet answers, read on q, what a prewarm reads beside the graphs of the

@@ -97,7 +97,7 @@ func notThere(err error) bool {
 // Tables are the tables whose rows name a kind, of nodes and of links.
 var Tables = struct{ Nodes, Links []string }{
 	Nodes: []string{"graph_nodes", "priority_nodes", "workflow_nodes"},
-	Links: []string{"graph_tuples", "priority_tuples", "workflow_tuples", "refs", "block_refs", "comment_block_refs", "ask_block_refs", "message_block_refs", "text_links"},
+	Links: []string{"graph_tuples", "priority_tuples", "workflow_tuples", "refs", "block_refs", "comment_block_refs", "ask_block_refs", "text_links"},
 }
 
 const kindsOfTables = `

@@ -60,8 +60,8 @@ func (c *roleCalls) watch(config *pgxpool.Config) { config.ConnConfig.Tracer = c
 // catalog more than a hundred times. The one call at the end must not hold a table against its readers, so each table has
 // its open policy by then. The release before stands on no file from openRoleMigration
 // to lastOfOpenRole, and on no later one that names the role, or a function, a policy or a table that a file it lacks makes, or
-// that drops a table, because one of them can name it, or that changes what they made, as those of the direct posts do. A
-// baseline makes no table of its own: the files it covers made them.
+// that drops a table, because one of them can name it, or that changes what they made, as those of the direct posts and those
+// that leave the messages do. A baseline makes no table of its own: the files it covers made them.
 func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 	t.Parallel()
 	emptyDatabase := func(t *testing.T, calls *roleCalls) *Store {
@@ -82,7 +82,7 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 				return regexp.MustCompile(`"?public"?\."?` + table + `\b`).MatchString(migration.SQL)
 			})
 			switch {
-			case migration.Version > lastOfOpenRole && !rests && !strings.Contains(migration.Name, "_direct_post_") && !strings.Contains(migration.Name, "_direct_posts_fill"):
+			case migration.Version > lastOfOpenRole && !rests && !strings.Contains(migration.Name, "_direct_post_") && !strings.Contains(migration.Name, "_direct_posts_fill") && !strings.Contains(migration.Name, "_messages_left"):
 				others = append(others, migration.Version)
 			case migration.Version >= openRoleMigration && migration.Baseline == nil:
 				for _, made := range createdTable.FindAllStringSubmatch(migration.SQL, -1) {

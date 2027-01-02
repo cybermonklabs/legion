@@ -39,7 +39,7 @@ func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
 	earlier := beforeClosedRows(classes)
 	for name, table := range entriesBeforeDirectPosts {
 		now := earlier[name]
-		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead, table.Leaving = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead, now.Leaving
+		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.GeneratorMarks, table.Leaving = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.GeneratorMarks, now.Leaving
 		earlier[name] = table
 	}
 	return beforeEventTypes(earlier, milestoneRecordType)
@@ -55,7 +55,7 @@ func (l RowSecurityList) stampsByWriterSQL(name string) (string, error) {
 	table := l[name]
 	parented := table
 	parented.Class, parented.EachTarget, parented.Targets, parented.CopyChanges = RowSecurityOwned, false, nil, nil
-	parented.Writer, parented.WriterWhen, parented.WriterActor, parented.WriterFactsFrom, parented.Recipient, parented.Owner = false, "", "", "", "", ""
+	parented.Writer, parented.WriterWhen, parented.WriterActor, parented.WriterFactsFrom, parented.FactsKeptWhen, parented.Recipient, parented.Owner = false, "", "", "", "", "", ""
 	parented.Answered = RowSecurityParent{}
 	written := table
 	written.Parents, written.WriterWhen, written.GenericPlanStamp = nil, "", false
@@ -132,6 +132,14 @@ end if;
 `, nil
 }
 
+// errorProjectsOf are the projects that the message's attempt held names for its error, for the comment's attempt own. The mark of
+// an unknown author says nothing where own names the author of the same error: an error that Dispatch wrote to the comment has
+// its event under the comment's name, where the key fill does not look for a message's.
+func errorProjectsOf(held, own string) string {
+	named := "array_remove(" + held + ".copied_project_keys, null)"
+	return "case when " + held + ".error_author is null and " + own + ".error_author is not null then array_remove(" + named + ", '" + EveryProjectTarget + "') else " + named + " end"
+}
+
 // errorAuthorOfTwinSQL gives an error all that the same attempt says in ErrorAuthorFrom about who wrote it: the author, the
 // projects of everybody who wrote an error of the attempt, and the mark that keeps an error of an unknown author for readers
 // of every project (errorProjectsOf). A null in the row's own copied_project_keys stays, since it says that the comment has no keys yet.
@@ -202,18 +210,10 @@ revoke all on function public.%[1]s_row_security_stamp() from public;
 	return sql.String(), nil
 }
 
-// standingContentTables leaves out the tables that an earlier file drops.
-func standingContentTables() []string {
-	return slices.DeleteFunc(contentSQLTables(), func(name string) bool {
-		_, dropped := droppedTables[name]
-		return dropped
-	})
-}
-
 // changedStatements are the functions and the triggers of the content tables that later renders in another form than earlier.
 func changedStatements(earlier, later RowSecurityList) (string, error) {
 	parts := func(classes RowSecurityList) (functions, triggers []string, err error) {
-		rendered, err := rowSecuritySQL(classes, standingContentTables())
+		rendered, err := rowSecuritySQL(classes, classes.contentSQLTables())
 		if err != nil {
 			return nil, nil, err
 		}
@@ -340,7 +340,7 @@ var defaultsOfAWholeRow = map[string]string{
 func RowSecurityDirectPostMigrations() ([]RowSecurityMigration, error) {
 	earlier, later := contentBeforeDirectPosts(), contentBeforeClosedRows()
 	columns, policies := map[string]string{}, map[string]string{}
-	for _, name := range standingContentTables() {
+	for _, name := range later.contentSQLTables() {
 		relation := pgx.Identifier{"public", name}.Sanitize()
 		held := rowSecurityStoredColumns(earlier, name)
 		var added, readable []string

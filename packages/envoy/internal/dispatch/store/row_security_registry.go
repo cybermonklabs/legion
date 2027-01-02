@@ -289,11 +289,6 @@ func namedSession(edge RowSecurityParent) (named, session string, err error) {
 
 const viewerAbsent = "nullif(current_setting('dispatch.viewer_open', true), '') is null"
 
-var writerColumns = []RowSecurityColumn{
-	{"writer_project", "text"}, {"writer_person", "text"}, {"writer_recorded", "boolean"}, {"writer_decides", "boolean"},
-	{"writer_project_known", "boolean"}, {"writer_origin", "text"}, {"recipient_project", "text"},
-}
-
 var recipientDecisionColumns = []RowSecurityColumn{{"recipient_person", "text"}, {"recipient_decided", "text"}}
 
 // RowSecurityPolicy describes one RLS policy installed for a relation using source SQL expressions.

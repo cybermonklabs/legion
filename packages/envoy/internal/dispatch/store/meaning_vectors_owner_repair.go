@@ -256,7 +256,8 @@ func (repairs meaningVectorOwnerRepairs) find(ctx context.Context, repair *meani
 	}); err != nil {
 		return err
 	}
-	of := `split_part(e.id, '#', 1) = $2 and e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part')`
+	of := `split_part(e.id, '#', 1) = $2 and e.kind in ('document_block', 'comment_block', 'message_block', 'ask_part')
+		and e.kind <> 'message_block'`
 	if repair.kind == "issue" {
 		of = `e.id = $2`
 	}

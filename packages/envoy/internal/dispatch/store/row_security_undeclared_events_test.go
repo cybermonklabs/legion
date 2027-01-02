@@ -18,7 +18,7 @@ func seedOwnerlessEventItems(t *testing.T, database *Store) {
 	t.Helper()
 	seedContentProjects(t, database)
 	for _, statement := range []string{
-		`insert into messages (id, issue_key, author, body) values
+		`insert into comments (id, issue_key, author, body) values
 			('7a000000-0000-4000-8000-000000000001', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word'),
 			('7a000000-0000-4000-8000-000000000002', 'KEYCASE-2', '{"kind":"user","id":"dave"}', 'a word')`,
 		`insert into agent_sessions (id, person, project_key, placed_by_broker) values ('side-1', 'carol', 'SEEDA', true), ('side-2', 'dave', 'SEEDB', true)`,

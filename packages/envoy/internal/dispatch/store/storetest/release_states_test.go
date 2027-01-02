@@ -125,7 +125,7 @@ func TestTheKeysTakenAwayAreThoseThatTheReleaseAdds(t *testing.T) {
 			t.Errorf("keysHeldBefore names %s.%s, which the schema before row security lacks", table, column)
 		}
 	}
-	for _, column := range []string{"comments.project_key", "messages.writer_project", "messages.recipient_decided", "search_records.maker_key"} {
+	for _, column := range []string{"comments.project_key", "comments.writer_project", "comments.recipient_decided", "search_records.maker_key"} {
 		if !slices.Contains(emptied, column) {
 			t.Errorf("TakeKeysAway leaves %s, a key of this release", column)
 		}

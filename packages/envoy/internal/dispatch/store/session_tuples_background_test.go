@@ -155,7 +155,7 @@ func TestSessionTuplesFillSkipsOnlyExistingUnfilledSessionBeforeTupleFill(t *tes
 }
 
 func TestSessionTuplesNoGraphColumnsDoesNotOpenMarks(t *testing.T) {
-	database := openTestStore(t)
+	database := openTestStoreWithMessages(t)
 	classes := contentFinalRegistry()
 	table := classes["graph_tuples"]
 	table.Unkeyed, table.Activated, table.TargetOnly = true, false, false

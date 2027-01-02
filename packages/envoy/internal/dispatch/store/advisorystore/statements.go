@@ -19,6 +19,7 @@ const (
 	SearchIndexLockKey             int64 = 0x5352434849445842
 	IndexRetirementKey             int64 = 0x5245544952454958
 	OwedIndexLockKey               int64 = 0x4F57454449445842
+	MessageDropKey                 int64 = 0x4D53475442445250
 	MeaningVectorsIndexLockKey     int64 = 0x4d56454349445842
 	MeaningGraphBuildsKey          int64 = 0x4d47524150484244
 	MeaningVectorsPartitionKey     int64 = 0x4d56454350415254
@@ -133,6 +134,8 @@ const (
 	migrationRunUnlock       = `select pg_advisory_unlock_shared($1::bigint)`
 	owedIndexBuildSQL        = `select pg_try_advisory_lock($1)`
 	owedIndexBuildUnlock     = `select pg_advisory_unlock($1)`
+	messageDropSQL           = `select pg_try_advisory_lock($1)`
+	messageDropUnlock        = `select pg_advisory_unlock($1)`
 	textTreePartitionSQL     = `select pg_advisory_xact_lock($1)`
 	textTreePartitionTry     = `select pg_try_advisory_lock($1)`
 	textTreePartitionUnlock  = `select pg_advisory_unlock($1)`

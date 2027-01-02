@@ -315,26 +315,12 @@ func (c *TextEditions) commentAhead(ctx context.Context, tx pgx.Tx, id string) (
 		return ahead, nil
 	}
 	c.ahead = nil
-	if owed, err := textsOwed(ctx, tx, id); err != nil || owed {
-		return nil, err
-	}
 	built, err := buildCommentEditions(ctx, tx, id, keepAwake(ctx, tx, buildSilentAtMost))
 	if err != nil {
 		return nil, err
 	}
 	c.ahead = built
 	return built, nil
-}
-
-func textsOwed(ctx context.Context, tx pgx.Tx, id string) (bool, error) {
-	var owed bool
-	if err := tx.QueryRow(ctx, `select to_regclass('public.comment_block_texts_owed') is not null`).Scan(&owed); err != nil || !owed {
-		return false, err
-	}
-	if err := tx.QueryRow(ctx, `select exists (select from comment_block_texts_owed where comment_id = $1::uuid)`, id).Scan(&owed); err != nil {
-		return false, fmt.Errorf("read whether the texts of the parts of the comment %s are to come: %w", id, err)
-	}
-	return owed, nil
 }
 
 // Again copies the editions of one text that stands in table_copy_open. It builds a comment anew, and a

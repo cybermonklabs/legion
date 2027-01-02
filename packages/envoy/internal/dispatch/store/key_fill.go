@@ -96,7 +96,7 @@ func (l RowSecurityList) keyFills() []keyFill {
 			fills = append(fills, step)
 		}
 	}
-	for _, name := range []string{"artifact_versions", "artifacts", "asks", "ask_followers", "comments", "messages", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_request_sources", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "message_deliveries", "events"} {
+	for _, name := range []string{"artifact_versions", "artifacts", "asks", "ask_followers", "comments", "broadcasts", "check_results", "check_result_retractions", "handoffs", "definitions", "going_requests", "going_runs", "going_plans", "going_plan_rows", "going_request_posts", "going_request_sources", "going_events", "going_run_steps", "going_run_events", "comment_deliveries", "events"} {
 		add(name)
 	}
 	for _, name := range slices.Sorted(maps.Keys(l)) {
@@ -293,14 +293,13 @@ func (r errorReceipt) of(delivery, event string) string {
 	return r.ofAttempt(delivery, event) + " and " + event + ".payload ->> 'error' = " + delivery + ".error"
 }
 
-// ofAttempt joins the receipts of an attempt. A message's receipt is of the attempt at the message's own target alone: the
-// first ones name no target, and the same comment can have an attempt of that number at another.
+// ofAttempt joins the receipts of an attempt. The first receipts of messages name no target: each is of an attempt at the
+// party that the message was written to, and not of one at a party that an edit of the comment added.
 func (r errorReceipt) ofAttempt(delivery, event string) string {
 	on := event + ".type in (" + QuoteLiterals(r.events) + ") and coalesce(" + event + ".payload ->> 'comment_id', " + event + ".payload ->> 'message_id') = " + delivery + "." + r.post + "::text" +
 		" and " + event + ".payload ->> 'attempt' = " + delivery + ".attempt::text"
 	if r.post == "comment_id" {
-		on += " and case " + event + ".type when 'comment.delivery' then " + event + ".payload ->> 'target' = " + delivery + ".target" +
-			" else exists (select from public.messages moved where moved.id = " + delivery + ".comment_id and moved.target = " + delivery + ".target) end"
+		on += " and coalesce(" + event + ".payload ->> 'target', " + targetOfMessage(delivery+".comment_id") + ") = " + delivery + ".target"
 	}
 	return on
 }
@@ -484,15 +483,13 @@ func keyFillsLeft(ctx context.Context, q Queryer) ([]string, error) {
 	statement := `select array(select 'the key fill is paused'::text where not exists (select from key_fill_control where not paused))
 		|| array(select 'the key fill of ' || step || ' has not ended' ` + fromKeyFillStepsLeft + ` order by place)
 		|| array(select 'the key fill of ' || table_name || ', a step of another release, has not ended'
-			from public.key_fills where done_at is null and table_name <> all($1) and table_name <> $2 order by table_name)
-		|| array(select 'the release pass moved-post-writers-copy left something open (` + MovedPostWritersStep + ` in key_fills), and the next release runs it again'
-			from public.key_fills where done_at is null and table_name = $2)`
+			from public.key_fills where done_at is null and table_name <> all($1) order by table_name)`
 	for _, table := range RowSecurityOwedTables() {
 		statement += ` || array(select ` + QuoteLiteral(table+" holds a row whose keys are still to be repaired") +
 			`::text where exists (select from ` + pgx.Identifier{"public", table}.Sanitize() + `))`
 	}
 	var left []string
-	if err := q.QueryRow(ctx, statement, keyFillSteps(), MovedPostWritersStep).Scan(&left); err != nil {
+	if err := q.QueryRow(ctx, statement, keyFillSteps()).Scan(&left); err != nil {
 		return nil, fmt.Errorf("read whether the key fills are done: %w", ProgressRowGone(ErrKeyFillsGone, err))
 	}
 	return left, nil
@@ -621,6 +618,9 @@ func (l RowSecurityList) takesKeysFrom(name string) []string {
 	}
 	if name == "search_opened_hits" {
 		tables = append(tables, "search_records")
+	}
+	if name == "events" {
+		tables = append(tables, "comment_mentions")
 	}
 	return tables
 }
@@ -820,7 +820,8 @@ func (s *Store) prepareKeyFill(ctx context.Context, fill keyFill, progress strin
 		}
 		if !marked {
 			if _, err := s.Pool.Exec(ctx, `insert into key_fills (table_name, started_at) select mark, now() from unnest($1::text[]) mark
-				on conflict (table_name) do update set started_at = excluded.started_at where key_fills.started_at is null`, marks); err != nil {
+				union select table_name, now() from key_fills where table_name = any($2::text[]) and done_at is not null
+				on conflict (table_name) do update set started_at = excluded.started_at where key_fills.started_at is null`, marks, StepsOfMessages()); err != nil {
 				return false, ProgressRowGone(ErrKeyFillsGone, err)
 			}
 		}

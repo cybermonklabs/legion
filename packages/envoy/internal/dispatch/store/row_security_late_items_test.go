@@ -40,14 +40,13 @@ var copiedItems = map[string]struct{ table, insert string }{
 	"comment": {"comments", `insert into comments (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`},
 	"document": {"artifacts", `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1, 'SEEDA', gen_random_uuid()::text, 'A document', 'doc', '{"kind":"user","id":"carol"}')`},
-	"message": {"messages", `insert into messages (id, issue_key, author, body) values ($1, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'a word')`},
 }
 
-var wholeTextKinds = []string{"ask", "comment", "document", "message"}
+var wholeTextKinds = []string{"ask", "comment", "document"}
 
 // TestACopyThatComesBeforeItsItemStaysClosedOrTakesItsKeys stores a copy and then its item, in one transaction and in two,
 // an order that no server writes. The insert of a question passes its keys on to the copy, which loses the marker and keeps
-// no trace of it. The insert of a document, a comment or a message passes nothing on: no reader sees the copy, the
+// no trace of it. The insert of a document or a comment passes nothing on: no reader sees the copy, the
 // comparison of the stored keys names it beside its item, and one pass of the key fill repairs it. The control takes the
 // step out of the question's insert, and its copies then stay closed too.
 //
@@ -69,7 +68,7 @@ func TestACopyThatComesBeforeItsItemStaysClosedOrTakesItsKeys(t *testing.T) {
 			for _, kind := range kinds[table] {
 				post, _, _ := strings.Cut(kind, "_")
 				item, passes := copiedItems[post]
-				if !passes || table == "search_text_versions" && kind == "message" || table == "embeddings" && slices.Contains(wholeTextKinds, kind) {
+				if !passes || table == "embeddings" && slices.Contains(wholeTextKinds, kind) {
 					continue
 				}
 				stored++

@@ -78,7 +78,6 @@ const tables = [
   "user_agent_pin",
   "user_agent_read",
   "user_agent_reply_read",
-  "user_agent_thread_dismissed",
   "user_agent_comment_thread_dismissed",
   "user_threads",
   "events",
@@ -90,8 +89,6 @@ const tables = [
   "issue_filings",
   "refs",
   "text_links",
-  "messages",
-  "message_send_request_keys",
   "broadcasts",
   "comment_fallback_copies",
   "comments",
@@ -567,7 +564,7 @@ const kept: Readonly<Record<string, Kept>> = {
   moved_posts_copy: {
     class: "server",
     reason:
-      "the one row of the moved posts' copy (migration 20261230200110), which its migration inserts and a release pass moves: without it readiness finds no copy that is done, and a process started later serves nothing (internal/dispatch/readiness)",
+      "the one row of the moved posts' copy (migration 20261230200110), which its migration inserts and the moved posts' tick keeps its place in (internal/dispatch/docs/moved_window_marks.go): without it a process of the release before this one is never ready",
   },
   session_projects_filled: { class: "server", reason: "marks a fill done" },
   table_copies: {

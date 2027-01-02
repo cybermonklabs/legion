@@ -1064,10 +1064,10 @@ func TestSearchTableFollowsWritesOffTheWritePath(t *testing.T) {
 		{item: "message", key: message, write: "insert", holds: "wombat",
 			apply: statements(insertSearchMessage(message.id, "A message about the wombat."))},
 		{item: "message", key: message, write: "body", holds: "gecko",
-			apply: statements(searchItemsSQL(`update messages set body = 'The gecko, edited.', edited_at = now() where id = $1`, message.id))},
+			apply: statements(searchItemsSQL(`update comments set body = 'The gecko, edited.', edited_at = now() where id = $1`, message.id))},
 		{item: "message", key: message, write: "visibility"},
 		{item: "message", key: message, write: "clear", apply: statements(searchItemsSQL(`
-			update messages set body = '', deleted_at = now(), deleted_by = author where id = $1`, message.id))},
+			update comments set body = '', deleted_at = now(), deleted_by = author where id = $1`, message.id))},
 	}
 	failed := map[string]bool{}
 	for _, row := range rows {
@@ -1201,7 +1201,7 @@ func TestEachSearchableWriteLogsItsCommitOnceItHasReturned(t *testing.T) {
 	document := searchItemKey{"document", uuid.NewString()}
 	comment := searchItemKey{"comment", uuid.NewString()}
 	ask := searchItemKey{"ask", uuid.NewString()}
-	message := searchItemKey{"message", uuid.NewString()}
+	message := searchItemKey{"comment", uuid.NewString()}
 	for _, write := range []struct {
 		key        searchItemKey
 		statements []searchItemsStatement

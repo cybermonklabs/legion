@@ -398,9 +398,9 @@ const (
 		('` + catalogueCommentID + `', null, '` + catalogueArtifactID + `', '{"kind":"user","id":"a"}', 'catalogueword',
 			'{"artifact_id":"` + catalogueArtifactID + `","block_id":"b1"}', 'catalogueword', 'CAT'),
 		('` + catalogueStatusCommentID + `', 'CAT-1', null, '{"kind":"system","id":"parent-status-rule"}', 'catalogueword', null, 'catalogueword', 'CAT') on conflict do nothing`
-	catalogueMessages = `insert into public.messages (id, issue_key, author, body, search, project_key, target) values
+	catalogueAgentPosts = `insert into public.comments (id, issue_key, author, body, search, project_key, direct_session_id) values
 		('` + catalogueMessageID + `', 'CAT-1', '{"kind":"user","id":"a"}', 'catalogueword', 'catalogueword', 'CAT', null),
-		('` + catalogueDirectMessageID + `', null, '{"kind":"user","id":"a"}', 'catalogueword', null, null, 'session:cat-session') on conflict do nothing`
+		('` + catalogueDirectMessageID + `', null, '{"kind":"user","id":"a"}', 'catalogueword', null, null, 'cat-session') on conflict do nothing`
 	catalogueDirectPost = `insert into public.comments (id, author, body, direct_session_id) values
 		('` + catalogueDirectPostID + `', '{"kind":"user","id":"a"}', 'catalogueword', 'cat-session') on conflict do nothing`
 	catalogueTextVersion = `insert into public.search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
@@ -590,7 +590,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select * from public.dispatch_component_member_keys(array['CAT/cat-child'])`),
 	},
 	"dispatch_conversation_first": {
-		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueMessages, catalogueComments},
+		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueAgentPosts, catalogueComments},
 		Calls: ownerCalls(
 			`select public.dispatch_conversation_first('message', '`+catalogueDirectMessageID+`')`,
 			`select public.dispatch_conversation_first('message', '`+catalogueMessageID+`')`,
@@ -598,7 +598,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		),
 	},
 	"dispatch_direct_message_keys": {
-		Rows:  []string{catalogueMessages, catalogueDirectPost},
+		Rows:  []string{catalogueDirectPost},
 		Calls: ownerCalls(`select * from public.dispatch_direct_message_keys('a')`),
 	},
 	"dispatch_document_search_keys": {
@@ -643,7 +643,7 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 		Calls: ownerCalls(`select * from public.dispatch_issue_search_keys('catalogueword'::tsquery, null, 10)`),
 	},
 	"dispatch_lock_going_inputs": {
-		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueClaim, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages, catalogueGoing},
+		Rows: []string{catalogueProject, catalogueSession, catalogueIssues, catalogueClaim, catalogueArtifact, catalogueAsk, catalogueComments, catalogueAgentPosts, catalogueGoing},
 		Calls: ownerCalls(`select public.dispatch_lock_going_inputs('` + catalogueGoingRequestID + `', array['issue', 'document', 'ask', 'comment', 'message', 'session'],
 			array['CAT-1', '` + catalogueArtifactID + `', '` + catalogueAskID + `', '` + catalogueCommentID + `', '` + catalogueMessageID + `', 'cat-session'],
 			array['` + catalogueStatusCommentID + `']::uuid[], array['` + catalogueDirectMessageID + `']::uuid[])`),
@@ -666,12 +666,8 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"dispatch_meaning_owners_queued": {
 		Rows: []string{`insert into public.meaning_vectors_owner_repairs (id, kind, owner_id)
-			overriding system value values (900000001, 'message_block', 'message/` + catalogueMessageID + `') on conflict do nothing`},
-		Calls: ownerCalls(`select public.dispatch_meaning_owners_queued('message_block')`),
-	},
-	"dispatch_message_search_keys": {
-		Rows:  []string{catalogueProject, catalogueMessages},
-		Calls: ownerCalls(`select * from public.dispatch_message_search_keys('catalogueword'::tsquery, null, 10)`),
+			overriding system value values (900000001, 'comment_block', 'comment/` + catalogueCommentID + `') on conflict do nothing`},
+		Calls: ownerCalls(`select public.dispatch_meaning_owners_queued('comment_block')`),
 	},
 	"dispatch_message_copy_event_keys": {
 		Rows:  []string{catalogueEvents},
@@ -845,14 +841,13 @@ var ownerFunctionProofs = map[string]OwnerFunctionProof{
 	},
 	"embedding_windows_enqueue": {
 		Rows: []string{
-			catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk, catalogueComments, catalogueMessages, catalogueQueuedWindow,
+			catalogueProject, catalogueSession, catalogueIssues, catalogueArtifact, catalogueAsk, catalogueComments, catalogueQueuedWindow,
 			`insert into public.embeddings (kind, id, text_snapshot, content_hash)
 				values ('document_block', '` + catalogueArtifactID + `#b1', 'catalogueword', 'catalogue hash') on conflict do nothing`,
 		},
 		Calls: ownerCalls(
 			`select public.embedding_windows_enqueue('document_block', '`+catalogueArtifactID+`', '[{"suffix":"b1","text":"catalogueword","covers":["b1"]}]')`,
 			`select public.embedding_windows_enqueue('comment_block', 'comment/`+catalogueCommentID+`', '[{"suffix":"b1","text":"catalogueword","covers":["b1"]}]')`,
-			`select public.embedding_windows_enqueue('message_block', 'message/`+catalogueMessageID+`', '[{"suffix":"b1","text":"catalogueword","covers":["b1"]}]')`,
 			`select public.embedding_windows_enqueue('ask_part', 'ask/`+catalogueAskID+`', '[{"suffix":"b1","text":"catalogueword","covers":["b1"]}]')`,
 		),
 	},

@@ -145,7 +145,7 @@ func twoSearchItemsOfEachKind() []queuedSearchItem {
 		slug := fmt.Sprintf("queued-%d", i)
 		comment := searchItemKey{"comment", uuid.NewString()}
 		ask := searchItemKey{"ask", uuid.NewString()}
-		message := searchItemKey{"message", uuid.NewString()}
+		message := searchItemKey{"comment", uuid.NewString()}
 		items = append(items,
 			queuedSearchItem{issue, []searchItemsStatement{insertSearchIssue(issue.id, 100+i, "A queued issue")}},
 			queuedSearchItem{document, insertSearchDocument(document.id, "", slug, slug+".md", "Queued notes.")},

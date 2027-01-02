@@ -165,6 +165,7 @@ var Order = []string{
 	MeaningGraphBuilds.Name,
 	IndexRetirement.Name,
 	OwedIndexBuild.Name,
+	MessageDrop.Name,
 	MeaningVectorPartition.Name,
 	TextTreePartition.Name,
 	MergeWindowPostBudget.Name,

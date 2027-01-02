@@ -158,7 +158,7 @@ func seedItems(t *testing.T, q querier, project string) seededItems {
 		t.Fatalf("seed answered ask: %v", err)
 	}
 	if err := q.QueryRow(ctx, `
-		insert into messages (issue_key, author, body) values ($1, '{"kind":"user","id":"alice"}', 'Message — ✉') returning id::text
+		insert into comments (issue_key, author, body, moved) values ($1, '{"kind":"user","id":"alice"}', 'Message — ✉', true) returning id::text
 	`, items.issueKey).Scan(&items.message); err != nil {
 		t.Fatalf("seed message: %v", err)
 	}
@@ -179,7 +179,7 @@ func seedEveryKind(t *testing.T, q querier, project string) int {
 	enqueueWindow(t, q, "ask_part", "ask/"+items.unanswered, "b1", "Ship it?\n\nShip it?\n\nYes\n\nNo", "b1", "b2", "b3")
 	enqueueWindow(t, q, "ask_part", "ask/"+items.answered, "b1",
 		"Which region?\n\nWhich region?\n\nus\n\neu\n\neu — eu, for latency", "b1", "b2", "b3", "b4")
-	enqueueWindow(t, q, "message_block", "message/"+items.message, "b1", "Ünïcödé title — 日本語 ✓ 🚀\n\nMessage — ✉", "b1")
+	enqueueWindow(t, q, "comment_block", "comment/"+items.message, "b1", "Ünïcödé title — 日本語 ✓ 🚀\n\nMessage — ✉", "b1")
 	return 6
 }
 
@@ -1238,10 +1238,9 @@ func TestCoverageOfAnEmptyBacklogHasNoOldestAge(t *testing.T) {
 	for kind, counts := range map[string]int64{
 		"issue": report.Kinds.Issue.Items, "document_block": report.Kinds.DocumentBlock.Items,
 		"comment_block": report.Kinds.CommentBlock.Items, "ask_part": report.Kinds.AskPart.Items,
-		"message_block": report.Kinds.MessageBlock.Items,
 	} {
 		want := int64(1)
-		if kind == "ask_part" {
+		if kind == "comment_block" || kind == "ask_part" {
 			want = 2
 		}
 		if counts != want {

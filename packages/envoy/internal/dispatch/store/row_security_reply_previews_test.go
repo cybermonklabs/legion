@@ -4,20 +4,21 @@ package store
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 )
 
 const answeredWords = "Is this still running?"
 
-func appendMessageEvent(t *testing.T, database *Store, kind, message, answered, preview string) string {
+func appendMessageEvent(t *testing.T, database *Store, kind, post, answered, preview string) string {
 	t.Helper()
 	var id string
 	if err := database.Pool.QueryRow(t.Context(), `insert into events (type, actor, payload, notify, seq)
 		select $1::text, author, jsonb_build_object('id', id, 'body', body, 'in_reply_to', nullif($3::text, ''))
 			|| case when $4::text = '' then '{}' else jsonb_build_object('reply_body', $4::text) end, false, 1
-		from messages where id = $2::uuid returning id::text`, kind, message, answered, preview).Scan(&id); err != nil {
-		t.Fatalf("append the %s of %s: %v", kind, message, err)
+		from comments where id = $2::uuid returning id::text`, kind, post, answered, preview).Scan(&id); err != nil {
+		t.Fatalf("append the %s of %s: %v", kind, post, err)
 	}
 	return id
 }
@@ -29,7 +30,7 @@ func appendMessageEvent(t *testing.T, database *Store, kind, message, answered, 
 // message which it received and may not read. A text that is no id refuses no event.
 func TestTheEventOfAReplyIsHiddenFromWhoeverMayNotReadTheAnsweredMessage(t *testing.T) {
 	t.Parallel()
-	database, request := openMessageRecipientStore(t)
+	database, request := openPostRecipientStore(t)
 	const (
 		hiddenAgent  = `{"kind":"session","id":"recipient-hidden"}`
 		visibleAgent = `{"kind":"session","id":"recipient-visible"}`
@@ -41,18 +42,18 @@ func TestTheEventOfAReplyIsHiddenFromWhoeverMayNotReadTheAnsweredMessage(t *test
 	open := Viewer{Person: "dave", Sees: []string{"RECPUB"}, Open: true}
 	insider := Viewer{Person: "dave", Sees: []string{"RECPUB", "RECPRIV"}}
 
-	private := sendMessage(t, request, asks, hiddenAgent, "session:recipient-visible", nil)
+	private := sendPost(t, request, asks, hiddenAgent, "recipient-visible", nil)
 	var quoting string
-	if err := database.Pool.QueryRow(t.Context(), `insert into messages (author, target, body, in_reply_to, replies_to_quote)
-		values ('{"kind":"session","id":"recipient-visible"}', 'session:recipient-visible', 'You asked: is this still running?', $1::uuid, 'still running')
+	if err := database.Pool.QueryRow(t.Context(), `insert into comments (author, direct_session_id, body, reply_to, answers, replies_to_quote)
+		values ('{"kind":"session","id":"recipient-visible"}', 'recipient-visible', 'You asked: is this still running?', $1::uuid, $1::uuid, 'still running')
 		returning id::text`, private).Scan(&quoting); err != nil {
 		t.Fatal(err)
 	}
-	owned := sendMessage(t, request, Viewer{Person: "carol", Sees: []string{"RECPUB"}}, carol, "session:recipient-unplaced", nil)
-	near := sendMessage(t, request, answers, visibleAgent, "session:recipient-visible", nil)
-	requireRecipientMessage(t, database, private, `{"project_key":"RECPRIV","target_project_keys":[]}`)
-	requireRecipientMessage(t, database, quoting, `{"project_key":"RECPUB","target_project_keys":["RECPRIV"]}`)
-	requireRecipientMessage(t, database, owned, `{"project_key":null,"owner":"person:carol","parties":["conversation:session:recipient-unplaced","person:bob","person:carol"]}`)
+	owned := sendPost(t, request, Viewer{Person: "carol", Sees: []string{"RECPUB"}}, carol, "recipient-unplaced", nil)
+	near := sendPost(t, request, answers, visibleAgent, "recipient-visible", nil)
+	requireRecipientPost(t, database, private, `{"project_key":"RECPRIV","target_project_keys":[]}`)
+	requireRecipientPost(t, database, quoting, `{"project_key":"RECPUB","target_project_keys":["RECPRIV"]}`)
+	requireRecipientPost(t, database, owned, `{"project_key":null,"owner":"person:carol","parties":["conversation:session:recipient-unplaced","person:bob","person:carol"]}`)
 
 	for _, answered := range []struct {
 		name, id string
@@ -64,11 +65,11 @@ func TestTheEventOfAReplyIsHiddenFromWhoeverMayNotReadTheAnsweredMessage(t *test
 		{"a message of the reply's own project", near, map[string]bool{"outsider": true, "open": true, "insider": true, "party": true}},
 	} {
 		t.Run(answered.name, func(t *testing.T) {
-			reply := sendMessage(t, request, answers, visibleAgent, "session:recipient-visible", answered.id)
-			requireRecipientMessage(t, database, reply, `{"project_key":"RECPUB","target_project_keys":[],"target_owner_required":false}`)
+			reply := sendPost(t, request, answers, visibleAgent, "recipient-visible", answered.id)
+			requireRecipientPost(t, database, reply, `{"project_key":"RECPUB","target_project_keys":[],"target_owner_required":false}`)
 			readers := map[string]Viewer{"outsider": outsider, "open": open, "insider": insider, "party": {Person: "carol", Sees: []string{"RECPUB"}}}
 			for name, reader := range readers {
-				requireRecipientReads(t, request, reader, "messages", reply, true)
+				requireRecipientReads(t, request, reader, "comments", reply, true)
 				for _, kind := range []string{"message.answered", "message.created", "message.edited"} {
 					shows := appendMessageEvent(t, database, kind, reply, answered.id, answeredWords)
 					requireRecipientReads(t, request, reader, "events", shows, answered.reads[name])
@@ -90,14 +91,18 @@ func TestTheKeyFillGivesTheEventOfAnOlderReplyTheKeysOfTheAnsweredMessage(t *tes
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
-	changeRow(t, database, messageBridgeOffForTest)
+	contentExec(t, database, `insert into agent_sessions (id, person) values ('of-dave', 'dave')`)
 	fillClock(t, database)
 	turnRowSecurityOnForTest(t, database)
 	request, err := OpenRequestPoolForTest(t.Context(), database.Pool)
 	if err != nil {
 		t.Fatal(err)
 	}
-	before, err := eventsStampSQL("", beforeReplyPreviews(RowSecurityClasses))
+	classes := maps.Clone(RowSecurityClasses)
+	events := classes["events"]
+	events.Targets = slices.DeleteFunc(slices.Clone(events.Targets), isAnsweredMessage)
+	classes["events"] = events
+	before, err := eventsStampSQL("", classes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -106,27 +111,26 @@ func TestTheKeyFillGivesTheEventOfAnOlderReplyTheKeysOfTheAnsweredMessage(t *tes
 		t.Fatal(err)
 	}
 	for _, statement := range []string{
-		`insert into messages (id, author, target, body) values
-			('9e000000-0000-4000-8000-000000000001', '{"kind":"session","id":"asker","project":"SEEDB"}', 'session:answerer', 'of a hidden project'),
-			('9e000000-0000-4000-8000-000000000003', '{"kind":"user","id":"carol"}', 'person:dave', 'of two persons'),
-			('9e000000-0000-4000-8000-000000000004', '{"kind":"session","id":"neighbour","project":"SEEDA"}', 'session:answerer', 'of the same project')`,
-		`insert into messages (id, author, target, body, in_reply_to, replies_to_quote) values
-			('9e000000-0000-4000-8000-000000000002', '{"kind":"session","id":"neighbour","project":"SEEDA"}', 'session:answerer', 'quoting a hidden project',
-				'9e000000-0000-4000-8000-000000000001', 'hidden')`,
-		`insert into messages (id, issue_key, author, body) values
-			('9e000000-0000-4000-8000-000000000005', 'KEYCASE-1', '{"kind":"system","id":"dispatch-reviewer"}', 'Write question ` + lostItem + ` again, so that a reader understands it.')`,
-		`insert into messages (id, author, target, body, in_reply_to)
-			select ('9f000000-0000-4000-8000-00000000000' || n)::uuid, '{"kind":"session","id":"answerer","project":"SEEDA"}', 'session:answerer', 'an answer',
-				('9e000000-0000-4000-8000-00000000000' || n)::uuid from generate_series(1, 5) n`,
+		`insert into comments (id, author, direct_session_id, body, moved) values
+			('9e000000-0000-4000-8000-000000000001', '{"kind":"session","id":"asker","project":"SEEDB"}', 'answerer', 'of a hidden project', true),
+			('9e000000-0000-4000-8000-000000000003', '{"kind":"user","id":"carol"}', 'of-dave', 'of two persons', true),
+			('9e000000-0000-4000-8000-000000000004', '{"kind":"session","id":"neighbour","project":"SEEDA"}', 'answerer', 'of the same project', true)`,
+		`insert into comments (id, author, direct_session_id, body, reply_to, answers, replies_to_quote, moved) values
+			('9e000000-0000-4000-8000-000000000002', '{"kind":"session","id":"neighbour","project":"SEEDA"}', 'answerer', 'quoting a hidden project',
+				'9e000000-0000-4000-8000-000000000001', '9e000000-0000-4000-8000-000000000001', 'hidden', true)`,
+		`insert into comments (id, direct_session_id, author, body, moved) values
+			('9e000000-0000-4000-8000-000000000005', 'answerer', '{"kind":"system","id":"dispatch-reviewer"}', 'Write question ` + lostItem + ` again, so that a reader understands it.', true)`,
+		`insert into comments (id, author, direct_session_id, body, moved)
+			select ('9f000000-0000-4000-8000-00000000000' || n)::uuid, '{"kind":"session","id":"answerer","project":"SEEDA"}', 'answerer', 'an answer', true from generate_series(1, 5) n`,
 	} {
 		contentExec(t, database, statement)
 	}
 	appendEvents := func(from int) {
 		t.Helper()
 		contentExec(t, database, `insert into events (type, seq, actor, payload, notify)
-			select kind, $1::int + row_number() over (order by reply.id, kind), reply.author, jsonb_strip_nulls(jsonb_build_object('id', reply.id, 'in_reply_to', reply.in_reply_to,
+			select kind, $1::int + row_number() over (order by reply.id, kind), reply.author, jsonb_strip_nulls(jsonb_build_object('id', reply.id, 'in_reply_to', answered.id,
 				'reply_body', case kind when 'message.deleted' then null else left(answered.body, 24) end)), false
-			from messages reply join messages answered on answered.id = reply.in_reply_to, unnest(array['message.answered', 'message.deleted']) kind
+			from comments reply join comments answered on answered.id::text = overlay(reply.id::text placing '9e' from 1), unnest(array['message.answered', 'message.deleted']) kind
 			where reply.id::text like '9f%'`, from)
 	}
 	keys := func(from int) []string {

@@ -113,25 +113,17 @@ func TestTheBlockIndexTriggersOweWhatAnyBuildWrites(t *testing.T) {
 	insertReturningID(t, store, `
 		insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Ship it?')
 		returning id::text`)
-	blockMessage := insertReturningID(t, store, `
-		insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Read dispatch://CORE-1/spec#b-ship-it')
-		returning id::text`)
-	insertReturningID(t, store, `
-		insert into messages (issue_key, author, body) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Read the spec')
-		returning id::text`)
 	blockDirect := insertReturningID(t, store, `
-		insert into messages (author, body, target) values ('{"kind":"user","id":"alice"}', 'Read dispatch://CORE-1/spec#b-ship-it', 'session:s1')
+		insert into comments (author, body, direct_session_id) values ('{"kind":"user","id":"alice"}', 'Read dispatch://CORE-1/spec#b-ship-it', 's1')
 		returning id::text`)
 	const queue = "block_grammar_owed"
-	comment := owedSource{"comment", blockComment}
-	message, twin := owedSource{"message", blockMessage}, owedSource{"comment", blockMessage}
-	directTwin := owedSource{"comment", blockDirect}
-	assertOwedIn(t, store, queue, comment, owedSource{"ask", blockAsk}, message, twin, directTwin)
+	comment, direct := owedSource{"comment", blockComment}, owedSource{"comment", blockDirect}
+	assertOwedIn(t, store, queue, comment, owedSource{"ask", blockAsk}, direct)
 
 	if _, err := store.Pool.Exec(ctx, `update comments set body = body || '#b-ship-it' where id = $1`, plainComment); err != nil {
 		t.Fatalf("edit comment: %v", err)
 	}
-	assertOwedIn(t, store, queue, comment, owedSource{"comment", plainComment}, owedSource{"ask", blockAsk}, message, twin, directTwin)
+	assertOwedIn(t, store, queue, comment, owedSource{"comment", plainComment}, owedSource{"ask", blockAsk}, direct)
 	if _, err := store.Pool.Exec(ctx, `delete from block_grammar_owed where kind = 'comment' and id = $1`, blockComment); err != nil {
 		t.Fatalf("drain comment: %v", err)
 	}

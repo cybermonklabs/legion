@@ -68,7 +68,7 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
   A read that gives the reply leaves out the part's text and whether the part is removed (`core.ReplyBlockAtTheCut`).
   A read that gives the ask leaves out the ask's revision, the ids of its options and the id of its answer (`asks.LeaveOutParts`).
 
-- `comment_blocks` and `message_blocks`: the node and the id of the block that a reply names, and the blocks of a deleted post, which read removed with no text.
+- `comment_blocks`: the node and the id of the block that a reply names, and the blocks of a deleted post, which read removed with no text.
   The block index rewrites these rows with no event, so the answer leaves out the text of every other block that a reply names, and whether it is removed.
 
 - `comment_mentions`: the mentions of a comment that the cut holds, where `added_at` is null or at or before the cut.
@@ -82,7 +82,7 @@ These tables hold content, and a read at a cut uses only the rows that the cut a
 - `event_recipients`: the rows of an event that the cut holds, each where the write wrote it at the event's commit (`at_commit`), or else where the event's `published_at` is at or before the cut (`recipientsArm` in `sessionanswers`).
   The outbox's lookup path or the catch-up pass can write such a row after the cut, and nothing deletes a row that a read can list.
 
-- `message_send_request_keys`: the key of a message that the cut holds, which the transaction of a direct Send writes and nothing changes.
+- `comment_send_request_keys`: the key of a direct post that the cut holds, which the transaction of a direct Send writes and nothing changes.
 
 - `document_blocks` and `document_search`: only the documents whose newest version at the cut is their present newest version.
 
@@ -125,7 +125,7 @@ Production's Cloud SQL runs with JIT off too, so a time measured with JIT on inc
 A statement bound to a cut holds the cut in its text, so Dispatch sends it in pgx's describe-cache mode: the default mode would leave a prepared statement on the connection for each cut.
 pgx has no mode for one batch, so Dispatch sends a batch's statements at a cut one at a time, but for a one-trip batch (`SendBatchInOneTrip`), which it encodes itself and sends whole.
 Name each base table of a shadow with the schema `public`, so that no shadow reads another shadow.
-A moved post at a cut is its comment: the comments shadow reads that post's `message.*` events through `events_message_state` beside its own `comment.*` events (`commentStates`, `asof/shadows_posts.go`), and no shadow reads a message table.
+A moved post at a cut is its comment: the comments shadow reads that post's `message.*` events through `events_message_state` beside its own `comment.*` events (`commentStates`, `asof/shadows_posts.go`).
 The keyword table's versions of kind `message`, which a build before this one wrote of a post that was a message, read as the versions of the comment with that id (`store.TextVersionKinds`).
 Write each shadow `NOT MATERIALIZED`, so that PostgreSQL pushes the statement's own filters into it and drops the columns that the statement does not read.
 A materialized shadow is read once, but for every row of its table and with every column.

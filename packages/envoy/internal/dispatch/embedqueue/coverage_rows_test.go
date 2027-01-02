@@ -76,7 +76,7 @@ func seedRowsCorpus(t *testing.T, database *store.Store, project string, from, t
 		where `+issues+`2)`, project, from, to, vector, foreign)
 	mustExec(t, q, `update embeddings set dead = true, confirmed_failures = 10, dead_model = $4
 		where `+issues+`3)`, project, from, to, configuredIdentity)
-	for _, kind := range windowCoverageKinds {
+	for _, kind := range reportedWindowKinds {
 		mustExec(t, q, `
 			select embeddings_enqueue_window($1, $2 || '/' || $1 || '#' || g,
 			                                 case when g % 5 = 4 then ' ' else 'A window of the rows corpus ' || g end, array['b1'])

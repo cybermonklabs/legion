@@ -50,3 +50,14 @@ func (w *TestWorker) ApplyIssue(ctx context.Context, tx pgx.Tx, key string) erro
 	_, err := w.applyIssues(ctx, tx, []string{key})
 	return err
 }
+
+func (w *TestWorker) ServeAs(commit string, embeds bool) { w.Commit, w.Embeds = commit, embeds }
+
+func (w *TestWorker) MessageBatchSize(n int) { w.messages.batchSize = n }
+
+func (w *TestWorker) DeleteMessageRows(ctx context.Context) (bool, error) {
+	err := w.deleteMessageRows(ctx)
+	return w.messages.done, err
+}
+
+func RunWithMessagesAtOnce(ctx context.Context, cfg Config) { newRunner(cfg, 0).run(ctx) }

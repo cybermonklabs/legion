@@ -223,6 +223,11 @@ func (f *fixture) worker(t *testing.T) (*upkeep.TestWorker, *duty.Hold) {
 
 func (f *fixture) start(t *testing.T, logger *slog.Logger) {
 	t.Helper()
+	f.startWith(t, logger, upkeep.Run)
+}
+
+func (f *fixture) startWith(t *testing.T, logger *slog.Logger, run func(context.Context, upkeep.Config)) {
+	t.Helper()
 	callers, err := f.Pool.Leases()
 	must(t, err)
 	leases, err := callers.ForAll(upkeep.LeaseCallers()...)
@@ -233,7 +238,7 @@ func (f *fixture) start(t *testing.T, logger *slog.Logger) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		upkeep.Run(ctx, cfg)
+		run(ctx, cfg)
 	}()
 	t.Cleanup(func() {
 		cancel()

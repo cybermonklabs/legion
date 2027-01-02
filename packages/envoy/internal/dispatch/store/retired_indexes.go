@@ -36,6 +36,18 @@ var retiredIndexes = []retiredIndex{{
 }, {
 	schema:     "public",
 	table:      "embeddings",
+	name:       "embeddings_cosine_message_block",
+	definition: "CREATE INDEX %I ON public.embeddings USING hnsw (embedding vector_cosine_ops) WHERE ((kind = 'message_block'::text) AND (embedding IS NOT NULL))",
+	build:      "using hnsw (embedding vector_cosine_ops) where kind = 'message_block' and embedding is not null",
+}, {
+	schema:     "public",
+	table:      "search_items",
+	name:       "search_items_bm25_message",
+	definition: "CREATE INDEX %I ON public.search_items USING bm25 (text) WITH (text_config='pg_catalog.english') WHERE (kind = 'message'::text)",
+	build:      "using bm25 (text) with (text_config = 'pg_catalog.english') where kind = 'message'",
+}, {
+	schema:     "public",
+	table:      "embeddings",
 	name:       "embeddings_window_embedded",
 	definition: "CREATE INDEX %I ON public.embeddings USING btree (kind) WHERE ((kind ~ '^(document_block|comment_block|message_block|ask_part)$'::text) AND (text_snapshot ~ '[^[:space:]]'::text) AND (embedding IS NOT NULL) AND (embedded_hash = content_hash))",
 	build:      "(kind) where kind ~ '^(document_block|comment_block|message_block|ask_part)$' and text_snapshot ~ '[^[:space:]]' and embedding is not null and embedded_hash = content_hash",
@@ -126,6 +138,24 @@ var retiredIndexes = []retiredIndex{{
 	definition:            "CREATE UNIQUE INDEX %I ON public.graph_tuples USING btree (from_kind, from_id, kind, md5(to_id), source_event, asserted) WHERE ((to_kind = 'value'::text) AND (source_event <> 0))",
 	build:                 "(from_kind, from_id, kind, md5(to_id), source_event, asserted) where to_kind = 'value' and source_event <> 0",
 }, {
+	schema:     "public",
+	table:      "message_deliveries",
+	name:       "message_deliveries_session_taken",
+	definition: "CREATE INDEX %I ON public.message_deliveries USING btree (session_id, created_at DESC) INCLUDE (message_id, state) WHERE (state = ANY (ARRAY['sent'::text, 'queued'::text]))",
+	build:      "(session_id, created_at desc) include (message_id, state) where state in ('sent', 'queued')",
+}, {
+	schema:     "public",
+	table:      "messages",
+	name:       "messages_deleted",
+	definition: "CREATE INDEX %I ON public.messages USING btree (id) WHERE (deleted_at IS NOT NULL)",
+	build:      "(id) where deleted_at is not null",
+}, {
+	schema:     "public",
+	table:      "message_block_refs",
+	name:       "message_block_refs_to_block_range",
+	definition: `CREATE INDEX %I ON public.message_block_refs USING btree (to_kind, to_id COLLATE "C") WHERE (to_kind = ANY (ARRAY['block'::text, 'comment_block'::text, 'message_block'::text, 'ask_block'::text]))`,
+	build:      `(to_kind, to_id collate "C") where to_kind in ('block', 'comment_block', 'message_block', 'ask_block')`,
+}, {
 	schema:      "public",
 	table:       "embeddings",
 	name:        "embeddings_pending",
@@ -175,6 +205,12 @@ var retiredPartitionIndexes = []retiredPartitionIndex{{
 	suffix:     MeaningVectorGraphSuffix,
 	partitions: regexp.MustCompile(`^meaning_vectors_p_[a-z][a-z0-9]{1,9}$`),
 	definition: "CREATE INDEX %I ON public.%s USING hnsw (embedding_prefix halfvec_cosine_ops) WITH (m='48', ef_construction='400')",
+}, {
+	schema:     "public",
+	parent:     "meaning_vectors",
+	suffix:     "_message_hnsw",
+	partitions: regexp.MustCompile(`^meaning_vectors_p_[a-z][a-z0-9]{1,9}$`),
+	definition: "CREATE INDEX %I ON public.%s USING hnsw (embedding_prefix halfvec_cosine_ops) WITH (m='16', ef_construction='64') WHERE (kind = 'message_block'::text)",
 }}
 
 func (r retiredPartitionIndex) on(partition string) retiredIndex {
