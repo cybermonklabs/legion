@@ -161,7 +161,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - The separate `Full CI` workflow runs the changed packages' larger tests, and for a changed package of Dispatch's API those of its subject in `packages/envoy/internal/dispatch/api/tests`, without the omissions of the required `ci` job.
   It does not block merging.
-  It leaves out the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`): one GitHub runner cannot finish them, so the job warns that they are not judged and need the build service.
+  Where it signs in to the build service, it runs the shards of the daemon test (`RUNNER_BOUND` in `.github/scripts/ci-larger-parts.py`) there; elsewhere one GitHub runner cannot finish them, so the job leaves them out and warns that they are not judged.
   After merging, `Main cache` checks the test inventory, builds the affected targets and runs their small tests without these omissions.
   It also runs the affected shards of the daemon test, at most 14 shards to a job.
   Explicit timeouts already in the budget ledger still apply.
