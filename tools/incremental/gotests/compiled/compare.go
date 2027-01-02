@@ -87,5 +87,11 @@ func (w *walk) why(path string, homes [][]string) error {
 			}
 		}
 	}
-	return errors.Join(out.Flush(), f.Close())
+	if err := errors.Join(out.Flush(), f.Close()); err != nil {
+		return err
+	}
+	if path := os.Getenv("DIG"); path != "" {
+		return w.dig(path, homes)
+	}
+	return nil
 }
