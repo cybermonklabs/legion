@@ -1,0 +1,95 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "address": {
+      "type": "string"
+    },
+    "early_warning": {
+      "type": "string"
+    },
+    "early_warning_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "heading": {
+      "type": "string"
+    },
+    "heading_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "lens": {
+      "description": "The address of the lens that the risk stands under.",
+      "type": "string"
+    },
+    "prevented_by": {
+      "description": "The addresses of the checks that cover the risk.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "prevention": {
+      "type": "string"
+    },
+    "prevention_tree": {
+      "additionalProperties": true,
+      "description": "a stored text read as the ProseMirror document a reader is shown (pmdoc.ReadForDisplay): a node named by its own `type`, with whatever that node type carries beside it. Present only for a caller that sent `Dispatch-Trees: 1`",
+      "properties": {
+        "type": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
+    "visibility": {
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "address",
+    "state",
+    "visibility",
+    "heading",
+    "early_warning",
+    "prevention",
+    "prevented_by",
+    "lens"
+  ],
+  "type": "object"
+}

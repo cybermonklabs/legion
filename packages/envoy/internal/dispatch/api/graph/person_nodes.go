@@ -3,7 +3,6 @@ package graph
 import (
 	"net/http"
 	"slices"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -50,46 +49,6 @@ func (s *Server) listPersonNodes(w http.ResponseWriter, r *http.Request) {
 	}
 	PersonNodeTitleTrees(read.Rows, texttrees.Wanted(r))
 	routing.WriteJSON(w, http.StatusOK, read)
-}
-
-type personNodesV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	Person         *string  `query:"person"`
-	Project        []string `query:"project"`
-}
-
-func (s *Server) listPersonNodesV2(w http.ResponseWriter, r *http.Request) {
-	credential, _, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	caller, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
-	}
-	query := core.V2Query[personNodesV2Query](r)
-	if query.Person == nil || strings.TrimSpace(*query.Person) == "" {
-		core.WriteError(w, r, apicode.InvalidQuery, "person is required: the login of the person whose nodes this lists")
-		return
-	}
-	projects := []string{}
-	for _, value := range query.Project {
-		project := strings.TrimSpace(value)
-		if !core.ProjectKeyPattern.MatchString(project) {
-			core.WriteError(w, r, apicode.InvalidProject, core.ProjectKeyProblem("project", project))
-			return
-		}
-		if !slices.Contains(projects, project) {
-			projects = append(projects, project)
-		}
-	}
-	read, _, err := s.ReadPersonNodes(r.Context(), caller, credential, *query.Person, projects, query.Limit, query.Offset)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	PersonNodeTitleTrees(read.Rows, texttrees.Wanted(r))
-	routing.WriteJSON(w, http.StatusOK, core.NewPage(read.Rows, read.Total, query.PageQuery))
 }
 
 const personNodeTitleRunes = 240
@@ -209,7 +168,12 @@ func personNodesPageTexts(body string) string {
 
 const personNodesPageOrder = `order by page.created_at desc, page.kind, page.id desc`
 
-var personNodesHidingQuery = personNodeTies("$7") + `, unlike as (
+func personNodesHidingSources(addressed bool) string {
+	placed := ""
+	if addressed {
+		placed = ` and ` + refs.PlacedClause("n", "$6")
+	}
+	return personNodeTies("$7") + `, unlike as (
 		` + refs.UnlikeComments("$2") + `
 	), written as (
 		select c.id::text as id, c.created_at, c.issue_key, c.artifact_id
@@ -235,7 +199,7 @@ var personNodesHidingQuery = personNodeTies("$7") + `, unlike as (
 			join graph_nodes n on n.kind = h.from_kind and n.id = h.from_id
 			where n.state <> '` + graphstore.StateGone + `'
 			  and ` + refs.VisibleRow("n", "$2") + `
-			  and ` + access.StoreNodeClause("n", "$6") + `
+			  and ` + access.StoreNodeClause("n", "$6") + placed + `
 			offset 0
 		) stored
 		where (stored.kind = '` + graphstore.KindInteraction + `' or (stored.issue_key is not null and ` + access.IssueProjectClause("stored.issue_key", "$6") + `))
@@ -246,7 +210,11 @@ var personNodesHidingQuery = personNodeTies("$7") + `, unlike as (
 		from (select issue_key, artifact_id, count(*) as comments from written group by issue_key, artifact_id) place
 		left join issues i on i.key = place.issue_key
 		left join artifacts a on a.id = place.artifact_id
-	), chosen as (
+	)`
+}
+
+func personNodesHidingQuery(addressed bool) string {
+	return personNodesHidingSources(addressed) + `, chosen as (
 		select * from (
 			(select '` + graphstore.KindComment + `'::text as kind, id, null::text[] as relations, created_at, '` + graphstore.KindComment + `'::text as stored_kind,
 			        null::text as stored_state, null::text as stored_visibility, null::text as issue_key
@@ -277,53 +245,76 @@ var personNodesHidingQuery = personNodeTies("$7") + `, unlike as (
 		left join unlike on chosen.kind = '` + graphstore.KindComment + `' and unlike.id = chosen.id
 	) page
 	` + personNodesPageTexts(refs.StatusCommentBodySQL("c.body", "c.author", "$6")+` as body`) + personNodesPageOrder
+}
+
+type personRead struct {
+	tx           pgx.Tx
+	login        string
+	reader       model.Actor
+	seen, viewer any
+	hides        bool
+	sessions     []string
+	shown        bool
+}
+
+func (s *Server) openPersonRead(ctx context.Context, credential model.Actor, rawLogin string) (read personRead, err error) {
+	read = personRead{login: model.CanonicalLogin(rawLogin), seen: refs.VisibilityArg(credential)}
+	if read.reader, err = s.GraphReader(ctx, credential); err != nil {
+		return read, err
+	}
+	viewer, err := refs.ViewerArg(read.reader)
+	if err != nil {
+		return read, err
+	}
+	read.viewer = viewer
+	if read.tx, err = s.Deps.Store.Pool.Snapshot(ctx); err != nil {
+		return read, err
+	}
+	defer func() {
+		if err != nil {
+			_ = read.tx.Rollback(ctx)
+		}
+	}()
+	isShown, asked := personPageShownKeptQuery, []any{read.login, read.seen}
+	if read.hides = !access.SeesEveryRow(*read.reader.Viewer); read.hides {
+		if read.sessions, err = s.seenSessionsOfPerson(ctx, read.tx, read.login, *read.reader.Viewer); err != nil {
+			return read, err
+		}
+		isShown, asked = personPageShownHidingQuery, append(asked, read.viewer, read.sessions)
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	return read, read.tx.QueryRow(ctx, isShown, asked...).Scan(&read.shown)
+}
 
 func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.Actor, rawLogin string, projects []string, limit, offset int) (PersonNodes, bool, error) {
-	login := model.CanonicalLogin(rawLogin)
 	if projects == nil {
 		projects = []string{}
 	}
-	seen := refs.VisibilityArg(credential)
-	reader, err := s.GraphReader(ctx, credential)
+	read, err := s.openPersonRead(ctx, credential, rawLogin)
 	if err != nil {
 		return PersonNodes{}, false, err
 	}
-	viewer, err := refs.ViewerArg(reader)
-	if err != nil {
-		return PersonNodes{}, false, err
+	defer read.tx.Rollback(ctx)
+	response := PersonNodes{Person: read.login, Rows: []PersonNode{}, Limit: limit, Offset: offset}
+	if !read.shown {
+		return response, read.login == caller.ID, nil
 	}
-	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
-	if err != nil {
-		return PersonNodes{}, false, err
-	}
-	defer tx.Rollback(ctx)
-	response := PersonNodes{Person: login, Rows: []PersonNode{}, Limit: limit, Offset: offset}
-	query, isShown := personNodesKeptQuery, personPageShownKeptQuery
-	asked, listed := []any{login, seen}, []any{login, seen, limit, offset, projects, viewer}
-	if !access.SeesEveryRow(*reader.Viewer) {
-		sessions, err := s.seenSessionsOfPerson(ctx, tx, login, *reader.Viewer)
-		if err != nil {
-			return PersonNodes{}, false, err
-		}
-		query, isShown = personNodesHidingQuery, personPageShownHidingQuery
-		asked, listed = append(asked, viewer, sessions), append(listed, sessions)
-	}
-	var shown bool
-	stop := core.AuthTimeOf(ctx).Span()
-	err = tx.QueryRow(ctx, isShown, asked...).Scan(&shown)
-	stop()
-	if err != nil {
-		return PersonNodes{}, false, err
-	}
-	if !shown {
-		return response, login == caller.ID, nil
+	response.Rows, response.Total, err = s.personRowsFrom(ctx, read, false, projects, limit, offset)
+	return response, true, err
+}
+
+func (s *Server) personRowsFrom(ctx context.Context, read personRead, addressed bool, projects []string, limit, offset int) ([]PersonNode, int, error) {
+	query, listed := personNodesKeptQuery, []any{read.login, read.seen, limit, offset, projects, read.viewer}
+	if read.hides {
+		query, listed = personNodesHidingQuery(addressed), append(listed, read.sessions)
 	}
 	s.Hooks.BeforePersonPageRows()
-	rows, err := tx.Query(ctx, query, listed...)
+	rows, err := read.tx.Query(ctx, query, listed...)
 	if err != nil {
-		return PersonNodes{}, false, err
+		return nil, 0, err
 	}
 	defer rows.Close()
+	listedRows, total := []PersonNode{}, 0
 	for rows.Next() {
 		var row PersonNode
 		var body string
@@ -331,9 +322,9 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		var editedAt, deletedAt *time.Time
 		var deletedBy []byte
 		var scope *string
-		if err := rows.Scan(&response.Total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
+		if err := rows.Scan(&total, &row.Kind, &row.ID, &row.Relations, &body, &row.CreatedAt, &row.Href,
 			&stored.State, &stored.Visibility, &editedAt, &deletedAt, &deletedBy, &scope); err != nil {
-			return PersonNodes{}, false, err
+			return nil, 0, err
 		}
 		row.State, row.Visibility = refs.StoredStateAndVisibility(stored)
 		row.Title, row.TitlePiece = refs.FirstLineWithin(body, s.Deps.Origins, personNodeTitleRunes)
@@ -343,7 +334,7 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 			row.EditedAt = &edited
 		}
 		if row.DeletedAt, row.DeletedBy, err = model.DeletedPostMark(deletedAt, deletedBy); err != nil {
-			return PersonNodes{}, false, err
+			return nil, 0, err
 		}
 		if row.DeletedBy != nil {
 			row.DeletedBy = new(core.VisibleActor(ctx, "", *row.DeletedBy))
@@ -351,9 +342,9 @@ func (s *Server) ReadPersonNodes(ctx context.Context, caller, credential model.A
 		if row.Kind == graphstore.KindComment {
 			row.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
 		}
-		response.Rows = append(response.Rows, row)
+		listedRows = append(listedRows, row)
 	}
-	return response, true, rows.Err()
+	return listedRows, total, rows.Err()
 }
 
 func (s *Server) seenSessionsOfPerson(ctx context.Context, tx pgx.Tx, login string, viewer model.Viewer) ([]string, error) {

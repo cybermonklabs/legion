@@ -159,7 +159,7 @@ func (r *issueNodeRow) node() (resolvedNode, error) {
 		return resolvedNode{}, err
 	}
 	setStored(&node, r.stored)
-	return resolvedNode{GraphNode: node, text: *r.title, status: *r.status}, nil
+	return resolvedNode{GraphNode: node, text: *r.title, named: true, status: *r.status}, nil
 }
 
 var _ = declareNodeKind("artifact", resolvedKind(loadArtifactNodes).withAccess(artifactSourceReadable).withCountTest(referencedByArtifactTest))
@@ -285,7 +285,7 @@ func loadArtifactNodes(read *nodeRead, _ string, byRefKey bool, ids []string, no
 		case session != nil:
 			node.Parent = &model.NodeParent{Kind: "session", ID: *session, NamedDocument: noParentDocument()}
 		}
-		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, refKey: refKey}
+		nodes[[2]string{"artifact", lookup}] = resolvedNode{GraphNode: node, text: name, named: true, refKey: refKey}
 		return nil
 	})
 	if byRefKey {
@@ -310,7 +310,7 @@ var _ = declareNodeKind("block", resolvedKind(loadBlockNodes).withAccess(blockSo
 // has no row and resolves to nothing, so every edge at it is omitted until a version holds its
 // id again; so does every block of a document an earlier build's delete marked, whose block rows
 // stay. A block is made by the authors of the version
-// that first held it, when Dispatch knows that version (blockFirstVersion); its last change is its
+// that first held it, when Dispatch knows that version (BlockFirstVersion); its last change is its
 // changed version, by that version's authors. It belongs to its document at its changed version.
 // Its text_sha256 is read with its stored excerpt, which its document's index wrote beside it
 // (resolvedNode.textSum).
@@ -333,7 +333,7 @@ func loadBlockNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2
 	storedJoin, storedColumns, seen := visibleStoredKind("block", "d.node_id", "$2")
 	load := read.queue("block", `
 		select d.node_id, d.block_id, d.excerpt, d.text_sha256, d.changed_version, d.changed_at, changed.authors,
-		       `+documentColumns("a")+`, `+blockFirstColumns("first")+`, `+storedColumns+`
+		       `+documentColumns("a")+`, `+BlockFirstColumns("first")+`, `+storedColumns+`
 		from document_blocks d
 		cross join lateral (
 			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary
@@ -345,7 +345,7 @@ func loadBlockNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2
 			select changed.authors from artifact_versions changed
 			where changed.artifact_id = d.artifact_id and changed.number = d.changed_version limit 1
 		) changed on true
-		`+blockFirstVersion("first", "d.artifact_id", "d.block_id")+`
+		`+BlockFirstVersion("first", "d.artifact_id", "d.block_id")+`
 		`+storedJoin+`
 		where `+held+` and `+seen, args, func(row pgx.CollectableRow) error {
 		var nodeID, blockID, excerpt, textSum string
@@ -353,10 +353,10 @@ func loadBlockNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2
 		var changedAt time.Time
 		var changedBy []byte
 		var document documentParent
-		var first blockFirst
+		var first BlockFirst
 		var stored StoredNode
 		targets := append([]any{&nodeID, &blockID, &excerpt, &textSum, &changedVersion, &changedAt, &changedBy}, document.targets()...)
-		if err := row.Scan(append(append(targets, first.targets()...), &stored.State, &stored.Visibility)...); err != nil {
+		if err := row.Scan(append(append(targets, first.Targets()...), &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan block node: %w", err)
 		}
 		changers, err := storedActors(changedBy)
@@ -378,7 +378,7 @@ func loadBlockNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2
 			Parent:         parent,
 			ParentVersion:  &changedVersion,
 		}
-		if node.MadeBy, node.MadeAt, err = first.maker(); err != nil {
+		if node.MadeBy, node.MadeAt, err = first.Maker(); err != nil {
 			return fmt.Errorf("decode the maker of block %s: %w", nodeID, err)
 		}
 		setStored(&node, stored)
@@ -470,7 +470,7 @@ var _ = declareNodeKind("ask", resolvedKind(loadAskNodes).withAccess(itemSourceR
 // editor the latest ask.edited event names; an answer or a resolution is no change of it. It
 // belongs to the document it is written on: the one its anchor names, when the anchor's
 // artifact_id casts to a uuid, at the anchored version; a block ask's document, at the version
-// that first held its block when Dispatch knows it (blockFirstVersion); an approval request's
+// that first held its block when Dispatch knows it (BlockFirstVersion); an approval request's
 // document, at the version it named when it opened (written_version); the document that owns it,
 // at the version current when it was written (written_version). An ask written on no document
 // belongs to its issue.
@@ -524,7 +524,7 @@ func loadAskNodes(read *nodeRead, _ string, _ bool, ids []string, nodes map[[2]s
 			  and e.payload->>'id' = k.id::text
 			order by e.id desc limit 1
 		) edit on k.edited_at is not null
-		`+blockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
+		`+BlockFirstVersion("first", "k.block_artifact_id", "k.block_id")+`
 		`+storedJoin+`
 		where k.id = any(`+listedUUIDs+`) and `+seen+readable, args, func(row pgx.CollectableRow) error {
 		var id, project, slug, name, question string
@@ -724,7 +724,7 @@ func loadComponentNodes(read *nodeRead, _ string, _ bool, ids []string, nodes ma
 		if parent != nil {
 			node.Parent = &model.NodeParent{Kind: "component", ID: project + "/" + *parent, Ref: componentRef(project, *parent), NamedDocument: noParentDocument()}
 		}
-		nodes[[2]string{"component", address}] = resolvedNode{GraphNode: node, text: title}
+		nodes[[2]string{"component", address}] = resolvedNode{GraphNode: node, text: title, named: true}
 		return nil
 	})
 	const address = `node_project || '/' || component_id`

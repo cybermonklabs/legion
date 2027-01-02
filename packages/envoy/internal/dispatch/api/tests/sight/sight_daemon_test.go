@@ -51,7 +51,6 @@ var sightNeverCompared = map[string]string{
 	"GET /api/v2/broadcasts/{id}":                    sightDirectAlone,
 	"GET /api/v1/inbox":                              sightPersonsScope,
 	"GET /api/v2/legion/admission-blocks":            sightWholeDeployments,
-	"GET /api/v2/nodes":                              sightPersonsScope,
 	"GET /api/v1/people/{login}/nodes":               sightPersonsScope,
 	"GET /api/v2/projects/{key}/access":              sightPersonsScope,
 	"GET /api/v1/settings/project-default-assignees": sightPersonsScope,

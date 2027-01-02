@@ -1257,6 +1257,10 @@ The six share one module, which pins their dependency versions, and one image; t
   A read that meets a stored answer close to its expiry answers from it at once and starts the next fetch: it does so once the rest of the answer's 5 seconds is no longer than twice the time the last refresh took, and never in their first half.
   A fetch ahead of expiry calls unless a newer stored answer has superseded the one it refreshes, and keeps the database clock of the read that started it.
 
+- `GET /api/v2/nodes` is the one read that lists nodes: by their addresses, of an issue, on a node or of a person.
+  It answers a node in the same form each way, and what one kind alone has stands in the object with that kind's name, so a new kind adds an object and changes no reader.
+  Each way leaves out what its reader may not see before it cuts a page, and counts in `total` only what is left.
+
 - `graph_nodes` and `graph_tuples` also hold each priority, step, plan, milestone and attestation, equal to its row in `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
   Triggers of these four tables copy each write in its own transaction, because two builds write at once and only a trigger sees the writes of both.
   Every reader and writer uses the four tables until the release that moves them, which asks for the proof of `graphstore.CopyStores` that both sides are equal.
@@ -5516,6 +5520,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `bazel build //packages/envoy/checks/dead-code:deadcode //packages/envoy/checks/dead-code:unused` writes every finding, those of the pending packages too, to one file for each tool.
 
 - Dispatch's API is composed from one module list, `internal/dispatch/app/modules.go`, and each route is declared by exactly one module.
+  A route is a row of package `api` or an operation on Huma, which a package under `dispatchops` declares and a module binds to its handler.
+  Each list that is read from the routes beside serving them, such as the published document or the words of the access log, reads the composed routes, since the rows alone leave an operation out.
   The composition refuses at start a route that two modules declare, a route with no handler and a route whose own declaration leaves its read class or its write scope undecided.
   No layer of an API route's chain that admits, hides or refuses a request chooses by the route's name: a choice made by a route's identity is a fact on its declaration, and a fact that follows from the shape of its path is derived from the path in one place.
   Two layers still choose by the path: the access log, for the query keys that its line records and the answers that name their line to a browser, and the slow-write test hook, for the write that a test armed.

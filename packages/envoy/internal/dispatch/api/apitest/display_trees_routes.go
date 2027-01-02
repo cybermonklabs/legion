@@ -196,6 +196,7 @@ var nodeTextsAReadFills = map[string][]string{
 	"GET /api/v2/references":             {"node.text"},
 	"GET /api/v1/issues/{key}/decisions": {"entries.[].shaped.[].to.text", "decisions.[].links.[].to.text"},
 	"GET /api/v2/issues/{key}/decisions": {"entries.[].shaped.[].to.text", "items.[].links.[].to.text"},
+	"GET /api/v2/nodes":                  {"items.[].decision.shaped.[].to.text"},
 }
 
 func (path StoredTextPath) NoReadFills(route string) bool {

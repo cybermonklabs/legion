@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
@@ -69,6 +70,16 @@ type decisionEntry struct {
 	model.NamedDocument
 
 	openedAt time.Time
+	made     entryMade
+}
+
+type entryMade struct {
+	visibility   string
+	by           *model.Actor
+	at           *time.Time
+	document     *string
+	documentName string
+	excerpt      *string
 }
 
 type decisionEntryNode struct {
@@ -105,10 +116,6 @@ var entryFactKinds = []string{
 	refs.ValueUncertainty, refs.ValueUncertaintyReason,
 }
 
-func decisionEntriesRead() string {
-	return decisionEntriesSQL("")
-}
-
 var decisionEntriesOnSpec = `
 	where exists (
 		select 1 from (` + graphstore.CurrentTupleRead(
@@ -118,16 +125,34 @@ var decisionEntriesOnSpec = `
 ) + `) links where links.asserted
 	)`
 
-func decisionEntriesSQL(scope string) string {
-	return `
-		with documents as (
+type memberColumns struct {
+	node, ask, block []string
+	asked            []askrows.Column
+}
+
+func entryMembers(made bool) memberColumns {
+	if made {
+		return memberColumns{node: []string{"state", "visibility"}}
+	}
+	return memberColumns{node: []string{"state"}}
+}
+
+func decisionMembersSQL(columns memberColumns) string {
+	member := func(alias string, own ...string) string {
+		selected := make([]string, 0, 2+len(columns.node)+len(own))
+		for _, column := range append([]string{"kind", "id"}, columns.node...) {
+			selected = append(selected, alias+"."+column)
+		}
+		return strings.Join(append(selected, own...), ", ")
+	}
+	return `documents as (
 			select a.id, a.ref_key,
 			       not exists (select 1 from document_block_versions v where v.artifact_id = a.id and v.version is not null) as owed
 			from artifacts a where a.issue_key = $1 and a.kind = 'doc'
 			  and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 		),
 		decision_nodes as (
-			select held.id from documents doc
+			select held.id, doc.id as document, doc.ref_key from documents doc
 			cross join lateral (
 				select d.node_address as id from document_blocks d
 				where d.artifact_id = doc.id and d.type = '` + refs.DecisionSupertag + `' and d.node_kind = '` + refs.BlockNodeKind + `'
@@ -142,23 +167,74 @@ func decisionEntriesSQL(scope string) string {
 			) held
 		),
 		members as (
-			select node.kind, node.id, node.state from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.Kind) + ` q
+			select ` + member("node", columns.ask...) + ` from ` + askrows.Judged(append([]askrows.Column{askrows.ID, askrows.IssueKey, askrows.Kind}, columns.asked...)...) + ` q
 			cross join lateral (
-				select g.kind, g.id, g.state from graph_nodes g
+				select ` + member("g") + ` from graph_nodes g
 				where g.kind = '` + graphstore.KindAsk + `' and g.id = q.id::text and g.state <> '` + graphstore.StateGone + `'
 				  and ` + refs.VisibleRow("g", "$2") + `
 				offset 0
 			) node
 			where q.issue_key = $1 and q.kind = 'question'
 			union all
-			select node.kind, node.id, node.state from decision_nodes n
+			select ` + member("node", columns.block...) + ` from decision_nodes n
 			cross join lateral (
-				select g.kind, g.id, g.state from graph_nodes g
+				select ` + member("g") + ` from graph_nodes g
 				where g.kind = '` + refs.BlockNodeKind + `' and g.id = n.id and g.supertag = '` + refs.DecisionSupertag + `'
 				  and g.state <> '` + graphstore.StateGone + `' and ` + refs.VisibleRow("g", "$2") + `
 				offset 0
 			) node
-		)
+		)`
+}
+
+var chosenMembersSQL = `members as (
+			select node.* from unnest($1::text[], $5::text[]) chosen (kind, id)
+			cross join lateral (
+				select g.kind, g.id, g.state, g.visibility from graph_nodes g
+				where g.kind = chosen.kind and g.id = chosen.id
+				offset 0
+			) node
+		)`
+
+var decisionHolderJoin = `
+		left join lateral (
+			select a.* from artifacts a
+			where m.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
+			union all
+			select a.* from artifacts a
+			where m.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(m.id, '#', 1)
+		) doc on true`
+
+var decisionFirstJoin = refs.BlockFirstVersion("first", `case when m.kind = '`+refs.BlockNodeKind+`' then doc.id end`, `substr(m.id, length(doc.ref_key) + 2)`)
+
+func decisionAskJoin(columns ...askrows.Column) string {
+	return `left join ` + askrows.Judged(columns...) + ` q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end`
+}
+
+var decisionPlacesSQL = `
+		with ` + decisionMembersSQL(memberColumns{
+	asked: []askrows.Column{askrows.CreatedAt},
+	ask:   []string{"q.created_at", "null::uuid as document", "null::text as ref_key"},
+	block: []string{"null::timestamptz", "n.document", "n.ref_key"},
+}) + `
+		select m.kind, m.id, m.created_at, ` + refs.BlockFirstColumns("first") + `
+		from members m
+		` + refs.BlockFirstVersion("first", "m.document", "substr(m.id, length(m.ref_key) + 2)")
+
+func decisionEntriesSQL(members, scope string, made bool) string {
+	madeColumns, madeJoin := "", ""
+	askColumns := []askrows.Column{
+		askrows.ID, askrows.Question, askrows.Options, askrows.Urgency, askrows.Multiple, askrows.CreatedAt, askrows.BlockID, askrows.BlockArtifactID,
+	}
+	if made {
+		askColumns = append(askColumns, askrows.Author, askrows.Anchor, askrows.ArtifactID)
+		madeColumns = `,
+		       m.visibility, q.author, coalesce(` + store.CastableUUID(`q.anchor->>'artifact_id'`) + `, q.block_artifact_id, q.artifact_id)::text,
+		       coalesce(doc.name, ''),
+		       (select b.excerpt from document_blocks b where b.node_kind = m.kind and b.node_address = m.id), ` + refs.BlockFirstColumns("first")
+		madeJoin = decisionFirstJoin
+	}
+	return `
+		with ` + members + `
 		select m.kind, m.id, m.state, q.question, q.options, q.urgency, q.multiple, q.created_at, coalesce(q.block_id, ''),
 		       doc.id is not null, coalesce(doc.id::text, ''), coalesce(doc.ref_key, ''), coalesce(doc.slug, ''),
 		       coalesce(doc.kind, ''), doc.issue_key, coalesce(doc.project_key, ''), doc.session_id, coalesce(doc.is_primary, false),
@@ -201,16 +277,10 @@ func decisionEntriesSQL(scope string) string {
 		          and not exists (select 1 from artifacts reading_document
 		                          join artifact_deletions reading_deletion on reading_deletion.artifact_id = reading_document.id
 		                          where reading_document.ref_key = split_part(r.id, '#', 1) and reading_deletion.deleted_at is not null)),
-		       ` + refs.ScopeColumn("ask", "q.id", "$2") + `
+		       ` + refs.ScopeColumn("ask", "q.id", "$2") + madeColumns + `
 		from members m
-		left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Options, askrows.Urgency, askrows.Multiple, askrows.CreatedAt, askrows.BlockID, askrows.BlockArtifactID) + ` q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end
-		left join lateral (
-			select a.* from artifacts a
-			where m.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id
-			union all
-			select a.* from artifacts a
-			where m.kind = '` + refs.BlockNodeKind + `' and a.ref_key = split_part(m.id, '#', 1)
-		) doc on true
+		` + decisionAskJoin(askColumns...) + decisionHolderJoin + `
+		` + madeJoin + `
 		` + scope + `
 		order by m.kind, m.id`
 }
@@ -220,18 +290,76 @@ func (s *Server) DecisionEntries(ctx context.Context, who model.Actor, key strin
 }
 
 func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, key string, reader *texttrees.Reader, specRefKey string) ([]decisionEntry, []displaymodel.Decision, error) {
+	var entries []decisionEntry
+	var byNode map[decisionEntryNode]displaymodel.Decision
+	if err := s.inDecisionsSnapshot(ctx, key, func(tx pgx.Tx) (err error) {
+		entries, byNode, err = s.readDecisionEntries(ctx, tx, who, entriesRead{issue: key, specRefKey: specRefKey})
+		return err
+	}); err != nil {
+		return nil, nil, err
+	}
+	sort.SliceStable(entries, func(i, j int) bool { return entries[i].before(entries[j]) })
+	// kept for one release: compat-objects
+	decisions := []displaymodel.Decision{}
+	// kept for one release: compat-objects
+	compatNodes := []decisionEntryNode{}
+	// kept for one release: compat-objects
+	for _, entry := range entries {
+		if entry.Kind == "agent" || (entry.Kind == "person" && entry.AnswerState != nil && *entry.AnswerState == asks.StateAnswered) {
+			decisions = append(decisions, compatDecision(entry, byNode[entry.Node]))
+			compatNodes = append(compatNodes, entry.Node)
+		}
+	}
+	called, err := s.shapeDecisionEntries(ctx, key, entries, reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	// kept for one release: compat-objects
+	for index := range decisions {
+		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
+	}
+	return entries, decisions, nil
+}
+
+type entriesRead struct {
+	issue, specRefKey string
+	made              bool
+	chosen            []decisionEntryNode
+}
+
+func (read entriesRead) query(ctx context.Context, tx pgx.Tx, who model.Actor) (pgx.Rows, error) {
+	if read.chosen != nil {
+		kinds, ids := make([]string, len(read.chosen)), make([]string, len(read.chosen))
+		for index, node := range read.chosen {
+			kinds[index], ids[index] = node.Kind, node.ID
+		}
+		return tx.Query(ctx, decisionEntriesSQL(chosenMembersSQL, "", read.made), kinds, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes(), ids)
+	}
+	scope, args := "", []any{read.issue, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes()}
+	if read.specRefKey != "" {
+		scope, args = decisionEntriesOnSpec, append(args, read.specRefKey)
+	}
+	return tx.Query(ctx, decisionEntriesSQL(decisionMembersSQL(entryMembers(read.made)), scope, read.made), args...)
+}
+
+func (s *Server) inDecisionsSnapshot(ctx context.Context, key string, read func(pgx.Tx) error) error {
 	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open the read of the decisions of %s: %w", key, err)
+		return fmt.Errorf("open the read of the decisions of %s: %w", key, err)
 	}
 	defer tx.Rollback(ctx)
-	query := decisionEntriesRead()
-	args := []any{key, refs.VisibilityArg(who), entryFactKinds, pmdoc.WaitingTypes()}
-	if specRefKey != "" {
-		query = decisionEntriesSQL(decisionEntriesOnSpec)
-		args = append(args, specRefKey)
+	if err := read(tx); err != nil {
+		return err
 	}
-	rows, err := tx.Query(ctx, query, args...)
+	if err := tx.Commit(ctx); err != nil {
+		return fmt.Errorf("close the read of the decisions of %s: %w", key, err)
+	}
+	return nil
+}
+
+func (s *Server) readDecisionEntries(ctx context.Context, tx pgx.Tx, who model.Actor, read entriesRead) ([]decisionEntry, map[decisionEntryNode]displaymodel.Decision, error) {
+	key, made := read.issue, read.made
+	rows, err := read.query(ctx, tx, who)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the decisions of %s: %w", key, err)
 	}
@@ -250,9 +378,14 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		var primary bool
 		var facts, readings []byte
 		var scope *string
-		if err := rows.Scan(&entry.Node.Kind, &entry.Node.ID, &entry.State, &question, &options, &urgency, &multiple, &opened, &askBlock,
+		var first refs.BlockFirst
+		columns := []any{&entry.Node.Kind, &entry.Node.ID, &entry.State, &question, &options, &urgency, &multiple, &opened, &askBlock,
 			&document, &artifactID, &refKey, &slug, &artifactKind, &issueKey, &project, &session, &primary, &holds,
-			&facts, &readings, &scope); err != nil {
+			&facts, &readings, &scope}
+		if made {
+			columns = append(append(columns, &entry.made.visibility, &entry.made.by, &entry.made.document, &entry.made.documentName, &entry.made.excerpt), first.Targets()...)
+		}
+		if err := rows.Scan(columns...); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read a decision of %s: %w", key, err)
 		}
@@ -273,7 +406,7 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		if entry.Node.Kind == graphstore.KindAsk {
 			entry.Kind, entry.Question, entry.Urgency, entry.Multiple = "person", question, urgency, multiple
 			entry.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
-			if opened != nil {
+			if entry.made.at = opened; opened != nil {
 				entry.openedAt = *opened
 			}
 			var rawOptions []model.AskOption
@@ -290,6 +423,14 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 			}
 		} else {
 			entry.Kind = "agent"
+			makers, at, err := first.Maker()
+			if err != nil {
+				rows.Close()
+				return nil, nil, fmt.Errorf("read who made the decision %s: %w", entry.Node.ID, err)
+			}
+			if entry.made.at = at; len(makers) > 0 {
+				entry.made.by = &makers[0]
+			}
 		}
 		if err := entry.readFacts(facts); err != nil {
 			slog.Warn("dispatch: a decision whose stored value does not parse is left out of the read",
@@ -321,14 +462,11 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 	if err := s.decisionDeciderTitles(ctx, tx, entries); err != nil {
 		return nil, nil, fmt.Errorf("name the deciders of the decisions of %s: %w", key, err)
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return nil, nil, fmt.Errorf("close the read of the decisions of %s: %w", key, err)
-	}
 	byNode := make(map[decisionEntryNode]displaymodel.Decision, len(decided))
 	for _, decision := range decided {
 		byNode[decisionEntryNode{Kind: decision.NodeKind, ID: decision.NodeID}] = decision
 	}
-	read := entries[:0]
+	stated := entries[:0]
 	for _, entry := range entries {
 		decision, found := byNode[entry.Node]
 		if !found {
@@ -345,27 +483,19 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 		if entry.Node.Kind != graphstore.KindAsk {
 			entry.FromAsk = append(entry.FromAsk, decision.Asks...)
 		}
-		read = append(read, entry)
+		stated = append(stated, entry)
 	}
-	entries = read
-	if specRefKey != "" {
-		entries = slices.DeleteFunc(entries, func(entry decisionEntry) bool { return !entry.shapedSpec(specRefKey) })
+	entries = stated
+	if read.specRefKey != "" {
+		entries = slices.DeleteFunc(entries, func(entry decisionEntry) bool { return !entry.shapedSpec(read.specRefKey) })
 	}
-	sort.SliceStable(entries, func(i, j int) bool { return entries[i].before(entries[j]) })
-	// kept for one release: compat-objects
-	decisions := []displaymodel.Decision{}
-	// kept for one release: compat-objects
-	compatNodes := []decisionEntryNode{}
-	// kept for one release: compat-objects
-	for _, entry := range entries {
-		if entry.Kind == "agent" || (entry.Kind == "person" && entry.AnswerState != nil && *entry.AnswerState == asks.StateAnswered) {
-			decisions = append(decisions, compatDecision(entry, byNode[entry.Node]))
-			compatNodes = append(compatNodes, entry.Node)
-		}
-	}
+	return entries, byNode, nil
+}
+
+func (s *Server) shapeDecisionEntries(ctx context.Context, key string, entries []decisionEntry, reader *texttrees.Reader) (map[decisionEntryNode]core.BlockTreeSource, error) {
 	called, prefixes, err := s.entryBlockSources(ctx, entries, reader)
 	if err != nil {
-		return nil, nil, fmt.Errorf("place the block texts of the decisions of %s: %w", key, err)
+		return nil, fmt.Errorf("place the block texts of the decisions of %s: %w", key, err)
 	}
 	for index := range entries {
 		entry := &entries[index]
@@ -389,11 +519,7 @@ func (s *Server) decisionEntriesForSpec(ctx context.Context, who model.Actor, ke
 			}
 		}
 	})
-	// kept for one release: compat-objects
-	for index := range decisions {
-		core.RegisterBlockTree(reader, pmdoc.DisplayLatest, &decisions[index].TextTree, decisions[index].Text, called[compatNodes[index]])
-	}
-	return entries, decisions, nil
+	return called, nil
 }
 
 func (entry decisionEntry) shapedSpec(refKey string) bool {
@@ -473,7 +599,7 @@ func (s *Server) entryBlockSources(
 	}
 	var budget graphkit.FootnoteDocuments
 	called, placed, err := graphkit.CalledFootnotes(ctx, s.Server, keys, texts, 0, &budget)
-	budget.WarnUnread("GET /api/v1/issues/{key}/decisions or /api/v2/issues/{key}/decisions")
+	budget.WarnUnread("GET /api/v1/issues/{key}/decisions, /api/v2/issues/{key}/decisions or /api/v2/nodes")
 	if err != nil {
 		return nil, nil, err
 	}

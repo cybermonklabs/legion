@@ -18,7 +18,8 @@ interface RetiredWrite {
 
 export type RetiredCommand = RetiredRead | RetiredWrite;
 
-const ISSUE = "/api/v2/issues/DSP-1";
+const KEY = "DSP-1";
+const ISSUE = `/api/v2/issues/${KEY}`;
 const SPEC = "dispatch://DSP-1/spec";
 const LENS = "dispatch://lens/01234567-0000-4000-8000-000000000001";
 
@@ -43,7 +44,7 @@ const RETIRED_COMMANDS: readonly RetiredCommand[] = [
     body: { on: SPEC, kind: "trade-off", findings: [COST] },
     comment: `Trade-off of ${SPEC}: ${COST}`,
   },
-  { name: "lenses", path: `/api/v2/lenses?on=${encodeURIComponent(SPEC)}` },
+  { name: "lenses", path: `/api/v2/nodes?on=${encodeURIComponent(SPEC)}` },
   {
     name: "finding",
     method: "POST",
@@ -70,7 +71,7 @@ const RETIRED_COMMANDS: readonly RetiredCommand[] = [
     body: { standard: "RFC 9110", reference: "section 9.2.2, idempotent methods" },
     comment: "Constraint: RFC 9110, section 9.2.2, idempotent methods.",
   },
-  { name: "constraints", path: `${ISSUE}/constraints` },
+  { name: "constraints", path: `/api/v2/nodes?issue=${KEY}&kind=constraint` },
   {
     name: "pointer",
     method: "POST",
@@ -91,7 +92,7 @@ const RETIRED_COMMANDS: readonly RetiredCommand[] = [
     body: { state: "settled" },
     rule: MOVE_RULE,
   },
-  { name: "proposed", path: `${ISSUE}/nodes?state=proposed` },
+  { name: "proposed", path: `/api/v2/nodes?issue=${KEY}&state=proposed` },
   {
     name: "premortem-convert",
     method: "POST",

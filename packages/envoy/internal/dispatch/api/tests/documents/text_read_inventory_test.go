@@ -57,6 +57,8 @@ const scopedReadHolder = "holder"
 
 const scopedReadNode = "node"
 
+const scopedReadPart = "part"
+
 const scopedReadThreadReply = "thread reply"
 
 var scopedTextKinds = []string{"comment", "ask", "message"}
@@ -643,6 +645,8 @@ var scopedTextParts = slices.Concat(
 		{Schema: "AskOptionWithTrees", Path: "edits[].previous.options[]", Holders: []string{"ask"}},
 		{Schema: "AskOptionWithTrees", Path: "entries[].options[]", Holders: []string{"entries[]"}},
 		{Schema: "AskResolutionWithTrees", Path: "entries[].resolution", Holders: []string{"entries[]"}},
+		{Schema: "AskOptionWithTrees", Path: "items[].decision.options[]", Holders: []string{"items[].decision"}},
+		{Schema: "AskResolutionWithTrees", Path: "items[].decision.resolution", Holders: []string{"items[].decision"}},
 		{Schema: "ItemBlock", Path: "blocks.blocks[]", Holders: []string{""}},
 		{Schema: "AskAnswerWithTrees", Path: "rows[].answer", Holders: []string{"rows[]"}},
 		{Schema: "AskAnswerWithTrees", Path: "results[].ask.answer", Holders: []string{"results[]"}},
@@ -691,6 +695,11 @@ func scopedAskParts(path string, thread bool) []answertreetest.Part {
 	return parts
 }
 
+const (
+	scopedNodeBlock  = "a block's own text, whose node names the document that holds it (document)"
+	scopedNodeRecord = "the words of a constraint, a lens, a finding or a risk, which stand in no document and which the page draws with no text source"
+)
+
 var scopedOwnTexts = map[string]string{
 	"ArtifactV2.markdown_tree": "a document's own text, which names itself as its document (documentSourceOf)",
 	"ArtifactApprovalWithTrees.reason_tree": "a reviewer's reason on a document's approval, which the page reads " +
@@ -700,6 +709,24 @@ var scopedOwnTexts = map[string]string{
 	"DecisionReading.text_tree": "a reading block's own text, which the document that holds it names (artifact_id)",
 	"IssueDetails.components_reason_tree": "the reason an issue's components attachment gives, the issue's own text, " +
 		"which IssueComponentsLine.tsx draws with no text source (issue-components-reason)",
+	"NodeBlock.text_tree":                scopedNodeBlock,
+	"ReferenceTargetPin.text_tree":       scopedNodeBlock,
+	"NodeReading.text_tree":              "the same text as DecisionReading.text_tree, in the list of nodes",
+	"NodeConstraint.standard_tree":       scopedNodeRecord,
+	"NodeConstraint.reference_tree":      scopedNodeRecord,
+	"NodeConstraint.measurement_tree":    scopedNodeRecord,
+	"NodeConstraint.value_tree":          scopedNodeRecord,
+	"NodeConstraint.taken_where_tree":    scopedNodeRecord,
+	"NodeLens.verdict_tree":              scopedNodeRecord,
+	"NodeLensKind.words_tree":            scopedNodeRecord,
+	"NodeLensFinding.text_tree":          scopedNodeRecord,
+	"NodeFinding.text_tree":              scopedNodeRecord,
+	"NodeLensRisk.heading_tree":          scopedNodeRecord,
+	"NodeLensRisk.early_warning_tree":    scopedNodeRecord,
+	"NodeLensRisk.prevention_tree":       scopedNodeRecord,
+	"NodeRisk.heading_tree":              scopedNodeRecord,
+	"NodeRisk.early_warning_tree":        scopedNodeRecord,
+	"NodeRisk.prevention_tree":           scopedNodeRecord,
 	"IssueReadV2.components_reason_tree": "the same reason as IssueDetails.components_reason_tree, in the /api/v2 issue read",
 	"SuggestionWithTrees.replace_with_tree": "the replacement a comment suggests, which ThreadCard.tsx draws with no " +
 		"text source (margin-suggestion-diff)",
@@ -1126,9 +1153,13 @@ type scopedText struct {
 func scopedTextsOf(answer any, read scopedRead) []scopedText {
 	var found []scopedText
 	for _, at := range read.texts {
-		nodes := []any{answer}
-		if at.path != "" {
-			for step := range strings.SplitSeq(at.path, ".") {
+		nodes, path, part := []any{answer}, at.path, ""
+		if at.id == scopedReadPart {
+			last := strings.LastIndex(path, ".")
+			path, part = path[:last], path[last+1:]
+		}
+		if path != "" {
+			for step := range strings.SplitSeq(path, ".") {
 				nodes = scopedStep(nodes, step)
 			}
 		}
@@ -1140,6 +1171,14 @@ func scopedTextsOf(answer any, read scopedRead) []scopedText {
 			if at.kind == scopedReadThreadReply {
 				if kind, id, reply := scopedThreadReply(object); kind != "" && id != "" {
 					found = append(found, scopedText{kind: kind, id: id, object: reply, at: at.Place(), field: scopedReadField})
+				}
+				continue
+			}
+			if part != "" {
+				held, _ := object[part].(map[string]any)
+				kind, id := scopedTextAt{}.identify(object)
+				if held != nil && kind != "" && id != "" {
+					found = append(found, scopedText{kind: kind, id: id, object: held, at: at.path, field: at.member()})
 				}
 				continue
 			}

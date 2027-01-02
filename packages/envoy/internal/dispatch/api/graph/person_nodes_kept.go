@@ -44,7 +44,7 @@ const (
 	personNodesFirstBin = `timestamptz '2000-01-01 00:00:00+00'`
 )
 
-var personNodesKeptQuery = `with recursive ` + personNodeProjects + `, unlike as materialized (
+var personNodesKeptSources = `with recursive ` + personNodeProjects + `, unlike as materialized (
 		` + refs.UnlikeComments("$2") + `
 	), hidden as materialized (
 		select kept.id, kept.project_key, date_bin('1 hour', kept.at, ` + personNodesFirstBin + `) as hour
@@ -67,7 +67,9 @@ var personNodesKeptQuery = `with recursive ` + personNodeProjects + `, unlike as
 	), projects as materialized (
 		select counted.project_key from placed counted
 		where ` + fmt.Sprintf(core.InAskedProjects, `counted.project_key`) + `
-	), days as materialized (
+	)`
+
+var personNodesKeptQuery = personNodesKeptSources + `, days as materialized (
 		select day, sum(entries) over (order by day desc)::bigint as passed
 		from (
 			select date_bin('24 hours', hour, ` + personNodesFirstBin + `) as day, sum(entries)::bigint as entries
