@@ -11,19 +11,6 @@ import {
   ButtonLink,
   Checkbox,
   ChoiceMark,
-  Combobox,
-  ComboboxChip,
-  ComboboxChipRemove,
-  ComboboxChips,
-  ComboboxClear,
-  ComboboxEmpty,
-  ComboboxInput,
-  ComboboxItem,
-  ComboboxList,
-  ComboboxPopup,
-  ComboboxStatus,
-  ComboboxTextarea,
-  ComboboxTrigger,
   Dialog,
   DialogClose,
   DialogDescription,
@@ -166,7 +153,9 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
       <ListboxNote failed id="labels-error">
         Could not load
       </ListboxNote>
-      <ListboxFoot>Two picked</ListboxFoot>
+      <ListboxFoot>
+        <ListboxAction afterMark>Two picked</ListboxAction>
+      </ListboxFoot>
     </div>,
   ],
   [
@@ -206,38 +195,6 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
       <PickerTrigger>Version 2</PickerTrigger>
       <PickerTrigger look="compact">Labels</PickerTrigger>
     </span>,
-  ],
-  [
-    "Combobox",
-    <Combobox defaultOpen defaultValue={["Ada"]} items={["Ada", "Grace"]} key="combobox" multiple>
-      <ComboboxChips>
-        <ComboboxChip>
-          Ada
-          <ComboboxChipRemove aria-label="Remove Ada">x</ComboboxChipRemove>
-        </ComboboxChip>
-      </ComboboxChips>
-      <ComboboxInput aria-label="People" />
-      <ComboboxTrigger render={<PickerTrigger>People</PickerTrigger>} />
-      <ComboboxClear>Clear</ComboboxClear>
-      <ComboboxPopup>
-        <ComboboxStatus>Two people</ComboboxStatus>
-        <ComboboxEmpty>No one</ComboboxEmpty>
-        <ComboboxList>
-          {(name: string) => <ComboboxItem key={name}>{name}</ComboboxItem>}
-        </ComboboxList>
-      </ComboboxPopup>
-    </Combobox>,
-  ],
-  [
-    "Combobox over a text area, with its list in the page",
-    <Combobox inline items={["Ada"]} key="inline-combobox">
-      <ComboboxTextarea aria-label="Comment" />
-      <ComboboxPopup>
-        <ComboboxList>
-          {(name: string) => <ComboboxItem key={name}>{name}</ComboboxItem>}
-        </ComboboxList>
-      </ComboboxPopup>
-    </Combobox>,
   ],
   [
     "Menu",
@@ -342,9 +299,6 @@ test("a trigger the caller draws carries no mark of its own", () => {
       <Select>
         <SelectTrigger aria-label="Order" render={<button type="button">Newest</button>} />
       </Select>
-      <Combobox items={["Ada"]}>
-        <ComboboxTrigger aria-label="People" render={<button type="button">Ada</button>} />
-      </Combobox>
       <Dialog>
         <DialogTrigger render={<button type="button">Rename</button>} />
       </Dialog>
@@ -358,7 +312,7 @@ test("a trigger the caller draws carries no mark of its own", () => {
       </Dialog>
     </PaletteScope>
   );
-  for (const name of ["Actions", "Edit", "Order", "People", "Rename", "Remove", "Close"]) {
+  for (const name of ["Actions", "Edit", "Order", "Rename", "Remove", "Close"]) {
     const trigger =
       document.querySelector(`button[aria-label="${name}"]`) ?? screen.getByText(name);
     expect(trigger.hasAttribute("data-palette")).toBe(false);

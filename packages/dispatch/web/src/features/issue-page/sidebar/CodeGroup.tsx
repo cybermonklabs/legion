@@ -1,5 +1,6 @@
 import type { IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
+import { Sign } from "@legion/design/forms";
 import { PaletteScope, TextButton } from "@legion/design/ui";
 import { type ReactNode, useId, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -8,6 +9,7 @@ import { ListMoreControl } from "../../../components/ShowMore";
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pageRowHoverBg } from "../../../theme/classes";
 import { pageInkText, pageQuietText } from "../../../theme/shell-classes";
+import { artifactSign } from "../../artifacts/artifact-signs";
 import { GitHubLink } from "../../issue/GitHubLink";
 import {
   COMPONENT_CHIP,
@@ -183,19 +185,21 @@ function FilesRow({ issue, max }: { issue: IssueDetails; max: number }): ReactNo
               >
                 {artifacts.map((artifact) => (
                   <Link
-                    className={`grid w-full grid-cols-[minmax(0,1fr)_auto] items-baseline gap-2 rounded-md p-1 text-sm ${pageInkText} ${pageRowHoverBg}`}
+                    className={`grid w-full grid-cols-[16px_minmax(0,1fr)_auto] items-baseline gap-2 rounded-md p-1 text-sm ${pageInkText} ${pageRowHoverBg}`}
                     key={artifact.id}
                     to={buildIssuePath({ key: issue.key, kind: "artifact", slug: artifact.slug })}
                   >
+                    <span aria-hidden="true" className={pageQuietText}>
+                      <Sign
+                        className="inline-block size-4 align-middle"
+                        sign={artifactSign(artifact.kind)}
+                      />
+                    </span>
                     <span className="min-w-0 [overflow-wrap:anywhere]" {...authorText}>
                       {artifact.name}
                     </span>
                     <span className={`text-xs whitespace-nowrap ${pageQuietText}`} {...pageChrome}>
-                      {artifact.kind === "doc"
-                        ? FILE_WORDS.doc
-                        : artifact.kind === "image"
-                          ? FILE_WORDS.image
-                          : FILE_WORDS.file}
+                      {FILE_WORDS[artifactSign(artifact.kind)]}
                       {artifact.versions === null || artifact.versions.length === 0 ? null : (
                         <span {...authorText}> v{artifact.versions.length}</span>
                       )}

@@ -1,7 +1,7 @@
 import type { IssueDetails } from "@legion/contracts";
 import { Property, PropertyGroup, type PropertyGroupFold } from "@legion/design/compositions";
 import { type ReactNode, type RefObject, useRef } from "react";
-import { apiErrorMessage } from "../../../api/client";
+import { apiErrorMessage, isAgentListRefilling } from "../../../api/client";
 import { useRetryHandOff } from "../../../hooks/useFocusHandOff";
 import { pressClearance } from "../../../theme/shell-classes";
 import { AssigneeControl } from "../../issue/AssigneeControl";
@@ -95,7 +95,7 @@ export function PeopleGroup({
           {routeFailureShown ? <OpensDetailsAt row="route" /> : null}
           {routeFailureShown ? (
             <DetailsErrorLine
-              error={fieldFailure.error}
+              error={isAgentListRefilling(fieldFailure.error) ? fieldFailure.error : undefined}
               failure={fieldFailure.count}
               message={
                 closedStoppedNote(

@@ -240,7 +240,8 @@ function renderFollowing() {
       <QueryClientProvider client={client}>
         <NewPageFollowing />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
   return {
     client,
@@ -1282,7 +1283,8 @@ test("a failed read of the focused question says so in its facts, with Retry", a
           <DetailsFocusedNode issue={issue} state={undefined} />
         </FocusedNodeProvider>
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
   try {
     const facts = await screen.findByTestId("focused-node-facts");

@@ -21,7 +21,6 @@ import {
 } from "react-router-dom";
 import { isReadRefusal } from "../../api/client";
 import { issueCoverageQuery, issueQuery, pageIssueRead } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
 import { EmptyState } from "../../components/EmptyState";
 import { KeptPanel } from "../../components/KeptPanel";
 import { LoadingLine } from "../../components/LoadingLine";
@@ -61,7 +60,7 @@ import {
   treeRowPath,
 } from "../refs/page-routes";
 import { usePageReadsPending } from "../refs/reference-reads-together";
-import { standsFailed } from "../refs/reference-target";
+import { standsFailed, useReadFailure } from "../refs/reference-target";
 import { referencedByWindow } from "../refs/referenced-by-pages";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -529,7 +528,7 @@ function IssueDetail({
   }
   const documentsDrawn = useDocumentsDrawn(conversationPage, drawn, activatedTabs);
   const issueRead = pageIssueRead(route.key, whole, documentAddressesOf);
-  const failedIssue = useFailedRead(issueRead.queryKey);
+  const issueFailure = useReadFailure(issueRead.queryKey, issue);
   const documentAddresses = useQuery(issueRead).data;
   const issueArtifacts = useMemo(
     () => new Map((documentAddresses ?? []).map((address) => [address.id, address])),
@@ -585,7 +584,7 @@ function IssueDetail({
     return framed(
       <IssueLoadError
         elementTiming={PAGE_ERROR}
-        error={failedIssue?.error ?? issue.error ?? state.error}
+        error={issueFailure?.error ?? state.error}
         issueKey={route.key}
         onRetry={readAgain}
         retrying={issue.isFetching || state.isFetching}
@@ -851,6 +850,7 @@ function IssueDetail({
               besideTree={documentsDrawn.treeShown}
               commentId={commentId}
               highlightTerm={highlightTerm}
+              ItemMatches={ItemMatchList}
               isClosed={isClosed}
               issueKey={issueKey}
               onToolbarChange={handleSpecToolbarChange}
@@ -990,6 +990,7 @@ function IssueDetail({
               firstTextTiming={PANEL_CONTENT}
               onFirstText={setRouteDocumentHasWords}
               highlightTerm={highlightTerm}
+              ItemMatches={ItemMatchList}
               isClosed={isClosed}
               onToolbarChange={handleArtifactToolbarChange}
               owner={{ key: issueKey, kind: "issue" }}

@@ -539,7 +539,12 @@ export function isReadRefusal(error: unknown): boolean {
 }
 
 export function canReadAgain(error: unknown): boolean {
-  return !isReadRefusal(error) || isUnauthorized(error) || isNotOfferedYet(error);
+  return (
+    !isReadRefusal(error) ||
+    isUnauthorized(error) ||
+    isNotOfferedYet(error) ||
+    isAgentHistoryNoAnswer(error)
+  );
 }
 
 export function errorWorthRetry(errors: readonly unknown[]): unknown {
