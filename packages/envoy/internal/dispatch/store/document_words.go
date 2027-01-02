@@ -56,7 +56,7 @@ const DocumentWordsFillLease = "document-words-fill"
 
 var (
 	numberDocumentWordsQuery = `
-	select coalesce((select d.words_no from artifact_versions made
+	select coalesce((select null::integer from artifact_versions made
 	                  where made.artifact_id = d.artifact_id and made.number = d.words_version
 	                    and ` + versions.SearchOf("made") + ` is not null), nextval('document_words_no'))::integer
 	  from document_search d
