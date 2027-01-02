@@ -62,23 +62,9 @@ func (l *ownerStepsLive) planWritten(steps []string) string {
 	if ref := "dispatch://" + l.key + "/artifact/plan-md"; !strings.Contains(printed, ref) {
 		t.Fatalf("`dispatch artifact --issue %s --name plan.md` printed %q, want the reference %s", l.key, printed, ref)
 	}
-	var summary struct {
-		Documents []struct {
-			ID   string `json:"id"`
-			Slug string `json:"slug"`
-		} `json:"documents"`
-	}
-	if err := l.personRead("/api/v1/issues/"+l.key+"/summary", &summary); err != nil {
-		t.Fatalf("read the documents of %s: %v", l.key, err)
-	}
-	id := ""
-	for _, document := range summary.Documents {
-		if document.Slug == "plan-md" {
-			id = document.ID
-		}
-	}
-	if id == "" {
-		t.Fatalf("the documents of %s are %+v, want one of the slug plan-md", l.key, summary.Documents)
+	id, err := documentWithSlug(l.key, "plan-md", l.personRead)
+	if err != nil {
+		t.Fatal(err)
 	}
 	read, err := dispatch.New(l.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
 	if err != nil {

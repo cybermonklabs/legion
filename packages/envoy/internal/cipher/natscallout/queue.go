@@ -15,11 +15,12 @@ import (
 type room struct {
 	name              string
 	slots             chan struct{}
+	maxWaiting        int
 	waiting, refusing atomic.Int64
 }
 
-func newRoom(name string, slots int) *room {
-	return &room{name: name, slots: make(chan struct{}, slots)}
+func newRoom(name string, slots, maxWaiting int) *room {
+	return &room{name: name, slots: make(chan struct{}, slots), maxWaiting: maxWaiting}
 }
 
 func (s *Service) rooms() []*room { return []*room{s.sessions, s.services} }
@@ -79,7 +80,7 @@ func (s *Service) serve(msg *nats.Msg, received receipt) {
 }
 
 func (s *Service) queue(turn *turn, room *room, msg *nats.Msg, received receipt) {
-	if room.waiting.Add(1) <= int64(s.settings.maxWaiting) {
+	if room.waiting.Add(1) <= int64(room.maxWaiting) {
 		ctx, cancel := s.clock.WithDeadline(context.Background(), turn.ends)
 		defer cancel()
 		turn.deciding = room.slots
@@ -91,7 +92,7 @@ func (s *Service) queue(turn *turn, room *room, msg *nats.Msg, received receipt)
 	room.waiting.Add(-1)
 	if room.refusing.Add(1) <= int64(s.settings.maxRefusing) {
 		defer room.refusing.Add(-1)
-		s.answer.answer(msg, received, refuseWith(waitingRefusal(room.name, s.settings.maxWaiting)))
+		s.answer.answer(msg, received, refuseWith(waitingRefusal(room.name, room.maxWaiting)))
 		return
 	}
 	room.refusing.Add(-1)

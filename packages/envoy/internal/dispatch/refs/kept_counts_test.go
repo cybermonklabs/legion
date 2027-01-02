@@ -85,7 +85,7 @@ func newKeptWorld(t *testing.T) *keptWorld {
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version)
 			values ($8::uuid, 'b1', 'KEPT/doc#b1', 'ask', $1, 'mentions', 1);
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
-			('block', 'KEPT/doc#b2', 'paragraph', 'project', 'live', '{}', now(), '{}', 0),
+			('block', 'KEPT/doc#b2', 'block', 'project', 'live', '{}', now(), '{}', 0),
 			('comment', $7, 'comment', 'author', 'live', '{}', now(), '{"kind":"user","id":"alice"}', 0);
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 			values ('block', 'KEPT/doc#b2', 'mentions', 'ask', $1, now(), '{}', 0, true);

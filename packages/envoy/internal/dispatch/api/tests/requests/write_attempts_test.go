@@ -853,7 +853,7 @@ func TestAConditionalEditThatConflictsIsMadeOnce(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Settle: time.Hour})
 	document := apitest.CreateInteractionIssue(t, handler, "COND", "Holds a conditional edit", "before").PrimaryArtifactID
-	path := "/api/v1/artifacts/" + document + "/edits"
+	path := "/api/v2/artifacts/" + document + "/edits"
 	read := apitest.ReadDocumentPrecondition(t, handler, document)
 	apitest.ArmConflict(t, handler, http.MethodPost, path, 1, store.BeforeFirstWrite, "")
 	updates, versions, _ := apitest.DocumentMutationCounts(t, database, document)

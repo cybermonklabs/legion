@@ -406,6 +406,7 @@ func (s *floodedStand) deliver(t *testing.T, kind, host string, n int) {
 	req := map[string]Request{
 		credentialSession: {Token: "flood", Sig: "flood"},
 		credentialService: {User: natscred.ServiceUser, Password: "flood"},
+		credentialProgram: {User: natscred.ProgramUser, Password: "flood"},
 		credentialNone:    {},
 	}[kind]
 	req.Host = host
@@ -419,7 +420,7 @@ func (s *floodedStand) deliver(t *testing.T, kind, host string, n int) {
 
 func (s *floodedStand) fill(t *testing.T, kind string) {
 	t.Helper()
-	slots, waiting := cap(s.service.sessions.slots), s.service.settings.maxWaiting
+	slots, waiting := cap(s.service.sessions.slots), s.service.roomOf(kind).maxWaiting
 	s.deliver(t, kind, floodHost, slots)
 	testwait.Until(t, "every decision slot taken by the flood", func() (int64, bool) {
 		n := s.hanging.Load()
@@ -459,11 +460,16 @@ func TestAFullRoomRefusesItsOwnAlone(t *testing.T) {
 	}
 }
 
-func TestAQuestionWithoutACredentialTakesNoServicesSlot(t *testing.T) {
+func TestWhoeverIsNoServiceTakesNoServicesSlot(t *testing.T) {
 	t.Parallel()
-	s := startFlooded(t, replicaSlots(1), replicaWaitingBound(1))
-	s.fill(t, credentialNone)
-	require.NoError(t, s.signIn(t, credentialService), "requests without a credential kept out a service")
+	for _, kind := range []string{credentialNone, credentialProgram} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			s := startFlooded(t, replicaSlots(1), replicaWaitingBound(1))
+			s.fill(t, kind)
+			require.NoError(t, s.signIn(t, credentialService), "requests of the kind %s kept out a service", kind)
+		})
+	}
 }
 
 func TestAServiceComesInBehindAFloodOfTheSubscription(t *testing.T) {
@@ -569,8 +575,9 @@ func TestTheCheckedRequestDecidesWhateverItsRoom(t *testing.T) {
 func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T) {
 	t.Parallel()
 	const (
-		restart = 500
-		flood   = 10 * restart
+		wave     = 1536
+		answered = 500
+		flood    = 5000
 	)
 	released := make(chan struct{})
 	s := startFlooded(t, replicaRefusalWork(func() { <-released }))
@@ -582,19 +589,25 @@ func TestADeployedReplicaQueuesAHubRestartAndRefusesTheFloodPastIt(t *testing.T)
 	})
 
 	room := s.service.sessions
-	s.deliver(t, credentialSession, floodHost, restart)
-	testwait.Until(t, fmt.Sprintf("the %d connections that a hub restart brings back at once to wait, with every decision slot taken", restart), func() (int64, bool) {
+	s.deliver(t, credentialSession, floodHost, wave)
+	testwait.Until(t, fmt.Sprintf("the %d sessions that a hub restart brings back at once to wait, with every decision slot taken", wave), func() (int64, bool) {
 		n := room.waiting.Load()
-		return n, n == restart
+		return n, n == wave
 	})
+	s.deliver(t, credentialSession, floodHost, 1)
+	testwait.Until(t, "the next session to be refused", func() (int64, bool) {
+		n := room.refusing.Load()
+		return n, n == 1
+	})
+	require.EqualValues(t, wave, room.waiting.Load(), "the sessions that wait once one more was refused")
 
-	s.deliver(t, credentialSession, floodHost, flood-restart)
+	s.deliver(t, credentialSession, floodHost, flood-wave-1)
 	testwait.Until(t, "each request of the flood to wait, be refused or be dropped", func() (int64, bool) {
 		n := room.waiting.Load() + room.refusing.Load() + int64(droppedFor(t, s.registry, dropPastBounds))
 		return n, n == flood
 	})
 	waiting, refusing := room.waiting.Load(), room.refusing.Load()
-	require.GreaterOrEqual(t, refusing, int64(restart), "with %d requests queued, the replica refuses too few at once to answer another restart's %d connections", waiting, restart)
+	require.GreaterOrEqual(t, refusing, int64(answered), "with %d requests queued, the replica refuses fewer than %d at once", waiting, answered)
 	require.Less(t, waiting+refusing, int64(flood), "the replica holds every request of a flood of %d", flood)
 }
 

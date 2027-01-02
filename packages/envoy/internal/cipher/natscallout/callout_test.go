@@ -70,7 +70,7 @@ func replicaSlots(n int) replicaOption {
 }
 
 func replicaWaitingBound(n int) replicaOption {
-	return func(rs *replicaSettings) { rs.maxWaiting = n }
+	return func(rs *replicaSettings) { rs.maxWaiting, rs.maxWaitingSessions = n, n }
 }
 
 func replicaRefusingBound(n int) replicaOption {

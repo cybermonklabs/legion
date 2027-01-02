@@ -123,7 +123,8 @@ func (s *Service) report(final bool) {
 	s.reportLogin()
 	if counts, first, ok := s.answer.dropped.take(final); ok {
 		s.answer.logAt(slog.LevelWarn, "natscallout: dropped authorization requests unanswered; the hub refuses each client at its authorization timeout",
-			append(countFields(counts, first), "waiting_bound", s.settings.maxWaiting, "refusing_bound", s.settings.maxRefusing)...)
+			append(countFields(counts, first), "waiting_bound_sessions", s.sessions.maxWaiting, "waiting_bound_services", s.services.maxWaiting,
+				"refusing_bound", s.settings.maxRefusing)...)
 	}
 	if counts, first, ok := s.answer.refusals.take(final); ok {
 		level := slog.LevelWarn

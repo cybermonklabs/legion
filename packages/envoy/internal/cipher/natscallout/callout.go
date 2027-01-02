@@ -37,6 +37,8 @@ const concurrentDecisions = 64
 
 const maxWaiting = 1024
 
+const maxWaitingSessions = 1536
+
 const maxRefusing = 1024
 
 const maxOpening = 2048
@@ -69,7 +71,9 @@ type Settings struct {
 	// WakeReaders are the readers that the wake-advisories subscriber's grant enrolls
 	// (config.NATSWakeReadersVariable, natsgrant.WakeAdvisories).
 	WakeReaders []string
-	replica     *replicaSettings
+	// Programs says who signs in as a program that follows topics, and nil lets no program in.
+	Programs *Programs
+	replica  *replicaSettings
 }
 
 type Service struct {
@@ -95,6 +99,7 @@ type Service struct {
 type replicaSettings struct {
 	tick, bound, budget                     time.Duration
 	maxWaiting, maxRefusing, slots, commits int
+	maxWaitingSessions                      int
 	maxOpening, openings                    int
 	maxLinesLetIn, maxLinesRefused          int
 	holdDelivery                            func()
@@ -106,7 +111,8 @@ func deployed() replicaSettings {
 	return replicaSettings{
 		tick: livenessTick, bound: livenessBound, budget: decideBudget,
 		maxWaiting: maxWaiting, maxRefusing: maxRefusing, slots: concurrentDecisions, commits: maxCommitting,
-		maxOpening: maxOpening, openings: runtime.GOMAXPROCS(0),
+		maxWaitingSessions: maxWaitingSessions,
+		maxOpening:         maxOpening, openings: runtime.GOMAXPROCS(0),
 		maxLinesLetIn: maxLinesLetIn, maxLinesRefused: maxLinesRefused,
 	}
 }
@@ -165,6 +171,9 @@ func StartDeciding(ctx context.Context, settings Settings, deps Deps, decide Dec
 func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (*Service, error) {
 	if settings.Protected == nil {
 		return nil, errors.New("natscallout: BROKER_NATS_LEGION_PROJECTS and BROKER_NATS_LISTENER_MACHINE_IDS must build the protected-consumer inventory before the auth service starts")
+	}
+	if err := settings.Programs.check(deps); err != nil {
+		return nil, err
 	}
 	deps = hubDeps(settings, deps)
 	rs := deployed()
@@ -233,9 +242,9 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 		login:        newLoginStatus(clk.Now()),
 		offered:      offered,
 		loginStopped: make(chan struct{}),
-		sessions:     newRoom("sessions", rs.slots),
-		services:     newRoom("services", rs.slots),
-		opening:      newRoom("opening", rs.openings),
+		sessions:     newRoom("sessions", rs.slots, rs.maxWaitingSessions),
+		services:     newRoom("services", rs.slots, rs.maxWaiting),
+		opening:      newRoom("opening", rs.openings, rs.maxOpening),
 		commits:      make(chan struct{}, rs.commits),
 		done:         make(chan struct{}),
 		beaten:       make(chan struct{}),
@@ -267,7 +276,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 // hubDeps gives deps the readers that settings enroll in the wake-advisories subscriber's grant
 // (Deps.wakeReaders).
 func hubDeps(settings Settings, deps Deps) Deps {
-	deps.wakeReaders = slices.Clone(settings.WakeReaders)
+	deps.wakeReaders, deps.programs = slices.Clone(settings.WakeReaders), settings.Programs
 	return deps
 }
 
