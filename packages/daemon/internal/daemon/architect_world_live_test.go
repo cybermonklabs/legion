@@ -187,7 +187,7 @@ func (w *archWorld) setupDispatch(work string) {
 		// arms show that deployment, so this Dispatch gets the setting that creates the five.
 		// Its machine id is the one the pinned grants admit, as in startRig: under another, the
 		// server refuses the outbox's inbox and Dispatch publishes no event.
-		env: []string{"ENVOY_URL=" + w.listenerURL, "ENVOY_TOKEN=" + w.listenerToken, "DISPATCH_CREATE_HELD_PLAN_FIELDS=on",
+		env: []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on",
 			"ENVOY_MACHINE_ID=" + w.nats.grants.outboxMachine()},
 		addressed: func(base string) []string {
 			w.issuer = w.startIssuer(client, secret, base+"/auth/callback")

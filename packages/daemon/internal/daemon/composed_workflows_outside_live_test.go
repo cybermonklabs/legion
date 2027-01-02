@@ -24,6 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -33,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
 
@@ -275,6 +277,8 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 	notices := newNoticeListener()
 	listener := httptest.NewServer(notices)
 	t.Cleanup(listener.Close)
+	testbuild.ProvisionFixtureBuckets(t, nats, "-dispatch-endpoints")
+	serveEnvoy(t, nats, scratchDispatchMachine, listenerwire.ResolvedUnknown)
 	proxy := newRecordingProxy()
 	front := httptest.NewServer(proxy.at("composed"))
 	t.Cleanup(front.Close)
@@ -286,7 +290,6 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + brokerRig.file("dispatch-token", broker.UIToken),
 			"DISPATCH_PROOF_ORIGINS=" + front.URL,
 			"DISPATCH_TEST_CREATE_STAGED=1",
-			"ENVOY_URL=" + listener.URL,
 		}, dispatchEnv...),
 	})
 	if activate {

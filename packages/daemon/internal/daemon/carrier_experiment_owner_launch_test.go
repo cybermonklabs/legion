@@ -21,10 +21,8 @@ import (
 
 func TestCarrierOwnerAloneReceivesImplementation(t *testing.T) {
 	natsURL := testnats.URL(t)
-	listener := startIdleRigListener(t, natsURL, "owner-alone")
-	rig := newPersonHandoverRigOn(t, scratchDispatchOptions{
-		natsURL: natsURL, env: []string{"ENVOY_URL=" + listener.url},
-	}, 1)
+	listener := startIdleRigListener(t, natsURL, scratchDispatchMachine, dispatchEndpointsOn)
+	rig := newPersonHandoverRigOn(t, scratchDispatchOptions{natsURL: natsURL}, 1)
 	rig.cfg.EnvoyURL = listener.url
 	for _, setting := range sharedScratchBroker().withDaemonIdentity(nil) {
 		name, value, _ := strings.Cut(setting, "=")

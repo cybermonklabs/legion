@@ -36,8 +36,11 @@ import (
 const (
 	signInServed      = "legion-capture-capture-1-architect"
 	signInRoleService = "system:serviceaccount:legion-example:envoy-role-service"
+	signInDispatch    = "system:serviceaccount:legion-example:dispatch"
 	signInShared      = "the-token-that-every-caller-shares"
 )
+
+var signInRoleServiceLogins = []string{"role-service/-/*=" + signInRoleService, "role-storage/-/*=" + signInRoleService}
 
 type realServiceRig struct {
 	*signInRig
@@ -51,7 +54,19 @@ func newRealServiceRig(t *testing.T) *realServiceRig {
 
 func newRealServiceRigFor(t *testing.T, project string, broker *ciphertest.Rig, served ...string) *realServiceRig {
 	t.Helper()
-	r := &realServiceRig{signInRig: newSignInRig(t, project, "role-service/-/*="+signInRoleService, "role-storage/-/*="+signInRoleService)}
+	return newRealServiceRigOn(t, newSignInRig(t, project, signInRoleServiceLogins...), broker, nil, served...)
+}
+
+func newDispatchServiceRig(t *testing.T, project string) *realServiceRig {
+	t.Helper()
+	signIn := newSignInRig(t, project, append(slices.Clone(signInRoleServiceLogins), "dispatch/"+signInMachine+"/*="+signInDispatch)...)
+	testbuild.ProvisionFixtureBucketsAs(t, signIn.hub.URL(), signIn.hub.AdminSeedFile(), "-dispatch-endpoints")
+	return newRealServiceRigOn(t, signIn, nil, []string{dispatchEndpointsOn})
+}
+
+func newRealServiceRigOn(t *testing.T, signIn *signInRig, broker *ciphertest.Rig, listenerEnv []string, served ...string) *realServiceRig {
+	t.Helper()
+	r, project := &realServiceRig{signInRig: signIn}, signIn.project
 	r.hub.ProvisionRoleStores(t, r.admin, project, served...)
 	row, err := os.ReadFile("testdata/role-service-daemon-row.json")
 	if err != nil {
@@ -88,7 +103,7 @@ func newRealServiceRigFor(t *testing.T, project string, broker *ciphertest.Rig, 
 			t.Logf("the role service logged:\n%s\nthe auth service logged:\n%s", logs, r.hub.ServiceLog())
 		}
 	})
-	env := []string{"ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1"}
+	env := append([]string{"ENVOY_KEEP_ROLE_WITHOUT_SOURCE_SESSION=1"}, listenerEnv...)
 	if broker != nil {
 		env = append(env, "ENVOY_API_TOKEN="+signInShared, "ENVOY_AGENT_SECRETS_URL="+broker.URL,
 			"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+tokenFile(t, broker.ListenerToken), "ENVOY_PUBLIC_URL=http://127.0.0.1:"+strconv.Itoa(r.port))

@@ -13,7 +13,7 @@ import (
 
 type brokerDispatchSetup struct {
 	root, binary, brokerURL, accountTokenFile string
-	listener                                  *rigListener
+	natsURL                                   string
 	ownOrigin                                 bool
 	log                                       io.Writer
 	extra                                     []string
@@ -44,8 +44,6 @@ func startBrokerDispatch(t *testing.T, setup brokerDispatchSetup) (*scratchDispa
 	t.Cleanup(at.Close)
 	outside := httptest.NewServer(proxy.at("outside"))
 	t.Cleanup(outside.Close)
-	listener := httptest.NewServer(setup.listener)
-	t.Cleanup(listener.Close)
 	github := httptest.NewServer(http.HandlerFunc(rigGitHub))
 	t.Cleanup(github.Close)
 	origins := []string{at.URL}
@@ -60,13 +58,12 @@ func startBrokerDispatch(t *testing.T, setup brokerDispatchSetup) (*scratchDispa
 		"DISPATCH_AGENT_SECRETS_URL="+setup.brokerURL,
 		"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+setup.accountTokenFile,
 		"DISPATCH_PROOF_ORIGINS="+strings.Join(origins, ","),
-		"ENVOY_URL="+listener.URL,
 		"DISPATCH_APP_CLIENT_ID=Iv1.rig",
 		"DISPATCH_APP_PEM_B64="+rigAppKey(t),
 		"DISPATCH_GITHUB_API_BASE="+github.URL,
 	)
 	server := startScratchDispatchOn(t, scratchDispatchOptions{
-		root: setup.root, binary: setup.binary, log: setup.log, env: append(env, setup.extra...),
+		root: setup.root, binary: setup.binary, natsURL: setup.natsURL, log: setup.log, env: append(env, setup.extra...),
 	})
 	proxy.forward(server.base)
 	for _, lane := range setup.lanes {

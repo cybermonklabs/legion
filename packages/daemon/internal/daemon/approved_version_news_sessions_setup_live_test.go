@@ -108,12 +108,12 @@ func startSessionsNATS(t *testing.T, logs string) string {
 func startSessionsListener(t *testing.T, logs, natsURL string) string {
 	t.Helper()
 	binary := testbuild.EnvoyBinary(t, "./cmd/listener")
-	testbuild.ProvisionFixtureBuckets(t, natsURL)
+	testbuild.ProvisionFixtureBuckets(t, natsURL, "-dispatch-endpoints")
 	held, port := heldSocket(t)
 	command := exec.Command(binary)
 	command.Env = []string{
 		"PATH=" + os.Getenv("PATH"), "HOME=" + t.TempDir(), "ENVOY_LISTEN_FD=3", "ENVOY_LISTEN_HOST=127.0.0.1",
-		"ENVOY_MACHINE_ID=approved-version-news", "NATS_URLS=" + natsURL,
+		"ENVOY_MACHINE_ID=" + scratchDispatchMachine, "NATS_URLS=" + natsURL, dispatchEndpointsOn,
 	}
 	command.ExtraFiles = []*os.File{held}
 	log := sessionsLog(t, logs, "listener.log", nil)

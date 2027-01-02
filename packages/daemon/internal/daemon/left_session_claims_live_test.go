@@ -66,7 +66,7 @@ func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 		logs = filepath.Dir(daemonLog)
 	}
 	listener := startSessionsListener(t, logs, natsURL)
-	board := scratchDispatchOptions{natsURL: natsURL, root: checkout, env: []string{"ENVOY_URL=" + listener}}
+	board := scratchDispatchOptions{natsURL: natsURL, root: checkout}
 	if daemonLog != "" {
 		board.log = evidenceFile(t, filepath.Join(logs, "dispatch.log"))
 	}
@@ -78,8 +78,8 @@ func newLeftSessionClaimsLive(t *testing.T) *leftSessionClaimsLive {
 	r := &leftSessionClaimsLive{personHandoverRig: rig, checkout: checkout, cliHome: t.TempDir(), listener: listener,
 		client: &http.Client{Timeout: 10 * time.Second}}
 	r.boot()
-	r.note("Dispatch %s (database of its own, events on %s, ENVOY_URL %s), project %s; the Envoy listener on the same broker; daemon %s, design gate off",
-		r.baseURL, natsURL, listener, r.cfg.Project, r.d.base)
+	r.note("Dispatch %s (database of its own, events on %s), project %s; the Envoy listener %s on the same broker; daemon %s, design gate off",
+		r.baseURL, natsURL, r.cfg.Project, listener, r.d.base)
 	return r
 }
 

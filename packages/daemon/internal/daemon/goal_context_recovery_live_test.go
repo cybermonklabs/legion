@@ -172,7 +172,7 @@ func newGoalContextRecovery(t *testing.T) *goalContextRecovery {
 		// This daemon registers a task-form plan only with each task's role, so the deployment it
 		// runs in must create a plan task's role, agent, model, fixes_defect and attests. The run
 		// shows that deployment, so this Dispatch gets the setting that creates the five.
-		env: []string{"ENVOY_URL=" + listener, "DISPATCH_CREATE_HELD_PLAN_FIELDS=on"},
+		env: []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on"},
 	})
 	cfg := workflowConfigOn(t, nats, func(*testing.T, string) string { return board.base })
 	cfg.PostgresDSN = testdb.Database(t, "legion_goal_recovery")

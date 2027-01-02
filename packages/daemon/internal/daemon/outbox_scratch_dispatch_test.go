@@ -18,7 +18,6 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
@@ -798,24 +797,7 @@ func TestANoticeAStatusReasonAndAFenceAreCommentsAgainstScratchDispatch(t *testi
 
 func TestANoticeThatNamesPartiesReachesNoneAndIsPostedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/registry/ses_notice_control":
-			_, _ = w.Write([]byte(`{"session_id":"ses_notice_control","title":"Notice control","capabilities":["btw","steer"]}`))
-		case r.Method == http.MethodGet && r.URL.Path == "/v1/sessions":
-			_, _ = w.Write([]byte(`[{"session_id":"ses_notice_control","title":"Notice control","capabilities":["btw","steer"]}]`))
-		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-			_, _ = w.Write([]byte(`{"event_id":"notice-control-envelope","recipient":"ses_notice_control"}`))
-		default:
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer listener.Close()
-	accountFile := filepath.Join(t.TempDir(), "listener-account-token")
-	if err := os.WriteFile(accountFile, []byte("scratch-notice-dispatch-account"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	scratch := startScratchDispatchOn(t, scratchDispatchOptions{env: []string{"ENVOY_URL=" + listener.URL, "ENVOY_ACCOUNT_TOKEN_FILE=" + accountFile}})
+	scratch := startScratchDispatchOn(t, scratchDispatchOptions{})
 	baseURL, token := scratch.base, scratch.token
 	database, err := pgxpool.New(context.Background(), scratch.database)
 	if err != nil {
@@ -1463,16 +1445,19 @@ func startScratchDispatchWithNATS(t *testing.T, natsURL string) (string, string)
 // next release, such as a plan task's role.
 var createsStaged = []string{"DISPATCH_TEST_HOOKS=1", "DISPATCH_TEST_CREATE_STAGED=1"}
 
+const scratchDispatchMachine = "dispatch-local"
+
 type scratchDispatchOptions struct {
-	natsURL      string
-	natsSetupURL string
-	root         string
-	binary       string
-	database     string
-	log          io.Writer
-	env          []string
-	github       string
-	addressed    func(base string) []string
+	natsURL           string
+	natsSetupURL      string
+	natsSetupSeedFile string
+	root              string
+	binary            string
+	database          string
+	log               io.Writer
+	env               []string
+	github            string
+	addressed         func(base string) []string
 }
 
 type scratchDispatch struct {
@@ -1545,23 +1530,35 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		d.env = append(d.env, options.addressed(d.base)...)
 	}
 	if d.natsURL != "" {
-		settings := testnatsstream.Settings{Environment: environLookup(d.env)}
+		setup, environment := cmp.Or(options.natsSetupURL, d.natsURL), d.env
+		if options.natsSetupSeedFile != "" {
+			environment = []string{"NATS_NKEY_SEED_FILE=" + options.natsSetupSeedFile}
+		}
+		settings := testnatsstream.Settings{Environment: environLookup(environment)}
 		if _, bounded := t.Deadline(); bounded {
 			settings.GiveUp, _ = testwait.Context(t).Deadline()
 		}
-		if _, err := testnatsstream.Provision([]string{d.natsURL}, settings); err != nil {
+		if _, err := testnatsstream.Provision([]string{setup}, settings); err != nil {
 			t.Fatalf("provision scratch Dispatch's bus: %v", err)
 		}
-		readRateLaneAt(t, cmp.Or(options.natsSetupURL, d.natsURL))
+		readRateLaneAt(t, setup, options.natsSetupSeedFile)
 	}
 	t.Cleanup(func() { d.stop() })
 	d.start()
 	return d
 }
 
-func readRateLaneAt(t *testing.T, natsURL string) {
+func readRateLaneAt(t *testing.T, natsURL, seedFile string) {
 	t.Helper()
-	conn, err := nats.Connect(natsURL)
+	var login []nats.Option
+	if seedFile != "" {
+		seed, err := nats.NkeyOptionFromSeed(seedFile)
+		if err != nil {
+			t.Fatalf("read the login of scratch Dispatch's bus: %v", err)
+		}
+		login = []nats.Option{seed}
+	}
+	conn, err := nats.Connect(natsURL, login...)
 	if err != nil {
 		t.Fatalf("connect to scratch Dispatch's bus: %v", err)
 	}
@@ -1627,7 +1624,7 @@ func (d *scratchDispatch) subcommand(arguments ...string) *exec.Cmd {
 	}
 	bus := []string{"DISPATCH_NATS_DISABLED=1"}
 	if d.natsURL != "" {
-		bus = []string{"NATS_URLS=" + d.natsURL, "ENVOY_MACHINE_ID=dispatch-local"}
+		bus = []string{"NATS_URLS=" + d.natsURL, "ENVOY_MACHINE_ID=" + scratchDispatchMachine}
 	}
 	command.Env = append(command.Env,
 		"DATABASE_URL="+d.database,

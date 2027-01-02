@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,6 +74,7 @@ type idleWakeRig struct {
 	pods         *idleRigPods
 	agents       *idleRigAgents
 	listener     *idleRigListener
+	service      *realServiceRig
 	records      record.Store
 	project      string
 	logs         *syncBuffer
@@ -117,6 +119,7 @@ type idleRigOptions struct {
 	secondCluster, aimSecond bool
 	natsURL                  string
 	listenerName             string
+	roleService              func(t *testing.T, project string) *realServiceRig
 	daemonHooks              func(*overrides)
 	configure                func(*config.Config)
 	controllerPlan           *idleRigPlan
@@ -182,16 +185,23 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	if _, err := pool.Exec(context.Background(), idleRigSessionTable()); err != nil {
 		t.Fatalf("make the session table the launchers look a resume up in: %v", err)
 	}
+	cfg := workflowConfig(t, options.natsURL)
 	natsURL := options.natsURL
-	if natsURL == "" {
-		natsURL = testnats.URL(t)
+	var service *realServiceRig
+	var listener *idleRigListener
+	var js jetstream.JetStream
+	if options.roleService != nil {
+		service = options.roleService(t, cfg.Project)
+		natsURL, listener, js = service.hub.URL(), service.listener, service.stream
+		cfg.NatsDaemonServiceTokenFile, cfg.ScopedNATSIntake = service.token(t, tokenAccount), true
+	} else {
+		if natsURL == "" {
+			natsURL = testnats.URL(t)
+		}
+		listener = startIdleRigListener(t, natsURL, cmp.Or(options.listenerName, "idlerig"), options.ListenerEnv...)
+		js = workflowJetStream(t, natsURL)
 	}
-	listenerName := options.listenerName
-	if listenerName == "" {
-		listenerName = "idlerig"
-	}
-	listener := startIdleRigListener(t, natsURL, listenerName, options.ListenerEnv...)
-	cfg := workflowConfig(t, natsURL)
+	cfg.NatsURLs = []string{natsURL}
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.EnvoyURL = listener.url
 	cfg.AdmissionCap = len(seeds) + 4
@@ -217,7 +227,7 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	board := newLiveDispatch(t, cfg.Project)
 	board.lists = true
 	cfg.DispatchURL = board.url
-	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: workflowJetStream(t, natsURL),
+	rig := &idleWakeRig{t: t, cfg: cfg, board: board, pool: pool, natsURL: natsURL, js: js, service: service,
 		kube: newIssueSandboxAPI(), kubeconfigs: map[*issueSandboxAPI]string{}, agents: newIdleRigAgents(t, pool),
 		listener: listener, records: record.NewStore(), project: project, logs: &syncBuffer{}, built: &built{}, options: options,
 		streamSocket: streamSocket, apiSocket: apiSocket}

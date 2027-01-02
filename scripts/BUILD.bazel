@@ -435,6 +435,7 @@ _BROKER_PROOFS = {
             "//packages/daemon/internal/daemon:rig_binary",
             "//packages/daemon/internal/runtime/sandbox:testdata/golden/pod-with-dispatch-broker.json",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+            "//packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain",
             "//plugins/pi-dispatch:dispatch_cli_bundle",
             "//scripts/e2e/lib:reads_live_daemon_proof",
         ],
@@ -445,6 +446,7 @@ _BROKER_PROOFS = {
             "LEGION_E2E_DRIVER": "$(rlocationpath //packages/daemon/internal/daemon:rig_binary)",
             "LEGION_TEST_BUILD_BAZEL": "1",
             "LEGION_TEST_BUILD_DISPATCH": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)",
+            "LEGION_TEST_BUILD_FIXTUREBUCKETS": "$(rlocationpath //packages/envoy/internal/testnats/cmd/fixturebuckets:fixturebuckets_test_plain)",
         },
         services = [
             "postgres_dispatch",

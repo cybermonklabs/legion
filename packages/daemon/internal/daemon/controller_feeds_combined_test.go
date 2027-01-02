@@ -8,24 +8,23 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 func TestTheControllerOnlyHearsFeedChangesFromDispatch(t *testing.T) {
 	t.Parallel()
-	_, natsURL := testnats.StartInProcess(t)
 	var board *scratchDispatch
 	r := newIdleRigWith(t, idleRigOptions{
-		natsURL: natsURL,
-		Clock:   supervise.RealClock{},
+		roleService: newDispatchServiceRig,
+		Clock:       supervise.RealClock{},
 		BeforeBoot: func(r *idleWakeRig) {
 			board = startScratchDispatchOn(t, scratchDispatchOptions{
-				natsURL: r.natsURL,
-				env:     []string{"ENVOY_URL=" + r.listener.url},
+				natsURL: r.natsURL, natsSetupSeedFile: r.service.hub.AdminSeedFile(),
+				env: []string{"ENVOY_MACHINE_ID=" + signInMachine, natscred.ServiceTokenFileEnvVar + "=" + r.service.token(t, signInDispatch)},
 			})
 			r.cfg.DispatchURL = board.base
 			if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(board.token+"\n"), 0o600); err != nil {
@@ -66,7 +65,7 @@ func TestTheControllerOnlyHearsFeedChangesFromDispatch(t *testing.T) {
 		if len(events) == 0 || events[len(events)-1].Type != "issue.updated" {
 			t.Fatalf("%s recorded no issue.updated: %+v", tc.name, events)
 		}
-		basisDispatchEventHandled(t, r.natsURL, r.cfg.Project, issue, events[len(events)-1])
+		basisDispatchEventHandledOn(t, r.js, r.cfg.Project, issue, events[len(events)-1])
 	}
 	if status, body := r.api.request(http.MethodPost, "/legion/v1/operator/project/pause",
 		api.OperatorPauseRequest{Reason: "Checking the deployment"}, true); status != http.StatusOK {

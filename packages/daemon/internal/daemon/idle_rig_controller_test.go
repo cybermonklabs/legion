@@ -221,9 +221,15 @@ func (r *idleWakeRig) startController(session string, reads bool) *idleRigContro
 	r.t.Helper()
 	c := &idleRigController{t: r.t, rig: r, session: session, reads: reads, recorded: map[uint64]bool{},
 		client: &http.Client{Timeout: 10 * time.Second}, epoch: fmt.Sprintf("idle-rig-controller-%s-%d", session, time.Now().UnixNano())}
-	bus, err := nats.Connect(r.natsURL, nats.Name("idle-rig-controller-"+session), nats.MaxReconnects(-1))
-	if err != nil {
-		r.t.Fatalf("connect the controller %s to NATS: %v", session, err)
+	name := "idle-rig-controller-" + session
+	var bus *nats.Conn
+	if r.service != nil {
+		bus = r.service.hub.Admin(r.t, nats.Name(name))
+	} else {
+		var err error
+		if bus, err = nats.Connect(r.natsURL, nats.Name(name), nats.MaxReconnects(-1)); err != nil {
+			r.t.Fatalf("connect the controller %s to NATS: %v", session, err)
+		}
 	}
 	c.bus = bus
 	if _, err := bus.Subscribe(idleRigDeliverSubjectPrefix+session, c.relayed); err != nil {

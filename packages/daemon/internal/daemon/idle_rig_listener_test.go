@@ -32,7 +32,10 @@ type idleRigListener struct {
 	stop   func()
 }
 
-const idleRigAgentWait = 10 * time.Second
+const (
+	idleRigAgentWait    = 10 * time.Second
+	dispatchEndpointsOn = "ENVOY_DISPATCH_ENDPOINTS=on"
+)
 
 func startIdleRigListener(t *testing.T, natsURL, machine string, env ...string) *idleRigListener {
 	t.Helper()
@@ -48,7 +51,11 @@ func startIdleRigListenerOn(t *testing.T, natsURL, machine string, socket *os.Fi
 			seedFile = file
 		}
 	}
-	testbuild.ProvisionFixtureBucketsAs(t, natsURL, seedFile)
+	var flags []string
+	if slices.Contains(env, dispatchEndpointsOn) {
+		flags = []string{"-dispatch-endpoints"}
+	}
+	testbuild.ProvisionFixtureBucketsAs(t, natsURL, seedFile, flags...)
 	return startProvisionedListener(t, natsURL, machine, socket, port, env...)
 }
 

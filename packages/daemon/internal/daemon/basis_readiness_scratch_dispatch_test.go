@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -205,10 +204,11 @@ func TestARunningTaskContinuesThroughALaterSpecDraftAndApproval(t *testing.T) {
 
 func basisDispatchEventHandled(t *testing.T, natsURL, project, issue string, event scratchEvent) {
 	t.Helper()
-	js, err := jetstream.New(testnats.Connect(t, natsURL))
-	if err != nil {
-		t.Fatalf("open JetStream: %v", err)
-	}
+	basisDispatchEventHandledOn(t, workflowJetStream(t, natsURL), project, issue, event)
+}
+
+func basisDispatchEventHandledOn(t *testing.T, js jetstream.JetStream, project, issue string, event scratchEvent) {
+	t.Helper()
 	ctx := testwait.Context(t)
 	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
 	if err != nil {

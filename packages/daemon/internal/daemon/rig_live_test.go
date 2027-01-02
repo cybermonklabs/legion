@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/listenerwire"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -71,7 +72,7 @@ type rigOptions struct {
 	dispatch            bool
 	listenerBinary      string
 	listenerEnv         []string
-	dispatchTokenFile   string
+	dispatchSends       bool
 	listenerPublishDeny []string
 	supervising         func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
 	headListener        bool
@@ -131,6 +132,9 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		t.Fatalf("%s is %q: it takes %q, which leaves the listener out, or the empty value, which runs every part", rigLeaveOutEnv, leaveOut, rigLeaveOutListener)
 	}
 	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
+	if opts.dispatchSends {
+		grants = grants.withHeadDispatch(t)
+	}
 	grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
 	listenerBinary, listenerRevision := opts.listenerBinary, ""
 	if opts.headListener {
@@ -186,7 +190,11 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		writeProofFile(t, r.cfg.EnvoyTokenFile, r.listenerToken)
 	} else {
 		if opts.headListener || opts.listenerBinary != "" {
-			r.nats.provisionCopiedBuckets()
+			var flags []string
+			if opts.dispatchSends {
+				flags = []string{"-dispatch-endpoints"}
+			}
+			r.nats.provisionCopiedBuckets(flags...)
 		}
 		r.listener = testenvoy.Start(t, listenerBinary, r.nats.url, testenvoy.Options{
 			MachineID: grants.Machine, NATSSeedFile: r.nats.listenerSeedFile, SessionAge: rigSessionAge,
@@ -211,8 +219,10 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	root := proofCheckoutRoot(t)
 	if opts.dispatch {
 		env := []string{"ENVOY_MACHINE_ID=" + grants.outboxMachine()}
-		if opts.dispatchTokenFile != "" {
-			env = append(env, "ENVOY_URL="+r.front.url, "ENVOY_ACCOUNT_TOKEN_FILE="+opts.dispatchTokenFile)
+		if opts.dispatchSends {
+			serveEnvoy(t, r.nats.fixtureURL, grants.outboxMachine(), listenerwire.ResolvedUnknown).keepsRoleSends(func(message listenerwire.Envelope) error {
+				return rigPublishKept(ctx, r.front.url, r.listenerToken, message.Topic, message.PayloadSummary, json.RawMessage(message.Payload), message.DedupeKey, "")
+			})
 		}
 		r.scratch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, natsURL: r.nats.dispatchURL, natsSetupURL: r.nats.fixtureURL,
 			binary: opts.dispatchBinary, github: opts.dispatchGitHub, env: append(env, opts.dispatchEnv...)})

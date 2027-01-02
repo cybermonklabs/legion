@@ -57,6 +57,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -83,7 +84,7 @@ type dispatchBrokerRig struct {
 	broker                  *ciphertest.Rig
 	dispatch                *scratchDispatch
 	proxy                   *recordingProxy
-	listener                *rigListener
+	envoy                   *standInEnvoy
 	lanes                   []proxyLane
 	url, outside            string
 	registrar               string
@@ -142,13 +143,17 @@ func newDispatchBrokerRigWith(t *testing.T, lifetime time.Duration, seed func(*d
 		brokerClients = filepath.Join(root, "scripts", "e2e", "dispatch-broker-clients.ts")
 	}
 	r := &dispatchBrokerRig{
-		t: t, dir: t.TempDir(), launch: launchVariables(t), tokens: map[string]rigToken{}, listener: &rigListener{},
+		t: t, dir: t.TempDir(), launch: launchVariables(t), tokens: map[string]rigToken{},
 		direct: &http.Client{Timeout: 30 * time.Second}, bun: bun, dispatchCLI: dispatchCLI, brokerClients: brokerClients,
 		lanes: newProxyLanes(t, rigLanes),
 	}
+	_, natsURL := testnats.StartInProcess(t)
+	testbuild.ProvisionFixtureBuckets(t, natsURL, "-dispatch-endpoints")
+	r.envoy = serveEnvoy(t, natsURL, scratchDispatchMachine, listenerwire.ResolvedStopped)
+	r.envoy.lives(dispatch.DaemonSession(rigP), "the daemon of "+rigP, "steer")
 	r.broker = ciphertest.NewRig(t, ciphertest.WithAccessLifetime(lifetime))
 	r.dispatch, r.proxy, r.url, r.outside = startBrokerDispatch(t, brokerDispatchSetup{
-		root: root, brokerURL: r.broker.URL, listener: r.listener,
+		root: root, brokerURL: r.broker.URL, natsURL: natsURL,
 		accountTokenFile: r.file("dispatch-account-token", r.broker.UIToken), lanes: r.lanes,
 	})
 	r.registrar = r.file("daemon-account-token", r.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour))
@@ -204,70 +209,7 @@ func launchVariables(t *testing.T) map[string]string {
 	return launch
 }
 
-const rigDaemonRole = "rig-daemon-answers"
-
 const rigReplacedSession = "rig-replaced-by-the-daemon"
-
-type rigListener struct {
-	mu       sync.Mutex
-	replaced map[string]listenerwire.SessionSuccessors
-}
-
-func (l *rigListener) replace(successors listenerwire.SessionSuccessors) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.replaced == nil {
-		l.replaced = map[string]listenerwire.SessionSuccessors{}
-	}
-	l.replaced[successors.SessionID] = successors
-}
-
-func (l *rigListener) replacedAt(path, prefix, suffix string) (listenerwire.SessionSuccessors, bool) {
-	rest, prefixed := strings.CutPrefix(path, prefix)
-	session, suffixed := strings.CutSuffix(rest, suffix)
-	if !prefixed || !suffixed {
-		return listenerwire.SessionSuccessors{}, false
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	successors, found := l.replaced[session]
-	return successors, found
-}
-
-func (l *rigListener) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method == http.MethodGet {
-		if replaced, found := l.replacedAt(r.URL.Path, "/v1/registry/", ""); found {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(listenerwire.SessionInfo{
-				SessionID: replaced.SessionID, State: listenerwire.SessionState("stopped"),
-				Title: "a session the daemon of " + rigP + " replaced", Capabilities: []string{"steer"},
-			})
-			return
-		}
-		if replaced, found := l.replacedAt(r.URL.Path, "/v1/sessions/", "/successors"); found {
-			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(replaced)
-			return
-		}
-	}
-	session, registry := strings.CutPrefix(r.URL.Path, "/v1/registry/")
-	switch {
-	case r.Method == http.MethodGet && (r.URL.Path == "/v1/sessions" || r.URL.Path == "/v1/interests/"):
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = io.WriteString(w, "[]")
-	case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/"+rigDaemonRole:
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{
-			"role": rigDaemonRole, "holder": dispatch.DaemonSession(rigP), "holder_state": "live",
-			"title": "the daemon of " + rigP, "capabilities": []string{"steer"},
-		})
-	case r.Method == http.MethodGet && registry && strings.Contains(r.URL.Query().Get("include"), "stopped"):
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"session_id": session, "state": "stopped"})
-	default:
-		http.Error(w, `{"error":"not found"}`, http.StatusNotFound)
-	}
-}
 
 const rigDeliveryRepository = "example-org/broker-delivery"
 const rigDeliveryRepositoryID = 7385001
@@ -456,7 +398,7 @@ type rigDelivery struct {
 	State     string `json:"state"`
 }
 
-func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
+func (r *dispatchBrokerRig) daemonMessage(issue string) (string, int) {
 	r.t.Helper()
 	daemon := dispatch.DaemonSession(rigP)
 	var message struct {
@@ -464,13 +406,13 @@ func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
 		Deliveries []rigDelivery `json:"deliveries"`
 	}
 	r.call(http.MethodPost, "/api/v1/issues/"+issue+"/messages", true, map[string]any{
-		"body": "Which commit does this run stand on?", "target": "role:" + rigDaemonRole, "delivery": "steer",
+		"body": "Which commit does this run stand on?", "target": "session:" + daemon, "delivery": "steer",
 	}, http.StatusCreated, &message)
 	if message.ID == "" || len(message.Deliveries) != 1 {
-		r.t.Fatalf("Dispatch answered the message to role:%s on %s with %+v, want an id and one attempt", rigDaemonRole, issue, message)
+		r.t.Fatalf("Dispatch answered the message to session:%s on %s with %+v, want an id and one attempt", daemon, issue, message)
 	}
 	attempt := message.Deliveries[0].Attempt
-	settled := fmt.Sprintf("attempt %d of message %s to role:%s to settle", attempt, message.ID, rigDaemonRole)
+	settled := fmt.Sprintf("attempt %d of message %s to session:%s to settle", attempt, message.ID, daemon)
 	delivery := testwait.Until(r.t, settled, func() (rigDelivery, bool) {
 		var read struct {
 			Message struct {
@@ -485,14 +427,15 @@ func (r *dispatchBrokerRig) roleMessage(issue string) (string, int) {
 		return deliveries[0], deliveries[0].State != "pending"
 	})
 	if delivery.SessionID != daemon {
-		r.t.Fatalf("attempt %d of message %s to role:%s settled %s for session %q, want it recorded for %s", attempt, message.ID, rigDaemonRole, delivery.State, delivery.SessionID, daemon)
+		r.t.Fatalf("attempt %d of message %s to session:%[3]s settled %s for session %q, want it recorded for %[3]s", attempt, message.ID, daemon, delivery.State, delivery.SessionID)
 	}
 	return message.ID, attempt
 }
 
-func (r *dispatchBrokerRig) roleMention(issue string) (string, string, int) {
+func (r *dispatchBrokerRig) daemonMention(issue string) (string, string, int) {
 	r.t.Helper()
-	target, daemon := "role:"+rigDaemonRole, dispatch.DaemonSession(rigP)
+	daemon := dispatch.DaemonSession(rigP)
+	target := "session:" + daemon
 	var comment struct {
 		ID         string        `json:"id"`
 		Deliveries []rigDelivery `json:"deliveries"`
@@ -2600,8 +2543,8 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	if len(foreignEvents) != 1 || foreignEvents[0].ID < 1 {
 		t.Fatal("the privileged foreign issue create left no event to read back")
 	}
-	message, messageAttempt := r.roleMessage(r.pDaemon)
-	comment, mention, mentionAttempt := r.roleMention(r.pDaemon)
+	message, messageAttempt := r.daemonMessage(r.pDaemon)
+	comment, mention, mentionAttempt := r.daemonMention(r.pDaemon)
 	since := time.Now()
 	role := r.registeredRole("k4")
 	env := r.environment(role, "")
@@ -2610,7 +2553,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	subject, _ := r.daemonSubject()
 	var daemonClient *dispatch.HTTPClient
 	boot := r.during(func() { daemonClient, _ = r.daemonClient(subject) })
-	r.listener.replace(listenerwire.SessionSuccessors{
+	r.envoy.replace(listenerwire.SessionSuccessors{
 		SessionID: rigReplacedSession, Principal: r.daemonPrincipal(boot), Successors: []string{dispatch.DaemonSession(rigP)},
 	})
 	direct, directTarget, directAttempt := r.directPost(rigReplacedSession)
@@ -2672,7 +2615,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	report.say("The control's OutageJoin, OutageEnd and PostRoleFailure are refused 403 PROJECT_SCOPE: each project's outage endpoint, and the role-failures route of each issue, takes that project's token.")
 	report.say("PostNoticeComment sends raw marker-bearing text and bounded artifact-refusal metadata through the notice route. The own-project daemon succeeds; the control is refused 403 NOTICE_DAEMON_REQUIRED because its token proves %s, which is no daemon's session.", other.session)
 	report.say("The rank-cue reads use the daemon's broker credential: ProjectEvent reads %s's real project.updated, event %d; IssueEvent on %s reads the foreign issue's event %d. Both fixtures were written by the privileged setup.", rigP, projectEvent, r.qIssue, foreignEvents[0].ID)
-	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to the role %s on %s and to attempt %d of the mention of that role in the person's comment %s there, each of which Dispatch recorded for that session, since the rig's listener names it the role's holder; in that comment's thread; on the thread of the plugin's ask %s; and, at the direct-reply route, to attempt %d of the person's direct post %s to %s, a session the rig's listener names replaced by %s.", daemon.replier, daemon.messageAttempt, daemon.message, rigDaemonRole, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask, daemon.directAttempt, daemon.direct, rigReplacedSession, daemon.replier)
+	report.say("The daemon's script replies as %s, the session its broker token proves: to attempt %d of the person's message %s to that session on %s and to attempt %d of the mention of that session in the person's comment %s there, each of which Dispatch recorded for it, since the rig's stand-in of Envoy says that it is live; in that comment's thread; on the thread of the plugin's ask %s; and, at the direct-reply route, to attempt %d of the person's direct post %s to %s, a session the stand-in names replaced by %s.", daemon.replier, daemon.messageAttempt, daemon.message, r.pDaemon, daemon.mentionAttempt, daemon.comment, daemon.ask, daemon.directAttempt, daemon.direct, rigReplacedSession, daemon.replier)
 	report.say("The verified-close fixture has a passing default-branch check at %s in %s. The own-project daemon closes it as verified; the control is refused 403 CLOSE_CALLER_FORBIDDEN. Task workflow writes and report writes under the control are refused 403 RUN_REPORT_FORBIDDEN; task plan selection is refused STEP_WRITER and checked admission STATUS_WRITE_NOT_PERMITTED.", rigCommit, rigDeliveryRepository)
 	report.say("HandBackTaskRelease is the act of an outside team: the daemon takes the handback task of %s for the team of its other issue %s, and gives it back open before the launch it reserved was confirmed. Under the control the take and the hand back are refused 403 RUN_REPORT_FORBIDDEN.", daemon.tasks.issue, daemon.tasks.outside)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})

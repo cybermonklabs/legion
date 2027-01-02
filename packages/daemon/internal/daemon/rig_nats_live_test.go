@@ -44,6 +44,8 @@ type rigGrants struct {
 	Sessions natsGrant `json:"sessions"`
 	Dispatch natsGrant `json:"dispatch"`
 	Revision string    `json:"revision"`
+
+	headDispatch bool
 }
 
 type natsGrant struct {
@@ -90,6 +92,21 @@ func (g rigGrants) outboxMachine() string {
 		return g.Machine
 	}
 	return ""
+}
+
+func (g rigGrants) withHeadDispatch(t *testing.T) rigGrants {
+	t.Helper()
+	roles, err := natsgrant.RoleDispatch(g.Machine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	grant := natsgrant.Dispatch(g.Machine, nil)
+	g.headDispatch = true
+	g.Dispatch = natsGrant{
+		Publish:   natsRules{Allow: slices.Concat(grant.Publish, roles.Publish), Deny: slices.Concat(grant.PublishDeny, roles.PublishDeny)},
+		Subscribe: natsRules{Allow: slices.Concat(grant.Subscribe, roles.Subscribe), Deny: slices.Concat(grant.SubscribeDeny, roles.SubscribeDeny)},
+	}
+	return g
 }
 
 func daemonGrant() natsGrant {
@@ -168,7 +185,11 @@ func (n *rigNATS) configuration() string {
 	b.WriteString("authorization {\n  users = [\n")
 	b.WriteString(user("the listener's own user: core.ListenerHostPermissions("+n.grants.Machine+") at "+n.grants.Revision, nkey(n.listenerPublic, n.grants.Listener)))
 	b.WriteString(user("the daemon's own user: natsgrant.Daemon at this head", nkey(n.daemonPublic, daemonGrant())))
-	b.WriteString(user("Dispatch's user: core.DispatchPermissions("+n.grants.Machine+") at "+n.grants.Revision,
+	dispatchRights := "core.DispatchPermissions(" + n.grants.Machine + ") at " + n.grants.Revision
+	if n.grants.headDispatch {
+		dispatchRights = "natsgrant.Dispatch and natsgrant.RoleDispatch of " + n.grants.Machine + " at this head"
+	}
+	b.WriteString(user("Dispatch's user: "+dispatchRights,
 		map[string]any{"user": "dispatch", "password": n.dispatchPassword, "permissions": n.grants.Dispatch}))
 	b.WriteString(user("the rig's own reads, which no process under test is handed", nkey(n.adminPublic, everything)))
 	b.WriteString(user("the fixture login provisions the operator-managed buckets (provisionCopiedBuckets) and ClickHouse's durable. No process under test receives it",
@@ -270,10 +291,10 @@ func (n *rigNATS) end() {
 	}
 }
 
-func (n *rigNATS) provisionCopiedBuckets() {
+func (n *rigNATS) provisionCopiedBuckets(flags ...string) {
 	t := n.t
 	t.Helper()
-	cmd := exec.Command(testbuild.EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets"))
+	cmd := exec.Command(testbuild.EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets"), flags...)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "FIXTUREBUCKETS_URL=" + n.fixtureURL}
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("fixturebuckets could not provision the rig's nats-server with the operator-managed buckets: %v\n%s", err, output)
