@@ -93,8 +93,8 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 set plan_cache_mode = force_generic_plan set enable_seqscan = off as $$
 declare
   whole boolean := true;
-  queued public.delivery_intents;
-  wanted public.delivery_intents;
+  queued public.delivery_intents%rowtype;
+  wanted public.delivery_intents%rowtype;
 begin
   if current_setting('dispatch.attempt_followed', true) = 'on' then
     return null;
