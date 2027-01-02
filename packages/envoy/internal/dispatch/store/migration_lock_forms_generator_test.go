@@ -185,4 +185,13 @@ func TestALockFormWaitsForOneRelationOrTakesSeveralAtOnce(t *testing.T) {
 			}
 		})
 	}
+	t.Run("one, not waited for, in a migration marked nowait", func(t *testing.T) {
+		const sql = `set local lock_timeout = '3s'; lock table comments in access exclusive mode nowait; alter table comments add column b text`
+		for marked, want := range map[bool]int{true: 0, false: 2} {
+			probe.atOnce = marked
+			if got := probe.failures(t, sql, standing); len(got) != want {
+				t.Errorf("marked %t: the probe says %q, want %d failures", marked, got, want)
+			}
+		}
+	})
 }

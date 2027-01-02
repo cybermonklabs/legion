@@ -58,10 +58,6 @@ type Gaps struct {
 	// records it and refuses another file of that version, so no file may take it again
 	// (cmd/edited-migrations keeps it taken too), and the next file takes the number after it.
 	Withdrawn []int
-	// Pending versions are held by a migration of a change that has not merged yet, which the owner
-	// of the set's numbers gave that number: the set may go on past one without its file, and the
-	// file may take it when that change merges.
-	Pending []int
 }
 
 // CheckNumberedOneToN holds a numbered set to the rule pgmigrate.Load states: every version from 1
@@ -75,10 +71,6 @@ func CheckNumberedOneToN(fsys fs.FS, dir string, gaps Gaps) error {
 	for _, version := range gaps.Withdrawn {
 		gone[version] = true
 	}
-	pending := make(map[int]bool, len(gaps.Pending))
-	for _, version := range gaps.Pending {
-		pending[version] = true
-	}
 	next := 1
 	for _, migration := range migrations {
 		if gone[migration.Version] {
@@ -86,7 +78,7 @@ func CheckNumberedOneToN(fsys fs.FS, dir string, gaps Gaps) error {
 				"migration %s is numbered %d, which stays taken by a migration this set withdrew: a database that ran that one records the version and refuses another file of it; take the next free number on main",
 				migration.Name, migration.Version)
 		}
-		for gone[next] || (pending[next] && migration.Version != next) {
+		for gone[next] {
 			next++
 		}
 		if migration.Version != next {
@@ -101,6 +93,7 @@ func CheckNumberedOneToN(fsys fs.FS, dir string, gaps Gaps) error {
 
 var (
 	createTable         = regexp.MustCompile(`(?is)\bcreate\s+(?:unlogged\s+)?table\s+(?:if\s+not\s+exists\s+)?(?:public\.)?([a-z_][a-z0-9_]*)`)
+	createView          = regexp.MustCompile(`(?is)\bcreate\s+(?:or\s+replace\s+)?view\s+(?:public\.)?([a-z_][a-z0-9_]*)`)
 	renameTable         = regexp.MustCompile(`(?is)\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:public\.)?([a-z_][a-z0-9_]*)\s+rename\s+to\s+([a-z_][a-z0-9_]*)`)
 	versionControlNames = []string{".git", ".hg", ".svn", ".bzr"}
 )
@@ -126,12 +119,15 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error
 		for _, match := range createTable.FindAllStringSubmatch(migration.SQL, -1) {
 			known[strings.ToLower(match[1])] = true
 		}
+		for _, match := range createView.FindAllStringSubmatch(migration.SQL, -1) {
+			known[strings.ToLower(match[1])] = true
+		}
 		for _, match := range renameTable.FindAllStringSubmatch(migration.SQL, -1) {
 			known[strings.ToLower(match[2])] = true
 		}
 		for _, table := range pgmigrate.TouchedTables(migration.SQL) {
 			if !known[table] {
-				return fmt.Errorf("migration %s touches %q, which no migration up to it creates: either the migration names a table that does not exist, or pgmigrate.TouchedTables misread a statement and then the extractor's patterns in touched.go need fixing, or a deployment's database holds the table and no migration made it, and then the check's caller names it among the outside tables", migration.Name, table)
+				return fmt.Errorf("migration %s touches %q, which no migration up to it creates: either the migration names a table or a view that does not exist, or pgmigrate.TouchedTables misread a statement and then the extractor's patterns in touched.go need fixing, or a deployment's database holds the table and no migration made it, and then the check's caller names it among the outside tables", migration.Name, table)
 			}
 		}
 	}
