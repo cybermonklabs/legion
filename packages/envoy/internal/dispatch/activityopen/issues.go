@@ -110,7 +110,7 @@ select l.issue_key, l.target_key, t.title, t.status, t.project_key
 from asked
 join issue_links l on l.issue_key = asked.key and l.kind = 'blocked_by'
 join issues t on t.key = l.target_key
-where t.status <> 'done' and ` + access.ProjectClause("t.project_key", "$2") + `
+where t.status <> 'done'
 order by l.issue_key, l.target_key`
 
 var asksStatement = `
@@ -256,7 +256,7 @@ func (r issueRow) agentNow(cut time.Time) bool {
 }
 
 func readBlockers(ctx context.Context, read activity.Read, cut time.Time) (map[string][]activity.OpenBlocker, map[string]string, error) {
-	rows, err := queryAtCut(ctx, read, cut, blockersStatement, read.Scope.Issues, access.VisibilityArgument(read.Scope.Viewer))
+	rows, err := queryAtCut(ctx, read, cut, blockersStatement, read.Scope.Issues)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the blockers of the open-issues page: %w", err)
 	}

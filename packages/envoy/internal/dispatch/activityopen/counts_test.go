@@ -132,3 +132,25 @@ func TestTheAgentsAtWorkAreTheSessionsThatHoldAClaimOfTheScopeAndWroteWithinThre
 		t.Errorf("the agents at work are %d, want 3 with agent-f", got)
 	}
 }
+
+// TestThePageDigestNamesTheListAndNotTheClock holds the digest to what the page holds: two reads
+// of one unchanged list carry the same digest at two clocks, and a new issue changes it.
+func TestThePageDigestNamesTheListAndNotTheClock(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	opened := w.now.Add(-30 * anHour)
+	first := w.open("STK-1", "todo", opened, nil)
+	earlier := w.board([]string{first})
+	w.now = w.now.Add(time.Millisecond)
+	later := w.board([]string{first})
+	if earlier.Open.Digest != later.Open.Digest {
+		t.Errorf("the digests are %s and %s, want one digest for one list", earlier.Open.Digest, later.Open.Digest)
+	}
+	if !later.Open.AsOf.After(earlier.Open.AsOf) {
+		t.Errorf("the cuts are %s and %s, want the later read to name the later cut", earlier.Open.AsOf, later.Open.AsOf)
+	}
+	second := w.open("STK-2", "todo", opened, nil)
+	if changed := w.board([]string{first, second}); changed.Open.Digest == earlier.Open.Digest {
+		t.Errorf("a page of two issues carries the digest %s of the page of one", changed.Open.Digest)
+	}
+}
