@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -20,6 +21,8 @@ import (
 )
 
 const legacyStepEndReaders = 8
+
+var heldLegacyRead atomic.Pointer[chan struct{}]
 
 func (w *workflowRuntime) recoverLateCounts(ctx context.Context, budget time.Duration) error {
 	if w.engine == nil {
@@ -222,7 +225,9 @@ func (w *workflowRuntime) recoverLegacyIssue(reading, writing context.Context, r
 		return pending, diagnostics
 	}
 
-	attempt, cancel = context.WithTimeout(reading, keepFinalBound)
+	attempt, cancel = context.WithTimeout(reading, 2*time.Second)
+	readEnded := make(chan struct{})
+	heldLegacyRead.Store(&readEnded)
 	var ends []report.StepRecord
 	if err = attempt.Err(); err == nil {
 		ends, err = reader.IssueStepEnds(attempt, issue.key)
@@ -231,6 +236,7 @@ func (w *workflowRuntime) recoverLegacyIssue(reading, writing context.Context, r
 		}
 	}
 	cancel()
+	close(readEnded)
 	if err != nil {
 		return append(pending, remote...),
 			errors.Join(diagnostics, fmt.Errorf("read %s's delivered step ends: %w", issue.key, err))
