@@ -2,12 +2,10 @@ package artifactcmd
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"regexp"
 
 	"github.com/sjawhar/envoy/clikit"
-	"github.com/sjawhar/envoy/dispatchclient"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/docref"
 )
@@ -100,10 +98,6 @@ func checkDocument(ctx context.Context, x dispatchcli.Exec, ref docref.Ref, term
 	}
 	form, err := checkRead(ctx, x, t.ID, ref.Version)
 	if err != nil {
-		var remote *dispatchclient.Error
-		if errors.As(err, &remote) && remote.Problem.Code == "TRANSPORT" {
-			return nil
-		}
 		return err
 	}
 	owner := checkField{"issue", t.Issue}
@@ -117,15 +111,12 @@ func checkDocument(ctx context.Context, x dispatchcli.Exec, ref docref.Ref, term
 	if err := checkPrint(x, checkDocumentLines(form), append([]checkField{owner}, checkSummary(form)...)...); err != nil {
 		return err
 	}
-	if form.FindingsTotal == 0 {
-		return dispatchcli.ExitCode(checkFindingsExit)
-	}
 	return checkExit(form.FindingsTotal)
 }
 
 func checkExit(findings int) error {
 	if findings > 0 {
-		return clikit.Failure(clikit.Problem{Code: "FINDINGS", Detail: "The check found texts that break the form of The Spec."})
+		return dispatchcli.ExitCode(checkFindingsExit)
 	}
 	return nil
 }
