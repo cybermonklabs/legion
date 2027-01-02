@@ -1,0 +1,10 @@
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+file jitoff.py 3fae7be48b6f6add8b0594ef0fb687fbdf37e8bb72a8b2e74b9878deb1652b02
+file pairs-index.py 798ba04b3a84023d827b938afec68988e0471d56dcd942921625634785b5b72f
+file pairs-beside.py 0a34b7e00f075fe0d848e15fe1d96fbaa749337964d9d5843e52af340291e2f8
+step program pairs 11d52018024c2aa628f7661edb7ca6025a8a95e8
+step script pairs-index.py index db=z_own_pairs
+step script jitoff.py jit turn=off
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script server187.py is is=18.7 db=z_own_pairs
+step script pairs-beside.py beside db=z_own_pairs side=pairs beside=pairsbefore paired=9,10,12,13,21,22,25,26,28,29,30,31,32,33,34,35,36,37,38,40,43,44,46,48,49,53,54,55,57,58,61,64,67,70,75,77,80,94,98,99,103,104,105,106,107,109,110,111,112,142 rounds=2
