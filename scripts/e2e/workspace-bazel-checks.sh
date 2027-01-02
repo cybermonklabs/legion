@@ -85,8 +85,7 @@ run_bazel() {
   local map_head=${CHECK_PROOFS_MAP_HEAD:?CHECK_PROOFS_MAP_HEAD is required}
   local driver_head=${CHECK_PROOFS_DRIVER_HEAD:?CHECK_PROOFS_DRIVER_HEAD is required}
   local source="$evidence/source.tsv" selected="$evidence/$check.tsv"
-  local expected actual fault patch_path
-  local -a mode=(--treatment-only)
+  local expected actual patch_path
   [[ $(git -C "$driver" rev-parse HEAD) == "$driver_head" ]] || fail "Bazel proof driver is at the wrong commit"
   mkdir -p "$evidence"
 
@@ -95,17 +94,13 @@ run_bazel() {
   awk -F '\t' -v check="$check" '
     NR == 1 { print; next }
     $2 != "bazel" || $4 == "TestFirstMessageInIssuePod" { next }
-    $6 == "treatment" || (check == "v-parallel" && $7 ~ /^[1-4]$/) { print }
+    check != "v-parallel" || $6 == "treatment" || $7 ~ /^[1-4]$/ { print }
   ' "$source" > "$selected"
 
-  if [[ $check == v-parallel ]]; then
-    mode=(--patch-root "$evidence")
-    for fault in 1 2; do
-      patch_path="$source_dir/faults/$check/$fault.patch"
-      mkdir -p "$evidence/$(dirname "$patch_path")"
-      git show "$map_head:$patch_path" > "$evidence/$patch_path"
-    done
-  fi
+  while IFS= read -r patch_path; do
+    mkdir -p "$evidence/$(dirname "$patch_path")"
+    git show "$map_head:$patch_path" > "$evidence/$patch_path"
+  done < <(awk -F '\t' 'NR > 1 && $6 == "control" { print $8 }' "$selected" | sort -u)
 
   expected=$(awk -F '\t' 'NR > 1 { print $3 }' "$selected" | sort -u)
   [[ -n $expected ]] || fail "$check has no Bazel labels in the pinned proof map"
@@ -118,7 +113,7 @@ run_bazel() {
 
   CHECK_PROOFS_BAZEL_FLAGS="--jobs=4 --repo_env=LEGION_BASE_SHA=${LEGION_BASE_SHA:?} --repo_env=LEGION_BASE_SNAPSHOTS=${LEGION_BASE_SNAPSHOTS:?}" \
     python3 -I -u "$driver/scripts/check-proofs/check_proofs.py" run "$check" \
-    --map "$evidence" --out "$evidence" "${mode[@]}"
+    --map "$evidence" --out "$evidence" --patch-root "$evidence"
 }
 
 case ${1:-} in

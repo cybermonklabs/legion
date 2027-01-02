@@ -143,7 +143,7 @@ func newPodWorkspaceProof(t *testing.T, r *rig, client *kubernetes.Clientset, ho
 	}
 	p := &podWorkspaceProof{t: t, r: r, issue: issue, dir: dir, config: kubeconfig, context: kubecontext, log: log,
 		starts: map[claim.Token]podWorkspaceStart{}, fault: fault, podReady: make(chan struct{})}
-	t.Cleanup(p.cleanupPod)
+	t.Cleanup(p.cleanupProject)
 	arm := fault
 	if arm == "" {
 		arm = "workspace"
@@ -201,17 +201,46 @@ func (p *podWorkspaceProof) usePod(locator *runtime.SandboxLocator, pod *corev1.
 	}
 }
 
-func (p *podWorkspaceProof) cleanupPod() {
+func (p *podWorkspaceProof) captureEarlyPodFailure(token claim.Token) {
 	p.t.Helper()
-	if p.pod == nil || p.owner == "" {
+	if !p.t.Failed() || p.pod != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
-	args := []string{"--kubeconfig", p.config, "--context", p.context, "-n", p.pod.Namespace}
-	if p.t.Failed() {
-		command := append(append([]string(nil), args...), "logs", p.pod.Name, "--all-containers=true", "--prefix")
-		out, err := exec.CommandContext(ctx, "kubectl", command...).CombinedOutput()
+	arm := p.fault
+	if arm == "" {
+		arm = "workspace"
+	}
+	name := sandbox.SandboxName(token)
+	args := []string{"--kubeconfig", p.config, "--context", p.context, "-n", p.r.cfg.Runtime.Kubernetes.Namespace}
+	var capture strings.Builder
+	for _, query := range [][]string{
+		{"get", "events", "--field-selector", "involvedObject.kind=Pod,involvedObject.name=" + name,
+			"-o", "custom-columns=TIME:.metadata.creationTimestamp,POD_UID:.involvedObject.uid,REASON:.reason,MESSAGE:.message"},
+		{"get", "pod", name, "-o", "jsonpath={.metadata.uid}{'\\n'}{.status}"},
+		{"logs", name, "--all-containers=true", "--prefix", "--tail=200"},
+	} {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		output, err := exec.CommandContext(ctx, "kubectl", append(args, query...)...).CombinedOutput()
+		cancel()
+		fmt.Fprintf(&capture, "%s: %v\n%s\n", strings.Join(query, " "), err, output)
+	}
+	if err := os.WriteFile(filepath.Join(filepath.Dir(p.log.Name()), arm+"-startup.txt"), []byte(capture.String()), 0o600); err != nil {
+		p.t.Errorf("retain pod startup evidence: %v", err)
+	}
+}
+
+func (p *podWorkspaceProof) cleanupProject() {
+	p.t.Helper()
+	project, err := claim.ProjectToken(p.r.cfg.Project)
+	if err != nil {
+		p.t.Errorf("identify the proof project for cleanup: %v", err)
+		return
+	}
+	args := []string{"--kubeconfig", p.config, "--context", p.context, "-n", p.r.cfg.Runtime.Kubernetes.Namespace}
+	if p.t.Failed() && p.pod != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		out, err := exec.CommandContext(ctx, "kubectl", append(args, "logs", p.pod.Name, "--all-containers=true", "--prefix")...).CombinedOutput()
+		cancel()
 		arm := p.fault
 		if arm == "" {
 			arm = "workspace"
@@ -221,9 +250,18 @@ func (p *podWorkspaceProof) cleanupPod() {
 		}
 		p.t.Logf("read failed arm's pod log: %v", err)
 	}
-	out, err := exec.CommandContext(ctx, "kubectl", append(args, "delete", "sandbox", p.owner, "--ignore-not-found", "--timeout=90s")...).CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	selector := "legion.dev/project=" + project
+	out, err := exec.CommandContext(ctx, "kubectl", append(args, "delete", "sandboxes", "-l", selector, "--ignore-not-found", "--cascade=foreground", "--timeout=90s")...).CombinedOutput()
 	if err != nil {
-		p.t.Errorf("delete proof sandbox %s: %v: %s", p.owner, err, out)
+		p.t.Errorf("delete the proof project's Sandboxes: %v: %s", err, out)
+		return
+	}
+	p.t.Logf("deleted proof project Sandboxes: %s", out)
+	out, err = exec.CommandContext(ctx, "kubectl", append(args, "get", "pods", "-l", selector, "-o", "name")...).CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "" {
+		p.t.Errorf("the proof project must leave no pods for the next arm: %v: %s", err, out)
 	}
 }
 

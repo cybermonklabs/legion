@@ -81,6 +81,7 @@ func runFirstMessageInIssuePod(t *testing.T, fault string) {
 	}
 	r := startFirstMessageRig(t, "scripts/e2e/first-message-pod-kind.sh", "First-message pod proof", func(opts *rigOptions) {
 		opts.dispatchGitHub = serveFirstMessageDispatchGitHub(t, firstMessagePodRepository)
+		opts.dispatchEnv = []string{"DISPATCH_CREATE_HELD_PLAN_FIELDS=on"}
 	})
 	dispatchCall(t, r.scratch.base, http.MethodPatch, "/api/v2/projects/"+r.cfg.Project, map[string]any{"default_repository": burstableLiveRepository.String()}, nil)
 	issue := firstMessageIssue(t, r, "First-message pod proof", false)
@@ -133,6 +134,9 @@ func runFirstMessageInIssuePod(t *testing.T, fault string) {
 
 	seedFirstMessageTasks(t, r, taskClient, issue, firstMessagePodRepository, false, proof.tasks()...)
 	implementer, tester, reviewer := r.token(issue, claim.RoleImplementer), r.token(issue, claim.RoleTester), r.token(issue, claim.RoleReviewer)
+	if proof != nil {
+		defer proof.captureEarlyPodFailure(implementer)
+	}
 	for _, token := range []claim.Token{tester, reviewer} {
 		if _, found := firstMessageRecordedClaim(t, r, token); found {
 			t.Fatalf("claim %s exists before boot", token)
