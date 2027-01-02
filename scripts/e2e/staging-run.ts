@@ -619,7 +619,7 @@ async function main() {
   const [action, ...args] = process.argv.slice(2);
   if (!action || action === "--help") {
     console.log(
-      "staging-run.ts create|start|watch|capture|track-branch|track-pr|cleanup --run-dir DIR"
+      "staging-run.ts create|start|watch|capture|track-branch|track-pr|update-verification|cleanup --run-dir DIR"
     );
     return;
   }
@@ -642,6 +642,7 @@ async function main() {
     capture: ["label", "session"],
     "track-pr": ["number"],
     "track-branch": ["name"],
+    "update-verification": ["verification-file"],
     cleanup: ["abort"],
   };
   requireInput(Object.hasOwn(accepted, action), "unknown staging runner command");
@@ -787,6 +788,43 @@ async function main() {
           "only an unclosed test issue may start"
         );
         result = await setStatus("todo", ["--labels-add", "legion"]);
+        break;
+      }
+      case "update-verification": {
+        requireInput(
+          target.mode === "single-node" && issue.status !== "done" && v["verification-file"],
+          "update-verification requires an open single-node issue and --verification-file"
+        );
+        const markdown = (await readFile(v["verification-file"], "utf8")).replaceAll(
+          "{{ISSUE}}",
+          run.issue
+        );
+        const current = await cli(target, dir, [
+          "doc-read",
+          "--issue",
+          run.issue,
+          "--artifact",
+          "verification-md",
+        ]);
+        const token = /^Document token: (\S+)$/m.exec(current)?.[1];
+        requireInput(token, "the scratch Verification read returned no document token");
+        result = await cli(
+          target,
+          dir,
+          [
+            "artifact",
+            "--issue",
+            run.issue,
+            "--name",
+            "verification.md",
+            "--content-file",
+            "-",
+            "--force",
+            "--precondition-json",
+            JSON.stringify({ document: token }),
+          ],
+          markdown
+        );
         break;
       }
       case "track-branch": {

@@ -14,18 +14,20 @@ case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_scr
 . "$e2e_script_dir/lib/subreaper.sh"
 
 usage() {
-  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|relay-control|tree-stop --source CHECKOUT [--kit DIR] [--control CONTROL]' \
+  printf '%s\n' 'usage: single-node-acceptance.sh --scenario two-merges|counter-control|relay-control|tree-stop|v-forward-judge|v-own-work --source CHECKOUT [--kit DIR] [--control CONTROL]' \
     '  two-merges:      --expect refused (register_plan refuses the plan) or two-merges' \
     '  counter-control: the counter'\''s own controls' \
     '  relay-control:   --probe-pull NUMBER --probe-sha SHA for an open same-repository Legion pull request' \
+    '  v-forward-judge and v-own-work accept --case NAME for one development trial and --preflight to stop before services start' \
     '  tree-stop:       takes no --expect; --control child-left-running counts the moved child among the sessions the parent'\''s stop must end, so the run must FAIL'
 }
 scenario='' source_root='' kit='' expect='' tree_stop_control=''
-probe_pull='' probe_sha='' ci_delivery=''
+probe_pull='' probe_sha='' ci_delivery='' proof_case='' proof_preflight=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --help) usage; exit 0 ;;
-    --scenario | --source | --kit | --expect | --probe-pull | --probe-sha | --control)
+    --preflight) proof_preflight=1; shift ;;
+    --scenario | --source | --kit | --expect | --probe-pull | --probe-sha | --control | --case)
       [ "$#" -ge 2 ] || { usage >&2; exit 2; }
       case "$1" in
         --scenario) scenario=$2 ;;
@@ -35,6 +37,7 @@ while [ "$#" -gt 0 ]; do
         --probe-pull) probe_pull=$2 ;;
         --probe-sha) probe_sha=$2 ;;
         --control) tree_stop_control=$2 ;;
+        --case) [ -n "$2" ] || { usage >&2; exit 2; }; proof_case=$2 ;;
       esac
       shift 2 ;;
     *) usage >&2; exit 2 ;;
@@ -47,11 +50,21 @@ esac
 case "$scenario:$expect:$probe_pull:$probe_sha" in
   two-merges:refused:: | counter-control::: | tree-stop:::) ;;
   two-merges:two-merges::) ci_delivery=1 ;;
+  v-forward-judge::: | v-own-work:::) ci_delivery=1 ;;
   relay-control::[1-9]*:*)
     [[ $probe_pull =~ ^[1-9][0-9]*$ && $probe_sha =~ ^[0-9a-f]{40}$ ]] || { usage >&2; exit 2; }
     ci_delivery=1 ;;
   *) usage >&2; exit 2 ;;
 esac
+case "$scenario:$proof_case" in
+  *: | v-forward-judge:retro | v-forward-judge:passing-merger | v-forward-judge:review-wait | v-forward-judge:required-check-refusal | \
+    v-own-work:review-text | v-own-work:review-behavior | v-own-work:test-author-pass | v-own-work:test-ineffective) ;;
+  *) usage >&2; exit 2 ;;
+esac
+if [ -n "$proof_preflight" ] && [[ $scenario != v-forward-judge && $scenario != v-own-work ]]; then
+  usage >&2
+  exit 2
+fi
 [ -d "$source_root/packages/daemon" ] || { echo "--source must name a Legion checkout" >&2; exit 2; }
 source_root=$(cd "$source_root" && pwd -P)
 
@@ -151,6 +164,14 @@ rig_path=$PATH
 . "$root/scripts/e2e/lib/model-endpoint.sh"
 # shellcheck source-path=SCRIPTDIR source=../../packages/envoy/scripts/lib/nats-host.sh
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
+case $scenario in
+  v-forward-judge)
+    # shellcheck source-path=SCRIPTDIR source=lib/forward-judge-scenario.sh
+    . "$root/scripts/e2e/lib/forward-judge-scenario.sh" ;;
+  v-own-work)
+    # shellcheck source-path=SCRIPTDIR source=lib/own-work-scenario.sh
+    . "$root/scripts/e2e/lib/own-work-scenario.sh" ;;
+esac
 unset DISPATCH_TOKEN DISPATCH_APP_PEM_B64 DISPATCH_APP_CLIENT_ID DISPATCH_APP_ID
 unset DISPATCH_CLOSE_PULL_REQUESTS DISPATCH_MERGE_WINDOW_REPOS DISPATCH_MERGE_BOT_MODES
 
@@ -433,11 +454,42 @@ envoy_compose() {
 
 
 
+build_prebuilt_listener_image() {
+  local commit=$1 expected_digest=$2 context=$work/listener-image
+  local image_id
+  mkdir "$context"
+  cp -- "$kit/envoy-listener" "$context/envoy-listener"
+  [ "$(sha256sum "$context/envoy-listener" | cut -d' ' -f1)" = "$expected_digest" ] ||
+    fail "the listener changed after the kit was verified"
+  awk '
+    /^FROM docker.io\/library\/debian:bookworm-slim@sha256:/ { printing = 1 }
+    /^COPY --from=build \/out\/envoy-listener / { exit }
+    printing { print }
+  ' "$source_root/packages/envoy/docker/Dockerfile" >"$context/Dockerfile"
+  [ -s "$context/Dockerfile" ] || fail "the subject Dockerfile has no pinned listener runtime stage"
+  cat >>"$context/Dockerfile" <<EOF
+COPY envoy-listener /usr/local/bin/envoy-listener
+LABEL org.opencontainers.image.revision=$commit
+LABEL org.cybermonklabs.envoy.listener.sha256=$expected_digest
+USER envoy
+ENTRYPOINT ["envoy-listener"]
+EOF
+  envoy_image="legion-sna-prebuilt-envoy:$commit-$run_word"
+  rig_docker --within "$rig_build_wait" build -t "$envoy_image" "$context" >"$evidence/logs/envoy-image.log" 2>&1 ||
+    fail "the prebuilt listener image did not build; see logs/envoy-image.log"
+  image_id=$(rig_docker image inspect -f '{{.Id}}' "$envoy_image") || return
+  printf '%s %s %s\n' "$image_id" "$commit" "$expected_digest" >"$evidence/listener-image.txt"
+}
+
 build_envoy_image() {
   local commit label out inspect_status=0 rig_docker_complete=no rig_docker_reason=
   commit=$(git -C "$source_root" rev-parse HEAD) || fail "--source is no git checkout"
   [ -z "$(git -C "$source_root" status --porcelain)" ] ||
     fail "--source holds changes no commit holds, so an Envoy image of it would carry them under $commit"
+  if [ -n "${verified_listener_digest:-}" ]; then
+    build_prebuilt_listener_image "$commit" "$verified_listener_digest"
+    return
+  fi
   envoy_image=legion-sna-envoy:$commit
   rig_docker image inspect "$envoy_image" >/dev/null 2>"$work/envoy-image-inspect.err" || inspect_status=$?
   if [[ $rig_docker_complete != yes || $inspect_status != 0 ]]; then
@@ -790,6 +842,47 @@ new_run() {
     fail "the runner could not prepare the issue for $case"
   fi
   note "issue $issue ($case), runner directory $run_dir"
+}
+
+role_evidence_capture() {
+  local label=$1 dir number sha session file canonical project_sessions artifact version
+  dir=$run_dir/snapshots/$label
+  runner capture --label "$label" >/dev/null || return
+  mkdir -m 0700 "$dir/role-turns"
+  dispatch_get_v2 "issues/$issue/workflow" >"$dir/workflow.json" || return
+  IFS=$'\t' read -r artifact version < <(jq -r '[.plan.artifact_id, .plan.version] | @tsv' "$dir/workflow.json")
+  if [[ $artifact =~ ^[0-9a-f-]+$ && $version =~ ^[1-9][0-9]*$ ]]; then
+    dispatch_get_v2 "artifacts/$artifact/versions/$version?include=blocks" >"$dir/selected-plan.json" || return
+  fi
+  claims_list >"$dir/claims.json" || return
+  bun "$root/scripts/e2e/lib/role-evidence.ts" comments "$dispatch_base" "$work/dispatch-auth-header" "$issue" >"$dir/comments.json" || return
+  jq -e '.files | index("prs.json") != null' "$dir/index.json" >/dev/null || return
+  jq -er 'map(.number)[]' "$dir/prs.json" >"$dir/pull-numbers.txt" || return
+  while IFS= read -r number; do
+    timeout 45 gh api --paginate --slurp "repos/$repo/pulls/$number/commits?per_page=100" |
+      jq -e 'add | arrays' >"$dir/pr-$number-commits.json" || return
+    jq -er 'map(.sha)[]' "$dir/pr-$number-commits.json" >"$dir/pr-$number-commits.txt" || return
+    while IFS= read -r sha; do
+      [[ $sha =~ ^[0-9a-f]{40}$ ]] || return 1
+      timeout 45 gh api --paginate --slurp "repos/$repo/commits/$sha?per_page=100" |
+        jq -e '.[0] + {files: [.[].files[]]}' >"$dir/pr-$number-commit-$sha.json" || return
+    done <"$dir/pr-$number-commits.txt"
+  done <"$dir/pull-numbers.txt"
+  project_sessions=$(realpath -e "$profile_agent/sessions") || return
+  jq -r -s --arg issue "$issue" '
+    (.[0].claims[] | select(.issue == $issue) | [.session, .sessionFile]),
+    (.[1].attempts[].launches[] | [.session, null])
+    | select((.[0] // "") | test("^[a-zA-Z0-9_-]+$"))
+    | @tsv' "$dir/claims.json" "$dir/workflow.json" | sort -u >"$dir/sessions.tsv" || return
+  while IFS=$'\t' read -r session file; do
+    [ ! -e "$dir/role-turns/$session.jsonl" ] || continue
+    if [ -z "$file" ]; then
+      file=$(find "$project_sessions" -type f \( -name "$session.jsonl" -o -name "*_$session.jsonl" \) -print) || return
+    fi
+    canonical=$(realpath -e "$file") || return
+    [[ $canonical = "$project_sessions/"* && -f $canonical ]] || return 1
+    bun "$root/scripts/e2e/lib/role-evidence.ts" turns "$canonical" "$session" "$dir/role-turns" || return
+  done <"$dir/sessions.tsv"
 }
 
 now() { date -u +%FT%T.%6NZ; }
@@ -1187,6 +1280,45 @@ agent_key_file=${LEGION_E2E_ANTHROPIC_KEY_FILE:-}
   fail "LEGION_E2E_MODEL_ROUTE=key-file needs LEGION_E2E_ANTHROPIC_KEY_FILE, a readable file holding the model endpoint's key"
 check_repository
 read_github_route
+if [ "$scenario" = v-own-work ] && [[ $proof_case != test-* ]] && [ "$github_route" != broker ]; then
+  fail "v-own-work needs the rig's existing separate review App for exact-head GitHub approvals"
+fi
+if [ "$scenario" = v-forward-judge ] && [[ -z $proof_case || $proof_case == review-wait ]]; then
+  forward_judge_prerequisites
+fi
+if [[ $scenario = v-forward-judge || $scenario = v-own-work ]] && [ "$model_route" = key-file ]; then
+  [ "$model_base_url" = https://model-gateway.internal.theorem.dev ] ||
+    fail "these role trials require the authorized model gateway"
+fi
+if [[ $scenario = v-forward-judge || $scenario = v-own-work ]]; then
+  [ -n "$kit" ] || fail "the role proof needs a prebuilt --kit with a generation-pinned provenance file"
+  provenance=${LEGION_E2E_KIT_PROVENANCE:-}
+  [ -f "$provenance" ] || fail "LEGION_E2E_KIT_PROVENANCE must name the kit's provenance file"
+  commit=$(git -C "$source_root" rev-parse HEAD) || fail "cannot read --source's commit"
+  [ -z "$(git -C "$source_root" status --porcelain)" ] || fail "the prebuilt kit needs a clean source checkout"
+  timeout 30 gh api "repos/cybermonklabs/legion/commits/$commit" \
+    --jq '{sha,verification:(.commit.verification | {verified,reason})}' >"$evidence/source-verification.json" ||
+    fail "cannot read the subject's commit signature record"
+  jq -e --arg commit "$commit" '.sha == $commit and .verification.verified and .verification.reason == "valid"' \
+    "$evidence/source-verification.json" >/dev/null || fail "GitHub could not verify the subject's commit signature"
+  kit_binaries=(legion envoy-dispatch envoy-listener)
+  [ ! -d "$source_root/packages/daemon/cmd/legiond" ] || kit_binaries+=(legiond)
+  cp -- "$provenance" "$evidence/kit-provenance.json"
+  jq -e --arg commit "$commit" '.commit == $commit and (.archive.uri | test("^gs://[^#]+#[0-9]+$"))
+    and (.archive.sha256 | test("^[0-9a-f]{64}$"))' "$evidence/kit-provenance.json" >/dev/null ||
+    fail "kit provenance has no matching signed commit, storage generation, and archive digest"
+  for binary in "${kit_binaries[@]}"; do
+    [ -f "$kit/$binary" ] && [ ! -L "$kit/$binary" ] && [ -x "$kit/$binary" ] ||
+      fail "the prebuilt kit has no regular executable $binary"
+    digest=$(sha256sum "$kit/$binary" | cut -d' ' -f1)
+    jq -e --arg name "$binary" --arg digest "$digest" '.binaries[$name] == $digest' \
+      "$evidence/kit-provenance.json" >/dev/null || fail "prebuilt digest does not match $binary"
+    if [ "$binary" = envoy-listener ]; then verified_listener_digest=$digest; fi
+  done
+  kit_verified=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "${kit_binaries[@]/#/$kit/}") ||
+    fail "the prebuilt kit contains a mixed or unstamped source revision"
+  printf '%s\n' "$kit_verified" >"$evidence/build-info.txt"
+fi
 if [ -n "$ci_delivery" ]; then
   command -v openssl >/dev/null || fail "the CI delivery rig needs openssl for its disposable App key"
   command -v nats >/dev/null || fail "the CI delivery rig needs the NATS CLI to provision its streams"
@@ -1200,10 +1332,16 @@ for tool in jq curl python3 tmux bun mise gh jj git agent-secrets; do command -v
 [ "$rig_backend" = docker ] || fail "Docker is unavailable after a $rig_docker_wait s server-version probe: this rig runs Postgres and Envoy Compose in Docker"
 rig_docker compose version >/dev/null || fail "docker compose is required (above)"
 if [ "$model_route" = key-file ]; then
-  (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$secrets/agent-model-key")
-  [ -s "$secrets/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE holds no key"
-  model_key_preflight "$model_base_url" "$secrets/agent-model-key" "$secrets/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE"
-  rm -f "$secrets/agent-model-key"
+  if [[ $scenario = v-forward-judge || $scenario = v-own-work ]]; then
+    code=$(printf 'x-api-key: %s\n' "$(tr -d '[:space:]' <"$agent_key_file")" |
+      model_get "$model_base_url/v1/models" - /dev/null)
+    [ "$code" = 200 ] || fail "the authorized model gateway refused GET /v1/models with HTTP $code"
+  else
+    (umask 077 && tr -d '[:space:]' <"$agent_key_file" >"$secrets/agent-model-key")
+    [ -s "$secrets/agent-model-key" ] || fail "LEGION_E2E_ANTHROPIC_KEY_FILE holds no key"
+    model_key_preflight "$model_base_url" "$secrets/agent-model-key" "$secrets/agent-key-header" "LEGION_E2E_ANTHROPIC_KEY_FILE"
+    rm -f "$secrets/agent-model-key"
+  fi
 fi
 write_role_apps
 bun_bin=$(pinned_bun "the run starts this checkout's fake secrets broker, packages/dispatch/e2e/fake-broker.ts, on it") || exit 1
@@ -1234,16 +1372,18 @@ if [ -z "$kit" ]; then
   fi
   (cd "$source_root/packages/envoy" && go build -tags testhooks -o "$kit/envoy-dispatch" ./cmd/dispatch)
 fi
-kit_binaries=(legion)
-[ ! -d "$source_root/packages/daemon/cmd/legiond" ] || kit_binaries+=(legiond)
-kit_binaries+=(envoy-dispatch)
-for binary in "${kit_binaries[@]}"; do
-  [ -x "$kit/$binary" ] || fail "the kit $kit has no $binary"
-done
-built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "${kit_binaries[@]/#/$kit/}") ||
-  fail "lib/built-from.sh says the kit was not built from $source_root"
-while IFS= read -r line; do note "$line"; done <<<"$built"
-printf '%s\n' "$built" >"$evidence/build-info.txt"
+if [ -z "${kit_verified:-}" ]; then
+  kit_binaries=(legion)
+  [ ! -d "$source_root/packages/daemon/cmd/legiond" ] || kit_binaries+=(legiond)
+  kit_binaries+=(envoy-dispatch)
+  for binary in "${kit_binaries[@]}"; do
+    [ -x "$kit/$binary" ] || fail "the kit $kit has no $binary"
+  done
+  built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$source_root" "${kit_binaries[@]/#/$kit/}") ||
+    fail "lib/built-from.sh says the kit was not built from $source_root"
+  printf '%s\n' "$built" >"$evidence/build-info.txt"
+fi
+while IFS= read -r line; do note "$line"; done <"$evidence/build-info.txt"
 mkdir -p "$state" "$work/xdg" "$work/tmux" "$evidence/counter"
 chmod 0700 "$state" "$work/xdg" "$work/tmux"
 make_omp_home "$omp_home"
@@ -1262,6 +1402,7 @@ esac
 export XDG_STATE_HOME="$work/xdg"
 export TMUX_TMPDIR="$work/tmux"
 pass
+[ -z "$proof_preflight" ] || exit 0
 
 
 begin rig
@@ -1296,7 +1437,13 @@ if [ "$scenario" != relay-control ]; then
           --dest "$work/$package" --omp "$pin"
     ) >"$work/$package.manifest"
   done
-  case $scenario in counter-control) instructions_for_control ;; tree-stop) instructions_for_tree_stop ;; *) instructions_for_work ;; esac
+  case $scenario in
+    counter-control) instructions_for_control ;;
+    tree-stop) instructions_for_tree_stop ;;
+    v-forward-judge) forward_judge_instructions ;;
+    v-own-work) own_work_instructions ;;
+    *) instructions_for_work ;;
+  esac
   start_daemon
   bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
   start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
@@ -1932,6 +2079,8 @@ case $scenario in
   two-merges) begin two-merges; run_two_merges; pass ;;
   counter-control) run_counter_control ;;
   tree-stop) run_tree_stop ;;
+  v-forward-judge) begin v-forward-judge; run_forward_judge ;;
+  v-own-work) begin v-own-work; run_own_work ;;
 esac
 abort_if_guard_ended
 
@@ -1943,4 +2092,7 @@ if [ "$scenario" = tree-stop ]; then
   tree_stop_owed=
   echo "tree-stop: PASS (evidence: $evidence)"
 fi
-echo "single-node acceptance $scenario: PASS (evidence: $evidence)"
+case "$scenario" in
+  v-forward-judge | v-own-work) jq -c . "$evidence/summary.json" ;;
+  *) echo "single-node acceptance $scenario: PASS (evidence: $evidence)" ;;
+esac

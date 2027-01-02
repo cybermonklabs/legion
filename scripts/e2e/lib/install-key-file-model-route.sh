@@ -95,11 +95,15 @@ done
 
 resolved_key_file=$(realpath -e -- "$key_file" 2>/dev/null) || refuse "--key-file $key_file does not exist"
 key_file=$resolved_key_file
-[ -f "$key_file" ] || refuse "--key-file $key_file is not a regular file"
-perms=$(stat -c %a -- "$key_file") || refuse "--key-file $key_file: stat failed"
-case $perms in
-[0-7]00) ;;
-*) refuse "--key-file $key_file is mode $perms: group or other can read it; chmod 600 it (it holds a plaintext Anthropic key)" ;;
+[ -f "$key_file" ] && [ -r "$key_file" ] || refuse "--key-file $key_file is not a readable regular file"
+perms=$(stat -c '%a:%u' -- "$key_file") || refuse "--key-file $key_file: stat failed"
+case "$perms" in
+  [0-7]00:*) ;;
+  640:0)
+    [ "$resolved_key_file" = "$(realpath -e -- /var/run/model-gateway-key/key 2>/dev/null)" ] ||
+      refuse "--key-file has group access and is not the managed gateway mount"
+    ;;
+  *) refuse "--key-file has unsafe permissions; use mode 600 or the managed gateway mount" ;;
 esac
 
 dest=$(realpath -m -- "$dest")
