@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
@@ -852,8 +853,6 @@ type threadReadInput struct {
 	ReadThrough *string `json:"read_through" required:"true"`
 }
 
-const threadReadMoves = `login = $1 and thread_id = $2 and read_through < least($3::text::timestamptz, now())`
-
 func (s *Server) putThreadRead(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.ActingPerson(w, r)
 	if !ok {
@@ -930,7 +929,7 @@ func lockThreadRead(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID,
 		return "", false, fmt.Errorf("the caller's user_threads row of thread %s names no issue and no document", threadID)
 	}
 	if err := store.LockOwnerAndRead(ctx, tx, *owner,
-		`select exists (select 1 from user_threads where `+threadReadMoves+`)`,
+		`select exists (select 1 from user_threads where `+marks.ThreadReadMovesSQL+`)`,
 		[]any{login, threadID, readThrough}, &moves); err != nil || !moves {
 		return "", false, err
 	}
@@ -939,10 +938,8 @@ func lockThreadRead(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID,
 
 func writeThreadReadIn(ctx context.Context, tx pgx.Tx, actor model.Actor, threadID, project, readThrough string) (*model.Event, error) {
 	login := model.CanonicalLogin(actor.ID)
-	moved, err := tx.Exec(ctx, `
-		update user_threads set read_through = least($3::text::timestamptz, now())
-		where `+threadReadMoves+` and project_key = $4`, login, threadID, readThrough, project)
-	if err != nil || moved.RowsAffected() == 0 {
+	moved, err := marks.ReadThread(ctx, tx, login, threadID, readThrough, project)
+	if err != nil || !moved {
 		return nil, err
 	}
 	event := model.UserThreadStateUpdated.New(

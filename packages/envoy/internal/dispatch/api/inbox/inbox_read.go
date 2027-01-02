@@ -17,6 +17,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -99,27 +100,9 @@ const (
 var inboxReadAgentThreads = inboxSeenAgentRootsQuery(
 	inboxsql.MyAgentUnreadRoots(""), inboxAgentUnreadReplies, inboxAgentRepliedThrough)
 
-const inboxReadLockThreads = `
-	select 1 from user_threads t
-	join unnest($2::uuid[], $3::text[]) as found(thread_id, project_key)
-	  on t.thread_id = found.thread_id and t.project_key = found.project_key
-	where t.login = $1
-	order by t.thread_id
-	for no key update of t`
-
 func lockInboxThreads(ctx context.Context, tx pgx.Tx, login string, read inboxReadThreads) error {
-	if _, err := store.LockRows(ctx, tx, inboxReadLockThreads, login, read.threads, read.threadProjects()); err != nil {
-		return fmt.Errorf("lock the caller's threads: %w", err)
-	}
-	return nil
+	return marks.LockThreads(ctx, tx, login, read.found())
 }
-
-const inboxReadMarkThreads = `
-	update user_threads t set read_through = least($2::text::timestamptz, now())
-	from unnest($3::uuid[], $4::text[]) as found(thread_id, project_key)
-	where t.login = $1 and t.thread_id = found.thread_id and t.project_key = found.project_key
-	  and t.read_through < least($2::text::timestamptz, now())
-	returning t.project_key`
 
 const inboxReadMarkAgentReplies = `
 	insert into user_agent_reply_read (login, session_id, reply_id)
@@ -175,6 +158,14 @@ func newInboxReadThreads() inboxReadThreads {
 		roots:    map[string]string{}, rootSessions: map[string]string{},
 		replyVersions: map[string]int64{}, rootVersions: map[string]string{},
 	}
+}
+
+func (read inboxReadThreads) found() []marks.Thread {
+	found := make([]marks.Thread, 0, len(read.threads))
+	for _, thread := range read.threads {
+		found = append(found, marks.Thread{ID: thread, Project: read.projects[thread]})
+	}
+	return found
 }
 
 func (read inboxReadThreads) threadProjects() []string {
@@ -281,7 +272,7 @@ func (s *Server) markInboxReadUnder(
 //     check that follows reads each thread under (inboxDismissCheckAgentRoots) before the insert
 //     writes any mark;
 //  4. the caller's user_threads rows, `for no key update`, in ascending thread_id order
-//     (inboxReadLockThreads), which the update that follows re-locks;
+//     (marks.LockThreads), which the update that follows re-locks;
 //  5. the caller's own user_agent_thread_dismissed rows, `for no key update`, in ascending
 //     message_id order (inboxDismissLockAgentThreads, inbox_dismiss.go), which the insert
 //     or the delete that follows re-locks;
@@ -455,12 +446,12 @@ func (s *Server) markInboxReadThreads(
 	events := []model.Event{}
 	marked := 0
 	if len(read.threads) > 0 {
-		projects, err := writeInboxThreadMarks(ctx, tx, login, read, inboxReadMarkThreads, []any{readThrough})
+		moved, err := marks.ReadThreads(ctx, tx, login, readThrough, read.found())
 		if err != nil {
 			return 0, nil, time.Time{}, fmt.Errorf("mark the inbox's threads read: %w", err)
 		}
-		marked += projects.marked
-		for _, project := range projects.keys {
+		marked += len(moved)
+		for _, project := range distinctProjects(moved) {
 			events = append(events, model.UserThreadStateUpdated.New(
 				model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login},
 			))
@@ -656,7 +647,7 @@ func lockInboxReadOwners(
 }
 
 func lockInboxProjects(ctx context.Context, tx pgx.Tx, projects []string) error {
-	projects = slices.Compact(slices.Sorted(slices.Values(projects)))
+	projects = distinctProjects(projects)
 	owners := make([]store.Owner, 0, len(projects))
 	for _, project := range projects {
 		owners = append(owners, store.ProjectOwner(project))
@@ -667,39 +658,8 @@ func lockInboxProjects(ctx context.Context, tx pgx.Tx, projects []string) error 
 	return events.LockProjectRows(ctx, tx, projects...)
 }
 
-type inboxReadMarked struct {
-	marked int
-	keys   []string
-}
-
-func writeInboxThreadMarks(
-	ctx context.Context, tx pgx.Tx, login string, read inboxReadThreads, query string, mark []any, seen ...any,
-) (inboxReadMarked, error) {
-	moved := inboxReadMarked{}
-	args := append(inboxMarkArgs(login, mark, read.threads), read.threadProjects())
-	rows, err := tx.Query(ctx, query, append(args, seen...)...)
-	if err != nil {
-		return moved, err
-	}
-	defer rows.Close()
-	projects := map[string]struct{}{}
-	for rows.Next() {
-		var project string
-		if err := rows.Scan(&project); err != nil {
-			return moved, err
-		}
-		moved.marked++
-		projects[project] = struct{}{}
-	}
-	if err := rows.Err(); err != nil {
-		return moved, err
-	}
-	moved.keys = slices.Sorted(maps.Keys(projects))
-	return moved, nil
-}
-
-func inboxMarkArgs(login string, mark []any, rows []string) []any {
-	return append(append([]any{login}, mark...), rows)
+func distinctProjects(projects []string) []string {
+	return slices.Compact(slices.Sorted(slices.Values(projects)))
 }
 
 func (s *Server) markInboxReadAgentReplies(

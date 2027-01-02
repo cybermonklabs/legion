@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -1099,7 +1100,7 @@ func TestADismissThatWaitedForAnotherDismissOfItsRowNamesNoDismissal(t *testing.
 	held := apitest.HoldGateThread(t, seed.Database)
 	logged := apitest.CaptureLog(t)
 	firstAnswer := apitest.ServeRequest(t, seed.Handler, http.MethodPost, "/api/v1/me/inbox/dismiss", first, "alice")
-	storetest.WaitForStatementBehind(t, seed.Database, held.Tx, inbox.InboxReadLockThreadsForTest+" nowait")
+	storetest.WaitForStatementBehind(t, seed.Database, held.Tx, marks.LockThreadsForTest+" nowait")
 	secondAnswer := apitest.ServeRequest(t, seed.Handler, http.MethodPost, "/api/v1/me/inbox/dismiss", second, "alice")
 	if response, early := storetest.AwaitWriterInMemory(t, seed.Database, "the second Dismiss", secondAnswer); early {
 		t.Fatalf("the second Dismiss answered %d %s before the first released the root", response.Code, response.Body.String())

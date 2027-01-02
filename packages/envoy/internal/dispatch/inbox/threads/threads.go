@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
@@ -71,6 +72,11 @@ const mentionCandidatesSQL = `
 		order by position limit 1
 	)`
 
+var enrolReachedSQL = marks.EnrolSQL("(select login, project_key from reached where not exists (select from unknown)) reached", marks.Enrolment{
+	Thread: "$4::uuid", Kind: "$5::text", IssueKey: "$6::text",
+	ArtifactID: "case when $6::text is null then $7::uuid end", At: "$8::timestamptz", Write: "$9::uuid",
+})
+
 var recordSQL = `with ` + mentionCandidatesSQL + `, project as (
 		select p.key, p.owner, p.visibility
 		from public.projects p where p.key = case when $6::text is not null
@@ -81,16 +87,7 @@ var recordSQL = `with ` + mentionCandidatesSQL + `, project as (
 		from candidates c cross join project p
 		where c.email is not null and c.login <> $3::text
 		  and ` + accessrule.PersonSeesProjectSQL("c.email", "c.member_kind", "p") + `
-	), enrolled as (
-		insert into user_threads (login, thread_id, kind, project_key, issue_key, artifact_id,
-		                          read_through, replied_at, last_reply_id)
-		select login, $4::uuid, $5::text, project_key, $6::text,
-		       case when $6::text is null then $7::uuid end,
-		       $8::timestamptz - interval '1 microsecond', $8::timestamptz, $9::uuid
-		from reached where not exists (select from unknown)
-		on conflict (login, thread_id) do update
-		  set read_through = excluded.read_through, replied_at = excluded.replied_at, last_reply_id = excluded.last_reply_id
-		  where user_threads.read_through is null
+	), enrolled as (` + enrolReachedSQL + `
 	), named_people as (
 		insert into item_person_mentions (comment_id, ask_id, message_id, login, writer)
 		select case when $10::text = 'comment' then $11::uuid end,
@@ -111,28 +108,4 @@ func DirectLogin(who model.Actor) string {
 		return ""
 	}
 	return model.CanonicalLogin(who.ID)
-}
-
-const dismissOwnReplySQL = `
-	with dismissed as (
-		update user_threads set dismissed_at = $3, read_through = greatest(read_through, now())
-		where login = $1 and thread_id = $2 and replied_at is not null
-		  and replied_at <= greatest(read_through, now())
-		returning thread_id
-	)
-	select count(*) from dismissed d
-	join user_threads prior on prior.login = $1 and prior.thread_id = d.thread_id
-	where prior.dismissed_at is null`
-
-// DismissOwnReply takes the thread out of the writer's Reply list, since the writer's own act at
-// at answers what it held. dismissed receives how many threads left the list.
-func DismissOwnReply(b *store.WriteBatch, login, thread string, at time.Time, dismissed func(int)) {
-	b.Queue("dismiss the writer's Reply thread", dismissOwnReplySQL, login, thread, at).QueryRow(func(row pgx.Row) error {
-		var count int
-		if err := row.Scan(&count); err != nil {
-			return err
-		}
-		dismissed(count)
-		return nil
-	})
 }

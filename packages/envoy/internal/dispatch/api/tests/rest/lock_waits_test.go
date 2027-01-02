@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -312,7 +313,7 @@ func TestTheInboxsLockWaitsKeepItsOwnBound(t *testing.T) {
 		holder := apitest.HoldGateThread(t, database)
 		answered := apitest.ServeRequest(t, handler, http.MethodPost, "/api/v1/me/inbox/read",
 			map[string]any{"read_through": through}, "alice")
-		storetest.WaitForStatementBehind(t, database, holder.Tx, inbox.InboxReadLockThreadsForTest+" nowait")
+		storetest.WaitForStatementBehind(t, database, holder.Tx, marks.LockThreadsForTest+" nowait")
 		holder.Release()
 		if response := apitest.AwaitResponse(t, answered); response.Code != http.StatusOK || apitest.MarkedBy(t, response) != 1 {
 			t.Fatalf("mark-all once the table holder let go: status=%d body=%s, want 200 marking one thread",

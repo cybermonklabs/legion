@@ -2,6 +2,7 @@ package marks
 
 import (
 	"bytes"
+	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -14,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -21,9 +23,46 @@ const marksDir = "internal/dispatch/marks/"
 
 var written = []string{"user_threads", "user_issue_state", "user_document_reads"}
 
-var writersOutside = map[string]string{}
+var writersOutside = map[string]string{
+	"internal/dispatch/api/inbox/state.go, Server.writeUserIssueStateIn": "it moves with the pins",
+}
 
-var usesWithoutAPart = map[string]string{}
+const (
+	onlyAQuestionLacksAPart = "no thread of a question is among its rows, and only a row of a question can lack a part"
+	theInboxLeavesItOut     = "its rows are of a state of the Inbox, or of threads that a read of the Inbox chose"
+	noRead                  = "it reads no row"
+)
+
+var usesWithoutAPart = map[string]string{
+	"internal/dispatch/api/access/seen_target.go, unseenThreadsStatement":               "it asks who sees the project of a row, also where the row holds a snooze alone",
+	"internal/dispatch/api/core/conversationkit/thread_pages.go, commentThreadsWith":    onlyAQuestionLacksAPart,
+	"internal/dispatch/api/core/write_recipients.go, Server.addHumanWriteRecipients":    "it asks for replied_at, which only a row with a part has",
+	"internal/dispatch/api/inbox/inbox_dismiss_handlers.go, inboxDismissSeenTakesAgent": noRead,
+	"internal/dispatch/api/inbox/inbox_dismiss_handlers.go, inboxDismissSeenTakesReply": noRead,
+	"internal/dispatch/api/inbox/inbox_read.go, inboxReplyMatchQuery":                   theInboxLeavesItOut,
+	"internal/dispatch/api/inbox/replies.go, lockThreadRead":                            "it compares read_through, and an empty time is before no time",
+	"internal/dispatch/api/inbox/replies.go, myDismissedReachesQuery":                   "it asks for dismissed_at, which only a row with a part has",
+	"internal/dispatch/api/inbox/replies.go, myRepliesPageRows":                         theInboxLeavesItOut,
+	"internal/dispatch/api/inbox/route_api_v1_me_inbox_dismiss+post.go, _":              noRead,
+	"internal/dispatch/api/inbox/route_api_v2_me_inbox+get.go, meInboxAtACut":           noRead,
+	"internal/dispatch/asof/absent.go, ReasonThreadMarks":                               noRead,
+	"internal/dispatch/inbox/inboxsql/threads.go, MyRepliesOwner":                       "each state of the Inbox that is built on it asks for unread, replied_at or dismissed_at, which only a row with a part has",
+	"internal/dispatch/inbox/statement.go, buildThreadParts":                            theInboxLeavesItOut,
+	"internal/dispatch/inbox/statement.go, pageRowsJoined":                              theInboxLeavesItOut,
+	"internal/dispatch/marks/threads.go, DeleteThreadsOf":                               "a document that goes takes each of its rows along",
+	"internal/dispatch/marks/threads.go, EnrolSQL":                                      "it gives a part to a row that has none",
+	"internal/dispatch/marks/threads.go, JoinThread":                                    onlyAQuestionLacksAPart,
+	"internal/dispatch/marks/threads.go, ReadThread":                                    "it compares read_through, and an empty time is before no time",
+	"internal/dispatch/marks/threads.go, ReadThreads":                                   "it compares read_through, and an empty time is before no time",
+	"internal/dispatch/marks/threads.go, dismissOwnReply":                               "it asks for replied_at, which only a row with a part has",
+	"internal/dispatch/marks/threads.go, lockThreads":                                   theInboxLeavesItOut,
+	"internal/dispatch/store/retired_indexes.go, retiredIndexes":                        noRead,
+	"internal/dispatch/store/row_security_classes.go, RowSecurityClasses":               noRead,
+	"internal/dispatch/store/row_security_content.go, contentRelations":                 noRead,
+	"internal/dispatch/store/row_security_content.go, init":                             noRead,
+	"internal/dispatch/store/row_security_direct_posts.go, placeDirectPosts":            noRead,
+	"internal/dispatch/workflowstore/people_notices.go, workflowNotices":                "it asks for unread, which only a row with a part has",
+}
 
 var seedsAndTestSupport = []string{
 	"cmd/dispatch-seed",
@@ -76,7 +115,7 @@ func TestEachReadOfThreadsAsksForAPart(t *testing.T) {
 }
 
 func TestTheScansFindAWriteAndAReadWithoutAPart(t *testing.T) {
-	texts := textsOf(t, "sample.go", []byte(`package sample
+	texts, err := textsOf("sample.go", []byte(`package sample
 
 const table = "user_threads"
 
@@ -96,6 +135,9 @@ func named() string { return fmt.Sprintf("select 1 where %s", store.ProjectThrea
 
 func other() string { return "select user_threads_login($1) from user_threads_kept for update" }
 `))
+	if err != nil {
+		t.Fatal(err)
+	}
 	writes, reads := map[string]string{}, []string{}
 	for _, text := range texts {
 		if table := text.writes(); table != "" {
@@ -129,6 +171,14 @@ func (text text) writes() string {
 
 func textsOfDispatch(t *testing.T) []text {
 	t.Helper()
+	texts, err := readTextsOfDispatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return texts
+}
+
+var readTextsOfDispatch = sync.OnceValues(func() ([]text, error) {
 	var texts []text
 	for root, below := range map[string]string{"../..": "", "../../../../dispatch/internal": "internal/dispatch"} {
 		err := filepath.WalkDir(root, func(file string, entry fs.DirEntry, err error) error {
@@ -150,31 +200,31 @@ func textsOfDispatch(t *testing.T) []text {
 			if err != nil {
 				return err
 			}
-			texts = append(texts, textsOf(t, name, source)...)
-			return nil
+			found, err := textsOf(name, source)
+			texts = append(texts, found...)
+			return err
 		})
 		if err != nil {
-			t.Fatalf("read the Go files of %s: %v", root, err)
+			return nil, fmt.Errorf("read the Go files of %s: %w", root, err)
 		}
 	}
-	return texts
-}
+	return texts, nil
+})
 
-func textsOf(t *testing.T, name string, source []byte) []text {
-	t.Helper()
+func textsOf(name string, source []byte) ([]text, error) {
 	if !slices.ContainsFunc(written, func(table string) bool { return bytes.Contains(source, []byte(table)) }) {
-		return nil
+		return nil, nil
 	}
 	file, err := parser.ParseFile(token.NewFileSet(), name, source, parser.SkipObjectResolution)
 	if err != nil {
-		t.Fatalf("parse %s: %v", name, err)
+		return nil, err
 	}
 	var texts []text
 	for _, declaration := range file.Decls {
 		switch declaration := declaration.(type) {
 		case *ast.FuncDecl:
 			if declaration.Body != nil {
-				texts = append(texts, textsWithin(t, name+", "+functionName(declaration), declaration.Body)...)
+				texts = append(texts, textsWithin(name+", "+functionName(declaration), declaration.Body)...)
 			}
 		case *ast.GenDecl:
 			for _, spec := range declaration.Specs {
@@ -183,16 +233,15 @@ func textsOf(t *testing.T, name string, source []byte) []text {
 					for index, name := range spec.Names {
 						names[index] = name.Name
 					}
-					texts = append(texts, textsWithin(t, name+", "+strings.Join(names, ", "), spec)...)
+					texts = append(texts, textsWithin(name+", "+strings.Join(names, ", "), spec)...)
 				}
 			}
 		}
 	}
-	return texts
+	return texts, nil
 }
 
-func textsWithin(t *testing.T, place string, within ast.Node) []text {
-	t.Helper()
+func textsWithin(place string, within ast.Node) []text {
 	var texts []text
 	ast.Inspect(within, func(node ast.Node) bool {
 		switch node := node.(type) {
@@ -217,11 +266,7 @@ func textsWithin(t *testing.T, place string, within ast.Node) []text {
 			case *ast.Ident:
 				found.words += " … "
 			case *ast.BasicLit:
-				if part.Kind == token.STRING {
-					words, err := strconv.Unquote(part.Value)
-					if err != nil {
-						t.Fatalf("%s: read %s: %v", place, part.Value, err)
-					}
+				if words, err := strconv.Unquote(part.Value); err == nil && part.Kind == token.STRING {
 					found.words += words
 				}
 			}
