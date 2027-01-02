@@ -268,7 +268,7 @@ func (v *proof) alike(x, y, deep int) bool {
 		to, and := o.node(r), q.node(s)
 		if to < 0 || and < 0 {
 			// One package can call a function of runtime by its number and another one by its name. Then it is the same if it stands at the same place.
-			if a, b := v.where(o, r), v.where(q, s); (a == 0 || a != b) && (to >= 0 || and >= 0 || o.calls(r) != q.calls(s)) {
+			if a, b := v.where(o, r, 0), v.where(q, s, 0); (a == 0 || a != b && v.where(o, r, b) != b && v.where(q, s, a) != a) && (to >= 0 || and >= 0 || o.calls(r) != q.calls(s)) {
 				return false
 			}
 			continue
@@ -281,13 +281,28 @@ func (v *proof) alike(x, y, deep int) bool {
 	return !more
 }
 
-// where says at which place of the program that stands which a symbol names, or 0.
-func (v *proof) where(o *object, r ref) uint64 {
+// where says at which place of the program that stands which a symbol names, or 0. It can be that nothing but a number led there so far. Then its name says
+// it, or for what has no name in the program whether it can be what stands at a place.
+func (v *proof) where(o *object, r ref, at uint64) uint64 {
 	if r.pkg == builtin {
 		return v.builtins[r.i]
 	}
-	if n := o.node(r); n >= 0 {
+	n := o.node(r)
+	if n < 0 {
+		return 0
+	}
+	if v.at[n] != 0 {
 		return v.at[n]
+	}
+	q, i := v.p.at(n)
+	if !q.unnamed(i) {
+		if first, more := v.l.under(q.name(i), q.version(i), q.isText(i)); len(more) == 0 {
+			return first.at
+		}
+		return 0
+	}
+	if at != 0 && v.fits(n, at, 1) {
+		return at
 	}
 	return 0
 }
