@@ -643,13 +643,29 @@ func TestTheStatementsOfTheCopyFindWhatStopsTheMerge(t *testing.T) {
 	requireAnswers(t, pool, "a message that an old build tried", triedMessagesSQL, `(1,`+older+`)`)
 }
 
-func TestTheWayBackOfTheColumnsTakesTheReceiptOfTheCopy(t *testing.T) {
+func TestTheUpgradeAfterTheWayBackCopiesWhatTheBuildBeforeDidMeanwhile(t *testing.T) {
 	t.Parallel()
-	const down = "20270102071010_attempt_in_one_row.down.sql"
-	database := openTestStore(t)
-	oneRowExec(t, database.Pool, "record two passes", `insert into release_pass_receipts (pass, build) values ('attempt-sends-copy', 'a'), ('person-nodes-fill', 'a')`)
-	if err := runDownFile(t.Context(), connectForTest(t, t.Context(), database), down, readMigrationText(t, down)); err != nil {
+	const session, file = "session:one", "20270102071010_attempt_in_one_row"
+	w := openOneRow(t)
+	pool := w.database.Pool
+	comment := attemptWithoutKey(t, pool, session)
+	olderQueues(t, pool, "comment", comment, session, "sent-meanwhile")
+	requireSendings(t, pool, "before the way back", comment, sendingOfAttempt{State: "pending", Key: "sent-meanwhile"})
+	oneRowExec(t, pool, "record two passes", `insert into release_pass_receipts (pass, build) values ('attempt-sends-copy', 'a'), ('person-nodes-fill', 'a')`)
+	marks := `select m.ctid, m.xmin, m::text from comment_watermarks m order by 3`
+	before := answersOf(t, pool, marks)
+
+	if err := runDownFile(t.Context(), connectForTest(t, t.Context(), w.database), file+".down.sql", readMigrationText(t, file+".down.sql")); err != nil {
 		t.Fatal(err)
 	}
-	requireAnswers(t, database.Pool, "after the down file", `select pass from release_pass_receipts where build = 'a'`, "(person-nodes-fill)")
+	requireAnswers(t, pool, "after the down file", `select pass from release_pass_receipts where build = 'a'`, "(person-nodes-fill)")
+	requireSendings(t, pool, "after the down file", comment, sendingOfAttempt{State: "pending"})
+	requireAnswers(t, pool, "the marks of the lists after the down file", marks, before...)
+	oneRowExec(t, pool, "send the post as the build before does", `update delivery_intents set state = 'sent', settled_at = now(), attempt_count = 1 where post_id = $1`, comment)
+
+	oneRowExec(t, pool, "upgrade again", readMigrationText(t, file+".up.sql"))
+	copied, err := CopyAttemptSends(t.Context(), pool)
+	requireCopied(t, "the copy of the next upgrade", copied, err, AttemptSends{Queued: 1})
+	requireSendings(t, pool, "after the next upgrade", comment, sendingOfAttempt{State: "pending", Key: "sent-meanwhile", Outcome: "sent", Ended: true})
+	requireBothSidesAgree(t, pool, "after the next upgrade", comment)
 }

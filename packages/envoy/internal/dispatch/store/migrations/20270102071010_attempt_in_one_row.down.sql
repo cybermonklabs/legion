@@ -1,11 +1,11 @@
 -- 20270102071010_attempt_in_one_row.down.sql
 --
 -- Rolling back past this release is an image rollback alone: the triggers keep the tables that the build before reads.
--- Run this only to take the schema back. delivery_intents and kept_delivery_expiries hold everything that goes with the columns,
--- except which session a kept copy was forwarded to. The indexes of 20270102071020 to 20270102071100 go with the columns, so
--- their versions go too, and the next upgrade builds them again. The receipt of the release pass attempt-sends-copy goes as well,
--- or the next upgrade would leave the new columns of the stored attempts empty and send none of the posts that wait. Then run
--- 20270102071000_attempt_in_one_row_functions.down.sql.
+-- Run this only to take the schema back. delivery_intents and kept_delivery_expiries hold everything that the attempts lose here,
+-- except which session a kept copy was forwarded to. The columns stay, empty, because the release pass attempt-sends-copy
+-- of the next upgrade gives an attempt its place only where it has no key: one that kept its key would keep what was
+-- true before the build before went on. The receipt of that pass goes as well, or the next upgrade would copy nothing and send none
+-- of the posts that wait. Then run 20270102071000_attempt_in_one_row_functions.down.sql.
 set local lock_timeout = '500ms';
 lock table public.comment_deliveries, public.delivery_intents, public.kept_delivery_expiries in access exclusive mode nowait;
 create or replace function public.name_recipient_of_older_reply() returns trigger language plpgsql
@@ -52,33 +52,20 @@ end;
 $$;
 revoke execute on function public.name_recipient_of_older_reply() from public;
 
-drop trigger comment_deliveries_watermark on public.comment_deliveries;
-create constraint trigger comment_deliveries_watermark after insert or delete or update on public.comment_deliveries
-  deferrable initially deferred for each row execute function public.comment_side_table_watermark();
-alter table public.comment_deliveries enable always trigger comment_deliveries_watermark;
-
 drop trigger delivery_attempt_notify on public.comment_deliveries;
 drop trigger attempt_to_kept_delivery_expiries on public.comment_deliveries;
 drop trigger kept_delivery_expiry_to_attempts on public.kept_delivery_expiries;
 drop trigger attempt_to_delivery_intents on public.comment_deliveries;
 drop trigger delivery_intents_to_attempt on public.delivery_intents;
 
-alter table public.comment_deliveries
-  drop column send_ended_envelopes,
-  drop column send_receipt_event_id,
-  drop column send_outcome,
-  drop column send_ended_at,
-  drop column send_holder_epoch,
-  drop column send_holder,
-  drop column send_last_error,
-  drop column send_next_try_at,
-  drop column send_first_tried_at,
-  drop column send_tries,
-  drop column send_queued_at,
-  drop column send_key,
-  drop column send_event_seq,
-  drop column send_event_owner,
-  drop column send_event_id;
+drop trigger comment_deliveries_watermark on public.comment_deliveries;
+update public.comment_deliveries
+set send_event_id = null, send_event_owner = null, send_event_seq = null, send_key = null, send_queued_at = null, send_tries = null,
+    send_first_tried_at = null, send_next_try_at = null, send_last_error = null, send_holder = null, send_holder_epoch = null,
+    send_ended_at = null, send_outcome = null, send_receipt_event_id = null, send_ended_envelopes = null
+where send_key is not null or send_ended_envelopes is not null;
+create constraint trigger comment_deliveries_watermark after insert or delete or update on public.comment_deliveries
+  deferrable initially deferred for each row execute function public.comment_side_table_watermark();
+alter table public.comment_deliveries enable always trigger comment_deliveries_watermark;
+
 delete from public.release_pass_receipts where pass = 'attempt-sends-copy';
-delete from public.schema_migrations
-where version in (20270102071020, 20270102071030, 20270102071040, 20270102071050, 20270102071100);

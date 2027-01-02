@@ -1,16 +1,13 @@
 -- 20270102071010_attempt_in_one_row.up.sql
 --
--- Gives an attempt to deliver a post its place in the queue: the columns send_* of comment_deliveries hold what delivery_intents
--- holds of the same attempt, and send_ended_envelopes the ends of kept copies that kept_delivery_expiries holds. The triggers keep
--- the two sides the same while the build before serves beside this release, and after a rollback to it. The functions stand
--- in 20270102071000, which says what each one passes on.
+-- Keeps an attempt to deliver a post and its row in the queue the same while the build before serves beside this release, and after
+-- a rollback to it: the columns send_* of comment_deliveries hold what delivery_intents holds of the same attempt, and
+-- send_ended_envelopes the ends of kept copies that kept_delivery_expiries holds. 20270102101000_attempt_send_columns added them,
+-- and its four indexes comment_deliveries_send_* and comment_deliveries_queued_no_session stand before a server of this release
+-- serves. The functions stand in 20270102071000, which says what each one passes on.
 --
--- send_key is the key of the sending, and an attempt without one has none: an older attempt, or one between the two statements
--- that store it. send_outcome is how the sending ended, and no value means that it waits.
---
--- One statement locks the three tables, in the mode that a new column and "drop trigger" need. It waits for nobody: where
--- a table is in use it fails, and the runner tries the file again. Each new column is empty, so no row is written again.
--- The checks are "not valid": they hold for each write from now on, and read no stored row under the lock.
+-- One statement locks the three tables, in the mode that "drop trigger" needs. It waits for nobody: where a table is in
+-- use it fails, and the runner tries the file again.
 --
 -- comment_deliveries_watermark names its columns now. It marks the list of comments as changed, and no list shows the sending, so
 -- a try of the sender marks nothing. A column that a list shows later needs its name there.
@@ -19,34 +16,6 @@
 -- makes the row.
 set local lock_timeout = '500ms';
 lock table public.comment_deliveries, public.delivery_intents, public.kept_delivery_expiries in access exclusive mode nowait;
-alter table public.comment_deliveries
-  add column send_event_id bigint,
-  add column send_event_owner text,
-  add column send_event_seq bigint,
-  add column send_key text,
-  add column send_queued_at timestamptz,
-  add column send_tries bigint,
-  add column send_first_tried_at timestamptz,
-  add column send_next_try_at timestamptz,
-  add column send_last_error text,
-  add column send_holder text,
-  add column send_holder_epoch bigint,
-  add column send_ended_at timestamptz,
-  add column send_outcome text,
-  add column send_receipt_event_id bigint,
-  add column send_ended_envelopes jsonb,
-  add constraint comment_deliveries_send_outcome_check
-    check (send_outcome in ('sent', 'queued', 'kept', 'failed', 'refused')) not valid,
-  add constraint comment_deliveries_send_ended_check
-    check ((send_ended_at is null) = (send_outcome is null)) not valid,
-  add constraint comment_deliveries_send_key_check
-    check (case when send_key is null
-      then num_nonnulls(send_event_id, send_event_owner, send_event_seq, send_queued_at, send_tries, send_first_tried_at,
-                        send_next_try_at, send_last_error, send_holder, send_holder_epoch, send_ended_at, send_receipt_event_id) = 0
-      else num_nulls(send_queued_at, send_tries) = 0 end) not valid,
-  add constraint comment_deliveries_send_ended_envelopes_check
-    check (jsonb_typeof(send_ended_envelopes) = 'object') not valid;
-
 create trigger delivery_intents_to_attempt
   after insert or update of event_id, event_owner, event_seq, dedupe_id, state, attempt_count, next_attempt_at,
     first_tried_at, last_error, created_at, settled_at, receipt_event_id, holder_at_send, holder_epoch_at_send
@@ -119,14 +88,3 @@ begin
 end;
 $$;
 revoke execute on function public.name_recipient_of_older_reply() from public;
-
-do $$
-begin
-  if exists (select from pg_catalog.pg_roles where rolname = 'dispatch_reader') then
-    grant select (send_event_id, send_event_owner, send_event_seq, send_key, send_queued_at, send_tries, send_first_tried_at,
-        send_next_try_at, send_last_error, send_holder, send_holder_epoch, send_ended_at, send_outcome, send_receipt_event_id,
-        send_ended_envelopes)
-      on public.comment_deliveries to dispatch_reader;
-  end if;
-end
-$$;

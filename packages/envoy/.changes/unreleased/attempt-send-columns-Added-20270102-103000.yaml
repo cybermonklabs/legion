@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Fifteen empty columns of `comment_deliveries` and five indexes on that table. A later release keeps the place of each attempt to deliver a post in them, in place of a row of `delivery_intents`. This release neither reads nor writes them, and a return to the release before needs nothing.
+  Where `comment_deliveries` is larger than 64 MiB, the migration run only records the five indexes as owed, and the background job `owed index build` builds them while Dispatch serves. Before you deploy that later release, let it finish for `comment_deliveries_send_due`, `comment_deliveries_send_event`, `comment_deliveries_send_key`, `comment_deliveries_send_target` and `comment_deliveries_queued_no_session`. Without them, each pass of the sender reads the whole table.
+time: 2027-01-02T10:30:00Z
+custom:
+  Issue: INFRA-10517

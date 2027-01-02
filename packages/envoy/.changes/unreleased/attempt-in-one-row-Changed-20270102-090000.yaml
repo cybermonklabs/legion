@@ -1,8 +1,8 @@
 kind: Changed
 body: |-
   Dispatch now keeps an attempt to deliver a post and its place in the queue as one row of `comment_deliveries`. Until now the place stood in `delivery_intents`, and the end of a copy that Envoy kept for a role in `kept_delivery_expiries`, so the rows could disagree about one delivery. Nothing that a person or an agent sees changes.
-  Migration `20270102071010_attempt_in_one_row` adds the columns `send_*` to `comment_deliveries`. While a server of the release before runs, and after a rollback to it, triggers keep both old tables right, so each post goes out once whichever server sends it. Before a server of this release serves, a release pass copies the rows that stood before the migration (`attempt-sends-copy`); `/readyz` and `migrate wait` name it until it is done.
-  Roll this release out only once every server runs the release that holds the locks of a queued delivery (the fragment of INFRA-10517 before this one), and do not roll Dispatch back past that release: a build from before the move of the messages to comments cannot run beside this one, or after it.
+  The columns `send_*` of `comment_deliveries` hold the place. While a server of the release before runs, and after a rollback to it, the triggers of migration `20270102071010_attempt_in_one_row` keep both old tables right, so each post goes out once whichever server sends it. Before a server of this release serves, a release pass copies the rows that stood before the migration (`attempt-sends-copy`); `/readyz` and `migrate wait` name it until it is done.
+  Roll this release out only once every server runs the release that holds the locks of a queued delivery (the fragment of INFRA-10517 before this one) and the one that added the columns `send_*`, and once the five indexes of that release are valid. And do not roll Dispatch back past that release: a build from before the move of the messages to comments cannot run beside this one, or after it.
 time: 2027-01-02T09:00:00Z
 custom:
   Issue: INFRA-10517
