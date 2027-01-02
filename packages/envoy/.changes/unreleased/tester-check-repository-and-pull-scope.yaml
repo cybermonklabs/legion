@@ -1,0 +1,5 @@
+kind: Fixed
+body: >-
+  A tester uses checks from the repository assigned to its checkout when it attests work in several repositories.
+  A protected pull request keeps its saved test pass when a different pull request or a standalone test has checks at the same commit.
+time: 2027-01-02T06:16:57Z
