@@ -84,8 +84,8 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 		health = append(health, server.MonitorURL()+"/healthz")
 	}
 	kube := deployment(t)
-	run := func(word string) error {
-		args := []string{word, "--old-servers", h.old.URL(), "--new-servers", h.new.URL(), "--token-file", token}
+	run := func(word string, more ...string) error {
+		args := append([]string{word, "--old-servers", h.old.URL(), "--new-servers", h.new.URL(), "--token-file", token}, more...)
 		if word == "switch" || word == "back" {
 			args = append(args, "--namespace", "envoy", "--log-service", "envoy-log", "--old-name", "old", "--new-name", "new", "--listener", "envoy-listener", "--new-health", strings.Join(health, ","))
 		}
@@ -95,6 +95,10 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 		return o.run(t.Context(), word, func() (kubernetes.Interface, error) { return kube, nil }, t.Logf)
 	}
 	ends := testnats.Connect(t, h.old.URL())
+	require.NoError(t, run("copy", "--stores", bus.Stream))
+	for _, word := range []string{"switch", "back"} {
+		require.ErrorContains(t, run(word, "--stores", bus.Stream), "--stores leaves out ENVOY_CI_COPIES", word)
+	}
 	for _, word := range []string{"copy", "compare", "switch", "switch", "compare"} {
 		require.NoError(t, run(word), word)
 	}
