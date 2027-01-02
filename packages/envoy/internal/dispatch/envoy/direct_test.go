@@ -582,6 +582,51 @@ func TestAnOldPresenceFreesNobodyWhileTheReadServiceIsAway(t *testing.T) {
 	})
 }
 
+func TestALiveSessionIsAnsweredWithoutTheServiceRecord(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2027, time.January, 1, 12, 0, 0, 0, time.UTC)
+	for _, row := range []struct {
+		name    string
+		age     time.Duration
+		records int
+	}{
+		{"live", 300 * time.Second, 0},
+		{"not live", 301 * time.Second, 1},
+	} {
+		for name, read := range map[string]func(*Direct) error{
+			"Session":       func(d *Direct) error { _, err := d.Session(t.Context(), "s1"); return err },
+			"SessionPlugin": func(d *Direct) error { _, _, err := d.SessionPlugin(t.Context(), "s1"); return err },
+			"Role":          func(d *Direct) error { _, err := d.Role(t.Context(), "planner"); return err },
+		} {
+			t.Run(name+", "+row.name, func(t *testing.T) {
+				t.Parallel()
+				records := 0
+				sessions := &standInSessions{
+					present: map[string]presence.SessionPresence{"s1": {SessionID: "s1", Entries: []presence.PresenceEntry{
+						{StoredAt: now.Add(-row.age), Record: &native.Presence{SessionID: "s1"}},
+					}}},
+					read: func() (listenerwire.SendsResolveAnswer, error) {
+						return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeSession, Session: &listenerwire.ResolvedSession{
+							SessionID: "s1", State: listenerwire.ResolvedLive,
+						}}, nil
+					},
+					served: func() (presence.ServiceRecord, error) {
+						records++
+						return presence.ServiceRecord{}, nil
+					},
+				}
+				held := standInRoles(func() (native.RoleLeaseRead, error) {
+					return native.RoleLeaseRead{Result: native.LeaseResultLease, HolderEpoch: 7, Holder: &native.RoleLeaseHolder{Session: "s1", HolderState: native.HolderLive}}, nil
+				})
+				roles := NewRoleReader(RoleCaller{}, held, clock.Real(), slog.New(slog.DiscardHandler))
+				if err := read(NewDirect(New("", WithClock(clocktest.New(now))), sessions, nil, roles, WithNativeFollowers(true))); err != nil || records != row.records {
+					t.Errorf("the read ended with %v after %d reads of the service's record, want no error after %d", err, records, row.records)
+				}
+			})
+		}
+	}
+}
+
 func TestTheListsLogAnUnreadServiceRecordOnce(t *testing.T) {
 	t.Parallel()
 	var logs logtest.Buffer
