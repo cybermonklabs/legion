@@ -608,6 +608,7 @@ The six share one module, which pins their dependency versions, and one image; t
   It goes on once it hears that the newer one has ended, and ends after ten minutes, also while the read service is away.
   A copy that has heard of no newer one hands on messages of its own topics without an answer.
   A gap that Envoy brings or a message of another topic waits for an answer, for up to about 45 seconds too, and holds up what stands behind it.
+  Such a wait can follow one for the list, so without an answer messages can stand still for up to about a minute and a half.
   A gap that the command makes itself confirms nothing to Envoy, so it goes out as a message of an own topic does.
   An end of a topic that the older copy sent just before the newer one started can reach the list after the newer one's: the newer one follows the topic again by itself, and a gap comes after the messages in between.
 

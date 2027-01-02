@@ -519,6 +519,24 @@ func TestHost_AMessageUnderAnOlderListDoesNotBeginTheWaitForTheListAnew(t *testi
 	})
 }
 
+func TestHost_AListForTheFirstHeldMessageAloneDoesNotBeginTheWaitAnew(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		l := newLibrary(t, pushes)
+		l.host.Tell(nativeclient.Word{Kind: nativeclient.WordLastHandled, LogID: "log", LogSeq: 20})
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(7, pushes)}, func(error) {})
+		l.gives("a", under(9, "notifications.github.acme.app.push", "e-1"))
+		l.gives("b", under(12, "notifications.github.acme.app.push", "e-2"))
+		time.Sleep(40 * time.Second)
+		synctest.Wait()
+		wantsBodies(t, "without the list", l.bodies(), "e-1", "e-2")
+		l.host.Save(t.Context(), nativeclient.SessionNews{List: at(9, pushes)}, func(error) {})
+		l.gives("c", under(12, "notifications.github.acme.app.push", "e-3"))
+		time.Sleep(5 * time.Second)
+		synctest.Wait()
+		wantsBodies(t, "5 seconds after a list that is still too old", l.bodies(), "e-1", "e-2", "e-3")
+	})
+}
+
 func TestHost_AnEndThatEnvoyRefusesEndsTheWaitForTheList(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		l := newLibrary(t, pushes)
@@ -825,7 +843,7 @@ func TestHost_AGapPassesAMessageThatWaitsForTheList(t *testing.T) {
 				time.Sleep(20 * time.Second)
 				synctest.Wait()
 				got := l.bodies()
-				if len(got) != tried+2 || !stored || strings.Contains(strings.Join(got[tried:], ""), "e-1") {
+				if len(got) != tried+2 || !stored || strings.Contains(strings.Join(got[tried:], ""), `"event_id":"e-1"`) {
 					t.Fatalf("while the list holds a topic of another copy the program gets %q after %d tries, and the news are stored: %v", got, tried, stored)
 				}
 				if !strings.Contains(got[tried+1], `"since":1`) {
