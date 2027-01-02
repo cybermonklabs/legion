@@ -16,6 +16,7 @@ import {
 } from "../dispatch-http";
 import { printable } from "../runner-log";
 import type { DispatchToolResult } from "./context";
+import { LINE_BREAK } from "./line-break";
 
 export interface RepeatedAsk {
   readonly kind: "repeat";
@@ -66,8 +67,6 @@ export async function compareAsk(
     ended.abort();
   }
 }
-
-const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/u;
 
 const CONTINUED = "\n   | ";
 

@@ -2,21 +2,23 @@ import { resolve as resolvePath } from "node:path";
 import type {
   Actor,
   Artifact,
-  ArtifactBlock,
   EditBlockPrecondition,
   EditOp,
   EditPrecondition,
   UploadPrecondition,
 } from "@legion/contracts";
 import { uploadStoredName } from "@legion/contracts";
+import type { ArtifactBlock } from "@legion/contracts/dispatch-api-v2";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import type { BunFile } from "bun";
 import { commandName } from "../dispatch-command";
 import {
+  type ArtifactVersionRead,
   type AsOfRead,
   type DispatchClient,
   DispatchServiceError,
   type DocumentArtifact,
+  type DocumentText,
 } from "../dispatch-http";
 import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
 import { PICTURE_UPLOAD_MAX_BYTES, readPictureHead } from "../dispatch-pictures";
@@ -86,7 +88,7 @@ import {
   uploadIsDocument,
   uploadKindOf,
 } from "./upload-checks";
-import { leavesOutVersion, newestVersion, readUploadedFile, versionsOf } from "./uploaded-file";
+import { latestVersionOf, newestVersion, readUploadedFile } from "./uploaded-file";
 
 const BLOCK_OPENING_CHARS = 60;
 
@@ -122,10 +124,9 @@ async function listDocumentBlocks(
         ? `${points.slice(0, BLOCK_OPENING_CHARS).join("")}…`
         : flat;
     const { asOf } = read;
-    const id: string | undefined = block.id;
+    const { id, references } = block;
     const shownId = id === undefined ? `(id ${leftOutWords(asOf)})` : id;
     const token = block.token ?? (asOf === undefined ? "no token" : `token ${leftOutAt(asOf)}`);
-    const references: ArtifactBlock["references"] | undefined = block.references;
     const anchored =
       references === undefined
         ? `anchored comments and asks ${leftOutWords(asOf)}`
@@ -296,6 +297,10 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   );
 }
 
+function holdsText(read: ArtifactVersionRead): read is ArtifactVersionRead & DocumentText {
+  return read.markdown !== undefined;
+}
+
 export async function docReadCommand(
   context: ReadingContext<CommandContext>
 ): Promise<DispatchToolResult> {
@@ -355,24 +360,12 @@ export async function docReadCommand(
           : { issue: resolved.issue?.key },
     };
   }
-  let artifact = resolved.artifact;
+  const { artifact } = resolved;
   const kind: Artifact["kind"] | undefined = artifact.kind;
-  const kindUnread = versionsOf(artifact) === undefined && kind === undefined;
-  if (kindUnread || (version !== undefined && leavesOutVersion(artifact, version))) {
-    artifact = await client.getArtifact(artifact.id, cut);
-  }
-  const versions = versionsOf(artifact) ?? [];
-  const probed =
-    version !== undefined
-      ? versions.find((entry) => entry.number === version)
-      : kind === undefined
-        ? newestVersion(versions)
-        : undefined;
-  const storedAsBytes = probed?.sha256 !== undefined;
-  if (kind === "file" || kind === "image" || storedAsBytes) {
-    return readUploadedFile(
+  const readAsFile = (found?: ArtifactVersionRead) =>
+    readUploadedFile(
       client,
-      "versions" in artifact ? artifact : await client.getArtifact(artifact.id, cut),
+      artifact,
       resolved.owner.kind === "project"
         ? {
             project: artifact.project,
@@ -383,10 +376,18 @@ export async function docReadCommand(
       resolved.owner.kind === "project" ? resolved.owner.project : resolved.owner.issue,
       shown,
       cut,
-      retired
+      retired,
+      found
     );
-  }
-  const documentPromise = client.docRead(resolved.artifact.id, version, cut);
+  if (kind === "file" || kind === "image") return readAsFile();
+  const number = version ?? (kind === undefined ? latestVersionOf(artifact) : undefined);
+  const found =
+    number === undefined ? undefined : await client.artifactVersion(artifact.id, number, cut);
+  if (found !== undefined && !holdsText(found)) return readAsFile(found);
+  const documentPromise: Promise<DocumentText> =
+    version === undefined || found === undefined
+      ? client.docRead(artifact.id, undefined, cut)
+      : Promise.resolve(found);
   const threadsPromise = openAnchoredThreads(client, resolved, cut);
   const threadsResultPromise = threadsPromise.then(
     (value) => ({ status: "fulfilled" as const, value }),
@@ -410,16 +411,11 @@ export async function docReadCommand(
         );
   const settled = version === undefined ? settledAskLines(liveTextAsks(document)) : [];
   const trailer = [
-    ...documentTrailer(
-      "token" in document ? document.token : undefined,
-      "delete_count" in document && typeof document.delete_count === "number"
-        ? document.delete_count
-        : undefined
-    ),
+    ...documentTrailer(document.token, document.delete_count),
     ...settled,
-    ...("sha256" in document && document.sha256 !== undefined
-      ? [`Content: sha256:${document.sha256}`]
-      : []),
+    ...(document.selected_version?.sha256 === undefined
+      ? []
+      : [`Content: sha256:${document.selected_version.sha256}`]),
     ...retired,
     ...(approval === undefined ? [] : [approval]),
   ];
@@ -806,9 +802,12 @@ export async function artifactCommand(context: CommandContext): Promise<Dispatch
     );
     throw new ToolInputError(input.tool, [
       artifactNameExistsProblem(
-        "versions" in held ? held : await client.getArtifact(held.id),
+        held,
         artifactOwner.kind === "project" ? `project ${artifactOwner.project}` : `issue ${issue()}`,
-        kind
+        kind,
+        "versions" in held
+          ? newestVersion(held.versions ?? [])
+          : (await client.newestArtifactVersions(held.id, 1)).versions[0]
       ),
     ]);
   }

@@ -93,7 +93,7 @@ describe("managed command routing", () => {
               kind: "image",
               versions: [{ number: 1, mime: "image/png", size: png.length }],
             });
-          if (path === "/api/v1/artifacts/pic-1/versions/1") {
+          if (path === "/api/v2/artifacts/pic-1/versions/1") {
             downloads++;
             return new Response(png, { headers: { "Content-Type": "image/png" } });
           }

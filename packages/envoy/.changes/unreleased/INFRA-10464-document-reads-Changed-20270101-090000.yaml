@@ -1,0 +1,5 @@
+kind: Changed
+body: The description of the tool `dispatch_read` says that a document's summary gives its five newest versions and the count of all, and only the count at a past time.
+time: 2027-01-01T09:00:00Z
+custom:
+  Issue: INFRA-10464

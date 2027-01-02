@@ -322,11 +322,6 @@ export const WRITE_ROWS = {
       z.looseObject({ markdown: z.string() })
     )
   ),
-  fileRoundTrip: storesNothing(
-    /* @__PURE__ */ lazySchema("WRITE_ROWS.fileRoundTrip", () =>
-      z.looseObject({ markdown: z.string() })
-    )
-  ),
   related: storesNothing(
     /* @__PURE__ */ lazySchema("WRITE_ROWS.related", () => z.looseObject({ outcome: z.string() }))
   ),
@@ -591,13 +586,6 @@ export const WRITE_ROWS = {
       artifact: z.looseObject(uploadedDocument),
       version: pictureUpload.version,
       advice,
-    })
-  ),
-  restoreArtifact: /* @__PURE__ */ lazySchema("WRITE_ROWS.restoreArtifact", () =>
-    z.looseObject({
-      id: artifactFields.id,
-      slug: artifactFields.slug,
-      name: artifactFields.name,
     })
   ),
   conversationNodes: /* @__PURE__ */ lazySchema("WRITE_ROWS.conversationNodes", () =>

@@ -30,6 +30,7 @@ function output(run: Run): string {
 
 interface Refused {
   readonly code: string;
+  readonly error?: string;
   readonly status: number;
   readonly asOf: string;
   readonly whoamiCut?: string;
@@ -50,6 +51,19 @@ const REFUSALS: readonly Refused[] = [
     words: "Dispatch cannot read yesterday as a past time",
   },
   {
+    code: "INVALID_INPUT",
+    status: 400,
+    asOf: "yesterday",
+    words: "Dispatch cannot read yesterday as a past time",
+  },
+  {
+    code: "INVALID_INPUT",
+    status: 400,
+    asOf: CUT,
+    error: `as_of ${CUT} is later than the database's present time`,
+    words: `Dispatch cannot read ${CUT} as a past time`,
+  },
+  {
     code: DISPATCH_AS_OF_TOKEN_NOT_SERVED,
     status: 403,
     asOf: CUT,
@@ -59,22 +73,33 @@ const REFUSALS: readonly Refused[] = [
 ];
 
 describe("a refusal of a read at a cut is printed in words", () => {
-  for (const { code, status, asOf, whoamiCut, words } of REFUSALS) {
+  for (const { code, status, asOf, whoamiCut, words, error } of REFUSALS) {
+    const said = error ?? "as_of: the server refuses this read";
     for (const argv of READ_COMMANDS) {
       test(`dispatch ${argv.join(" ")} --as-of ${asOf}: ${code}`, async () => {
         const run = await standIn.run([...argv, "--as-of", asOf], {
           ...(whoamiCut === undefined ? {} : { whoamiCut }),
-          refuseAtCut: () => refusal(status, code, "as_of: the server refuses this read"),
+          refuseAtCut: () => refusal(status, code, said),
         });
         expect({
           code: run.code,
           start: output(run).startsWith(`${code}: `),
           words: output(run).includes(words),
-          said: output(run).includes("as_of: the server refuses this read"),
+          said: output(run).includes(said),
         }).toEqual({ code: 1, start: true, words: true, said: true });
       });
     }
   }
+
+  test("an INVALID_INPUT of another value is not told as a wrong time", async () => {
+    const error = "version must be a whole number from 1 to 2147483647";
+    const run = await standIn.run([...READ_FORMS.blocks, "--as-of", CUT], {
+      refuseAtCut: () => refusal(400, "INVALID_INPUT", error),
+    });
+    expect(run.code).toBe(1);
+    expect(output(run)).toContain(`INVALID_INPUT: ${error}`);
+    expect(output(run)).not.toContain("as a past time");
+  });
 
   test("a search the keyword table does not reach yet names the time it reaches", async () => {
     const run = await standIn.run([...READ_FORMS.search, "--as-of", CUT], {

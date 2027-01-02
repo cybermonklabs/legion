@@ -755,7 +755,7 @@ function pictureServer(
     const slug = pathname.match(/^\/api\/v1\/agents\/[^/]+\/artifacts\/([^/]+)$/)?.[1];
     const artifact = artifacts.find((candidate) => candidate.slug === slug);
     if (artifact !== undefined) return json(artifact);
-    const version = pathname.match(/^\/api\/v1\/artifacts\/([^/]+)\/versions\/1$/)?.[1];
+    const version = pathname.match(/^\/api\/v2\/artifacts\/([^/]+)\/versions\/1$/)?.[1];
     const served = version === undefined ? undefined : bytes[version];
     if (served !== undefined) {
       return new Response(served, { headers: { "Content-Type": "image/png" } });
@@ -789,7 +789,7 @@ describe("reading pictures", () => {
     expect(shownPictureAddresses([result.text])).toEqual([address]);
     expect(server.requests).toEqual([
       `/api/v1/agents/${session}/artifacts/shot-png`,
-      "/api/v1/artifacts/pic-1/versions/1",
+      "/api/v2/artifacts/pic-1/versions/1",
     ]);
   });
 
@@ -806,7 +806,7 @@ describe("reading pictures", () => {
     expect(result.text).toBe(
       "big.png is 5,242,881 bytes, over the 3,750,000 bytes (5 MB of base64) a model is shown, so " +
         "dispatch doc-read cannot show this uploaded image/png picture (version 1). " +
-        "GET /api/v1/artifacts/pic-2/versions/1 serves its bytes."
+        "GET /api/v2/artifacts/pic-2/versions/1 serves its bytes."
     );
     expect(server.requests).toEqual([`/api/v1/agents/${session}/artifacts/big-png`]);
   });
@@ -898,8 +898,8 @@ describe("reading pictures", () => {
         `- not shown: dispatch://agent/${session}/artifact/e-svg@v1 (e.svg is image/svg+xml, not a PNG, JPEG, GIF or WebP a model is shown)`,
       ].join("\n")
     );
-    expect(server.requests).not.toContain("/api/v1/artifacts/c/versions/1");
-    expect(server.requests).not.toContain("/api/v1/artifacts/d/versions/1");
+    expect(server.requests).not.toContain("/api/v2/artifacts/c/versions/1");
+    expect(server.requests).not.toContain("/api/v2/artifacts/d/versions/1");
   });
 
   test("dispatch_read with no pictures has no Pictures section and no images", async () => {
@@ -946,7 +946,7 @@ describe("reading pictures", () => {
           ],
         });
       }
-      if (pathname === "/api/v1/artifacts/chart-1/versions/2") {
+      if (pathname === "/api/v2/artifacts/chart-1/versions/2") {
         return new Response(bytes, { headers: { "Content-Type": "image/png" } });
       }
       if (pathname === "/api/v2/references") return json({ code: "NOT_FOUND", error: "no" }, 404);
@@ -963,7 +963,7 @@ describe("reading pictures", () => {
     expect(result.text).toContain(
       "Pictures:\n- image 1: dispatch://DSP-42/artifact/chart-png@v2 (chart.png, image/png, 32 bytes)\nReferenced by:"
     );
-    expect(requests).toContain("/api/v1/artifacts/chart-1/versions/2");
+    expect(requests).toContain("/api/v2/artifacts/chart-1/versions/2");
   });
 
   test("dispatch_read of a comment thread dates an edited body's picture at the edit", async () => {
@@ -998,7 +998,7 @@ describe("reading pictures", () => {
           versions: [{ number: 1, mime: "image/png", size: 16 }],
         });
       }
-      if (/^\/api\/v1\/artifacts\/pic-\d\/versions\/1$/.test(pathname)) {
+      if (/^\/api\/v2\/artifacts\/pic-\d\/versions\/1$/.test(pathname)) {
         return new Response(png(16), { headers: { "Content-Type": "image/png" } });
       }
       if (pathname === "/api/v2/references") return json({ code: "NOT_FOUND", error: "no" }, 404);
@@ -1073,7 +1073,7 @@ describe("reading pictures", () => {
           versions: [{ number: 1, mime: "image/png", size: bytes.length }],
         });
       }
-      if (/^\/api\/v1\/artifacts\/p\d-png\/versions\/1$/.test(pathname)) {
+      if (/^\/api\/v2\/artifacts\/p\d-png\/versions\/1$/.test(pathname)) {
         return new Response(bytes, { headers: { "Content-Type": "image/png" } });
       }
       throw new Error(`unexpected request: ${pathname}`);
@@ -1163,7 +1163,7 @@ describe("reading pictures", () => {
           versions: [{ number: 1, mime: "image/png", size: bytes.length }],
         });
       }
-      if (/^\/api\/v1\/artifacts\/[a-z-]+-png\/versions\/1$/.test(pathname)) {
+      if (/^\/api\/v2\/artifacts\/[a-z-]+-png\/versions\/1$/.test(pathname)) {
         return new Response(bytes, { headers: { "Content-Type": "image/png" } });
       }
       throw new Error(`unexpected request: ${pathname}`);
@@ -1187,10 +1187,10 @@ describe("reading pictures", () => {
     expect(requests).toContain(`/api/v1/comments/${id(3)}`);
     expect(requests).toContain(`/api/v1/issues/DSP-41/messages/${id(4)}`);
     expect(requests.filter((pathname) => pathname.includes("/artifacts")).sort()).toEqual([
-      "/api/v1/artifacts/kept-comment-png/versions/1",
-      "/api/v1/artifacts/kept-message-png/versions/1",
       "/api/v1/issues/DSP-41/artifacts/kept-comment-png",
       "/api/v1/issues/DSP-41/artifacts/kept-message-png",
+      "/api/v2/artifacts/kept-comment-png/versions/1",
+      "/api/v2/artifacts/kept-message-png/versions/1",
     ]);
   });
 
@@ -1282,7 +1282,7 @@ describe("reading pictures", () => {
             versions: [{ number: 1, mime: "image/png", size }],
           });
         }
-        if (/^\/api\/v1\/artifacts\/p\d-png\/versions\/1$/.test(pathname)) {
+        if (/^\/api\/v2\/artifacts\/p\d-png\/versions\/1$/.test(pathname)) {
           fetched.push(pathname);
           return new Response(bytes, { headers: { "Content-Type": "image/png" } });
         }

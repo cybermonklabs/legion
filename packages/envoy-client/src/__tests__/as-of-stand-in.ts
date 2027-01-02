@@ -73,8 +73,7 @@ const ANSWERS_ROUTES = [
   "/api/v1/projects/{key}/artifacts",
   "/api/v1/projects/{key}/artifacts/{slug}",
   "/api/v1/agents/{session_id}/artifacts/{slug}",
-  "/api/v1/artifacts/{id}",
-  "/api/v1/artifacts/{id}/text",
+  "/api/v2/artifacts/{id}",
   "/api/v1/artifacts/{id}/versions/{number}",
   "/api/v1/issues/{key}/artifacts/{slug}/blocks",
   "/api/v1/projects/{key}/artifacts/{slug}/blocks",
@@ -660,8 +659,10 @@ function answerFor(
       return params["id"] === COMMENT ? commentRead(when) : undefined;
     case "GET /api/v1/asks/{id}":
       return params["id"] === ASK ? askRead(when) : undefined;
-    case "GET /api/v1/artifacts/{id}/text":
-      return documentText(when, query.get("blocks") === "true");
+    case "GET /api/v2/artifacts/{id}": {
+      const include = query.get("include")?.split(",") ?? [];
+      return include.includes("text") ? documentText(when, include.includes("blocks")) : undefined;
+    }
     case "GET /api/v1/issues/{key}/results":
       return results(when);
     case "GET /api/v2/issues/{key}/checks":

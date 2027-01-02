@@ -85,6 +85,10 @@ function withCheckInNotices(stdout: string): string {
     .replace(section, `\nCheck-in: left out at ${base.cut}${section}`);
 }
 
+function withTheCodeOfV2(stdout: string): string {
+  return stdout.replace(/^FILE_STORE_UNAVAILABLE: /, "FILE_STORE_UNCONFIGURED: ");
+}
+
 describe("the current server's answers keep the base reader's output", () => {
   test("the base server's answers hold no GET /api/v2/me/inbox, the read dispatch inbox sends", () => {
     expect(
@@ -99,11 +103,11 @@ describe("the current server's answers keep the base reader's output", () => {
       const expected = base.runs[name];
       if (expected === undefined) throw new Error(`Missing base invocation ${name}`);
       const output = outputOf(expected);
-      expect({ code: result.code, stdout: result.stdout, stderr: result.stderr }).toEqual(
-        name.endsWith("-issue")
-          ? { ...output, stdout: withCheckInNotices(withLegionLine(output.stdout)) }
-          : output
-      );
+      const stdout = withTheCodeOfV2(output.stdout);
+      expect({ code: result.code, stdout: result.stdout, stderr: result.stderr }).toEqual({
+        ...output,
+        stdout: name.endsWith("-issue") ? withCheckInNotices(withLegionLine(stdout)) : stdout,
+      });
     });
   }
 });
