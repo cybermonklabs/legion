@@ -47,8 +47,9 @@ func TestDoubleDashEndsTheFlags(t *testing.T) {
 // TestStdinIsReadOnce is row E7 of cases13-E (parent R4, parent line 90): - means stdin only on a
 // -file flag, and one call reads stdin once. The body reaches envoy through a pipe, which gives its
 // bytes to one read to end of file and end of file to every later read, so a call that read stdin
-// for each recipient would send an empty body to the second and third. The control gives
-// sameBodies the sends of such a call.
+// for each recipient would send an empty body to the second and third. For --message -, stdin is a
+// pipe whose write end stays open and receives nothing, so a call that read it would wait until the
+// 10 s deadline fails it. The control gives sameBodies the sends of a call that read per recipient.
 func TestStdinIsReadOnce(t *testing.T) {
 	t.Parallel()
 	const body = "line one\nline two\n"
@@ -127,8 +128,6 @@ func sameBodies(sent []string, body string, count int) string {
 	return ""
 }
 
-// runWithOpenStdin runs envoy in r's environment with stdin a pipe whose write end stays open and
-// receives nothing, so a call that reads stdin waits until the 10 s deadline fails it.
 func runWithOpenStdin(t *testing.T, r *envoyopstest.Rig, args ...string) call {
 	t.Helper()
 	read, write, err := os.Pipe()
