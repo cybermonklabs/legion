@@ -36,6 +36,14 @@ func CreateProject(ctx context.Context, tx pgx.Tx, ev *events.Broker, project Ne
 	return createProject(ctx, tx, ev, project, false, by)
 }
 
+// TakeIssueNumber takes the number of the project's next issue, under the project's owner lock.
+func TakeIssueNumber(ctx context.Context, tx pgx.Tx, project string) (number int, defaultAssignee string, err error) {
+	err = tx.QueryRow(ctx, `
+		update projects set next_number = next_number + 1 where key = $1
+		returning next_number - 1, default_assignee`, project).Scan(&number, &defaultAssignee)
+	return number, defaultAssignee, err
+}
+
 func keyRefusal(ctx context.Context, q store.Queryer, key string, again bool) error {
 	var exists, ranked bool
 	if err := q.QueryRow(ctx, `

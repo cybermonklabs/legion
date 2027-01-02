@@ -392,16 +392,8 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var written int
-	var projectDefaultAssignee string
-	if err := tx.QueryRow(r.Context(), `
-		update projects
-		set next_number = next_number + 1
-		where key = $1
-		-- default_assignee as it stands: the column names a person and refuses nothing, so the
-		-- chain's last step always lands and this statement reads no other table for it.
-		returning next_number - 1, default_assignee
-	`, input.Project).Scan(&written, &projectDefaultAssignee); err != nil {
+	written, projectDefaultAssignee, err := access.TakeIssueNumber(r.Context(), tx, input.Project)
+	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
