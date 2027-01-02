@@ -40,6 +40,9 @@ func TestOlderManifestsReadTypedBlockYjsFixtures(t *testing.T) {
 			}
 			var holding []fixture
 			for i, fx := range fixtures {
+				if DocumentSince(trees[i]) > tc.version {
+					continue
+				}
 				Walk(trees[i], func(n *Node) bool {
 					if n.Type != tc.block {
 						return true

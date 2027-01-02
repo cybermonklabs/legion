@@ -195,7 +195,10 @@ func (h *agentHost) Start(ctx context.Context, cmd agentrun.Command) (agentrun.P
 		}
 		return nil, err
 	}
+	startedBefore := h.m.startMayHaveRun
+	h.m.startMayHaveRun = max(h.m.startMayHaveRun, h.generation)
 	if err := process.start(); err != nil {
+		h.m.startMayHaveRun = startedBefore
 		h.m.mu.Unlock()
 		closePipes()
 		return nil, fmt.Errorf("start the agent program: %w", err)
@@ -238,15 +241,35 @@ func (h *agentHost) refusalLocked(ctx context.Context) error {
 }
 
 // Run runs a command of the role to its end, beside the agent program and in a role-init of its own,
-// so it leaves the program's home as it is. Its error carries what the command wrote.
+// so it leaves the program's home as it is. Its error carries what the command wrote
+// beside Output, with the words that role-init itself writes to the error output.
 func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
 	said := &lastLines{}
-	if err := h.m.Run(ctx, roleCommand{
-		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd), Stdout: said, Stderr: said,
-	}); err != nil {
-		return fmt.Errorf("%w: %s", err, said.text())
+	var output io.Writer = said
+	if cmd.Output != nil {
+		output = cmd.Output
 	}
-	return nil
+	err := h.m.Run(ctx, roleCommand{
+		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd), Stdout: output, Stderr: said,
+	})
+	if err == nil {
+		return nil
+	}
+	exit, ended := commandEnded(err)
+	err = fmt.Errorf("%w: %s", err, said.text())
+	if ended {
+		return &agentrun.ExitError{Code: shellCode(exit), Err: err}
+	}
+	return err
+}
+
+func shellCode(exit shimwire.LauncherExit) int {
+	for signal := syscall.Signal(1); exit.Signal != "" && signal <= lastSignal; signal++ {
+		if signal.String() == exit.Signal {
+			return 128 + int(signal)
+		}
+	}
+	return exit.Code
 }
 
 func roleCommandStartDir(cmd agentrun.Command) string {
@@ -294,15 +317,21 @@ func (h *agentHost) prepareVolume(ctx context.Context, program string, env []str
 	return nil
 }
 
-// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The file of
-// its settings lies in dir, the private directory of the generation, which the next start clears.
-func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
-	run := func(ctx context.Context, argv, env []string) error {
-		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: settings.Directory})
+func (h *agentHost) runIn(directory string) func(ctx context.Context, argv, env []string) error {
+	return func(ctx context.Context, argv, env []string) error {
+		return h.Run(ctx, agentrun.Command{Argv: argv, Environment: env, Directory: directory})
 	}
-	route, env, err := claudelaunch.PrepareModelRouteOfRole(ctx, settings.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), run)
-	if route.File != "" {
-		route.File = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(route.File))
+}
+
+// modelRoute makes the model route of a role on Claude Code, and the environment that belongs to it. The files of
+// its settings lie in dir, the private directory of the generation, which the next start clears.
+func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
+	route, env, err := claudelaunch.PrepareModelRouteOfRole(
+		ctx, settings.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), h.runIn(settings.Directory))
+	for _, file := range []*string{&route.File, &route.QuietFile} {
+		if *file != "" {
+			*file = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(*file))
+		}
 	}
 	return route, env, err
 }
@@ -321,7 +350,7 @@ func (h *agentHost) warmCodegraph(ctx context.Context, env []string, dir string)
 	self, err := h.m.cfg.ownExecutable()
 	if err == nil {
 		err = h.m.Beside(ctx, roleCommand{
-			Argv: []string{self, shimArgument, "host", shimwire.OpWarmCodegraphPodRun, dir},
+			Argv: []string{self, paneHostArgument, shimwire.OpWarmCodegraphPodRun, dir},
 			Env:  env, Generation: h.generation, Directory: dir,
 		})
 	}
@@ -345,7 +374,10 @@ type lastLines struct {
 	said []byte
 }
 
-const lastLinesKept = 4 * 1024
+const (
+	lastLinesKept = 4 * 1024
+	lastSignal    = 64
+)
 
 func (l *lastLines) Write(p []byte) (int, error) {
 	l.mu.Lock()
@@ -426,7 +458,7 @@ func taskLaunchOf(launch journal.Launch) claim.TaskLaunch {
 func turnEndOf(end journal.End) shimwire.LauncherTurnEnd {
 	line := shimwire.LauncherTurnEnd{
 		Turn: end.Turn, Number: end.Number, Reason: end.Reason, At: end.At,
-		Saved: end.Saved, Model: end.Model, CostUSD: end.CostUSD, Compaction: end.Compaction,
+		Saved: end.Saved, Model: end.Model, CostUSD: end.CostUSD, Compaction: end.Compaction, Unasked: !end.Work(),
 	}
 	if call := end.Overdue; call != nil {
 		line.Overdue = &shimwire.LauncherOverdueCall{Name: call.Name, Since: call.Since, LimitSeconds: int(call.Limit / time.Second)}
@@ -464,7 +496,7 @@ func (d *agentDaemon) Changed(state agentrun.State) {
 		d.active.agentRun = nil
 	} else {
 		d.active.agentRun = &shimwire.LauncherAgent{Session: state.Conversation, Conversation: state.Conversation, Turn: state.Turn,
-			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unsaved: d.active.unsaved}
+			EndsUnsent: state.EndsUnsent, Compacting: state.Compacting, Unasked: state.Unasked, Unsaved: d.active.unsaved}
 	}
 	d.active.keeper.follow(state.Conversation)
 	d.active.agentOpened = true
@@ -704,15 +736,21 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			ToolServers: servers,
 		})
 	case shimwire.AgentProgramCodex:
+		var gateway codex.Gateway
+		if order.ModelGateway != nil {
+			gateway = codex.Gateway(*order.ModelGateway)
+		}
 		program, err = codex.Prepare(codex.Settings{
 			Adapter:     command.Argv,
 			Codex:       order.Executable,
-			Environment: env,
+			Environment: shimwire.WithoutEnv(env, runtime.ClaudeModelKeyCommandFileVariable),
 			Directory:   order.Directory,
 			Home:        filepath.Join(state, codexHomeDir),
 			Socket:      roleSocket,
-			RoleText:    onRealRoot(root, roleText),
+			RoleText:    order.RoleTextFile,
 			Model:       order.Model,
+			Effort:      order.Effort,
+			Gateway:     gateway,
 			ToolServers: servers,
 		})
 	case shimwire.AgentProgramOhMyPi:
@@ -757,14 +795,53 @@ func launcherPath(what, path, roleDir, dir string) (string, error) {
 	return filepath.Join(dir, rest), nil
 }
 
+const (
+	imageFiles    = "/opt/legion/"
+	extensionFlag = "--extension"
+)
+
+// withoutMissingPlugins leaves out each extension, plugin directory and tool server whose file under image is not
+// there, so the image alone decides which plugins an agent has. It gives the paths that it left out.
+func withoutMissingPlugins(command shimwire.LauncherStart, image string) (shimwire.LauncherStart, []string) {
+	var missing []string
+	lacks := func(path string) bool {
+		if !strings.HasPrefix(path, image) {
+			return false
+		}
+		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+		missing = append(missing, path)
+		return true
+	}
+	argv := make([]string, 0, len(command.Argv))
+	for i := 0; i < len(command.Argv); i++ {
+		if command.Argv[i] == extensionFlag && i+1 < len(command.Argv) && lacks(command.Argv[i+1]) {
+			i++
+			continue
+		}
+		argv = append(argv, command.Argv[i])
+	}
+	order := *command.Agent
+	order.PluginDirs = slices.DeleteFunc(slices.Clone(order.PluginDirs), lacks)
+	order.ToolServers = slices.DeleteFunc(slices.Clone(order.ToolServers), func(server shimwire.LauncherToolServer) bool {
+		return slices.ContainsFunc(server.Args, lacks)
+	})
+	command.Argv, command.Agent = argv, &order
+	return command, missing
+}
+
 func (m *manager) agentFilesOfTheImage(order shimwire.LauncherAgentOrder, argv []string) error {
 	named := []struct{ what, path string }{
 		{"the skill installer of the role", order.SkillInstaller},
 	}
-	for _, each := range argv {
-		if filepath.IsAbs(each) {
+	for i, each := range argv {
+		if filepath.IsAbs(each) && (i == 0 || argv[i-1] != extensionFlag) {
 			named = append(named, struct{ what, path string }{"the command of the agent program", each})
 		}
+	}
+	for _, command := range order.Beside {
+		named = append(named, struct{ what, path string }{"a program beside the agent", command[0]})
 	}
 	for _, each := range named {
 		if each.path == "" {
@@ -844,6 +921,11 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 			return err
 		}
 		claude.UseModelRoute(route, env)
+	}
+	if gateway := command.Agent.ModelGateway; gateway != nil && gateway.CommandFile != "" {
+		if err := claudelaunch.CheckModelKeyCommandOfRole(life, gateway.CommandFile, settings.Environment, host.runIn(settings.Directory)); err != nil {
+			return err
+		}
 	}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	if warm {

@@ -14,8 +14,6 @@ import { CONTROL_LABELS } from "./page-words";
 import type { SlotProps } from "./slot-props";
 import { ContentsSlot } from "./slots/contents";
 
-export const PAGE_INSET = "px-3 md:px-6";
-
 export function computeContentsPaneFit({
   frameWidth,
   insetPx,

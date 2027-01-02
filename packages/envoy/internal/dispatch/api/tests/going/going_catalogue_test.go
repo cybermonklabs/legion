@@ -13,19 +13,19 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
 )
 
 func servedRoutes() []core.ApiRouteForTest {
-	return api.ServerRoutesForTest((&api.ServerForTest{Server: &core.Server{}}))
+	return apptest.Table(false)
 }
 
 func buildWithToolRows(routes []core.ApiRouteForTest, tool string, rows ...goingtools.Route) error {
@@ -37,7 +37,7 @@ func buildWithToolRows(routes []core.ApiRouteForTest, tool string, rows ...going
 
 func TestTheCatalogueIsTheDispatchToolsThatWrite(t *testing.T) {
 	t.Parallel()
-	routes := api.ServerRoutesForTest((api.NewServerForTest(core.ServerFieldsForTest{Deps: core.Deps{TestHooks: core.TestHooks{Enabled: true}}})))
+	routes := apptest.Table(true)
 	for _, build := range []struct {
 		name, tool string
 		row        goingtools.Route

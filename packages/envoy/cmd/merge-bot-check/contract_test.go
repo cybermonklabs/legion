@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
@@ -88,6 +89,8 @@ func TestMirrorShapesHoldDispatchsPublishedContract(t *testing.T) {
 		{"MergeBotStagingsV2", reflect.TypeFor[dispatchStagings]()},
 		{"MergeBotStagingV2", reflect.TypeFor[dispatchStaging]()},
 		{"MergeBotStagingPushV2", reflect.TypeFor[dispatchStagingPush]()},
+		{"MergeBotStagingPushCancelV2", reflect.TypeFor[dispatchStagingPushCancel]()},
+		{"MergeBotStagingPushCancelWorkV2", reflect.TypeFor[dispatchStagingPushCancelWork]()},
 		{"BaseRun", reflect.TypeFor[dispatchBaseRun]()},
 		{"MergeBotMainRunV2", reflect.TypeFor[dispatchMainRun]()},
 		{"MergeBotBuildRunV2", reflect.TypeFor[dispatchBuildRun]()},
@@ -137,16 +140,48 @@ func TestMirrorShapesHoldDispatchsPublishedContract(t *testing.T) {
 // The staging route's answer that legion#15158's handler gave at 5088277b, recorded by a scratch
 // test of that head for build-shadow's pass.json stagings, reads clean through the closed mirror:
 // each field the producer emits is one the mirror holds, a build staging's main_runs sit on the
-// staging, and a GitHub staging carries none.
+// staging, and a GitHub staging carries none. The recording predates the members that the staging
+// route added later, each staging's tested_at and each push's completed_at, timed_out and cancel,
+// so the mirror finds exactly those absent and nothing else.
 func TestTheStagingAnswer5088277bGaveReadsCleanThroughTheMirror(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile(filepath.Join("testdata", "build-shadow", "staging-route-5088277b.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
+	var recorded struct {
+		Stagings []struct {
+			Pushes []json.RawMessage `json:"pushes"`
+		} `json:"stagings"`
+	}
+	if err := json.Unmarshal(raw, &recorded); err != nil {
+		t.Fatal(err)
+	}
+	var later []string
+	for i, s := range recorded.Stagings {
+		later = append(later, fmt.Sprintf("stagings[%d].tested_at", i))
+		for j := range s.Pushes {
+			for _, member := range []string{"completed_at", "timed_out", "cancel"} {
+				later = append(later, fmt.Sprintf("stagings[%d].pushes[%d].%s", i, j, member))
+			}
+		}
+	}
 	stagings, g := readDispatchStagings("the recorded staging route", raw)
-	if len(g) != 0 {
-		t.Fatalf("the recorded answer does not read clean through the mirror: %v", g)
+	var absent []string
+	var other gaps
+	for _, x := range g {
+		if x.reason == "is absent" && slices.Contains(later, x.path) {
+			absent = append(absent, x.path)
+			continue
+		}
+		other = append(other, x)
+	}
+	if len(other) != 0 {
+		t.Fatalf("the recorded answer does not read clean through the mirror: %v", other)
+	}
+	slices.Sort(absent)
+	if !slices.Equal(absent, slices.Sorted(slices.Values(later))) {
+		t.Fatalf("the recorded answer lacks %v, want each later member absent: %v", absent, later)
 	}
 	runs := map[string]int{}
 	for _, s := range stagings {
@@ -176,5 +211,54 @@ func TestTheStagingAnswer5088277bGaveReadsCleanThroughTheMirror(t *testing.T) {
 		if github := string(s["tester"]) == `"github"`; held == github {
 			t.Errorf("staging %s (tester %s) holds main_runs %t", s["id"], s["tester"], held)
 		}
+	}
+}
+
+// A push's cancel gives its reason and named as Dispatch stored them. Lost work that an earlier
+// build stored has a null reason and null named (not known), and the mirror reads that clean; a
+// stored empty list (names none) stays an empty list, apart from null.
+func TestTheMirrorReadsACancelsStoredReasonAndNamesAsStored(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		reason any
+		named  any
+		want   string
+	}{
+		{"stored by an earlier build", nil, nil, `{"named":null,"reason":null}`},
+		{"stored with no names", "outside_cancel", []any{}, `{"named":[],"reason":"outside_cancel"}`},
+		{"stored with names", "runs_again", []any{json.Number("101")}, `{"named":[101],"reason":"runs_again"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tree := readStrictFixture(t, "dispatch-stagings.json")
+			var cancel map[string]any
+			for _, s := range tree.(map[string]any)["stagings"].([]any) {
+				for _, p := range s.(map[string]any)["pushes"].([]any) {
+					if c, held := p.(map[string]any)["cancel"].(map[string]any); held && cancel == nil {
+						cancel = c
+					}
+				}
+			}
+			if cancel == nil {
+				t.Fatal("the fixture holds no push with a cancel, so this test reads nothing")
+			}
+			cancel["reason"], cancel["named"] = tc.reason, tc.named
+			stagings, g := readDispatchStagings("the staging route", mustJSON(t, tree))
+			if len(g) != 0 {
+				t.Fatalf("the cancel %s does not read clean through the mirror: %v", tc.name, g)
+			}
+			var got string
+			for _, s := range stagings {
+				for _, p := range s.Pushes {
+					if p.Cancel != nil && got == "" {
+						got = string(mustJSON(t, map[string]any{"reason": p.Cancel.Reason, "named": p.Cancel.Named}))
+					}
+				}
+			}
+			if got != tc.want {
+				t.Errorf("the mirror reads the cancel %s as %s, want %s", tc.name, got, tc.want)
+			}
+		})
 	}
 }

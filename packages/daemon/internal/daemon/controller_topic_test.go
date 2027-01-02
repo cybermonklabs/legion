@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheControllerNothing(t *testing.T) {
+func TestARunOutWorkerTellsItsArchitectAndAFailingRootArchitectTellsTheControllerOnce(t *testing.T) {
 	t.Parallel()
 	listener := newNoticeListener()
 	server := httptest.NewServer(listener)
@@ -55,8 +55,6 @@ func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheContr
 		t.Fatal(err)
 	}
 	controllerTopic := notify.RoleTopicPrefix + string(claim.ControllerToken(token))
-	registerProjectControllerAs(t, cfg.PostgresDSN, token, "ses-controller")
-	listener.holds(string(claim.ControllerToken(token)), "ses-controller")
 	named := func(published []listenerPublish, messages ...string) []listenerPublish {
 		var matched []listenerPublish
 		for _, p := range published {
@@ -208,12 +206,42 @@ func TestARunOutWorkerTellsItsArchitectOnceAndAFailingRootArchitectTellsTheContr
 		t.Fatalf("the architect's claim row = state %q, exhausted_at set %v; want it still launching: an architect has no launch budget", architectState, architectExhausted)
 	}
 	died := "worker-died on " + failing
-	if told, tried := named(listener.acceptedOn(controllerTopic), died), named(listener.refusedOn(controllerTopic), died); len(told) != 0 || len(tried) != 0 {
-		t.Fatalf("the controller's role topic took %+v and refused %+v, want nothing: a root architect's failure stays on its issue", told, tried)
+	if rows := noticeRowsOf(failing); rows != 2 {
+		t.Fatalf("%s has %d notice rows while the controller is vacant, want one for each role", failing, rows)
 	}
-	if rows := noticeRowsOf(failing); rows != 1 {
-		t.Fatalf("%s has %d notice rows, want its one notice waiting for its architect and no controller copy", failing, rows)
+	if told := named(listener.acceptedOn(controllerTopic), died); len(told) != 0 {
+		t.Fatalf("the vacant controller received %+v", told)
 	}
+	d.stop()
+	rebindHeldPorts(t, &cfg)
+	startDaemon(t, cfg, o)
+	if got := controllerNoticesOf(t, pool, failing); got != 1 {
+		t.Fatalf("the restarted daemon sees %d start-failure notices for the vacant controller, want one", got)
+	}
+	registerProjectControllerAs(t, cfg.PostgresDSN, token, "ses-controller")
+	listener.holds(string(claim.ControllerToken(token)), "ses-controller")
+	testwait.Eventually(t, "the controller's notice to reach its next holder", func() bool {
+		return controllerNoticesOf(t, pool, failing) == 0 && len(named(listener.acceptedOn(controllerTopic), died)) >= 1
+	})
+	told := named(listener.acceptedOn(controllerTopic), died)
+	if len(told) != 1 {
+		t.Fatalf("the controller received %d start-failure notices, want one", len(told))
+	}
+	var controller record.ControllerNotice
+	if err := json.Unmarshal([]byte(told[0].Payload), &controller); err != nil {
+		t.Fatalf("decode the controller's payload %q: %v", told[0].Payload, err)
+	}
+	if controller.Kind != "worker-died" || controller.Role != claim.RoleArchitect || controller.Failure != nil {
+		t.Fatalf("the controller received %+v, want an architect start alert without the issue's failure payload", controller)
+	}
+	for _, want := range []string{failing, "architect", "its last start failed", "pane launch failed", "tell the people of the issue", "`legion controller retry --claim "} {
+		if !strings.Contains(controller.Reason, want) {
+			t.Errorf("the controller's notice %q does not say %q", controller.Reason, want)
+		}
+	}
+	testwait.Eventually(t, "the issue's notice to wait for its architect in the outbox or Envoy", func() bool {
+		return noticeRowsOf(failing) == 1 || len(named(listener.acceptedOn(architectTopic(failing)), died)) == 1
+	})
 }
 
 func runOutDispatch(t *testing.T, project string) string {
@@ -222,6 +250,7 @@ func runOutDispatch(t *testing.T, project string) string {
 	return dispatchBoard(t, func(w http.ResponseWriter, r *http.Request) {
 		issuePath, isIssue := strings.CutPrefix(r.URL.Path, "/api/v2/issues/")
 		issue, isWorkflow := strings.CutSuffix(issuePath, "/workflow")
+		stepIssue, stepID, isStep := strings.Cut(issuePath, "/steps/")
 		switch {
 		case servedBootCall(t, w, r, project):
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues":
@@ -244,6 +273,11 @@ func runOutDispatch(t *testing.T, project string) string {
 				"last_seq": 1, "resolved_repo": "acme/widgets", "claim": nil,
 			}); err != nil {
 				t.Errorf("write Dispatch issue %s: %v", issuePath, err)
+			}
+		case r.Method == http.MethodPut && isIssue && isStep && stepIssue == failed && stepID != "" && !strings.Contains(stepID, "/"):
+			w.Header().Set("Content-Type", "application/json")
+			if err := json.NewEncoder(w).Encode(map[string]any{"id": stepID}); err != nil {
+				t.Errorf("write the step record reply for %s: %v", failed, err)
 			}
 		default:
 			t.Errorf("Dispatch request = %s %s", r.Method, r.URL.Path)

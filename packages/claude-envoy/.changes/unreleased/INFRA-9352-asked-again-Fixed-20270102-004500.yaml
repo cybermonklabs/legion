@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  In Claude Code and Codex, a topic that the agent unsubscribed from and then subscribed to again stays,
+  where one process of the session is on Envoy's native path and another one is on the listener's relay.
+  Before, Envoy's next list, which only carried out the unsubscribe, ended the topic in both processes,
+  although the agent had been told that the session follows it. The session now asks Envoy for the topic
+  once more. A topic that a person takes off still ends.
+time: 2027-01-02T00:45:00Z
+custom:
+  Issue: INFRA-9352

@@ -3,6 +3,7 @@
 package daemon
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,14 +14,18 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -57,14 +62,27 @@ type parentWaitsLive struct {
 	imp     *liveClaimant
 	arch    *liveSession
 	seq     int64
+	waiter  string
+	waiting string
 }
 
-//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share, and its steps watch liveSettle's 3 s for what must not happen.
-func TestParentWaitsLive(t *testing.T) {
+// TestParentWaitsOnTheOlderWireLive keeps the phase-era scenario on the older wire: Dispatch serves the
+// root a plan whose tasks name no role, as it serves an imported plan, and admission judges the root's
+// waits on its open children as without the task workflow (Admission.usesLegacyChildWaits). The
+// architect's release of a child moves the implementing root to awaiting_children, and its worker and
+// architect are told; the implementer's completion after the release is refused and changes nothing;
+// and a second root that already waits on its open child keeps that wait.
+//
+//nolint:paralleltest // a live proof on the one NATS server LEGION_E2E_NATS_URL names: it creates the stream ENVOY_NOTIFICATIONS there and writes the file LEGION_E2E_DAEMON_LOG names, which a proof beside it would share.
+func TestParentWaitsOnTheOlderWireLive(t *testing.T) {
 	r := newParentWaitsLive(t)
-	r.step("step1-a-root-in-implementing-holds-a-slot-and-its-implementer-is-registered", r.rootHoldsASlot)
+	r.step("step1-a-root-in-implementing-on-a-positional-plan-holds-a-slot-and-its-implementer-is-registered", func() {
+		r.servedPositionalPlan()
+		r.rootHoldsASlot()
+	})
 	r.step("step2-a-released-child-moves-the-root-to-awaiting-children-and-its-worker-and-architect-are-told", r.releaseMovesTheRoot)
 	r.step("step3-the-implementers-completion-after-the-release-is-refused-and-changes-nothing", r.completionRefused)
+	r.step("step4-a-wait-that-stood-before-the-conversion-still-stands", r.standingWaitKept)
 }
 
 func newParentWaitsLive(t *testing.T) *parentWaitsLive {
@@ -75,8 +93,64 @@ func newParentWaitsLive(t *testing.T) *parentWaitsLive {
 	r.seed()
 	r.board.place(r.child, "backlog", r.key, false)
 	r.note("seeded: %s on the Dispatch stand-in alone, backlog under %s, unlabelled", r.child, r.key)
+	r.waiter, r.waiting = r.cfg.Project+"-3", r.cfg.Project+"-4"
+	r.seedStandingWait()
+	recordOutboxWrites(t, r.st.Pool())
 	r.boot(nil)
 	return r
+}
+
+func (r *parentWaitsLive) seedStandingWait() {
+	t := r.t
+	t.Helper()
+	ctx := context.Background()
+	r.board.show(r.waiter, "in_progress")
+	r.board.place(r.waiting, "in_progress", r.waiter, true)
+	since := time.Now().UTC().Truncate(time.Microsecond)
+	r.write("the root that waits on its open child", func(tx pgx.Tx) error {
+		for key, parent := range map[string]string{r.waiter: "", r.waiting: r.waiter} {
+			if err := r.records.PutDispatchIssue(ctx, tx, record.DispatchReading{Key: key, Project: r.cfg.Project, Seq: 1,
+				Status: record.Carry("in_progress"), Parent: record.Carry(parent)}); err != nil {
+				return err
+			}
+		}
+		waiter := record.Issue{
+			Key: r.waiter, Repo: liveRepo, DefaultBranch: parentWaitsBase, GitHubRepo: liveRepo, Tree: r.waiter, Project: r.cfg.Project,
+			Title: "the parent that waits on its child", Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "V",
+			LastDispatchSeq: 1, HandedOver: true, ReleasedForWaitAt: &since,
+		}
+		waiter.SetChildrenWait(&record.ChildrenWait{Start: phase.Implementing,
+			Task:   "Continue " + r.waiter + ". Issue: " + r.waiter + ". Phase: implementing.",
+			Reason: "The admission pass stopped the implementing phase while its Dispatch child was open.",
+			Since:  since, Children: []string{r.waiting}})
+		_, err := seedIssueAt(ctx, tx, r.records, waiter, phase.AwaitingChildren)
+		return err
+	})
+	if _, err := r.st.OpenTreeLifecycle(ctx, r.project, r.waiter, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatalf("open the lifecycle of %s: %v", r.waiter, err)
+	}
+	r.note("seeded: %s in awaiting_children since %s on its open child %s, released from its slot for the wait, as the earlier daemon left it",
+		r.waiter, since.Format(time.RFC3339), r.waiting)
+}
+
+func (r *parentWaitsLive) servedPositionalPlan() {
+	t := r.t
+	t.Helper()
+	answer, err := http.Get(r.board.url + "/api/v2/issues/" + r.key + "/workflow")
+	if err != nil {
+		t.Fatalf("read the workflow the Dispatch stand-in serves for %s: %v", r.key, err)
+	}
+	defer answer.Body.Close()
+	var served dispatch.WorkflowSnapshot
+	if err := json.NewDecoder(answer.Body).Decode(&served); err != nil || answer.StatusCode != http.StatusOK {
+		t.Fatalf("the workflow of %s = %d (%v), want 200 with a snapshot", r.key, answer.StatusCode, err)
+	}
+	if served.Plan == nil || !served.PositionalPlan() {
+		t.Fatalf("the stand-in serves %s the plan %+v, want a plan whose tasks name no role: this case runs on the older wire", r.key, served.Plan)
+	}
+	plan, _ := json.Marshal(served.Plan)
+	r.note("read back: the Dispatch stand-in serves %s the positional plan %s at revision %d (PositionalPlan %t)",
+		r.key, plan, served.Revision, served.PositionalPlan())
 }
 
 func (r *parentWaitsLive) seed() {
@@ -156,10 +230,6 @@ func (r *parentWaitsLive) waitForState(what string, want func(api.State) bool) a
 	return r.quoted(what)
 }
 
-func (r *parentWaitsLive) implementerTopic() string {
-	return notify.RoleTopicPrefix + string(r.token(claim.RoleImplementer))
-}
-
 func (r *parentWaitsLive) rootHoldsASlot() {
 	t := r.t
 	r.arch = r.register(claim.RoleArchitect, "ses_architect")
@@ -189,6 +259,10 @@ func (r *parentWaitsLive) rootHoldsASlot() {
 	r.note("read back: %s in %s holding slot %s and in admission.active %v, its implementer %s on session %s, its architect %s on session %s",
 		r.key, root.Phase, slotOf(root), state.Admission.Active, root.Workers[claim.RoleImplementer].Claim.State, r.imp.session,
 		root.Architect.State, r.arch.session)
+}
+
+func (r *parentWaitsLive) implementerTopic() string {
+	return notify.RoleTopicPrefix + string(r.token(claim.RoleImplementer))
 }
 
 func (r *parentWaitsLive) releaseMovesTheRoot() {
@@ -278,4 +352,28 @@ func (r *parentWaitsLive) completionRefused() {
 	}
 	r.quoted(fmt.Sprintf("after %s", liveSettle))
 	r.note("read back over %s: %s stayed in awaiting_children with no slot", liveSettle, r.key)
+}
+
+func (r *parentWaitsLive) standingWaitKept() {
+	t := r.t
+	waiter := r.recorded(r.waiter)
+	if waiter.Phase != phase.AwaitingChildren || !waiter.WaitsOnChildren() || !slices.Equal(waiter.ChildrenWait.Children, []string{r.waiting}) {
+		t.Fatalf("%s stands at %s with wait %+v, want the awaiting_children wait on %s it had before the conversion",
+			r.waiter, waiter.Phase, waiter.ChildrenWait, r.waiting)
+	}
+	r.note("read back: %s still in awaiting_children on %s since %s", r.waiter, r.waiting, waiter.ChildrenWait.Since.Format(time.RFC3339))
+}
+
+func (r *parentWaitsLive) recorded(key string) record.Issue {
+	r.t.Helper()
+	var issue *record.Issue
+	r.write("a read of "+key, func(tx pgx.Tx) error {
+		var err error
+		issue, err = r.records.Issue(context.Background(), tx, key)
+		return err
+	})
+	if issue == nil {
+		r.t.Fatalf("the store holds no record of %s", key)
+	}
+	return *issue
 }

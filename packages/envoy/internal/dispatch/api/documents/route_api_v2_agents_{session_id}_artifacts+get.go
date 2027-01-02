@@ -29,6 +29,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Authorities: []routing.AuthorityRule{agentArtifactListAuthority},
 		Refusals: core.ListRefusals(core.SessionIDMalformedRefusal, core.ActingSessionMismatchRefusal,
 			apicode.Refusal{Condition: apicode.AgentArtifactListWithoutPersonScope, Code: apicode.OAuthScopeRequired}),
-		RefusalForm: routing.RefusalProblem,
 	}
 })

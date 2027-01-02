@@ -523,6 +523,8 @@ var ServerRouteHandlerForTest = func(s *server, route core.ApiRoute) http.Handle
 	return s.routeHandler(route)
 }
 
+var ServerWithRequestValueForTest = (*server).withRequestValue
+
 func ServerRouteIndexForTest(v *server) []core.RouteIndexEntry { return v.RouteIndex }
 
 func ServerRouteIndexV2ForTest(v *server) []core.RouteIndexV2Entry { return v.RouteIndexV2 }

@@ -40,8 +40,7 @@ const meaningVectorsIndexLockKey int64 = 0x4d56454349445842
 const MeaningGraphBuildsKey int64 = 0x4d47524150484244
 
 func readyMeaningGraphBuildSession(ctx context.Context, conn *pgx.Conn) error {
-	if _, err := conn.Exec(ctx, `select set_config('client_connection_check_interval', '0', false), set_config('application_name', $1, false)`,
-		IndexBuildApplication); err != nil {
+	if _, err := conn.Exec(ctx, indexBuildSession, IndexBuildApplication); err != nil {
 		return err
 	}
 	return ExecSessionLockWait(ctx, conn, `select pg_catalog.pg_advisory_lock_shared($1::pg_catalog.int8)`, MeaningGraphBuildsKey)

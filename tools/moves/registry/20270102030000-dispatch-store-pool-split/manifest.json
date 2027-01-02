@@ -1,0 +1,49 @@
+{
+  "id": "20270102030000-dispatch-store-pool-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/store/pool.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/store/pool_apart.go",
+    "packages/envoy/internal/dispatch/store/pool_budget.go",
+    "packages/envoy/internal/dispatch/store/pool_github_graphql.go",
+    "packages/envoy/internal/dispatch/store/pool_health.go",
+    "packages/envoy/internal/dispatch/store/pool_leases.go",
+    "packages/envoy/internal/dispatch/store/pool_stats.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/store/pool.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/store/pool.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/store/pool.go",
+    "packages/envoy/internal/dispatch/events/horizon.go"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/store/pool.go",
+    "packages/envoy/internal/dispatch/store/pool_apart.go",
+    "packages/envoy/internal/dispatch/store/pool_budget.go",
+    "packages/envoy/internal/dispatch/store/pool_github_graphql.go",
+    "packages/envoy/internal/dispatch/store/pool_health.go",
+    "packages/envoy/internal/dispatch/store/pool_leases.go",
+    "packages/envoy/internal/dispatch/store/pool_stats.go",
+    "packages/envoy/internal/dispatch/events/horizon.go"
+  ],
+  "patches": ["diffs/references.diff"],
+  "patches_base": "13691129688123ff1466ab921dc8e3f1981b304a"
+}

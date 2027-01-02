@@ -33,6 +33,7 @@ packages/daemon/**/*_test.go
 tools/**/*_test.go
 tools/moves/internal/testrepo/
 tools/moves/internal/splittest/
+dispatch/**/*_test.go
 packages/envoy/**/*_test.go
 packages/envoy/internal/integration/
 packages/envoy/internal/smoke/

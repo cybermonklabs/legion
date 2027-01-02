@@ -24,10 +24,10 @@
 You need Bun at the version `.bun-version` pins, Go at the minimum version `go.work` names, and
 Bazel at the version `.bazelversion` pins (via Bazelisk) when running Bazel targets or Gazelle.
 The default `GOTOOLCHAIN=auto` downloads that toolchain when the installed Go is older;
-`GOTOOLCHAIN=local` refuses instead. `go.work` binds the four Go modules, `packages/daemon`,
-`packages/envoy`, `packages/envoy/infra` and `tools/` (whose quality report publishes no release),
+`GOTOOLCHAIN=local` refuses instead. `go.work` binds the Go modules, among them `packages/daemon`,
+`packages/envoy`, `packages/envoy/infra`, `dispatch/internal` and `tools/` (whose quality report publishes no release),
 so each resolves the same version of every module it shares with another. Its `replace` holds
-`github.com/gorilla/websocket` for all four at the version the pinned ygo fork needs. The
+`github.com/gorilla/websocket` for all of them at the version the pinned ygo fork needs. The
 TypeScript packages and the documentation site are Bun workspaces of the root `package.json`.
 
 For Go changes, install [Bazelisk v1.31.0](https://github.com/bazelbuild/bazelisk/releases/tag/v1.31.0),
@@ -37,8 +37,8 @@ From this checkout, it reads `.bazelversion` and downloads the pinned Bazel befo
 
 ```sh
 bun install                                                  # every workspace
-bunx biome check .                                          # lint and format the workspaces
-bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # one package, every warning and error printed, as CI's Biome check prints them
+bunx biome check . --skip=plugin                             # lint, format and assist diagnostics from all five Biome parts
+bunx biome check --diagnostic-level=warn --max-diagnostics=none <package>/  # warnings and errors for one package
 (cd packages/<package> && bun run typecheck && bun run test) # the root has no tsconfig.json and no test script
 (cd packages/<package> && bun test <file> -t '<test name>')  # one test
 bun run test:e2e-lib                                         # end-to-end library tests

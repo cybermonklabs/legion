@@ -180,6 +180,7 @@ bun_build(
 
 bun_script_test(
     name = "lint",
+    size = "small",
     bun_args = [
         "--diagnostic-level=warn",
         "--max-diagnostics=none",
@@ -281,6 +282,7 @@ _CODEX_ROLE_TESTS = {
     "bun_test_codex_role_server": [
         "tests/codex-lifecycle-end.test.ts",
         "tests/codex-phase-lock.test.ts",
+        "tests/codex-phase-reminders.test.ts",
         "tests/codex-role-outcomes.test.ts",
         "tests/codex-role-server.test.ts",
         "tests/codex-role-stale-plugin.test.ts",
@@ -314,10 +316,13 @@ _RECORD_TESTS = [
 ]
 
 _NATIVE_TESTS = [
-    "tests/claude-native-mail.test.ts",
     "tests/claude-native-roles.test.ts",
     "tests/native-channel.test.ts",
 ]
+
+_NATIVE_MAIL_TESTS = ["tests/claude-native-mail.test.ts"]
+
+_NATIVE_MAIL_PERSON_ROWS = "(a person.s|on the) "
 
 _STOP_TESTS = [
     "tests/claude-stop-told.test.ts",
@@ -348,6 +353,15 @@ _CODEX_RECORD_DELIVERY_ROWS = {
 
 _CODEX_POD_SESSION_TESTS = [
     "tests/codex-pod-session.test.ts",
+]
+
+_CODEX_DISPATCH_TOOL_TESTS = ["tests/codex-dispatch-tool.test.ts"]
+
+_CODEX_MESSAGE_TESTS = [
+    "tests/codex-prompt-hook.test.ts",
+    "tests/codex-removals.test.ts",
+    "tests/codex-reopen.test.ts",
+    "tests/codex-takes.test.ts",
 ]
 
 _CODEX_HOOK_TAKE_TESTS = ["tests/codex-hook-take.test.ts"]
@@ -397,6 +411,7 @@ _CODEX_NATIVE_TESTS = {
 
 _WRITER_ORDER_TESTS = [
     "tests/mod-writer-orders.test.ts",
+    "tests/mod-writer-orders-2.test.ts",
     "tests/mod-writer-server-orders.test.ts",
 ]
 
@@ -421,6 +436,11 @@ _TERMINAL_ORDER_TESTS = {
     ],
 }
 
+_RETENTION_PROBES = {
+    "claude": "tests/retention-claude-live.test.ts",
+    "codex": "tests/retention-codex-live.test.ts",
+}
+
 _PROGRAM_TESTS = [
     "tests/fallback-server.test.ts",
     "tests/stop-open-asks-hook.test.ts",
@@ -428,7 +448,7 @@ _PROGRAM_TESTS = [
 
 _MOD_SWITCH_TEST = "tests/mod-switch.test.ts"
 
-_SEPARATE_TESTS = _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _NATIVE_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
+_SEPARATE_TESTS = _RETENTION_PROBES.values() + _ALONE + _ANSWERS_TESTS + _ARTIFACT_TESTS + _CODEX_ARTIFACT_TESTS + _CODEX_SHARED_TESTS + _TRANSCRIPT_SOURCES_TESTS + _CODEX_PARTITIONS.values() + _RECORD_TESTS + _NATIVE_TESTS + _NATIVE_MAIL_TESTS + _RECORD_TURN_TESTS + _CODEX_TAKE_TESTS + _CODEX_DISPATCH_TOOL_TESTS + _CODEX_MESSAGE_TESTS + _CODEX_HOOK_TAKE_TESTS + _CODEX_NEW_THREAD_TESTS + _CODEX_NEW_THREAD_NOTICE_TESTS + _CODEX_RECORD_TESTS + _CODEX_TAKEOVER_TESTS + _CODEX_RECORD_DELIVERY_TESTS + _CODEX_DIRECT_POST_TESTS + _CODEX_POD_SESSION_TESTS + _WRITER_ORDER_TESTS + _PROGRAM_TESTS + [
     test_file
     for test_files in _CODEX_ROLE_TESTS.values() + _CODEX_NATIVE_TESTS.values() + _TERMINAL_ORDER_TESTS.values()
     for test_file in test_files
@@ -449,6 +469,17 @@ _CHANNEL_START_TESTS = glob(
     exclude = _SEPARATE_TESTS,
 )
 
+_CHANNEL_LINK_TESTS = [
+    "tests/envoy-channel-follows.test.ts",
+    "tests/envoy-channel-live-view-clear.test.ts",
+    "tests/envoy-channel-paths.test.ts",
+    "tests/envoy-channel-refused-topics.test.ts",
+    "tests/envoy-channel-relay-loss.test.ts",
+    "tests/envoy-channel-reopen.test.ts",
+    "tests/envoy-channel-replay.test.ts",
+    "tests/envoy-channel-start-reopen.test.ts",
+]
+
 _CHANNEL_TESTS = glob(
     [
         "tests/envoy-channel-*.test.ts",
@@ -456,7 +487,7 @@ _CHANNEL_TESTS = glob(
         "tests/legacy-stop-read.test.ts",
         "tests/router-reply-session.test.ts",
     ],
-    exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS,
+    exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_LINK_TESTS,
 )
 
 _CODEX_TESTS = glob(
@@ -464,12 +495,33 @@ _CODEX_TESTS = glob(
     exclude = _SEPARATE_TESTS,
 )
 
+[
+    bun_test(
+        name = "retention_%s_acceptance" % host,
+        size = "small",
+        srcs = [probe],
+        bun_args = [
+            "--timeout",
+            "60000",
+            "--preload",
+            "@legion/test-fixtures/row-deadline",
+            probe,
+        ],
+        data = _TEST_DATA + (_CODEX_STAGED if host == "codex" else []),
+        script = None,
+        services = ["nats"],
+        tags = ["cpu:4"],
+        tools = [host],
+    )
+    for host, probe in _RETENTION_PROBES.items()
+]
+
 bun_test(
     name = "bun_test",
     size = "small",
     srcs = glob(
         ["**/*.test.ts"],
-        exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
+        exclude = _SEPARATE_TESTS + _CHANNEL_START_TESTS + _CHANNEL_LINK_TESTS + _CHANNEL_TESTS + _CODEX_TESTS,
     ),
     data = _TEST_MAIN_DATA,
     env = {"LEGION_E2E": "1"},
@@ -563,6 +615,23 @@ bun_test(
             ],
         )
         for part, rows in _STOP_ROWS.items()
+    ] + [
+        (
+            "bun_test_native_mail_person",
+            _NATIVE_MAIL_TESTS,
+            [
+                "-t",
+                "'^%s'" % _NATIVE_MAIL_PERSON_ROWS,
+            ],
+        ),
+        (
+            "bun_test_native_mail_rest",
+            _NATIVE_MAIL_TESTS,
+            [
+                "-t",
+                "'^(?!%s)'" % _NATIVE_MAIL_PERSON_ROWS,
+            ],
+        ),
     ]
 ]
 
@@ -577,9 +646,29 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_channel_link",
+    size = "small",
+    srcs = _CHANNEL_LINK_TESTS,
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
     name = "bun_test_records",
     size = "small",
-    srcs = _RECORD_TESTS + _WRITER_ORDER_TESTS,
+    srcs = _RECORD_TESTS,
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "bun_test_writer_orders",
+    size = "small",
+    srcs = _WRITER_ORDER_TESTS,
     data = _TEST_MAIN_DATA,
     script = "test:main",
     tags = ["cpu:4"],
@@ -634,6 +723,23 @@ bun_test(
     for name, srcs, bun_args in [
         ("bun_test_codex_records", _CODEX_RECORD_TESTS, []),
         ("bun_test_codex_takes", _CODEX_TAKE_TESTS, []),
+        ("bun_test_codex_messages", _CODEX_MESSAGE_TESTS, []),
+        (
+            "bun_test_codex_dispatch_tool_hook",
+            _CODEX_DISPATCH_TOOL_TESTS,
+            [
+                "-t",
+                "'^the hook '",
+            ],
+        ),
+        (
+            "bun_test_codex_dispatch_tool_rest",
+            _CODEX_DISPATCH_TOOL_TESTS,
+            [
+                "-t",
+                "'^(?!the hook )'",
+            ],
+        ),
         (
             "bun_test_codex_hook_take_rest",
             _CODEX_HOOK_TAKE_TESTS,

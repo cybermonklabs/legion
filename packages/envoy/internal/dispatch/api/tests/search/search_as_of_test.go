@@ -132,7 +132,11 @@ func (w *searchAtCutWorld) searchAt(t *testing.T, query url.Values, cut asof.Cut
 func (w *searchAtCutWorld) searchAtAs(t *testing.T, query url.Values, cut asof.Cut, login string) searchAnswer {
 	t.Helper()
 	target := testserver.WithAsOf(t, "/api/v1/search/results?"+query.Encode(), cut)
-	response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, login)
+	return answerAtCut(t, target, cut, apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, login))
+}
+
+func answerAtCut(t *testing.T, target string, cut asof.Cut, response *httptest.ResponseRecorder) searchAnswer {
+	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 	}

@@ -31,7 +31,7 @@ import { asUser } from "./users";
 
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
 
-const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v1/agents/states"];
+const TIMED_POLLS: readonly string[] = ["/api/v1/credential-requests", "/api/v2/agents/states"];
 
 const POLL_INTERVALS_MS: readonly number[] = [CREDENTIAL_POLL_INTERVAL_MS, AGENT_REGISTRY_POLL_MS];
 
@@ -272,7 +272,7 @@ test("budget: 20 title writes to issues the page does not show send at most 5 re
     await eventBarrier(page, traffic, source.key, source.title);
     await drainRefreshWindow(page, traffic);
     expect(
-      traffic.gets.filter((get) => get.startsWith("/api/v1/agents/known")),
+      traffic.gets.filter((get) => get.startsWith("/api/v2/known-sessions")),
       "batched session reads at the mount"
     ).toHaveLength(1);
     traffic.reset();
@@ -338,11 +338,11 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
   return gets.filter((get) => paths.has(get)).sort();
 }
 
-const FIRST_LOAD_GETS = 69;
+const FIRST_LOAD_GETS_BEFORE_CHECK_INS = 69;
 
 // SLOW(>=2s): seeding 51 issues, then a page drawing 50 references that each read their target,
 // If this test fails because it is brittle, delete it.
-test("first load: a page citing 50 issues sends as many reads as it did before the status mark, one summary of each issue", async ({
+test("first load: a page citing 50 issues reads one summary per citation and one check-in for the open issue", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -375,9 +375,15 @@ test("first load: a page citing 50 issues sends as many reads as it did before t
     expect(summaryReads(firstLoad, targets), "summary reads of the cited issues").toEqual(
       targets.map(({ key }) => `/api/v1/issues/${key}/summary`).sort()
     );
-    expect(firstLoad.length, `GETs at the first load, by path:\n${byPath(firstLoad)}`).toBe(
-      FIRST_LOAD_GETS
+    const checkInRead = `/api/v2/issues/${source.key}?include=check_in&exclude=artifacts`;
+    const issueDetailReads = firstLoad.filter((get) =>
+      /^\/api\/v2\/issues\/[^/?]+(?:\?|$)/.test(get)
     );
+    expect(issueDetailReads, "v2 issue-detail reads at the first load").toEqual([checkInRead]);
+    expect(
+      firstLoad.length - issueDetailReads.length,
+      `GETs at the first load, by path:\n${byPath(firstLoad)}`
+    ).toBe(FIRST_LOAD_GETS_BEFORE_CHECK_INS);
   } finally {
     await alice.close();
   }

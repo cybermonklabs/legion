@@ -189,6 +189,15 @@ exports_files(
 
 exports_files(
     [
+        "src/content/docs/dispatch/server/ask-comparison.md",
+    ],
+    visibility = [
+        "//packages/envoy/internal/dispatch/asks/compare:__pkg__",
+    ],
+)
+
+exports_files(
+    [
         "src/content/docs/dispatch/server/ci-repair.md",
     ],
     visibility = [

@@ -37,6 +37,26 @@ func TestTheEndOfATurnNamesTheLaunchesOfTheTurn(t *testing.T) {
 	}
 }
 
+// A person's stop is work of the agent, as in the journal, so the end of a stopped turn never says that it asked nothing.
+func TestTheEndOfATurnSaysWhetherItAskedTheModel(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		asked  bool
+		reason launcherwire.EndReason
+		want   bool
+	}{
+		{asked: true, reason: launcherwire.EndReasonCompleted},
+		{asked: true, reason: launcherwire.EndReasonStopped},
+		{reason: launcherwire.EndReasonCompleted, want: true},
+		{reason: launcherwire.EndReasonStopped},
+	} {
+		end := journal.End{Turn: "turn-1", Ending: journal.Ending{Reason: tc.reason}, Unasked: !tc.asked}
+		if line := turnEndOf(end); line.Unasked != tc.want {
+			t.Errorf("the end of a turn that was %s, and that asked the model: %t, says unasked %t, want %t", tc.reason, tc.asked, line.Unasked, tc.want)
+		}
+	}
+}
+
 // TestTheEndOfATurnCarriesNoToolCallTitles holds the titles of the agent's open tool calls inside the
 // pod. A title can be a whole command line, which belongs in no log and in nothing the launcher sends.
 func TestTheEndOfATurnCarriesNoToolCallTitles(t *testing.T) {

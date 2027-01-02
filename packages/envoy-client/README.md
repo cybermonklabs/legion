@@ -100,6 +100,11 @@ listener's relay socket rather than NATS, so an agent on a machine outside the d
 reaches Envoy over HTTPS alone.
 The socket carries neither the connection probe nor the agent stream, so a host opens no live view over it, and the start notice says so.
 
+## Messages through Envoy's program
+
+With `ENVOY_INBOUND=off` or `"inbound": "off"`, `envoySettings` answers `chosen: true`: Envoy's program beside the agent receives the session's messages.
+`view` then holds the NATS servers and the credential for the live view, or why there is none.
+
 ## Session mail
 
 `openSessionMail` receives a session's messages over one NATS connection, follows topics for it, and holds its roles.

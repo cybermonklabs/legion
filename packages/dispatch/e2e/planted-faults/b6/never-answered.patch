@@ -1,11 +1,11 @@
 diff --git a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
-index 56342ae282c..6bc28f69c24 100644
+index 88433ff..3372f69 100644
 --- a/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
 +++ b/packages/dispatch/web/src/features/issue-page/IssueOutlinePage.tsx
-@@ -55,6 +55,9 @@ export function IssueOutlinePage(): ReactNode {
-  */
- function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
-   const issue = useQuery(issueQuery(route.key, true));
+@@ -70,6 +70,9 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
+   const read = issueQuery(route.key, true);
+   const issue = useQuery(read);
+   const failed = useFailedRead(read.queryKey);
 +  // Planted fault (e2e/planted-faults/b6): a read that is never answered, so the page never
 +  // stops fetching.
 +  useQuery({ queryFn: () => new Promise<never>(() => undefined), queryKey: ["planted-never"] });

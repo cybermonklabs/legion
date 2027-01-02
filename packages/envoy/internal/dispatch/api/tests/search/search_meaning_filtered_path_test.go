@@ -193,7 +193,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			}
 			got := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: w.count(kind, filteredFar, filter), rows: 1})
 			w.requireAnswer(t, got, w.walkAnswer(kind, project, filter), searchkit.SearchCauseFilterBudget)
-			requireFilteredPass(t, got, kind, core.MeaningFilteredRowBoundForTest)
+			requireFilteredPass(t, got, kind, core.MeaningFilteredRowBound)
 		})
 	})
 	t.Run("a pass counts the issues of a status against R, also those without a passing item", func(t *testing.T) {
@@ -211,7 +211,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			(*searchkit.SearchParametersStatusForTest(p)), (*searchkit.SearchParametersUntilForTest(p)) = filteredStatus, &until
 		}}
 		for _, kind := range filteredKinds {
-			for rows, outcome := range map[int64]core.MeaningFilteredOutcomeForTest{issues - 1: core.MeaningFilteredRowBoundForTest, issues: core.MeaningFilteredCompleteForTest} {
+			for rows, outcome := range map[int64]core.MeaningFilteredOutcome{issues - 1: core.MeaningFilteredRowBound, issues: core.MeaningFilteredComplete} {
 				got := w.search(t, filteredSearchOf{kind: kind, filter: none, project: filteredFar, exact: filteredAmpleRows, rows: rows})
 				requireFilteredPass(t, got, kind, outcome)
 			}
@@ -235,7 +235,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			eachFiltered(t, filteredFilters, projects, func(t *testing.T, kind string, filter filteredFilter, project string) {
 				got := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: w.count(kind, filteredFar, filter)})
 				w.requireAnswer(t, got, w.walkAnswer(kind, project, filter), searchkit.SearchCauseFilterBudget)
-				requireFilteredPass(t, got, kind, core.MeaningFilteredIndexesMissingForTest)
+				requireFilteredPass(t, got, kind, core.MeaningFilteredIndexesMissing)
 			})
 		})
 		requireFilteredIndexesReady(t, w.database, false)
@@ -247,7 +247,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			eachFiltered(t, filteredFilters, projects, func(t *testing.T, kind string, filter filteredFilter, project string) {
 				got := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: w.count(kind, filteredFar, filter)})
 				w.requireAnswer(t, got, w.exactCodeAnswer(kind, project, filter), "")
-				requireFilteredPass(t, got, kind, core.MeaningFilteredCompleteForTest)
+				requireFilteredPass(t, got, kind, core.MeaningFilteredComplete)
 			})
 		})
 	})
@@ -271,7 +271,7 @@ func TestAFilteredDocumentOrCommentArmChoosesItsPathByCountAndMarksBudgetLoss(t 
 			}
 			got := w.search(t, filteredSearchOf{kind: kind, filter: filter, project: project, exact: w.count(kind, filteredFar, filter), rows: rows})
 			w.requireAnswer(t, got, w.exactCodeAnswer(kind, project, filter), "")
-			requireFilteredPass(t, got, kind, core.MeaningFilteredCompleteForTest)
+			requireFilteredPass(t, got, kind, core.MeaningFilteredComplete)
 		})
 	})
 	t.Run("a slice at or below T is read by its codes whatever its graph's state", func(t *testing.T) {

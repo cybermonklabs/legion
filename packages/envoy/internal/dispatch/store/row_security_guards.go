@@ -20,7 +20,7 @@ func (l RowSecurityList) ownerGuardRowsFrom(name string, copied bool, read stamp
 		if !l.gives(parent) {
 			continue
 		}
-		if !table.sessionTuplesBefore && parent.Table == "agent_sessions" && !parent.Second && !parent.Copy {
+		if parent.Table == "agent_sessions" && !parent.Second && !parent.Copy {
 			named, _, err := namedSession(parent)
 			if err != nil {
 				return "", err
