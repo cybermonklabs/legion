@@ -22,8 +22,8 @@ func TestAReadOfChecksAnswersTheSameOnBothPools(t *testing.T) {
 	const agent = "an agent"
 	world := newResultWorld(t, nil, storetest.RequestAsReleased)
 	world.carry(t, "private", apitest.BrokerTestPerson, privateRun)
-	world.carry(t, "both", poolOutsider, openRun)
 	world.MakePrivate(t)
+	world.carry(t, "both", poolOutsider, openRun)
 	answer := apitest.LiveNamedToken(world.Caller.Jkt)
 	answer.Session = apitest.BrokerTestSession
 	world.Broker.Says(agent, answer)
