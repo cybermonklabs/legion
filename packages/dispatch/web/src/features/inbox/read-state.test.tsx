@@ -12,6 +12,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
+import { agentRow } from "../../__tests__/comment-fixture";
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { pressHeld } from "../../__tests__/held-press";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
@@ -27,7 +28,7 @@ import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { api, NetworkError } from "../../api/client";
 import {
-  agentMessagesQuery,
+  agentCommentsQuery,
   askThreadQuery,
   inboxQuery,
   inboxThreadsQuery,
@@ -36,11 +37,11 @@ import {
   userAgentStateQuery,
   whoAmIQuery,
 } from "../../api/queries";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { compareTimestamps } from "../../lib/timestamps";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { commentQuery, messageQuery } from "../refs/reference-target";
-import { KeymapProvider } from "../shell/KeymapProvider";
+import { commentQuery } from "../refs/reference-target";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { answeredAsk, thread as askRead, openAsk } from "./ask-card-fixture";
@@ -88,6 +89,8 @@ function comment(id: string, body: string, overrides: Partial<Comment> = {}): Co
     anchor: null,
     answers: null,
     artifact_id: null,
+    direct_session_id: null,
+    broadcast_id: null,
     ask_id: null,
     author: { id: "alice", kind: "user" },
     body,
@@ -441,18 +444,21 @@ test("an Agent thread is read by reply id, and moves no session read mark", asyn
     spyOn(api, "listAgents").mockResolvedValue([session]),
     spyOn(api, "listAgentStates").mockImplementation(statesOf([session]))
   );
-  spy("listAgentMessages", [
-    {
-      message: message("message-1", "Have a look at the build"),
-      replies: [
-        message("reply-1", "Looked at it.", {
-          author: { id: "planner", kind: "session" },
-          created_at: NEWEST,
-          in_reply_to: "message-1",
-        }),
-      ],
-    } satisfies MessageRead,
-  ]);
+  spy(
+    "listAgentComments",
+    [
+      {
+        message: message("message-1", "Have a look at the build"),
+        replies: [
+          message("reply-1", "Looked at it.", {
+            author: { id: "planner", kind: "session" },
+            created_at: NEWEST,
+            in_reply_to: "message-1",
+          }),
+        ],
+      } satisfies MessageRead,
+    ].map(agentRow)
+  );
   const client = seeded([]);
   client.setQueryData(userAgentStateQuery().queryKey, {
     planner: { unread_replies: 1 },
@@ -485,12 +491,9 @@ const LATER = "2026-10-12T01:30:00Z";
 
 const LATER_WORDS = "Wait, one more thing.";
 
-function bobs<T extends Comment | Message>(
-  write: (id: string, body: string, overrides: Partial<T>) => T,
-  replyTo: Partial<T>
-): readonly [T, T] {
+function bobs(replyTo: Partial<Comment>): readonly [Comment, Comment] {
   const reply = (id: string, body: string, at: string) =>
-    write(id, body, { author: { id: "bob", kind: "user" }, created_at: at, ...replyTo });
+    comment(id, body, { author: { id: "bob", kind: "user" }, created_at: at, ...replyTo });
   return [reply("reply-2", "Agreed.", NEWEST), reply("reply-3", LATER_WORDS, LATER)];
 }
 
@@ -522,9 +525,9 @@ function askReply(pane: HTMLElement, id: string): Element {
   return reply;
 }
 
-function threadReads(kind: "comment" | "message" | "ask") {
+function threadReads(kind: "comment" | "ask") {
   if (kind === "comment") {
-    const [seen, later] = bobs<Comment>(comment, { reply_to: "thread-1" });
+    const [seen, later] = bobs({ reply_to: "thread-1" });
     const answer = (shown: readonly Comment[]) => ({
       comment: comment("thread-1", "The retry budget is too small."),
       replies: shown,
@@ -538,29 +541,7 @@ function threadReads(kind: "comment" | "message" | "ask") {
       seen,
     };
   }
-  if (kind === "message") {
-    const [seen, later] = bobs<Message>(message, {
-      in_reply_to: "thread-1",
-      issue_key: "CORE-1",
-      target: null,
-    });
-    const answer = (shown: readonly Message[]) => ({
-      message: message("thread-1", "The retry budget is too small.", {
-        issue_key: "CORE-1",
-        target: null,
-      }),
-      replies: shown,
-    });
-    return {
-      both: answer([seen, later]),
-      first: answer([seen]),
-      key: messageQuery("CORE-1", "thread-1").queryKey,
-      later,
-      read: spyOn(api, "getMessage"),
-      seen,
-    };
-  }
-  const [seen, later] = bobs<Comment>(comment, { ask_id: "thread-1" });
+  const [seen, later] = bobs({ ask_id: "thread-1" });
   const answer = (shown: readonly Comment[]) => ({
     ...askRead(answeredAsk({ id: "thread-1" })),
     replies: [...shown],
@@ -575,7 +556,7 @@ function threadReads(kind: "comment" | "message" | "ask") {
   };
 }
 
-test.each(["comment", "message", "ask"] as const)(
+test.each(["comment", "ask"] as const)(
   "a %s thread whose read fails marks only the reply on screen once its conversation is open, and the new reply once it dwells",
   async (kind) => {
     const narrow = widenToReadingPane();
@@ -586,7 +567,7 @@ test.each(["comment", "message", "ask"] as const)(
     const reads = threadReads(kind);
     restores.push(reads.read);
     reads.read.mockResolvedValue(reads.first as never);
-    const row = (reply: Comment | Message, count: number): MyReplyRow =>
+    const row = (reply: Comment, count: number): MyReplyRow =>
       replyRow("thread-1", {
         issue: { key: "CORE-1", title: "Fix the thing" },
         kind,
@@ -765,10 +746,10 @@ test("an Agent thread marks the unread replies on screen at the dwell, and a lat
     created_at: LATER,
     in_reply_to: "message-1",
   });
-  const exchange = (replies: Message[]): MessageRead[] => [
-    { message: message("message-1", "Have a look at the build"), replies },
+  const exchange = (replies: Message[]) => [
+    agentRow({ message: message("message-1", "Have a look at the build"), replies }),
   ];
-  const conversation = spyOn(api, "listAgentMessages").mockResolvedValue(exchange([first]));
+  const conversation = spyOn(api, "listAgentComments").mockResolvedValue(exchange([first]));
   restores.push(conversation);
   const client = seeded([]);
   client.setQueryData(userAgentStateQuery().queryKey, { planner: { unread_replies: 1 } });
@@ -788,7 +769,7 @@ test("an Agent thread marks the unread replies on screen at the dwell, and a lat
       card(plannerAgentRow({ unread_count: 2, unread_reply_ids: ["reply-1", "reply-2"] }))
     );
     await act(async () => {
-      await client.refetchQueries({ queryKey: agentMessagesQuery("planner").queryKey });
+      await client.refetchQueries({ queryKey: agentCommentsQuery("planner").queryKey });
     });
     expect(drawn("reply-2")).toBeNull();
 
@@ -797,7 +778,7 @@ test("an Agent thread marks the unread replies on screen at the dwell, and a lat
 
     conversation.mockResolvedValue(exchange([first, later]));
     await act(async () => {
-      await client.refetchQueries({ queryKey: agentMessagesQuery("planner").queryKey });
+      await client.refetchQueries({ queryKey: agentCommentsQuery("planner").queryKey });
     });
     await waitFor(() => expect(drawn("reply-2")).not.toBeNull());
     await act(async () => {});

@@ -1,4 +1,4 @@
-# nats-hub-refusal-names-every-subject: the hub's protected-subject refusal of a user names all four protected subjects, those its rules refuse among them, in place of those it admits.
+# nats-hub-refusal-names-every-subject: the hub's protected-subject refusal of a user names every protected subject, those its rules refuse among them, in place of those it admits.
 # package: ./infra/gcp/
 # must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/vm/missing-mailbox-barrier
 # must fail: TestTheHubRefusesAUserThatAdmitsAProtectedSubject/clustered/missing-mailbox-barrier
