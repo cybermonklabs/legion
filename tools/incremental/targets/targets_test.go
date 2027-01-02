@@ -50,7 +50,7 @@ func TestATargetThatNobodyCanReadSaysWhy(t *testing.T) {
 		starts, lists []string
 		says          string
 	}{
-		{"another flag", []string{"-test.short"}, []string{"-pkgname", "app/bus"}, "-test.short"},
+		{"another flag", []string{"-test.short"}, []string{"-pkgname", "app/bus"}, "the recorded run did not"},
 		{"no pattern", []string{"-test.run", "("}, []string{"-pkgname", "app/bus"}, "nobody can read"},
 		{"a flag without its value", []string{"-test.run"}, []string{"-pkgname", "app/bus"}, "no value"},
 		{"no package", nil, []string{"gentestmain"}, "of which package"},
