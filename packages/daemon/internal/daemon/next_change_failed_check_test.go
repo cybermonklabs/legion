@@ -38,9 +38,9 @@ func TestAFailedCheckOfMergedWorkHoldsTheFixUntilTheOtherMergeEnds(t *testing.T)
 }
 
 // TestACheckTaskOfMergedWorkPassesWithoutAMergeOrANextChange follows the same failure of merged p
-// with a check task of p added by the architect: it runs at p's delivered head with no pull request,
-// the passing check settles its same attempt, no merge task serves it, and no fix starts, before or
-// after q's merge.
+// with a check task of p added by the architect: its agent checks p's delivered head and reports a
+// pass, Dispatch settles that same attempt, the task opens no pull request, no merge task serves it,
+// and no next change starts, before or after q's merge.
 func TestACheckTaskOfMergedWorkPassesWithoutAMergeOrANextChange(t *testing.T) {
 	t.Parallel()
 	proveFailedCheckOnMergedWork(t, failedCheckRecheck)
@@ -116,28 +116,26 @@ func proveFailedCheckOnMergedWork(t *testing.T, name string) {
 	f.requireQRuns("when the architect holds the defect notice", false)
 
 	if name == failedCheckRecheck {
-		r.person(http.MethodPost, "/api/v1/results/"+f.passResult+"/retract",
-			map[string]string{"reason": "p's head is checked again after the reported defect."}, http.StatusCreated, nil)
-		f.plan(fmt.Sprintf("\n:::plan_task{#p-recheck role=\"tester\" needs=%[1]q attests=%[1]q}\nCheck p's merged revision again.\n:::\n", f.block+"p"))
-		recheck := takeAttestationTask(r, client, "p-recheck", claim.RoleTester, f.pHead, 0)
-		passed := recheck.submit(t, client, report.Facts{Summary: "Checked p's delivered head again.", Commit: f.pHead, Body: "{}"})
-		before := attestationAttempt(t, readTypedPlan(t, client, r.key), recheck.start.Run)
-		t.Logf("p-recheck attempt %s reported %s at %s (p merged at %s) before the check: decision %q", recheck.start.Run, passed.ID, f.pHead, f.pMerge, before.Decision)
-		recordAttestationCheck(r, f.pHead, "pass")
-		awaitAttestationCheck(r, client, f.pHead, "yes", "")
+		pulls := len(readTypedPlan(t, client, r.key).PullRequests)
+		f.plan(fmt.Sprintf("\n:::plan_task{#p-recheck role=\"reviewer\" needs=%[1]q attests=%[1]q}\nCheck p's delivered revision again.\n:::\n", f.block+"p"))
+		recheck := takeAttestationTask(r, client, "p-recheck", claim.RoleReviewer, f.pHead, f.pPull, 0)
+		f.requireImplementers("while p-recheck checks p")
+		passed := recheck.submit(t, client, report.Facts{Summary: "Checked p's delivered head again.", Verdict: "pass", Commit: f.pHead, Body: "{}"})
 		var settled dispatch.WorkflowAttempt
-		testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the passing check to settle p-recheck", func() bool {
+		testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the pass to settle p-recheck", func() bool {
 			settled = attestationAttempt(t, readTypedPlan(t, client, r.key), recheck.start.Run)
-			return settled.Decision == "pass"
+			return settled.Decision == "pass" && settled.PassStands
 		})
 		recheck.worker.endTurn()
 		view := readTypedPlan(t, client, r.key)
-		if slot := typedPlanSlot(t, view, "p-recheck"); slot.Attempt != recheck.start.Run || !settled.PassStands ||
-			settled.Report == nil || settled.Report.ID != passed.ID || len(taskAttempts(view, "p-recheck")) != 1 {
-			t.Fatalf("the pass did not settle p-recheck's own attempt %s: slot %+v, attempt %+v", recheck.start.Run, slot, settled)
+		t.Logf("p-recheck attempt %s launch %d in session %s checked %s (pull %d; p merged at %s) and reported %s: decision %q, pass stands %t",
+			recheck.start.Run, recheck.start.Launch, recheck.saved.Session, recheck.placement.Revision, recheck.placement.PullRequest, f.pMerge, passed.ID, settled.Decision, settled.PassStands)
+		if slot := typedPlanSlot(t, view, "p-recheck"); slot.Attempt != recheck.start.Run || settled.Report == nil ||
+			settled.Report.ID != passed.ID || len(taskAttempts(view, "p-recheck")) != 1 || recheck.placement.Revision != f.pHead {
+			t.Fatalf("the pass did not settle p-recheck's own attempt %s at p's delivered head %s: slot %+v, attempt %+v", recheck.start.Run, f.pHead, slot, settled)
 		}
-		if settled.Report.Facts.PullRequest != nil || recheck.placement.PullRequest != 0 {
-			t.Fatalf("p-recheck carries a pull request: report %+v, placement %+v", settled.Report.Facts.PullRequest, recheck.placement)
+		if settled.Report.Facts.PullRequest != nil || len(view.PullRequests) != pulls {
+			t.Fatalf("p-recheck opened a pull request: report %+v, pull requests %+v (before it %d)", settled.Report.Facts.PullRequest, view.PullRequests, pulls)
 		}
 		f.requireNoMergeFor(view, "p-recheck", recheck.saved.Task)
 		f.requireImplementers("after p-recheck passed")
@@ -145,6 +143,9 @@ func proveFailedCheckOnMergedWork(t *testing.T, name string) {
 		f.finishQ()
 		view = readTypedPlan(t, client, r.key)
 		f.requireNoMergeFor(view, "p-recheck", recheck.saved.Task)
+		if len(taskAttempts(view, "p-recheck")) != 1 || !attestationAttempt(t, view, recheck.start.Run).PassStands || len(view.PullRequests) != pulls {
+			t.Fatalf("after q merged p-recheck is %+v with pull requests %+v", taskAttempts(view, "p-recheck"), view.PullRequests)
+		}
 		f.requireImplementers("after q merged")
 		return
 	}
@@ -152,7 +153,7 @@ func proveFailedCheckOnMergedWork(t *testing.T, name string) {
 	fixText := fmt.Sprintf("\n:::plan_task{#x role=\"implementer\" fixes_defect=%q merges=\"false\" workspace=\"worktree\"}\nFix the recorded defect of p.\n:::\n", match[1])
 	withoutFix := f.form
 	f.plan(fixText)
-	f.requireNextChangeHeld("x")
+	f.requireNextChangeHeld("x", 2*time.Second, false)
 	f.requireQRuns("after the fix was added", false)
 
 	if name == failedCheckWithdraw {
@@ -194,6 +195,16 @@ func proveFailedCheckOnMergedWork(t *testing.T, name string) {
 	}
 	if got := f.implementerTasks(view); !slices.Equal(got, []string{"p", "q", "x"}) {
 		t.Fatalf("implementer attempts %q, want p, q and one x", got)
+	}
+	var started []claim.Token
+	for _, call := range r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Role == claim.RoleImplementer &&
+			!slices.Contains([]claim.Token{f.p.worker.token, f.q.worker.token}, call.Spec.Claim) && !slices.Contains(started, call.Spec.Claim) {
+			started = append(started, call.Spec.Claim)
+		}
+	}
+	if len(started) != 1 || started[0] != fix.worker.token {
+		t.Fatalf("the launcher started implementer processes %q beside p and q, want only x's %q", started, fix.worker.token)
 	}
 }
 
@@ -237,7 +248,11 @@ Test p.
 :::plan_task{#q role="implementer" merges="true" workspace="worktree"}
 Implement q.
 :::
-`, f.block+"p", failedCheckPullURL(f.pPull))
+
+:::plan_task{#q-test role="tester" needs=%[3]q attests=%[3]q pull_request=%[4]q}
+Test q.
+:::
+`, f.block+"p", failedCheckPullURL(f.pPull), f.block+"q", failedCheckPullURL(f.qPull))
 	approveAttestationCheck(r)
 	f.artifact = r.document("plan.md", f.form)
 	f.version = 1
@@ -314,7 +329,7 @@ func (f *failedCheckRig) plan(more string) {
 	updateTypedPlan(f.r, f.artifact, f.version, f.form, http.StatusOK)
 }
 
-func (f *failedCheckRig) requireQRuns(when string, reported bool) {
+func (f *failedCheckRig) qRun(reported bool) (bool, string) {
 	t := f.r.t
 	t.Helper()
 	view := readTypedPlan(t, f.client, f.r.key)
@@ -325,36 +340,84 @@ func (f *failedCheckRig) requireQRuns(when string, reported bool) {
 	})
 	saved, found, err := f.r.st.LatestTaskLaunch(t.Context(), f.r.key, slot.Key, f.q.start.Run)
 	process := f.r.d.claim(f.q.worker.token)
-	t.Logf("%s: q attempt %s current %t report %t, launch %d live in Dispatch %t, saved launch %d ended %v, process %v",
-		when, q.ID, q.Current, q.Report != nil, f.q.start.Launch, live, saved.Launch, saved.EndedAt, process.Locator)
-	if slot.Attempt != f.q.start.Run || !q.Current || (q.Report != nil) != reported || !live || err != nil || !found ||
-		saved.Launch != f.q.start.Launch || saved.EndedAt != nil || saved.ProcessLocator == nil ||
-		process.Session != f.q.saved.Session || process.Locator == nil {
-		t.Fatalf("%s q's run on attempt %s launch %d in session %s ended or moved: slot %+v, attempt %+v, saved %+v (%v), process %+v",
-			when, f.q.start.Run, f.q.start.Launch, f.q.saved.Session, slot, q, saved, err, process)
+	kept := slot.Attempt == f.q.start.Run && q.Current && (q.Report != nil) == reported && live && err == nil && found &&
+		saved.Launch == f.q.start.Launch && saved.EndedAt == nil && saved.ProcessLocator != nil &&
+		process.Session == f.q.saved.Session && process.Locator != nil
+	detail := fmt.Sprintf("q attempt %s current %t report %t, launch %d live in Dispatch %t, saved launch %d ended %v, process %v",
+		q.ID, q.Current, q.Report != nil, f.q.start.Launch, live, saved.Launch, saved.EndedAt, process.Locator)
+	if !kept {
+		detail += fmt.Sprintf("; session %s, slot %+v, launches %+v, saved %+v (found %t, %v), process %+v", f.q.saved.Session, slot, q.Launches, saved, found, err, process)
+	}
+	return kept, detail
+}
+
+func (f *failedCheckRig) requireQRuns(when string, reported bool) {
+	t := f.r.t
+	t.Helper()
+	kept, detail := f.qRun(reported)
+	t.Logf("%s: %s", when, detail)
+	if !kept {
+		t.Fatalf("%s q's run on attempt %s launch %d in session %s ended or moved: %s", when, f.q.start.Run, f.q.start.Launch, f.q.saved.Session, detail)
 	}
 }
 
-func (f *failedCheckRig) requireNextChangeHeld(id string) {
+func (f *failedCheckRig) nextChange(id string) (dispatch.WorkflowTaskSlot, int, bool) {
 	t := f.r.t
 	t.Helper()
 	view := readTypedPlan(t, f.client, f.r.key)
-	slot := typedPlanSlot(t, view, id)
 	started := slices.ContainsFunc(f.r.rt.Calls(), func(call fake.Call) bool {
 		return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Role == claim.RoleImplementer &&
 			!slices.Contains([]claim.Token{f.p.worker.token, f.q.worker.token}, call.Spec.Claim)
 	})
-	ready := slot.Ready || slot.LaunchReady || slot.Attempt != "" || len(taskAttempts(view, id)) != 0 || started
-	t.Logf("next change %s: ready %t, launch-ready %t, attempt %q, another implementer started %t", id, slot.Ready, slot.LaunchReady, slot.Attempt, started)
-	if ready {
-		t.Fatalf("while q's run is the one unfinished current task the next change's %s is ready %t (slot %+v, another implementer started %t); want it held until q delivers",
-			id, ready, slot, started)
+	return typedPlanSlot(t, view, id), len(taskAttempts(view, id)), started
+}
+
+func (f *failedCheckRig) requireNextChangeHeld(id string, window time.Duration, reported bool) {
+	t := f.r.t
+	t.Helper()
+	until := time.Now().Add(window)
+	for {
+		slot, attempts, started := f.nextChange(id)
+		if slot.Ready || slot.LaunchReady || slot.Attempt != "" || attempts != 0 || started {
+			testwait.Holds(10*time.Second, 100*time.Millisecond, func() bool {
+				_, _, started = f.nextChange(id)
+				return started
+			})
+			kept, detail := true, ""
+			testwait.Holds(5*time.Second, 100*time.Millisecond, func() bool {
+				kept, detail = f.qRun(reported)
+				return !kept
+			})
+			t.Fatalf("while q's run is the one unfinished current task the next change's %s is ready true (slot %+v, attempts %d); want it held until q delivers. The launcher started %s %t and q's run is kept %t: %s",
+				id, slot, attempts, id, started, kept, detail)
+		}
+		if !time.Now().Before(until) {
+			t.Logf("next change %s held for %s: ready %t, launch-ready %t, attempt %q, another implementer started %t", id, window, slot.Ready, slot.LaunchReady, slot.Attempt, started)
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+func (f *failedCheckRig) requireNoMergerYet(id, when string) {
+	t := f.r.t
+	t.Helper()
+	view := readTypedPlan(t, f.client, f.r.key)
+	for _, slot := range view.Tasks {
+		if slot.ID == id && (slot.Ready || slot.LaunchReady || slot.Attempt != "") {
+			t.Fatalf("%s the merge task %s is already ready or taken: %+v", when, id, slot)
+		}
+	}
+	if attempts := taskAttempts(view, id); len(attempts) != 0 {
+		t.Fatalf("%s the merge task %s has attempts %+v", when, id, attempts)
 	}
 }
 
 func (f *failedCheckRig) finishQ() (string, int64) {
 	t, r := f.r.t, f.r
 	t.Helper()
+	mergerID := fmt.Sprintf("generated/%s/1/%s", claim.RoleMerger, f.q.saved.Task)
+	f.requireNoMergerYet(mergerID, "before q reported")
 	reported := f.q.submit(t, f.client, report.Facts{Summary: "Implemented q.", Commit: f.qHead, Body: "{}",
 		PullRequest: &report.ResultPullRequest{Repository: liveRepo, Number: f.qPull}})
 	if reported.Run != f.q.start.Run || reported.Launch != f.q.start.Launch {
@@ -362,11 +425,20 @@ func (f *failedCheckRig) finishQ() (string, int64) {
 	}
 	f.requireQRuns("when q reported", true)
 	f.q.worker.endTurn()
-	merger := takeAttestationTask(r, f.client, fmt.Sprintf("generated/%s/1/%s", claim.RoleMerger, f.q.saved.Task), claim.RoleMerger, f.qHead, f.qPull)
+	tester := takeAttestationTask(r, f.client, "q-test", claim.RoleTester, f.qHead, f.qPull)
+	tested := tester.submit(t, f.client, report.Facts{Summary: "Tested q.", Commit: f.qHead, Body: "{}"})
+	recordAttestationCheck(r, f.qHead, "pass")
+	awaitAttestationCheck(r, f.client, f.qHead, "yes", "")
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "the passing check to settle q-test", func() bool {
+		return attestationAttempt(t, readTypedPlan(t, f.client, r.key), tested.Run).PassStands
+	})
+	tester.worker.endTurn()
+	f.logf("q reported %s and q-test passed at q's head %s", reported.ID, f.qHead)
+	merger := takeAttestationTask(r, f.client, mergerID, claim.RoleMerger, f.qHead, f.qPull)
 	if slices.ContainsFunc(readTypedPlan(t, f.client, r.key).Tasks, func(slot dispatch.WorkflowTaskSlot) bool { return slot.ID == "x" && !slot.Cancelled }) {
-		f.requireNextChangeHeld("x")
+		f.requireNextChangeHeld("x", 0, true)
 	}
-	f.logf("q's merge task started")
+	f.logf("q's merge task started after q's report")
 	merged, finalized := finishFindingMerge(r, f.client, f.listener, merger, f.qBranch, f.qHead, f.qPull)
 	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to deliver q's original attempt", func() bool {
 		view := readTypedPlan(t, f.client, r.key)
