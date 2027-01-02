@@ -21,6 +21,12 @@ test("stored keys keep each catalogue action's list of keys the registry can rea
   }
 });
 
+test("a key stored twice for one action is kept once", () => {
+  expect(readPersonKeys(JSON.stringify({ "global.create": ["n", "Shift+N", "n"] }))).toEqual({
+    "global.create": ["n", "Shift+N"],
+  });
+});
+
 test("a change that puts back an action's default keys forgets the action, and any other change is kept", () => {
   const changed = changedActionKeys(NO_PERSON_KEYS, "global.create", ["n"]);
   expect(changed).toEqual({ "global.create": ["n"] });

@@ -25,7 +25,7 @@ export function readPersonKeys(stored: string | null): PersonKeys {
       Array.isArray(keys) &&
       keys.every((key) => typeof key === "string" && isKeyText(key))
     ) {
-      named[action] = keys;
+      named[action] = [...new Set(keys)];
     }
   }
   return named;

@@ -163,7 +163,7 @@ function isReserved(combo: KeyCombo): boolean {
 }
 
 function isBrowsers(combo: KeyCombo): boolean {
-  return holdsCommand(combo) && BROWSER_KEYS[combo.key.toLowerCase()] === true;
+  return holdsCommand(combo) && !combo.alt && BROWSER_KEYS[combo.key.toLowerCase()] === true;
 }
 
 function actsInField(combo: KeyCombo, isMac: boolean): boolean {

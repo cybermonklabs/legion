@@ -120,7 +120,7 @@ import {
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { resetQuotes } from "./features/threads/quote-reply";
 import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
-import { appKeymap, type KeyBindingDescription, MOD_KEY_LABEL, useKeymap } from "./hooks/keymap";
+import { appKeymap, type KeyBindingDescription, useKeymap } from "./hooks/keymap";
 import { readPersonKeys, writePersonKeys } from "./hooks/keymap-keys";
 import {
   COMPACT_VIEWPORT_QUERY,

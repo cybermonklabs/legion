@@ -5,6 +5,7 @@ import {
   type Ref,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -112,6 +113,8 @@ export function KeyboardShortcutsSection(): ReactNode {
   personKeysRef.current = personKeys;
   const timer = useRef<number | undefined>(undefined);
   const addButtons = useRef(new Map<KeymapActionId, HTMLButtonElement>());
+  const keyButtons = useRef(new Map<string, HTMLButtonElement>());
+  const replaced = useRef<string | undefined>(undefined);
   const sectionRef = useRef<HTMLElement>(null);
 
   const listed = useMemo(
@@ -140,6 +143,14 @@ export function KeyboardShortcutsSection(): ReactNode {
   }, [location]);
 
   useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  useLayoutEffect(() => {
+    if (replaced.current === undefined) return;
+    const button = keyButtons.current.get(replaced.current);
+    if (button === undefined) return;
+    replaced.current = undefined;
+    button.focus();
+  });
 
   const record = (next: Recording | undefined) => {
     recordingRef.current = next;
@@ -174,6 +185,7 @@ export function KeyboardShortcutsSection(): ReactNode {
       return;
     }
     record(undefined);
+    if (current.replacing !== undefined) replaced.current = `${current.action} ${key}`;
     update(changedActionKeys(personKeysRef.current, current.action, next));
   };
 
@@ -353,14 +365,18 @@ export function KeyboardShortcutsSection(): ReactNode {
                           if (!changeable) return <KeyHints key={key} keys={[key]} />;
                           const changing = ours?.replacing === index ? ours : undefined;
                           return (
-                            // biome-ignore lint/suspicious/noArrayIndexKey: a key is changed in its place
-                            <span className="inline-flex items-center" key={index}>
+                            <span className="inline-flex items-center" key={key}>
                               <RecorderButton
                                 active={changing}
                                 label={`Change ${spoken(key)}`}
                                 onKeyDown={onRecorderKeyDown}
                                 onLeave={leave}
                                 onStart={(from) => start(action, index, from)}
+                                ref={(element) => {
+                                  if (element === null)
+                                    keyButtons.current.delete(`${action} ${key}`);
+                                  else keyButtons.current.set(`${action} ${key}`, element);
+                                }}
                                 refusalId={refusalId}
                               >
                                 {spoken(key)}

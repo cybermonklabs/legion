@@ -113,6 +113,19 @@ describe("the real catalogue", () => {
     });
   });
 
+  test("a browser's key with Alt held is free, and with Shift held it stays the browser's", () => {
+    for (const isMac of [false, true]) {
+      expect(
+        refusalOf("global.create", ["$mod+Alt+q"], NO_PERSON_KEYS, undefined, isMac)
+      ).toMatchObject({ kind: "accepted" });
+    }
+    expect(refusalOf("global.create", ["$mod+Shift+t"], NO_PERSON_KEYS, undefined, PC)).toEqual({
+      kind: "refused",
+      message: "Ctrl+Shift+t is the browser's own key.",
+      other: undefined,
+    });
+  });
+
   test("an action that works while the reader types refuses the keys a text field takes, but gets its default back", () => {
     for (const key of ["u", "$mod+v", "Backspace"]) {
       expect(refusalOf("global.search", [key], NO_PERSON_KEYS, undefined, PC)).toMatchObject({

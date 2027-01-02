@@ -73,12 +73,15 @@ test("a key pressed after Add key becomes a second key of the action, and two pr
       timeout: 3000,
     });
     await user.click(within(row("Create issue")).getByRole("button", { name: "Change c" }));
-    await user.keyboard("xz");
+    await user.keyboard("gz");
     expect(kept.at(-1)).toEqual({
       "global.go-inbox": ["g i", "Alt+Shift+Q"],
-      "global.create": ["x z"],
+      "global.create": ["g z"],
     });
     expect(within(row("Create issue")).getByText("Changed from c")).toBeVisible();
+    expect(
+      within(row("Create issue")).getByRole("button", { name: "Change g then z" })
+    ).toHaveFocus();
   } finally {
     view.unmount();
   }
