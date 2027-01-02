@@ -144,6 +144,7 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		writers:  make(map[part]written),
 		texts:    make(map[string]written),
 		saved:    make(map[string]bool),
+		warned:   make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
 		newest:   make(map[string]uint64),
 		poked:    make(chan struct{}, 1),
@@ -253,6 +254,7 @@ type runner struct {
 	texts        map[string]written
 	saved        map[string]bool
 	played       part
+	warned       map[string]bool
 	items        []*item
 	inserted     map[string]bool
 	commands     map[string]bool
@@ -441,7 +443,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	go func() { exited <- process.Wait() }()
 
 	capabilities := r.program.Capabilities()
-	capabilities.Session = &acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}}
+	capabilities.Session = &acp.ClientSessionCapabilities{Compaction: &acp.CompactionCapabilities{}, Notices: &acp.NoticeCapabilities{}}
 	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
 		Client:       acp.Implementation{Name: "legion", Version: "1"},
 		Capabilities: capabilities,
