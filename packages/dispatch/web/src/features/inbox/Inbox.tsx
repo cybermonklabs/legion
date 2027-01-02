@@ -1717,17 +1717,17 @@ function InboxBody({
   // off the four fields, the assignee and the search text with the section it writes, so the
   // list holds every ask the number counts, and keeps the sort, the grouping and the view;
   // choosing All takes the section off alone. Its number is drawn only once the credential
-  // requests and the sign-in have answered, and never at zero: until then, or while the
-  // requests' first read has failed, the part is drawn without it, since a number that counted
-  // an unread list as empty would be no number of the reader's. No switch is drawn beside an
-  // agent narrowing or in the Dismissed view, where a count over the whole inbox would
-  // contradict the list under it.
+  // requests, the waiting plans and the sign-in have answered, and never at zero: until then, or
+  // while the first read of the requests or the plans has failed, the part is drawn without it,
+  // since a number that counted an unread list as empty would be no number of the reader's. No
+  // switch is drawn beside an agent narrowing or in the Dismissed view, where a count over the
+  // whole inbox would contradict the list under it.
   const counted = blockedOnYouCount({
     asksWaiting: askCounts?.asks_waiting,
     credentials,
     list: adoptedInbox ?? [],
     ownAsks: ownAsks ?? [],
-    plans: plansWaiting ?? [],
+    plans: plansWaiting,
     viewer,
     waitingOn,
   });

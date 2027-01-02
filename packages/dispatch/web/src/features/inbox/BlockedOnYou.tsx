@@ -64,11 +64,11 @@ export function blockedOnYouCount({
   readonly credentials: CredentialRequests;
   readonly list: readonly InboxRow[];
   readonly ownAsks: readonly InboxRow[];
-  readonly plans: readonly Pick<WaitingPlan, "at">[];
+  readonly plans: readonly Pick<WaitingPlan, "at">[] | undefined;
   readonly viewer: string | undefined;
   readonly waitingOn: string;
 }): NeedsYou | undefined {
-  if (credentials.status !== "listed") return undefined;
+  if (credentials.status !== "listed" || plans === undefined) return undefined;
   let waiting: NeedsYou | undefined;
   if (!readsOnePerson(waitingOn)) {
     waiting = needsYou(list, credentials.requests, viewer, plans);
