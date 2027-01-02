@@ -1,0 +1,24 @@
+{
+  "name": "s25-unknown-keys",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "files": [
+    {
+      "path": "home/.config/legion/envoy.json",
+      "text": "{\"dispatch\":{\"enabled\":true,\"unexpected\":true,\"b\":1}}"
+    }
+  ],
+  "note": "S25: zod's unrecognized_keys of the strict dispatch section, in file order.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: ${ROOT}/home/.config/legion/envoy.json: unrecognized dispatch key(s): dispatch.unexpected, dispatch.b\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "name": "s28-checkout-invalid",
+  "hook": "session-start",
+  "host": "claude",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
+    "open-asks"
+  ],
+  "stdin": "{\"session_id\":\"s-1\",\"cwd\":\"${ROOT}/work\"}",
+  "files": [
+    {
+      "path": "home/.config/legion/envoy.json",
+      "text": "{\"dispatch\":{\"serverUrl\":\"https://user.example\",\"token\":\"user-token-0001\"}}"
+    },
+    {
+      "path": "work/.envoy/envoy.json",
+      "text": "{nope"
+    }
+  ],
+  "note": "S28: an invalid checkout file with DISPATCH_URL unset.",
+  "recorded": {
+    "stdout": "Dispatch authored-ask summary unavailable: ${ROOT}/work/.envoy/envoy.json: invalid JSON at line 1, column 2\n",
+    "stderr": "",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}
