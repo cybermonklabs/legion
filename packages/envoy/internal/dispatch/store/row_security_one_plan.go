@@ -169,7 +169,7 @@ var firstOnePlanFunctions = []string{
 	"write_suggestions_row_security_stamp()",
 }
 
-var stampsOfDroppedTables = []string{"answer_agreements_row_security_stamp()", "comment_thread_follows_row_security_stamp()"}
+var stampsOfDroppedTables = []string{"answer_agreements_row_security_stamp()", "comment_thread_follows_row_security_stamp()", "decision_keeps_row_security_stamp()"}
 
 // onePlanFunctions are all functions with onePlanSettings: those of 20261231060000_one_plan, and each later one, which names them
 // in its own text.
@@ -321,7 +321,7 @@ func RowSecurityPrimaryKeyReadDownSQL() (string, error) {
 
 func primaryKeyReadStatements(down bool) (string, error) {
 	tables := stampTables(firstOnePlanFunctions)
-	classes, installedClasses := beforeAgreements(beforeUnseenReaders(beforeDirectPosts(RowSecurityClasses))), contentInstalledRegistry()
+	classes, installedClasses := beforeUnseenReaders(beforeDirectPosts(RowSecurityClasses)), contentInstalledRegistry()
 	for _, name := range tables {
 		installed, found := installedClasses[name]
 		if !found {

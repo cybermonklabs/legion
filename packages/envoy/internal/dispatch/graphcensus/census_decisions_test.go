@@ -415,11 +415,11 @@ func TestTheCensusHoldsTheNodeOfEachPersonWhoAgreed(t *testing.T) {
 	document := seedAgreeingStore(t, database).document
 	typedBlock(t, database, document, document.refKey+"#d1", refs.DecisionSupertag, graphstore.StateLive)
 	decision := agreements.Decision{ArtifactID: document.artifactID, BlockID: "d1", TextSHA256: strings.Repeat("a", 64), ChangedVersion: 1}
-	differences := func(when string) (found []Difference) {
+	differences := func(when string, want int) (found []Difference) {
 		t.Helper()
 		var nodes int
-		if err := database.Pool.QueryRow(ctx, `select count(*) from graph_nodes where kind = 'person' and id = 'dora'`).Scan(&nodes); err != nil || nodes != 1 {
-			t.Fatalf("%s the store holds %d nodes of dora (%v), want one", when, nodes, err)
+		if err := database.Pool.QueryRow(ctx, `select count(*) from graph_nodes where kind = 'person' and id = 'dora'`).Scan(&nodes); err != nil || nodes != want {
+			t.Fatalf("%s the store holds %d nodes of dora (%v), want %d", when, nodes, err, want)
 		}
 		held := censusKind(t, storeCensusOf(t, database), graphstore.KindPerson)
 		return append(slices.Clone(held.ReportedRows), held.ReportedNodes...)
@@ -434,14 +434,21 @@ func TestTheCensusHoldsTheNodeOfEachPersonWhoAgreed(t *testing.T) {
 		_, _, err := agreements.Agree(ctx, tx, "dora", decision, agreements.Maker{})
 		return err
 	})
-	if found := differences("while dora agrees"); len(found) > 0 {
-		t.Errorf("while dora agrees the census finds the differences %+v among the people", found)
+	if found := differences("while dora agrees", 0); len(found) > 0 {
+		t.Errorf("while dora agrees and has no node the census finds the differences %+v among the people", found)
+	}
+	write(func(tx pgx.Tx) error {
+		dora := graphstore.PersonNode("dora", model.Actor{Kind: "user", ID: "dora"}, time.Now(), graphstore.NoEvent)
+		return graphstore.Write(ctx, tx, []graphstore.Node{dora}, nil)
+	})
+	if found := differences("with the node of dora", 1); len(found) > 0 {
+		t.Errorf("while dora agrees and has a node the census finds the differences %+v among the people", found)
 	}
 	write(func(tx pgx.Tx) error {
 		_, _, err := agreements.TakeBack(ctx, tx, "dora", decision, agreements.Maker{})
 		return err
 	})
-	if found := differences("with no event"); len(found) != 1 || !strings.Contains(found[0].At, "dora") {
+	if found := differences("with no event", 1); len(found) != 1 || !strings.Contains(found[0].At, "dora") {
 		t.Fatalf("with neither an agreement nor an event of dora the census finds %+v, want one difference, about dora: this test would hold nothing", found)
 	}
 	write(func(tx pgx.Tx) error {
@@ -451,7 +458,7 @@ func TestTheCensusHoldsTheNodeOfEachPersonWhoAgreed(t *testing.T) {
 				jsonb_build_object('artifact_id', $1::text, 'block_id', 'd1', 'changed_version', 1), false from bumped`, document.artifactID)
 		return err
 	})
-	if found := differences("once dora took it back"); len(found) > 0 {
+	if found := differences("once dora took it back", 1); len(found) > 0 {
 		t.Errorf("once dora took it back the census finds the differences %+v among the people", found)
 	}
 }

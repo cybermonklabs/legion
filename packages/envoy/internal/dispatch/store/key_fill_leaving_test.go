@@ -84,3 +84,47 @@ func TestTheGeneratorRefusesALeaveThatItCannotRender(t *testing.T) {
 		}
 	}
 }
+
+func TestTheKeyFillWaitsForNoRowOfATableThatLeftIt(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	waiting := func() string {
+		t.Helper()
+		return readText(t, database, `select coalesce(waits_for, 'nothing') from key_fill_control`)
+	}
+	note := func(migration bool, tables ...string) string {
+		t.Helper()
+		changeRow(t, database, `update key_fill_control set waits_for = null`)
+		for _, table := range tables {
+			if err := database.waitForRow(t.Context(), &unfinishedRowError{table: table, row: "(4,5) of " + table, reason: "a reason"}, table); err != nil {
+				t.Fatal(err)
+			}
+			if noted := waiting(); !strings.Contains(noted, waitsForRowOf+table+", (4,5)") {
+				t.Fatalf("the key fill waits for %q, want a row of %s in it", noted, table)
+			}
+		}
+		if migration {
+			changeRow(t, database, `update key_fill_control set waits_for = concat_ws(E'\n', $1::text, waits_for)`, waitsForMigration)
+		}
+		return waiting()
+	}
+	for _, test := range []struct {
+		name          string
+		tables, stays []string
+	}{
+		{"beside a row of another table", []string{"answer_agreements", "comment_thread_follows", "comments", "decision_keeps"}, []string{"comments"}},
+		{"alone", []string{"decision_keeps"}, nil},
+		{"not at all", []string{"comments"}, []string{"comments"}},
+	} {
+		for _, migration := range []bool{false, true} {
+			want := note(migration, test.stays...)
+			note(migration, test.tables...)
+			if err := database.fillKeys(t.Context(), discardLog, RowSecurityClasses, nil); err != nil {
+				t.Fatal(err)
+			}
+			if waits := waiting(); waits != want {
+				t.Errorf("with a row of a table that left %s, and a migration %t, the key fill waits for %q, want %q", test.name, migration, waits, want)
+			}
+		}
+	}
+}
