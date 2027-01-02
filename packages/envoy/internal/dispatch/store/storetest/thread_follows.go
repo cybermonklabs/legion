@@ -36,16 +36,20 @@ func FollowThreads(t testing.TB, database *store.Store, follows ...ThreadFollow)
 					update issues set last_seq = last_seq + 1 where key = (select issue_key from comments where id = $1) returning last_seq
 				), document as (
 					update artifacts set last_seq = last_seq + 1 where id = (select artifact_id from comments where id = $1) returning last_seq
+				), written as (
+					insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at)
+					select comment.issue_key, comment.artifact_id, coalesce((select last_seq from issue), (select last_seq from document)),
+					       case when $3 then 'thread.follower_added' else 'thread.follower_removed' end, who.actor,
+					       jsonb_build_object('comment_id', comment.id, 'session_id', $2::text, 'by', who.actor),
+					       false, coalesce($4, clock_timestamp())
+					from comments comment
+					cross join lateral (select jsonb_build_object('kind', 'session', 'id', $2::text) as actor) who
+					where comment.id = $1
+					returning id
+				), delivered as (
+					insert into event_delivery_state (id, published_at) select id, now() from written
 				)
-				insert into events (issue_key, artifact_id, seq, type, actor, payload, notify, created_at, published_at)
-				select comment.issue_key, comment.artifact_id, coalesce((select last_seq from issue), (select last_seq from document)),
-				       case when $3 then 'thread.follower_added' else 'thread.follower_removed' end, who.actor,
-				       jsonb_build_object('comment_id', comment.id, 'session_id', $2::text, 'by', who.actor),
-				       false, coalesce($4, clock_timestamp()), now()
-				from comments comment
-				cross join lateral (select jsonb_build_object('kind', 'session', 'id', $2::text) as actor) who
-				where comment.id = $1
-				returning id
+				select id from written
 			`, follow.Root, follow.Session, follow.Follows, since).Scan(&event); err != nil {
 				return err
 			}
