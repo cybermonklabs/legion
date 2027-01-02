@@ -458,6 +458,117 @@ func TestExistingPullLaunchRequiresItsSignedObservation(t *testing.T) {
 			}
 		})
 	}
+	for _, tc := range []struct {
+		name       string
+		head       string
+		base       string
+		renamed    bool
+		lateEvent  bool
+		wantStatus int
+	}{
+		{name: "later_read_same_signed_facts", head: head, base: "main", wantStatus: http.StatusOK},
+		{name: "later_read_same_signed_facts_after_rename", head: head, base: "main", renamed: true, wantStatus: http.StatusOK},
+		{name: "later_read_changed_head", head: strings.Repeat("c", 40), base: "main", wantStatus: http.StatusServiceUnavailable},
+		{name: "later_read_changed_base", head: head, base: "release", wantStatus: http.StatusServiceUnavailable},
+		{name: "late_signed_head_after_read", head: strings.Repeat("c", 40), base: "main", lateEvent: true, wantStatus: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewTaskWorkflowRig(t)
+			observe := startSignedPullIntake(t, rig)
+			at := testserver.DatabaseNow(t, rig.Database.Pool).UTC().Truncate(time.Second).Add(-time.Minute)
+			body := "Dispatch: " + rig.Issue.Key
+			observe(repo, number, repositoryID, pullID, at, "opened", body)
+			rig.SetPlan(t, map[string]any{"id": "checker", "role": "tester", "repository": repo, "pull_request": number})
+			team := uuid.NewString()
+			attempt := rig.Take(t, "checker", team)
+			currentRepo := repo
+			if tc.renamed {
+				currentRepo = renamedRepo
+				observe(currentRepo, number, repositoryID, pullID, at.Add(time.Second), "edited", body)
+			}
+			updated := at.Add(2 * time.Second)
+			serveSignedLaunchRefresh(t, rig, currentRepo, number, repositoryID, pullID, tc.head, tc.base, updated)
+			runLegacyPullReconcile(t, rig)
+			requireRead := func() {
+				t.Helper()
+				if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
+					where repo = $1 and number = $2 and pull_repository_id = $3 and pull_request_id = $4
+					  and head_sha = $5 and base_ref = $6 and state = 'open' and event_at = $7 and checked_at is not null`,
+					currentRepo, number, repositoryID, pullID, tc.head, tc.base, updated); got != 1 {
+					t.Fatalf("the reconcile pass left %d rows with the provider's updated facts and time, want one", got)
+				}
+			}
+			requireRead()
+			confirm := func(want int) *report.Placement {
+				t.Helper()
+				binding := report.Binding{TeamRun: team, BindingID: uuid.NewString(), Repository: currentRepo, PullRequest: number,
+					Revision: tc.head, ReadinessRevision: rig.LaunchRevision(t, attempt)}
+				requests := rig.Github.Requests()
+				answer := rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon, binding)
+				launches := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2`,
+					rig.Issue.Key, attempt)
+				t.Logf("launch confirmation HTTP %d, saved launches %d, GitHub calls %d", answer.Code, launches, rig.Github.Requests()-requests)
+				if rig.Github.Requests() != requests {
+					t.Fatal("launch confirmation read GitHub")
+				}
+				if want == http.StatusServiceUnavailable {
+					apitest.RequireRefused(t, answer, want, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+					if launches != 0 {
+						t.Fatalf("pending confirmation saved %d launches, want zero", launches)
+					}
+					return nil
+				}
+				placement := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the signed facts after reconcile", answer, want)).Placement
+				if launches != 1 {
+					t.Fatalf("confirmation saved %d launches, want one", launches)
+				}
+				return placement
+			}
+			if tc.lateEvent || tc.wantStatus == http.StatusServiceUnavailable {
+				if got := apitest.CountRows(t, rig.Database, `select count(*) from pull_request_heads
+					where repo = $1 and number = $2 and signed_launch_observation is null`, currentRepo, number); got != 1 {
+					t.Errorf("the material change cleared the signed observation in %d rows, want one", got)
+				}
+			}
+			if tc.lateEvent {
+				confirm(http.StatusServiceUnavailable)
+				observe(repo, number, repositoryID, pullID, at.Add(time.Second), "synchronize", body,
+					func(fields map[string]any) { fields["sha"] = tc.head })
+				requireRead()
+			}
+			if got := confirm(tc.wantStatus); tc.wantStatus == http.StatusOK {
+				want := report.Placement{Workspace: "issue", PlaceKey: rig.Issue.Key, Repository: currentRepo,
+					PullRequest: number, Revision: tc.head, RepositoryID: repositoryID, PullID: pullID}
+				if got == nil || *got != want {
+					t.Fatalf("saved placement = %+v, want %+v", got, want)
+				}
+			}
+		})
+	}
+}
+
+func serveSignedLaunchRefresh(t *testing.T, rig testserver.TaskWorkflowRig, repo string, number int, repositoryID, pullID int64, head, base string, at time.Time) {
+	t.Helper()
+	rig.ServeRepositoryRead(repo)
+	owner, name, _ := strings.Cut(repo, "/")
+	repository := map[string]any{"id": repositoryID, "full_name": repo, "name": name, "owner": map[string]string{"login": owner}}
+	url := fmt.Sprintf("https://github.com/%s/pull/%d", repo, number)
+	pullPath := fmt.Sprintf("/repos/%s/pulls/%d", repo, number)
+	rig.Github.Answer(http.MethodGet, pullPath, func(w http.ResponseWriter, _ *http.Request) {
+		core.WriteJSON(w, http.StatusOK, map[string]any{
+			"id": pullID, "number": number, "state": "open", "title": "Add widget support", "body": "Dispatch: " + rig.Issue.Key,
+			"html_url": url, "updated_at": at.Format(time.RFC3339), "user": map[string]string{"login": "example-author"},
+			"head": map[string]any{"sha": head, "ref": "legion/work", "repo": repository},
+			"base": map[string]any{"sha": signedPullBase, "ref": base, "repo": repository},
+		})
+	})
+	rig.Github.Answer(http.MethodGet, pullPath+"/commits", func(w http.ResponseWriter, _ *http.Request) {
+		core.WriteJSON(w, http.StatusOK, []any{})
+	})
+	if err := delivery.NewAttributor().LeaveLinkedHeadsUnread(t.Context(), rig.Database.Pool, []string{url}); err != nil {
+		t.Fatal(err)
+	}
 }
 
 const signedPullBase = "0000000000000000000000000000000000000001"
@@ -1163,8 +1274,8 @@ func TestDefaultCheckerRecoversRepositoryProofAfterReadingARenamedPull(t *testin
 	if current := read(); current.InRepository != nil {
 		t.Fatalf("the ordinary read should leave repository proof unread at the new update: %+v", current)
 	}
-	apitest.WantStatus(t, "refuse the first checker confirmation while repository proof is unread",
-		rig.Call(t, http.MethodPut, path, rig.Daemon, launch()), http.StatusConflict)
+	apitest.RequireRefused(t, rig.Call(t, http.MethodPut, path, rig.Daemon, launch()),
+		http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
 	if n := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2`, rig.Issue.Key, attempt); n != 0 {
 		t.Fatalf("the refused confirmation stored %d launches", n)
 	}
@@ -1361,8 +1472,12 @@ func TestRenamedCheckerConfirmationTracksHeadRepositoryProof(t *testing.T) {
 				t.Fatalf("current proof at %s after %s = %+v, want the same open pull and head with its updated proof: %v", renamed, tc.name, current, err)
 			}
 			fresh := makeBinding(second, "session-new-renamed-checker")
-			apitest.WantStatus(t, "refuse a first confirmation without current own-repository proof",
-				rig.Call(t, http.MethodPut, pathOf(second), rig.Daemon, fresh), http.StatusConflict)
+			response := rig.Call(t, http.MethodPut, pathOf(second), rig.Daemon, fresh)
+			if tc.deleted {
+				apitest.WantStatus(t, "refuse a first confirmation with a deleted head repository", response, http.StatusConflict)
+			} else {
+				apitest.RequireRefused(t, response, http.StatusServiceUnavailable, "RUN_REPORT_PULL_IDENTITY_UNAVAILABLE")
+			}
 			apitest.WantStatus(t, "refuse an exact replay without current own-repository proof",
 				rig.Call(t, http.MethodPut, pathOf(first), rig.Daemon, saved), http.StatusConflict)
 			var launches int

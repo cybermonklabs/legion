@@ -764,6 +764,7 @@ func openNextChangePulls(t *testing.T, f testserver.TaskSettlementFixture, pulls
 		f.ServeTaskPullIdentity(apitest.SettlementRepo, pull.pull)
 		apitest.WriteHead(t, f.Database, apitest.SettlementRepo, pull.pull, pull.head, "open", f.Issue.Key)
 		apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, pull.pull)
+		apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, pull.pull)
 	}
 	apitest.SeedExec(t, f.Database, "the pulls' complete issue attribution",
 		`update pull_request_heads set attribution_complete = true where repo = $1 and issue_key = $2`, apitest.SettlementRepo, f.Issue.Key)
@@ -801,6 +802,7 @@ func (w nextChangeWork) merged(t *testing.T, f testserver.TaskSettlementFixture)
 		t.Fatal(err)
 	}
 	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, w.pull)
+	apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, w.pull)
 }
 
 func nextChangeMergerOf(t *testing.T, w workflowstore.TaskWorkflow, task string) workflowstore.TaskSlot {

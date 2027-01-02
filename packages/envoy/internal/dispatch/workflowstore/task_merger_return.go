@@ -43,11 +43,19 @@ func (w *TaskWorkflow) ConvertedMerger(a *TaskAttempt) bool {
 // MergerSource returns the work a generated merger attempt merges: its input of the task the
 // merger serves. It is nil for any other attempt.
 func (w *TaskWorkflow) MergerSource(a *TaskAttempt) *TaskAttempt {
+	if a == nil || !GeneratedMerger(a.TaskKey) {
+		return nil
+	}
+	return w.GeneratedMergeTaskSource(a)
+}
+
+// GeneratedMergeTaskSource returns the producer whose pull the generated merger or retro handles.
+func (w *TaskWorkflow) GeneratedMergeTaskSource(a *TaskAttempt) *TaskAttempt {
 	if a == nil {
 		return nil
 	}
 	duty, generated := generatedTaskOf(a.TaskKey)
-	if !generated || duty.role != generatedMerger {
+	if !generated || duty.role != generatedMerger && duty.role != generatedRetro {
 		return nil
 	}
 	for _, edge := range a.Inputs {

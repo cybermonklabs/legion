@@ -520,11 +520,13 @@ func recordSignedLaunchObservation(ctx context.Context, tx pgx.Tx, head PullRequ
 		return nil
 	}
 	_, err := tx.Exec(ctx, `
-		update pull_request_heads h set signed_launch_observation = `+store.PullRequestLaunchObservation+`
+		update pull_request_heads h set signed_launch_observation =
+			jsonb_build_array(lower(h.repo)) || `+store.PullRequestLaunchFacts+` ||
+			jsonb_build_array(extract(epoch from $9::timestamptz))
 		where h.repo = $1 and h.number = $2
-		  and (h.pull_repository_id, h.pull_request_id, h.head_sha, h.head_ref, h.base_ref, h.state, h.event_at)
-		      = ($3, $4, $5, $6, $7, $8, $9)
-		  and h.signed_launch_observation is distinct from `+store.PullRequestLaunchObservation,
+		  and (h.pull_repository_id, h.pull_request_id, h.head_sha, h.head_ref, h.base_ref, h.state)
+		      = ($3, $4, $5, $6, $7, $8)
+		  and `+store.RecordedPullRequestLaunchFacts+` is distinct from `+store.PullRequestLaunchFacts,
 		head.Repo, head.Number, head.PullRepositoryID, head.PullRequestID, head.HeadSHA, head.HeadRef, head.BaseRef, head.State, head.EventAt)
 	return err
 }

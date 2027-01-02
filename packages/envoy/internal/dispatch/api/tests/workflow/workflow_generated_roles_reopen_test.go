@@ -89,6 +89,7 @@ func (r reopenRig) deliver(t *testing.T, m reopenMerge) string {
 	})
 	apitest.WriteKnownMergeOnBase(t, r.Database, apitest.SettlementRepo, m.number, m.head, r.Issue.Key, "main", m.landed)
 	apitest.VerifyFixturePullRepository(t, r.Database, apitest.SettlementRepo, m.number)
+	apitest.HoldFixtureSignedLaunchObservation(t, r.Database, apitest.SettlementRepo, m.number)
 	if !apitest.TaskAttemptIn(t, r.Workflow(t), attempt).Delivered {
 		t.Fatalf("the protected merge of %s did not deliver its attempt %s", m.task, attempt)
 	}

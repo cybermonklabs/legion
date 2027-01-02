@@ -119,7 +119,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 			return nil, core.ErrReportStale
 		}
 		if identity.Known() {
-			current, err := readLockedTaskPullHead(ctx, write.tx, placement.Repository, placement.PullRequest)
+			current, err := readLockedTaskPullHeadForPull(ctx, write.tx, report.ResultPullRequest{Repository: placement.Repository, Number: placement.PullRequest})
 			if err != nil {
 				return nil, err
 			}

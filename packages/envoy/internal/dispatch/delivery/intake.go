@@ -53,19 +53,20 @@ var ompSessionTrailer = regexp.MustCompile(`(?m)^Omp-Session:\s*(\S+)\s*$`)
 const IntakeCaller = "webhook_intake"
 
 type Intake struct {
-	pool        *store.Pool
-	github      *githubapp.Client
-	events      *events.Broker
-	windowRepos []string
-	windowCI    CIRecords
-	cancels     []cancel.Entry
-	pushes      ArchitectureImports
-	settings    *SettingsCache
-	attributor  *Attributor
-	records     heldRecordWatch
-	openHeads   openHeadMarks
-	projections *ProjectionTimer
-	outcomes    *EventOutcomes
+	pool                 *store.Pool
+	github               *githubapp.Client
+	events               *events.Broker
+	windowRepos          []string
+	windowCI             CIRecords
+	cancels              []cancel.Entry
+	pushes               ArchitectureImports
+	settings             *SettingsCache
+	attributor           *Attributor
+	records              heldRecordWatch
+	openHeads            openHeadMarks
+	projections          *ProjectionTimer
+	outcomes             *EventOutcomes
+	signedLaunchRecovery signedLaunchCursor
 	heldDurable
 }
 

@@ -186,18 +186,19 @@ var eventTables = []struct{ name, key string }{
 
 var (
 	ownOfEachRun = map[string]bool{
-		"check_state_pull_scope_owed.generation":  true,
-		"check_states_owed.id":                    true,
-		"events.id":                               true,
-		"issue_last_event.last_event_id":          true,
-		"merge_group_cancel_events.id":            true,
-		"merge_window_dispatch_changes.id":        true,
-		"merge_window_dispatch_changes.source_id": true,
-		"merge_window_events.id":                  true,
-		"pull_request_heads.read_inputs_digest":   true,
-		"pull_request_heads.unread_marks":         true,
-		"pull_request_window_checks.version":      true,
-		"pull_request_window_facts.queue_request": true,
+		"check_state_pull_scope_owed.generation":       true,
+		"check_states_owed.id":                         true,
+		"events.id":                                    true,
+		"issue_last_event.last_event_id":               true,
+		"merge_group_cancel_events.id":                 true,
+		"merge_window_dispatch_changes.id":             true,
+		"merge_window_dispatch_changes.source_id":      true,
+		"merge_window_events.id":                       true,
+		"pull_request_heads.read_inputs_digest":        true,
+		"pull_request_heads.signed_launch_facts_order": true,
+		"pull_request_heads.unread_marks":              true,
+		"pull_request_window_checks.version":           true,
+		"pull_request_window_facts.queue_request":      true,
 	}
 	marksOfAnIssue = map[string]bool{"check_state_pull_scope_owed": true, "check_states_owed": true}
 )

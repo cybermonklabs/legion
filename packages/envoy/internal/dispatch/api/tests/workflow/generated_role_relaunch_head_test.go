@@ -58,6 +58,7 @@ func TestAGeneratedRoleLaunchesAgainOnlyAtTheApprovedHeadOrAfterDelivery(t *test
 					t.Fatal(err)
 				}
 				apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+				apitest.HoldFixtureSignedLaunchObservation(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
 			}
 			see(approved, "open")
 			work, implementer := f.Take(t, "work", f.Team), f.Worker(t, "session-relaunch-head-implementer")
