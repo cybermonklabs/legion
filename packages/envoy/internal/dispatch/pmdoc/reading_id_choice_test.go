@@ -25,32 +25,24 @@ type readingIDChoiceInput struct {
 }
 
 type readingIDChoiceCase struct {
-	name, live, upload string
-	outside            []string
-	decorate           func(live, next []*Node)
-	want               map[string]string
-	adjacencyControl   bool
-	leastControl       bool
+	name             string
+	live, upload     *Node
+	outside          []string
+	decorate         func(live, next []*Node)
+	want             map[string]string
+	adjacencyControl bool
+	leastControl     bool
 }
 
 func readingIDChoiceRead(t *testing.T, test readingIDChoiceCase) (*readingIDChoiceInput, string) {
 	t.Helper()
-	live, err := Parse(test.live)
-	if err != nil {
-		t.Fatalf("parse live fixture: %v\nlive: %q", err, test.live)
-	}
+	live, next := cloneNode(test.live), cloneNode(test.upload)
+	EnsureBlockIDs(live)
 	livePaths := blockPaths(live)
 	for block := range livePaths {
 		if IsTypedBlock(block.Type) {
 			return nil, "typed blocks outside the oracle domain"
 		}
-	}
-	if strings.Contains(test.upload, "<<id ") {
-		return nil, "typed blocks outside the oracle domain"
-	}
-	next, err := parseUnstamped(test.upload, NewWriteBudget())
-	if err != nil {
-		t.Fatalf("parse uploaded fixture: %v\nupload: %q", err, test.upload)
 	}
 	nextPaths := blockPaths(next)
 	for block := range nextPaths {
@@ -58,7 +50,7 @@ func readingIDChoiceRead(t *testing.T, test readingIDChoiceCase) (*readingIDChoi
 			return nil, "typed blocks outside the oracle domain"
 		}
 	}
-	liveTree, nextTree, sets, fits := oracleReadTexts(test.live, test.upload)
+	liveTree, nextTree, sets, fits := oracleReadTrees(test.live, test.upload)
 	if !fits {
 		return nil, "oracle enumeration exceeds its step limit"
 	}
@@ -73,11 +65,11 @@ func readingIDChoiceRead(t *testing.T, test readingIDChoiceCase) (*readingIDChoi
 		for i, path := range order {
 			nodes[i] = byPath[path]
 			if nodes[i] == nil {
-				t.Fatalf("the parsed tree has no oracle block at %s", path)
+				t.Fatalf("the tree has no oracle block at %s", path)
 			}
 		}
 		if len(nodes) != len(paths) {
-			t.Fatalf("the oracle has %d blocks, the parsed tree %d", len(nodes), len(paths))
+			t.Fatalf("the oracle has %d blocks, the tree %d", len(nodes), len(paths))
 		}
 		return nodes
 	}
@@ -334,8 +326,8 @@ func readingIDChoiceCompare(t *testing.T, test readingIDChoiceCase, input *readi
 	want, got := input.expected(chosen), input.actual(t, pairs)
 	if !maps.Equal(got, want) {
 		rank := input.rank(chosen)
-		t.Errorf("%s: complete chosen carries %s, want %s; oracle strict readings=%d, primary=(unchanged %d, moves %d, edits %d), tie=(carries %d, adjacency %d), partners=%v\nlive: %q\nupload: %q",
-			path, standInPaths(got), standInPaths(want), len(input.strict), chosen.unchanged, chosen.moves, chosen.edits, rank.carried, rank.adjacent, chosen.match, test.live, test.upload)
+		t.Errorf("%s: complete chosen carries %s, want %s; oracle strict readings=%d, primary=(unchanged %d, moves %d, edits %d), tie=(carries %d, adjacency %d), partners=%v\nlive:\n%s\nupload:\n%s",
+			path, standInPaths(got), standInPaths(want), len(input.strict), chosen.unchanged, chosen.moves, chosen.edits, rank.carried, rank.adjacent, chosen.match, described(test.live), described(test.upload))
 	}
 }
 
@@ -379,52 +371,52 @@ func TestWholeStrictReadingIDChoiceTieFixtures(t *testing.T) {
 	for _, test := range []readingIDChoiceCase{
 		{
 			name: "sorted gap prefers adjacent copies to separated earlier partners",
-			live: "x\n\nx\n", upload: "x\n\ny\n\nx\n\nx\n",
+			live: recordedWithoutIDs(t, "x\n\nx\n"), upload: recordedWithoutIDs(t, "x\n\ny\n\nx\n\nx\n"),
 			want: map[string]string{"0": "2", "1": "3"}, adjacencyControl: true,
 		},
 		{
 			name: "sorted gap takes the least of equally adjacent runs",
-			live: "x\n\nx\n", upload: "x\n\nx\n\nx\n",
+			live: recordedWithoutIDs(t, "x\n\nx\n"), upload: recordedWithoutIDs(t, "x\n\nx\n\nx\n"),
 			want: map[string]string{"0": "0", "1": "1"}, leastControl: true,
 		},
 		{
 			name: "unpaired live blocks sort after every uploaded partner",
-			live: "x\n\nx\n\nx\n", upload: "x\n\nx\n",
+			live: recordedWithoutIDs(t, "x\n\nx\n\nx\n"), upload: recordedWithoutIDs(t, "x\n\nx\n"),
 			want: map[string]string{"0": "0", "1": "1"}, leastControl: true,
 		},
 		{
 			name: "sorted gap includes adjacency into its forced right boundary",
-			live: "x\n\nx\n\nEnd.\n", upload: "x\n\nx\n\n---\n\nx\n\nx\n\nEnd.\n",
+			live: recordedWithoutIDs(t, "x\n\nx\n\nEnd.\n"), upload: recordedWithoutIDs(t, "x\n\nx\n\n---\n\nx\n\nx\n\nEnd.\n"),
 			want: map[string]string{"0": "3", "1": "4", "2": "5"}, adjacencyControl: true,
 		},
 		{
 			name: "partition boundary joins adjacent repeated kinds",
-			live: "***\n\n***\n\nx\n\nx\n", upload: "***\n\n***\n\n***\n\nx\n\nx\n",
+			live: recordedWithoutIDs(t, "***\n\n***\n\nx\n\nx\n"), upload: recordedWithoutIDs(t, "***\n\n***\n\n***\n\nx\n\nx\n"),
 			want: map[string]string{"0": "1", "1": "2", "2": "3", "3": "4"}, adjacencyControl: true,
 		},
 		{
 			name: "unchanged item descendants participate in the complete tie",
-			live: "- x\n\n  y\n- x\n\n  y\n", upload: "- x\n\n  y\n- z\n\n  y\n- x\n\n  y\n- x\n\n  y\n",
+			live: recordedWithoutIDs(t, "- x\n\n  y\n- x\n\n  y\n"), upload: recordedWithoutIDs(t, "- x\n\n  y\n- z\n\n  y\n- x\n\n  y\n- x\n\n  y\n"),
 			want: map[string]string{"0": "0", "0/0": "0/2", "0/0/0": "0/2/0", "0/0/1": "0/2/1", "0/1": "0/3", "0/1/0": "0/3/0", "0/1/1": "0/3/1"}, adjacencyControl: true,
 		},
 		{
 			name: "moves choose adjacency in the complete matching not just its chain",
-			live: "x\n\nU\n\nx\n", upload: "x\n\nx\n\nU\n",
+			live: recordedWithoutIDs(t, "x\n\nU\n\nx\n"), upload: recordedWithoutIDs(t, "x\n\nx\n\nU\n"),
 			want: map[string]string{"0": "1", "1": "2", "2": "0"}, adjacencyControl: true,
 		},
 		{
 			name: "moves include adjacency to the forced successor",
-			live: "x\n\nU\n\nx\n", upload: "U\n\nx\n\nx\n",
+			live: recordedWithoutIDs(t, "x\n\nU\n\nx\n"), upload: recordedWithoutIDs(t, "U\n\nx\n\nx\n"),
 			want: map[string]string{"0": "2", "1": "0", "2": "1"}, adjacencyControl: true,
 		},
 		{
 			name: "whole content carries outrank an earlier written equal copy",
-			live: "x\n\nx\n\nx\n", upload: "x\n\nx\n", outside: []string{"0"},
+			live: recordedWithoutIDs(t, "x\n\nx\n\nx\n"), upload: recordedWithoutIDs(t, "x\n\nx\n"), outside: []string{"0"},
 			want: map[string]string{"1": "0", "2": "1"},
 		},
 		{
 			name: "unique whole content overrides the strict reading without duplicate carries",
-			live: "x\n\nx\n", upload: "x\n\nx\n",
+			live: recordedWithoutIDs(t, "x\n\nx\n"), upload: recordedWithoutIDs(t, "x\n\nx\n"),
 			decorate: func(live, next []*Node) {
 				live[0].Attrs.carried = carriedAttrs{"outside": "first"}
 				next[1].Attrs.carried = carriedAttrs{"outside": "first"}
@@ -439,7 +431,7 @@ func TestWholeStrictReadingIDChoiceTieFixtures(t *testing.T) {
 			}
 			chosen := input.choose(false, false)
 			if want := input.expected(chosen); !maps.Equal(want, test.want) {
-				t.Fatalf("oracle choice %s, hand-checked carries %s; partners=%v, tie=%+v\nlive: %q\nupload: %q", standInPaths(want), standInPaths(test.want), chosen.match, input.rank(chosen), test.live, test.upload)
+				t.Fatalf("oracle choice %s, hand-checked carries %s; partners=%v, tie=%+v\nlive:\n%s\nupload:\n%s", standInPaths(want), standInPaths(test.want), chosen.match, input.rank(chosen), described(test.live), described(test.upload))
 			}
 			for _, control := range []struct {
 				name          string
@@ -489,7 +481,7 @@ func TestWholeStrictReadingIDChoiceOnDecidedRowsAndDrawnTrees(t *testing.T) {
 		got := alignForTest(input.live, input.next, nil, alignBudget)
 		if got.fellBack {
 			counts["incomplete strict alignment; not compared"]++
-			t.Logf("%s: incomplete strict alignment, not a tie comparison; charged=%d, undecided=%d\nlive: %q\nupload: %q", test.name, got.charged, len(got.undecided), test.live, test.upload)
+			t.Logf("%s: incomplete strict alignment, not a tie comparison; charged=%d, undecided=%d\nlive:\n%s\nupload:\n%s", test.name, got.charged, len(got.undecided), described(test.live), described(test.upload))
 			return
 		}
 		counts["complete strict alignment compared"]++
@@ -502,25 +494,25 @@ func TestWholeStrictReadingIDChoiceOnDecidedRowsAndDrawnTrees(t *testing.T) {
 	}
 	for _, group := range alignRowGroups() {
 		for _, row := range group.rows {
-			check(readingIDChoiceCase{name: "ids/" + group.name + "/" + row.name, live: row.live, upload: row.upload})
+			check(readingIDChoiceCase{name: "ids/" + group.name + "/" + row.name, live: recordedWithoutIDs(t, row.live), upload: recordedWithoutIDs(t, row.upload)})
 		}
 	}
 	for _, row := range alignStandRows() {
-		check(readingIDChoiceCase{name: "alignment stand-ins/" + row.name, live: row.live, upload: row.upload})
+		check(readingIDChoiceCase{name: "alignment stand-ins/" + row.name, live: recordedWithoutIDs(t, row.live), upload: recordedWithoutIDs(t, row.upload)})
 	}
 	for _, row := range standInRows {
 		if row.noBlocks {
-			counts["empty non-markdown tree outside oracleReadTexts"]++
+			counts["empty non-markdown tree outside oracleReadTrees"]++
 			continue
 		}
-		check(readingIDChoiceCase{name: "decided stand-ins/" + row.name, live: row.live, upload: row.upload, outside: row.outside})
+		check(readingIDChoiceCase{name: "decided stand-ins/" + row.name, live: recordedWithoutIDs(t, row.live), upload: recordedWithoutIDs(t, row.upload), outside: row.outside})
 	}
 	const draws = 192
 	for seed := range uint64(draws) {
 		random := rand.New(rand.NewPCG(seed, 7439))
-		live, upload, shaped := oracleDrawnPair(random)
-		if !shaped {
-			counts["draw rejected by render/parse shape guard"]++
+		live, upload, writable := oracleDrawnPair(random)
+		if !writable {
+			counts["draw that no Markdown writes or that its edits leave as it was"]++
 			continue
 		}
 		before := counts["complete strict alignment compared"]

@@ -14,11 +14,9 @@ type alignRow struct {
 
 func TestAnUploadKeepsTheIDsEachAlignmentRowNames(t *testing.T) {
 	t.Parallel()
-	alignRowsRun(t, func(t *testing.T, row alignRow, live *Node, upload string) map[string]string {
-		next, err := ParseForWrite(upload, live)
-		if err != nil {
-			t.Fatalf("ParseForWrite: %v", err)
-		}
+	alignRowsRun(t, func(t *testing.T, _ alignRow, live, next *Node) map[string]string {
+		matched(t, next, live, alignBudget)
+		EnsureBlockIDs(next)
 		ids := map[string]string{}
 		seen := map[string]string{}
 		for node, path := range blockPaths(next) {
@@ -37,26 +35,16 @@ func TestAnUploadKeepsTheIDsEachAlignmentRowNames(t *testing.T) {
 
 func alignRowsAtBudget(t *testing.T, live *Node, markdown string, budget int) (*Node, map[string]string, map[*Node]*Node, *alignRef) {
 	t.Helper()
-	unstamped, err := parseUnstamped(markdown, NewWriteBudget())
-	if err != nil {
-		t.Fatalf("parse the upload: %v", err)
-	}
+	unstamped, next := recordedWithoutIDs(t, markdown), recordedWithoutIDs(t, markdown)
 	written := writtenBlockIDs(unstamped)
 	ref := newAlignRef(StripAnchorMarks(live), unstamped, written)
-	parsed, err := parseUnstamped(markdown, NewWriteBudget())
+	aligned := matched(t, next, live, budget)
+	EnsureBlockIDs(next)
+	stands, err := aligned.In(live, next)
 	if err != nil {
-		t.Fatalf("parse the upload: %v", err)
+		t.Fatalf("the match's stand-ins: %v", err)
 	}
-	aligned, err := carryBlockIDsWithin(parsed, live, written, budget)
-	if err != nil {
-		t.Fatalf("carry the ids: %v", err)
-	}
-	EnsureBlockIDs(parsed)
-	stands, err := aligned.In(live, parsed)
-	if err != nil {
-		t.Fatalf("the carry's stand-ins: %v", err)
-	}
-	return parsed, written, stands, ref
+	return next, written, stands, ref
 }
 
 type alignStandRow struct {
@@ -251,14 +239,20 @@ func alignRowsAcrossRules() []alignRow {
 	}
 }
 
-func alignRowUpload(upload string, liveIDs map[string]string) string {
-	for path, id := range liveIDs {
-		upload = strings.ReplaceAll(upload, "<<id "+path+">>", id)
+const alignRowLiveID = "id-of-live-"
+
+func alignRowUpload(t *testing.T, markdown string, liveIDs map[string]string) *Node {
+	t.Helper()
+	upload := recordedWithoutIDs(t, markdown)
+	for block := range blockPaths(upload) {
+		if path, named := strings.CutPrefix(block.ID(), alignRowLiveID); named {
+			block.SetID(liveIDs[path])
+		}
 	}
 	return upload
 }
 
-func alignRowsRun(t *testing.T, upload func(t *testing.T, row alignRow, live *Node, markdown string) map[string]string) {
+func alignRowsRun(t *testing.T, upload func(t *testing.T, row alignRow, live, next *Node) map[string]string) {
 	t.Helper()
 	for _, group := range alignRowGroups() {
 		t.Run(group.name, func(t *testing.T) {
@@ -272,8 +266,7 @@ func alignRowsRun(t *testing.T, upload func(t *testing.T, row alignRow, live *No
 						liveIDs[path] = node.ID()
 						held[node.ID()] = path
 					}
-					markdown := alignRowUpload(row.upload, liveIDs)
-					ids := upload(t, row, live, markdown)
+					ids := upload(t, row, live, alignRowUpload(t, row.upload, liveIDs))
 					for _, kept := range row.keep {
 						for _, pair := range alignRowSubtree(liveIDs, kept[0], kept[1]) {
 							want := liveIDs[pair[0]]
@@ -295,7 +288,7 @@ func alignRowsRun(t *testing.T, upload func(t *testing.T, row alignRow, live *No
 						}
 					}
 					if t.Failed() {
-						t.Logf("live:\n%s\nupload:\n%s\nids by path: %v", row.live, markdown, ids)
+						t.Logf("live:\n%s\nupload:\n%s\nids by path: %v", row.live, row.upload, ids)
 					}
 				})
 			}
@@ -606,7 +599,7 @@ func alignRowsTypedIDChanges() []alignRow {
 			keep: [][2]string{{"0/0", "2/0"}, {"1", "0"}, {"2", "1"}}},
 		{name: "a renamed callout holding a list: the list keeps its ids", live: alignRowDoc(alignRowCallout("r1", "Req text.", "- ra\n- rb")), upload: alignRowDoc(alignRowCallout("r2", "Req text.", "- ra\n- rb")),
 			keep: [][2]string{{"0/0", "0/0"}, {"0/1*", "0/1"}}},
-		{name: "a callout writing a moved paragraph's id keeps that id, and the paragraph takes a fresh one", live: alignRowDoc("Mover.", "A", "B"), upload: alignRowDoc("A", alignRowCallout("<<id 0>>", "Note."), "B", "Mover."),
+		{name: "a callout writing a moved paragraph's id keeps that id, and the paragraph takes a fresh one", live: alignRowDoc("Mover.", "A", "B"), upload: alignRowDoc("A", alignRowCallout(alignRowLiveID+"0", "Note."), "B", "Mover."),
 			keep: [][2]string{{"1", "0"}, {"0", "1"}, {"2", "2"}}, fresh: []string{"3"}},
 	}
 }

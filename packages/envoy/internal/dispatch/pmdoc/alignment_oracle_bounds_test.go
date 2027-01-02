@@ -20,22 +20,12 @@ func TestTheStandInOracleRequiresDroppedValueAndForcedPlaces(t *testing.T) {
 		for _, budget := range []int{alignBudget, 0} {
 			t.Run(fmt.Sprintf("%s at %d", row.name, budget), func(t *testing.T) {
 				t.Parallel()
-				live, err := Parse(row.live)
-				if err != nil {
-					t.Fatal(err)
-				}
-				EnsureBlockIDs(live)
+				live := recorded(t, row.live)
 				if row.droppedValue {
 					live.Children[0].Attrs.carried = carriedAttrs{"outside": "a browser value"}
 				}
-				next, err := parseUnstamped(row.upload, NewWriteBudget())
-				if err != nil {
-					t.Fatal(err)
-				}
-				aligned, err := carryBlockIDsWithin(next, live, writtenBlockIDs(next), budget)
-				if err != nil {
-					t.Fatal(err)
-				}
+				next := recordedWithoutIDs(t, row.upload)
+				aligned := matched(t, next, live, budget)
 				EnsureBlockIDs(next)
 				if row.droppedValue && next.Children[0].ID() == live.Children[0].ID() {
 					t.Fatal("the upload kept the id of the paragraph whose value it dropped")
@@ -50,12 +40,12 @@ func TestTheStandInOracleRequiresDroppedValueAndForcedPlaces(t *testing.T) {
 				}
 				asked := func(string, string) bool { return true }
 				exempt := func(string) bool { return budget == 0 }
-				failure, fits := oracleStands(row.live, row.upload, paths, asked, exempt)
+				failure, fits := oracleStands(recordedWithoutIDs(t, row.live), recordedWithoutIDs(t, row.upload), paths, asked, exempt)
 				if !fits || failure != "" {
 					t.Fatalf("the complete places are refused: fits=%t failure=%s", fits, failure)
 				}
 				delete(paths, row.at)
-				failure, fits = oracleStands(row.live, row.upload, paths, asked, exempt)
+				failure, fits = oracleStands(recordedWithoutIDs(t, row.live), recordedWithoutIDs(t, row.upload), paths, asked, exempt)
 				if !fits || !strings.Contains(failure, "live "+row.at+" keeps its id") {
 					t.Fatalf("the oracle did not identify the missing required place %s: fits=%t failure=%s", row.at, fits, failure)
 				}

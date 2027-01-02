@@ -82,11 +82,7 @@ func insertedBlocks(t *testing.T, doc *Node, mint func() string) []*Node {
 	}
 	blocks := []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some(mint())}, Children: []*Node{{Type: "text", Text: text}}}}
 	for _, markdown := range []string{"- inserted item\n", "1. inserted item\n", ":::callout{kind=\"note\" title=\"Inserted\"}\nInserted body.\n:::\n"} {
-		parsed, err := ParseWithBlockIDs(markdown, mint)
-		if err != nil || len(parsed.Children) != 1 {
-			t.Fatalf("parse the inserted block %q: %v", markdown, err)
-		}
-		blocks = append(blocks, parsed.Children[0])
+		blocks = append(blocks, recordedWithIDs(t, markdown, mint).Children...)
 	}
 	return blocks
 }

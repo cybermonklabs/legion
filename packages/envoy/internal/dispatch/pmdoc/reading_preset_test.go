@@ -7,9 +7,9 @@ import "testing"
 func TestTheSearchFromTheChainsAgreedPairsReadsTheWholeSearchesReadings(t *testing.T) {
 	t.Parallel()
 	compared := 0
-	for _, s := range alignSamples() {
+	for _, s := range alignSamples(t) {
 		compare := func(unrestricted bool) (*alignedUpload, int) {
-			live, next := s.trees(t)
+			live, next := s.trees()
 			presets := 0
 			got := alignProbedForTest(live, next, writtenBlockIDs(next), 4*alignBudget,
 				alignOptions{unrestricted: unrestricted, preset: func(pairs int) { presets += pairs }})

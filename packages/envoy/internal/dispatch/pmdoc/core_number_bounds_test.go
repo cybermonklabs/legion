@@ -33,9 +33,11 @@ func yjsTreeOf(t *testing.T, elementType string, attributes map[string]any) (*No
 	return Read(frag)
 }
 
+var levelsTheEditorCannotHold = []any{0, math.Copysign(0, -1), -1, 7, math.MaxInt32, int64(1) << 40, 1e300}
+
 func TestAHeadingLevelTheEditorCannotHoldNeverReachesTheRenderer(t *testing.T) {
 	t.Parallel()
-	for _, level := range []any{0, math.Copysign(0, -1), -1, 7, math.MaxInt32, int64(1) << 40, 1e300} {
+	for _, level := range levelsTheEditorCannotHold {
 		t.Run(fmt.Sprint(level), func(t *testing.T) {
 			tree, err := yjsTreeOf(t, "heading", map[string]any{"level": level})
 			if err != nil {
@@ -43,17 +45,6 @@ func TestAHeadingLevelTheEditorCannotHoldNeverReachesTheRenderer(t *testing.T) {
 			}
 			if got := HeadingLevel(tree.Children[0]); got < 1 || got > 6 {
 				t.Fatalf("a Yjs heading level of %v reaches the renderer as level %d; the editor holds 1 to 6", level, got)
-			}
-			markdown, err := Render(tree)
-			if err != nil {
-				t.Fatalf("render a heading whose Yjs level is %v: %v", level, err)
-			}
-			reread, err := Parse(markdown)
-			if err != nil {
-				t.Fatalf("parse %q: %v", markdown, err)
-			}
-			if got := reread.Children[0].Type; got != "heading" {
-				t.Errorf("a heading whose Yjs level is %v renders %q, which reads back as a %s", level, markdown, got)
 			}
 		})
 	}

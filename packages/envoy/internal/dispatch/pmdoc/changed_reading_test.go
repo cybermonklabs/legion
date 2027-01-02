@@ -28,8 +28,8 @@ func joinedCorpora(t *testing.T, mint func() string) []*Node {
 	t.Helper()
 	var docs []*Node
 	for _, corpus := range corpusMarkdown(t) {
-		doc, err := Parse(corpus.markdown)
-		if err != nil || len(FootnoteDefinitionLabels(doc)) > 0 {
+		doc := recorded(t, corpus.markdown)
+		if len(FootnoteDefinitionLabels(doc)) > 0 {
 			continue
 		}
 		docs = append(docs, doc)

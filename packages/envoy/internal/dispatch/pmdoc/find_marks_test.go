@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -363,21 +364,12 @@ func corpusMarkdown(t testing.TB) []namedMarkdown {
 }
 
 var realSizeDocuments = []struct {
-	name  string
-	bytes int
-	seed  int64
+	name     string
+	sections int
+	seed     int64
 }{
-	{name: "150KB", bytes: 150_000, seed: 1},
-	{name: "400KB", bytes: 400_000, seed: 2},
-}
-
-func parseRealSize(t testing.TB, bytes int, seed int64) *Node {
-	t.Helper()
-	doc, err := Parse(realSizeMarkdown(bytes, seed))
-	if err != nil {
-		t.Fatalf("parse the %d-byte document of seed %d: %v", bytes, seed, err)
-	}
-	return doc
+	{name: "150KB", sections: 60, seed: 1},
+	{name: "400KB", sections: 147, seed: 2},
 }
 
 var realSizeWords = []string{
@@ -387,7 +379,7 @@ var realSizeWords = []string{
 	"résumé", "the", "of", "a", "and", "keeps", "reads", "once",
 }
 
-func realSizeMarkdown(targetBytes int, seed int64) string {
+func realSizeDocument(sections int, seed int64) *Node {
 	rng := rand.New(rand.NewPCG(uint64(seed), 0x9e3779b97f4a7c15))
 	word := func() string { return realSizeWords[rng.IntN(len(realSizeWords))] }
 	words := func(count int) string {
@@ -398,98 +390,99 @@ func realSizeMarkdown(targetBytes int, seed int64) string {
 		return strings.Join(parts, " ")
 	}
 	link := 0
-	sentence := func() string {
+	sentence := func() []*Node {
 		count := 6 + rng.IntN(11)
-		parts := make([]string, 0, count)
+		parts := make([][]*Node, 0, count)
 		for len(parts) < count {
 			switch rng.IntN(14) {
 			case 0:
-				parts = append(parts, "`"+word()+"`")
+				parts = append(parts, runs(word(), codeMark()))
 			case 1:
-				parts = append(parts, "**"+words(1+rng.IntN(3))+"**")
+				parts = append(parts, runs(words(1+rng.IntN(3)), strongMark()))
 			case 2:
-				parts = append(parts, "*"+words(1+rng.IntN(2))+"*")
+				parts = append(parts, runs(words(1+rng.IntN(2)), emphasisMark()))
 			case 3:
 				link++
-				parts = append(parts, fmt.Sprintf("[%s](https://example.com/p/%d)", words(1+rng.IntN(3)), link))
+				parts = append(parts, runs(words(1+rng.IntN(3)), linkMark(fmt.Sprintf("https://example.com/p/%d", link), Null[string]())))
 			default:
-				parts = append(parts, word())
+				parts = append(parts, runs(word()))
 			}
 		}
-		text := strings.Join(parts, " ")
-		first, width := utf8.DecodeRuneInString(text)
-		return string(unicode.ToUpper(first)) + text[width:] + "."
+		if opening := parts[0][0]; len(opening.Marks) == 0 {
+			first, width := utf8.DecodeRuneInString(opening.Text)
+			opening.Text = string(unicode.ToUpper(first)) + opening.Text[width:]
+		}
+		return joinedRuns("", joinedRuns(" ", parts...), runs("."))
 	}
-	paragraph := func() string {
-		sentences := make([]string, 2+rng.IntN(4))
+	paragraph := func() *Node {
+		sentences := make([][]*Node, 2+rng.IntN(4))
 		for index := range sentences {
 			sentences[index] = sentence()
 		}
-		return strings.Join(sentences, " ")
+		return synthParagraph(joinedRuns(" ", sentences...)...)
 	}
-	bulletList := func() string {
-		var lines []string
+	item := func() *Node { return listItem(false, synthParagraph(sentence()...)) }
+	bullets := func() *Node {
+		drawn := bulletList(false)
 		for range 2 + rng.IntN(4) {
-			lines = append(lines, "- "+sentence())
+			parent := item()
 			if rng.IntN(3) == 0 {
+				below := bulletList(false)
 				for range 1 + rng.IntN(3) {
-					lines = append(lines, "  - "+sentence())
+					below.Children = append(below.Children, item())
 				}
+				parent.Children = append(parent.Children, below)
 			}
+			drawn.Children = append(drawn.Children, parent)
 		}
-		return strings.Join(lines, "\n")
+		return drawn
 	}
-	orderedList := func() string {
-		var lines []string
-		for index := range 2 + rng.IntN(4) {
-			lines = append(lines, fmt.Sprintf("%d. %s", index+1, sentence()))
-			if rng.IntN(4) == 0 {
-				lines = append(lines, "   - "+sentence())
-			}
-		}
-		return strings.Join(lines, "\n")
-	}
-	table := func() string {
-		lines := []string{"| Name | Value | Note |", "| --- | --- | --- |"}
+	ordered := func() *Node {
+		drawn := &Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}}
 		for range 2 + rng.IntN(4) {
-			lines = append(lines, fmt.Sprintf("| %s | %d | %s `%s` |", word(), rng.IntN(1000), words(2+rng.IntN(4)), word()))
+			parent := item()
+			if rng.IntN(4) == 0 {
+				parent.Children = append(parent.Children, bulletList(false, item()))
+			}
+			drawn.Children = append(drawn.Children, parent)
 		}
-		return strings.Join(lines, "\n")
+		return drawn
 	}
-	codeBlock := func(section int) string {
-		return fmt.Sprintf("```go\nfunc section%d(reader string) string {\n\t// %s\n\treturn reader + %q\n}\n```", section, words(4), words(3))
+	rows := func() *Node {
+		drawn := [][][]*Node{{runs("Name"), runs("Value"), runs("Note")}}
+		for range 2 + rng.IntN(4) {
+			drawn = append(drawn, [][]*Node{runs(word()), runs(strconv.Itoa(rng.IntN(1000))), joinedRuns("", runs(words(2+rng.IntN(4))+" "), runs(word(), codeMark()))})
+		}
+		return tableOfRuns(drawn...)
 	}
 
-	var blocks []string
-	size := 0
-	add := func(block string) {
-		blocks = append(blocks, block)
-		size += len(block) + 2
-	}
-	for section := 1; size < targetBytes; section++ {
-		add(fmt.Sprintf("## Section %d", section))
+	doc := synthDoc()
+	add := func(block *Node) { doc.Children = append(doc.Children, block) }
+	for section := 1; section <= sections; section++ {
+		add(heading(2, fmt.Sprintf("Section %d", section)))
 		for range 1 + rng.IntN(3) {
 			add(paragraph())
 		}
 		if rng.IntN(2) == 0 {
-			add(bulletList())
+			add(bullets())
 		}
 		if rng.IntN(3) == 0 {
-			add(orderedList())
+			add(ordered())
 		}
 		for subsection := 1; subsection <= 1+rng.IntN(2); subsection++ {
-			add(fmt.Sprintf("### Subsection %d.%d", section, subsection))
+			add(heading(3, fmt.Sprintf("Subsection %d.%d", section, subsection)))
 			add(paragraph())
 			switch rng.IntN(3) {
 			case 0:
-				add(table())
+				add(rows())
 			case 1:
-				add(codeBlock(section))
+				add(codeBlock("go", fmt.Sprintf("func section%d(reader string) string {\n\t// %s\n\treturn reader + %q\n}", section, words(4), words(3))))
 			}
 			add(paragraph())
 		}
 	}
-	return strings.Join(blocks, "\n\n") + "\n"
+	EnsureBlockIDs(doc)
+	return doc
 }
 
 type anchorTextblock struct {
@@ -775,10 +768,7 @@ func TestFindMarksMatchesFindMarkOnCorpus(t *testing.T) {
 	t.Parallel()
 	for _, document := range corpusMarkdown(t) {
 		for _, count := range []int{1, 6, 12, 20, 47, 80} {
-			doc, err := Parse(document.markdown)
-			if err != nil {
-				t.Fatalf("%s: %v", document.name, err)
-			}
+			doc := recorded(t, document.markdown)
 			refs := placeAnchorMarks(doc, count, int64(count))
 			assertFindMarksMatchesOracle(t, fmt.Sprintf("%s at %d marks", document.name, count), doc, refs)
 		}
@@ -791,7 +781,7 @@ func TestFindMarksMatchesFindMarkOnRealSizeDocuments(t *testing.T) {
 		for _, count := range []int{12, 47, 80} {
 			t.Run(fmt.Sprintf("%s/%d", size.name, count), func(t *testing.T) {
 				t.Parallel()
-				doc := parseRealSize(t, size.bytes, size.seed)
+				doc := realSizeDocument(size.sections, size.seed)
 				refs := placeAnchorMarks(doc, count, size.seed*1000+int64(count))
 				if found := assertFindMarksMatchesOracle(t, size.name, doc, refs); found != len(refs) {
 					t.Fatalf("found %d of the %d marks placed", found, len(refs))

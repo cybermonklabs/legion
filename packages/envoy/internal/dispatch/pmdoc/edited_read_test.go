@@ -34,11 +34,7 @@ func TestTheReadAfterAWriteMakesOnlyTheNodesOnItsPath(t *testing.T) {
 		}, []string{"doc", "blockquote"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tree, err := ParseWithBlockIDs(markdown, counterBlockIDs())
-			if err != nil {
-				t.Fatal(err)
-			}
-			doc, fragment := writeTree(t, tree, crdt.WithClientID(1))
+			doc, fragment := writeTree(t, recordedWithIDs(t, markdown, counterBlockIDs()), crdt.WithClientID(1))
 			before, err := ReadUnshared(fragment)
 			if err != nil {
 				t.Fatal(err)
@@ -56,7 +52,7 @@ func TestTheReadAfterAWriteMakesOnlyTheNodesOnItsPath(t *testing.T) {
 				t.Fatal(err)
 			}
 			var written ValidDocument
-			runs := (&RenderedDocument{Tree: before.Node()}).RunsTo(edited)
+			runs := blockRuns(before.Node().Children, edited.Children)
 			if err := doc.TransactE(func(txn *crdt.Transaction) (err error) {
 				written, err = UpdateEditedDocument(txn, fragment, before, runs, want, before.Node())
 				return err

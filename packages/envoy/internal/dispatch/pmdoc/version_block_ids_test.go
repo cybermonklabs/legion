@@ -17,7 +17,7 @@ const (
 
 func stampedPaths(t *testing.T, artifactID, markdown string) (map[string]string, *Node) {
 	t.Helper()
-	tree := ReadForDisplay(markdown, DisplayVersion)
+	tree := recordedWithoutIDs(t, markdown)
 	if err := StampVersionBlockIDs(artifactID, tree); err != nil {
 		t.Fatalf("stamp %q: %v", markdown, err)
 	}
@@ -204,7 +204,7 @@ func TestAVersionsBlocksTakeIDsDerivedFromTheArtifactAndTheirContent(t *testing.
 		{
 			name: "a stamp never writes into the encoded bytes it was given",
 			check: func(t *testing.T) {
-				encoded, err := json.Marshal(ReadForDisplay(nestedVersion, DisplayVersion).toDisplayJSON())
+				encoded, err := json.Marshal(recordedWithoutIDs(t, nestedVersion).toDisplayJSON())
 				if err != nil {
 					t.Fatalf("encode the display tree: %v", err)
 				}
@@ -239,7 +239,7 @@ func TestAVersionsBlocksTakeIDsDerivedFromTheArtifactAndTheirContent(t *testing.
 					`{"type":"text","text":"note","marks":[{"type":"link","attrs":{"href":"https://notes.example/n","title":"Note"}}]}`,
 				}
 				for _, number := range []any{int64(2), float64(2)} {
-					tree := ReadForDisplay("3. See [note](https://notes.example/n \"Note\")\n", DisplayVersion)
+					tree := recordedWithoutIDs(t, "3. See [note](https://notes.example/n \"Note\")\n")
 					tree.Children[0].Children[0].Children[0].Attrs.carried = carriedAttrs{"zz": map[string]any{"b": number, "a": 1.5}}
 					var got []string
 					Walk(tree.Children[0], func(node *Node) bool {

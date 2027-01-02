@@ -18,10 +18,7 @@ func TestAMovesShareThatRunsOutInsideItsSettleChargesAndPairsAlikeOnEveryRun(t *
 	)
 	_, _, live, _ := liveMarkdown(t, liveText)
 	compared := StripAnchorMarks(live)
-	next, err := parseUnstamped(uploadText, NewWriteBudget())
-	if err != nil {
-		t.Fatal(err)
-	}
+	next := recordedWithoutIDs(t, uploadText)
 	quotes := func(tree *Node) []int {
 		var sizes []int
 		for _, block := range tree.Children {

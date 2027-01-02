@@ -68,10 +68,7 @@ func oddDocuments(t *testing.T) []storedDocument {
 		})
 		documents = append(documents, storedDocument{odd.name, doc, odd.inexact})
 	}
-	ask, err := Parse(":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n:::\n\nAfter.\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	ask := recorded(t, ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n:::\n\nAfter.\n")
 	doc, fragment := writeTree(t, ask, crdt.WithClientID(1))
 	doc.Transact(func(txn *crdt.Transaction) {
 		fragment.Children()[0].(*crdt.YXmlElement).DeleteAttribute(txn, "multiple")
@@ -178,10 +175,7 @@ func TestAReadCallsInexactEachNodeThatDiffersFromItsElement(t *testing.T) {
 	t.Parallel()
 	written, exact := 0, 0
 	for _, corpus := range corpusMarkdown(t) {
-		tree, err := Parse(corpus.markdown)
-		if err != nil {
-			continue
-		}
+		tree := recorded(t, corpus.markdown)
 		inexact, read := inexactNodesOf(t, corpus.name, updatedDoc(t, tree))
 		if !read {
 			t.Errorf("%s: the document that Update wrote is refused", corpus.name)
@@ -226,12 +220,9 @@ func elementsIn(fragment *crdt.YXmlFragment) []*crdt.YXmlElement {
 
 func TestAReadOfAnOddAttributeCallsInexactEachNodeThatDiffersFromItsElement(t *testing.T) {
 	t.Parallel()
-	tree, err := Parse("# Heading\n\n3. one\n4. two\n\n- [x] done\n\n" +
-		"| a | b |\n| --- | :-: |\n| ![alt](https://example.com/a.png \"title\") | <b>c</b> |\n\n" +
+	tree := recorded(t, "# Heading\n\n3. one\n4. two\n\n- [x] done\n\n"+
+		"| a | b |\n| --- | :-: |\n| ![alt](https://example.com/a.png \"title\") | <b>c</b> |\n\n"+
 		"```go\ncode\n```\n\nwords  \nafter[^n]\n\n[^n]: Note.\n\n:::callout{kind=\"note\" title=\"Odd\"}\nBody.\n:::\n")
-	if err != nil {
-		t.Fatal(err)
-	}
 	values := []any{nil, 7, 1.5, math.NaN(), "odd", true, []any{"x", 2.5, nil}, []any{}, map[string]any{"a": nil}, map[string]any{}}
 	_, plain := writeTree(t, tree, crdt.WithClientID(1))
 	documents, readable := 0, 0
@@ -256,16 +247,13 @@ func TestAReadOfAnOddAttributeCallsInexactEachNodeThatDiffersFromItsElement(t *t
 
 func TestOnlyADocumentReadFromItsElementsSaysWhichNodesAreInexact(t *testing.T) {
 	t.Parallel()
-	tree, err := Parse("First.\n\nLast.\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	tree := recorded(t, "First.\n\nLast.\n")
 	_, fragment := writeTree(t, tree, crdt.WithClientID(1))
 	before, err := ValidateReadDocument(tree)
 	if err != nil {
 		t.Fatal(err)
 	}
-	runs := (&RenderedDocument{Tree: tree}).RunsTo(tree)
+	runs := blockRuns(tree.Children, tree.Children)
 	if unchanged := unchangedElements(fragment, before, runs, tree); len(unchanged) != 0 {
 		t.Errorf("%d nodes of a document that was not read from the fragment are taken as unchanged", len(unchanged))
 	}
@@ -301,7 +289,7 @@ func (d TwinDocuments) Write(name string, edit func(stored *Node) *Node) (want *
 		return nil, nil
 	}
 	want = valid.Node()
-	runs := (&RenderedDocument{Tree: before.Node()}).RunsTo(want)
+	runs := blockRuns(before.Node().Children, want.Children)
 	unchanged = unchangedElements(fragment, before, runs, want)
 	for node, element := range unchanged {
 		if !equalYElementPNode(element, node, nil) {
@@ -401,10 +389,7 @@ func TestAWriteSkipsWhatTheEditLeftAlone(t *testing.T) {
 		{"a table whose header changed", table, nil, nil, nil, change(1, 0, 0, 0), [][]int{{0}, {2}}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			tree, err := ParseWithBlockIDs(test.markdown, counterBlockIDs())
-			if err != nil {
-				t.Fatal(err)
-			}
+			tree := recordedWithIDs(t, test.markdown, counterBlockIDs())
 			if test.unnamed != nil {
 				at(tree, test.unnamed).Attrs.BlockID = Attr[string]{}
 			}
@@ -454,11 +439,11 @@ func TestAWriteThatSkipsUnchangedBlocksStoresTheSameUpdate(t *testing.T) {
 	}
 	editor := &blockEditor{t: t, random: rand.New(rand.NewPCG(7, 1))}
 	sources := []source{
-		{"a small generated document", generatedDocument(t, 1), 40, false},
-		{"a large generated document", generatedDocument(t, 20_000), 40, true},
+		{"a small generated document", withSpannedCells(recorded(t, sectionedMarkdown(1))), 40, false},
+		{"a large generated document", withSpannedCells(recorded(t, sectionedMarkdown(20_000))), 40, true},
 	}
 	for _, corpus := range corpusMarkdown(t) {
-		if doc, err := Parse(corpus.markdown); err == nil && len(doc.Children) > 0 {
+		if doc := recorded(t, corpus.markdown); len(doc.Children) > 0 {
 			sources = append(sources, source{corpus.name, doc, 1, false})
 		}
 	}

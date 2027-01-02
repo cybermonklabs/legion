@@ -1,0 +1,45 @@
+
+func uploaded(t testing.TB, markdown string, live *Node) (*Node, *StandIns) {
+	t.Helper()
+	next := recordedWithoutIDs(t, markdown)
+	stands := matched(t, next, live, alignBudget)
+	EnsureBlockIDs(next)
+	return next, stands
+}
+
+func matched(t testing.TB, next, live *Node, budget int) *StandIns {
+	t.Helper()
+	comparedLive, liveOf := matchedAs(t, live)
+	comparedNext, nextOf := matchedAs(t, next)
+	stands := &StandIns{live: live, parsed: next, blocks: map[*Node]*Node{}, unread: map[*Node]bool{}, pageNamed: map[*Node]*Node{}}
+	named := blockIDCounts(next)
+	alignment := alignUpload(comparedLive, comparedNext, writtenBlockIDs(next), budget)
+	for block, pair := range alignment.pairs {
+		held := liveOf(block)
+		if pair.standsIn {
+			stands.blocks[held] = nextOf(pair.next)
+		}
+		if pair.carry == nil {
+			continue
+		}
+		carried := nextOf(pair.carry)
+		carryID(carried, held, named)
+		if attrsOf[HeadingAttrs](held.Attrs.Core).ID.Value() != "" {
+			stands.pageNamed[carried] = held
+		}
+	}
+	for block := range alignment.unread {
+		stands.unread[liveOf(block)] = true
+	}
+	return stands
+}
+
+func matchedAs(t testing.TB, tree *Node) (*Node, func(*Node) *Node) {
+	t.Helper()
+	compared := StripAnchorMarks(tree)
+	twins, err := twinBlocks(compared, tree)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return compared, func(block *Node) *Node { return twins[block] }
+}

@@ -119,14 +119,7 @@ func TestTheLinkCandidatesOfALiveQuoteChargeTenUnitsForEachBlockOfItForEachUploa
 
 func readingMovesWalked(t *testing.T, liveText, uploadText string, walks *readingWalks) *readingMoves {
 	t.Helper()
-	parse := func(text string) *Node {
-		tree, err := parseUnstamped(text, NewWriteBudget())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return tree
-	}
-	live, next := parse(liveText), parse(uploadText)
+	live, next := recordedWithoutIDs(t, liveText), recordedWithoutIDs(t, uploadText)
 	r := newAligner(live, next, nil, alignBudget).newReadings(live, next)
 	r.walks = walks
 	if !r.prepareScopes() {

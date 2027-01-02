@@ -77,8 +77,8 @@ func TestAStoredEnumValueThisBuildDoesNotListIsNamedByItsAttribute(t *testing.T)
 			_, err := Read(fragment)
 			return err
 		}},
-		{"a stored rendering", func() error {
-			_, err := ParseRendering(":::callout{#b1 kind=\"" + address + "\" title=\"T\"}\nBody.\n:::\n")
+		{"a stored tree as JSON", func() error {
+			_, err := FromJSON([]byte(`{"type":"doc","content":[{"type":"callout","attrs":{"blockId":"b1","kind":"` + address + `","title":"T"},"content":[{"type":"paragraph"}]}]}`))
 			return err
 		}},
 	} {

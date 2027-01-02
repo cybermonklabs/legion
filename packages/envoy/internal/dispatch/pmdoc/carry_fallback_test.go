@@ -105,11 +105,7 @@ func TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			live, err := Parse(row.live)
-			if err != nil {
-				t.Fatal(err)
-			}
-			EnsureBlockIDs(live)
+			live := recorded(t, row.live)
 			if row.pageIDs != nil {
 				nameHeadings(live, row.pageIDs...)
 			}
@@ -118,14 +114,8 @@ func TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren(t *testing.T) {
 					block.SetID(id)
 				}
 			}
-			next, err := parseUnstamped(row.upload, NewWriteBudget())
-			if err != nil {
-				t.Fatal(err)
-			}
-			aligned, err := carryBlockIDsWithin(next, live, writtenBlockIDs(next), 0)
-			if err != nil {
-				t.Fatal(err)
-			}
+			next := recordedWithoutIDs(t, row.upload)
+			aligned := matched(t, next, live, 0)
 			EnsureBlockIDs(next)
 			aligned.givePageIDs()
 			stands, err := aligned.In(live, next)

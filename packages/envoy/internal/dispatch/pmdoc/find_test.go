@@ -31,10 +31,7 @@ func findNear(finder *QuoteFinder, quote string, near int) (Range, error) {
 
 func TestFindQuoteDisambiguatesByOccurrenceAndNearest(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse("brown X brown Y brown\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	doc := recorded(t, "brown X brown Y brown\n")
 	if _, err := FindQuote(doc, "brown", nil); !errors.As(err, new(*ErrTargetAmbiguous)) {
 		t.Fatalf("want ambiguity, got %v", err)
 	}
@@ -54,10 +51,7 @@ func TestFindQuoteDisambiguatesByOccurrenceAndNearest(t *testing.T) {
 		t.Fatalf("want not found, got %v", err)
 	}
 
-	normalized, err := Parse("the quick\nbrown fox\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	normalized := recorded(t, "the quick\nbrown fox\n")
 	normalizedRange, err := FindQuote(normalized, "quick brown", nil)
 	if err != nil || normalizedRange != (Range{From: 5, To: 16}) {
 		t.Fatalf("normalized whitespace range = %v, %v", normalizedRange, err)
@@ -66,10 +60,7 @@ func TestFindQuoteDisambiguatesByOccurrenceAndNearest(t *testing.T) {
 
 func TestBlockQuoteRangeUsesTheBlockAndUTF16Offsets(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse("ledger\n\n📒 ledger\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	doc := recorded(t, "ledger\n\n📒 ledger\n")
 	doc.Children[0].Attrs.BlockID = Some("first")
 	doc.Children[1].Attrs.BlockID = Some("second")
 	valid, err := ValidateDocument(doc, "test block quote")
@@ -128,10 +119,7 @@ func TestFindQuoteStripsInlineMarkdownFromQuote(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			doc, err := Parse(test.markdown)
-			if err != nil {
-				t.Fatal(err)
-			}
+			doc := recorded(t, test.markdown)
 			got, err := FindQuote(doc, test.quote, nil)
 			if err != nil {
 				t.Fatalf("FindQuote(%q) = %v", test.quote, err)
@@ -155,10 +143,7 @@ func TestFindQuoteDoesNotStripLiteralMarkdownCharacters(t *testing.T) {
 		{name: "code block", markdown: "```text\ncode\n```\n", quote: "`code`"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			doc, err := Parse(test.markdown)
-			if err != nil {
-				t.Fatal(err)
-			}
+			doc := recorded(t, test.markdown)
 			if _, err := FindQuote(doc, test.quote, nil); !errors.Is(err, ErrTargetNotFound) {
 				t.Fatalf("FindQuote(%q) = %v, want ErrTargetNotFound", test.quote, err)
 			}
@@ -168,11 +153,8 @@ func TestFindQuoteDoesNotStripLiteralMarkdownCharacters(t *testing.T) {
 
 func TestFindQuoteMissNamesThreeNearestBlocksInOrder(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse("Closest rendered block.\n\nA distant block.\n\nClosest but later.\n\nClose enough.\n\nZebra.\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = FindQuote(doc, "Closest unmatched quote", nil)
+	doc := recorded(t, "Closest rendered block.\n\nA distant block.\n\nClosest but later.\n\nClose enough.\n\nZebra.\n")
+	_, err := FindQuote(doc, "Closest unmatched quote", nil)
 	if !errors.Is(err, ErrTargetNotFound) {
 		t.Fatalf("FindQuote miss = %v, want ErrTargetNotFound", err)
 	}
@@ -188,11 +170,8 @@ func TestFindQuoteMissNamesThreeNearestBlocksInOrder(t *testing.T) {
 
 func TestFindQuoteMissWithOneBlockNamesOne(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse("Only block.\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = FindQuote(doc, "missing", nil)
+	doc := recorded(t, "Only block.\n")
+	_, err := FindQuote(doc, "missing", nil)
 	var missing *ErrQuoteNotFound
 	if !errors.As(err, &missing) {
 		t.Fatalf("FindQuote miss = %v, want *ErrQuoteNotFound", err)
@@ -204,15 +183,12 @@ func TestFindQuoteMissWithOneBlockNamesOne(t *testing.T) {
 
 func TestFindQuoteMatchesHeadingWrittenWithATXMarker(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse("# Decisions needed\n\nDecisions needed\n\n## Decisions needed\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	doc := recorded(t, "# Decisions needed\n\nDecisions needed\n\n## Decisions needed\n")
 	if _, err := FindQuote(doc, "Decisions needed", nil); !errors.As(err, new(*ErrTargetAmbiguous)) {
 		t.Fatalf("bare text matches the paragraph and both headings: err = %v, want ErrTargetAmbiguous", err)
 	}
 	var ambiguous *ErrTargetAmbiguous
-	_, err = FindQuote(doc, "# Decisions needed", nil)
+	_, err := FindQuote(doc, "# Decisions needed", nil)
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
 		t.Fatalf("# quote matches only the two headings: err = %v", err)
 	}
@@ -221,12 +197,8 @@ func TestFindQuoteMatchesHeadingWrittenWithATXMarker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("FindQuote(## heading, occurrence 1) = %v", err)
 	}
-	heading, err := FindHeading(doc, "Decisions needed", &occurrence)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if second.From != heading.From+1 || second.To != heading.To-1 {
-		t.Fatalf("heading quote = %+v, want the text range inside heading %+v", second, heading)
+	if heading := headingTitles(doc)[occurrence]; second != heading {
+		t.Fatalf("heading quote = %+v, want the text range of the second heading %+v", second, heading)
 	}
 	if _, err := FindQuote(doc, "#Decisions needed", nil); !errors.Is(err, ErrTargetNotFound) {
 		t.Fatalf("a # without a space is not a heading marker: err = %v, want ErrTargetNotFound", err)
@@ -238,22 +210,27 @@ func TestFindQuoteMatchesHeadingWrittenWithATXMarker(t *testing.T) {
 
 func TestFindQuoteHeadingMarkerToleratesInlineMarkdownAndWhitespace(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse("# Use `config` with care\n\nUse config with care in the body.\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	heading, err := FindHeading(doc, "Use config with care", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	doc := recorded(t, "# Use `config` with care\n\nUse config with care in the body.\n")
+	heading := headingTitles(doc)[0]
 	for _, quote := range []string{"# Use `config` with care", "#  Use  config   with care", "## Use config with care"} {
 		got, err := FindQuote(doc, quote, nil)
 		if err != nil {
 			t.Fatalf("FindQuote(%q) = %v", quote, err)
 		}
-		if got.From != heading.From+1 || got.To != heading.To-1 {
-			t.Fatalf("FindQuote(%q) = %+v, want the heading text range inside %+v", quote, got, heading)
+		if got != heading {
+			t.Fatalf("FindQuote(%q) = %+v, want the heading's text range %+v", quote, got, heading)
 		}
+	}
+}
+
+func TestFindQuoteFindsThePipeOfACell(t *testing.T) {
+	t.Parallel()
+	r, err := FindQuote(recorded(t, "| a\\|b |\n| :--- |\n| body |\n"), "a|b", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r != (Range{From: 4, To: 7}) {
+		t.Fatalf("FindQuote(a|b) = %v", r)
 	}
 }
 
@@ -288,10 +265,7 @@ func TestFindQuoteHeadingMarkerMatchesWholeTitlesOnly(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			doc := test.doc
 			if doc == nil {
-				var err error
-				if doc, err = Parse(test.markdown); err != nil {
-					t.Fatal(err)
-				}
+				doc = recorded(t, test.markdown)
 			}
 			titles := headingTitles(doc)
 			got, err := FindQuote(doc, test.quote, nil)
@@ -390,10 +364,8 @@ func TestMarkRangeThenFindMark(t *testing.T) {
 	t.Parallel()
 	doc := crdt.New()
 	frag := doc.GetXmlFragment("prosemirror")
-	want, err := Parse("The quick brown fox.\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	want := recorded(t, "The quick brown fox.\n")
+	var err error
 	doc.Transact(func(txn *crdt.Transaction) {
 		err = Update(txn, frag, want)
 	})
@@ -434,23 +406,15 @@ func TestMarkRangeThenFindMark(t *testing.T) {
 	if _, _, ok := FindMark(tree, "dispatchAsk", "a1"); ok {
 		t.Fatal("mark still present after Unmark")
 	}
-	markdown, err := Render(tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if markdown != "The quick brown fox.\n" {
-		t.Fatalf("text changed by marking: %q", markdown)
-	}
+	requireBlocks(t, "the document once marked and unmarked", tree, "The quick brown fox.\n")
 }
 
 func TestFindMarkSpansTextblocks(t *testing.T) {
 	t.Parallel()
 	doc := crdt.New()
 	fragment := doc.GetXmlFragment("prosemirror")
-	tree, err := Parse("one\n\ntwo\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	tree := recorded(t, "one\n\ntwo\n")
+	var err error
 	doc.Transact(func(txn *crdt.Transaction) {
 		err = Update(txn, fragment, tree)
 	})
@@ -477,17 +441,22 @@ func TestFindMarkSpansTextblocks(t *testing.T) {
 	}
 }
 
+var (
+	bobsComment   = Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}
+	alicesComment = Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c2"), By: Some("user:alice")}}}
+)
+
+func twoCommentsOnOneRun() map[string]*Node {
+	doc := func(shared ...Mark) *Node {
+		return synthDoc(synthParagraph(synthText("quick ", bobsComment), synthText("brown", shared...), synthText(" fox", alicesComment)))
+	}
+	return map[string]*Node{"bob first": doc(bobsComment, alicesComment), "alice first": doc(alicesComment, bobsComment)}
+}
+
 func TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 	t.Parallel()
-	bob := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}
-	alice := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c2"), By: Some("user:alice")}}}
-	for name, shared := range map[string][]Mark{"bob first": {bob, alice}, "alice first": {alice, bob}} {
+	for name, doc := range twoCommentsOnOneRun() {
 		t.Run(name, func(t *testing.T) {
-			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
-				{Type: "text", Text: "quick ", Marks: []Mark{bob}},
-				{Type: "text", Text: "brown", Marks: shared},
-				{Type: "text", Text: " fox", Marks: []Mark{alice}},
-			}}}}
 			if got, quote, ok := FindMark(doc, "proofComment", "c1"); !ok || quote != "quick brown" || got != (Range{From: 1, To: 12}) {
 				t.Fatalf("FindMark(c1) = %v %q %t, want {1 12} \"quick brown\" true", got, quote, ok)
 			}
@@ -496,10 +465,6 @@ func TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 			}
 			if attrs, ok := FindMarkAttrs(doc, "proofComment", "c2"); !ok || attrs.By().Value() != "user:alice" {
 				t.Fatalf("FindMarkAttrs(c2) = %v %t, want Alice's", attrs, ok)
-			}
-			covering, spans := MarksCovering(doc, Range{From: 7, To: 12})
-			if len(covering) != 2 || !containsSameMark(covering, bob) || !containsSameMark(covering, alice) || len(spans) != 0 {
-				t.Fatalf("MarksCovering(brown) = %v, %v, want both comments and no span", covering, spans)
 			}
 			bobsRef := Marked{MarkRef: MarkRef{Type: "proofComment", ID: "c1"}, By: "user:bob"}
 			alicesRef := Marked{MarkRef: MarkRef{Type: "proofComment", ID: "c2"}, By: "user:alice"}
@@ -521,10 +486,8 @@ func TestMarkRangeKeepsAnotherMarkOfTheTypeOnTheSameText(t *testing.T) {
 				t.Helper()
 				doc := crdt.New()
 				frag := doc.GetXmlFragment("prosemirror")
-				tree, err := Parse("The quick brown fox\n")
-				if err != nil {
-					t.Fatal(err)
-				}
+				tree := recorded(t, "The quick brown fox\n")
+				var err error
 				doc.Transact(func(txn *crdt.Transaction) { err = Update(txn, frag, tree) })
 				if err != nil {
 					t.Fatal(err)
@@ -1004,13 +967,11 @@ func TestSpliceAtBlockBoundariesAndDeletes(t *testing.T) {
 
 func TestMarkRangeSupportsCodeBlocksAndMultipleBlocks(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse("```\ncode\n```\n\none\n\ntwo\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	doc := recorded(t, "```\ncode\n```\n\none\n\ntwo\n")
 
 	state := crdt.New()
 	frag := state.GetXmlFragment("prosemirror")
+	var err error
 	state.Transact(func(txn *crdt.Transaction) {
 		err = Update(txn, frag, doc)
 	})
@@ -1052,10 +1013,7 @@ func TestMarkRangeSupportsCodeBlocksAndMultipleBlocks(t *testing.T) {
 
 func TestAMarkNotAllowedWhereItsTextStandsIsTheOnlyErrMarkNotAllowed(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse("---\ntitle: Hello world\n---\n\n```\nrun the tests\n```\n\nIntro.\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	doc := recorded(t, "---\ntitle: Hello world\n---\n\n```\nrun the tests\n```\n\nIntro.\n")
 	state := crdt.New()
 	frag := state.GetXmlFragment("prosemirror")
 	writeUpdate(t, state, frag, doc)
@@ -1111,10 +1069,7 @@ func TestAMarkNotAllowedWhereItsTextStandsIsTheOnlyErrMarkNotAllowed(t *testing.
 
 func TestMatchesListsEveryMatch(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse("brown ones\n\nbrown two\n\nbrown three\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	doc := recorded(t, "brown ones\n\nbrown two\n\nbrown three\n")
 	finder := NewQuoteFinder(doc)
 	all, err := finder.Matches("brown")
 	if err != nil || len(all) != 3 {
@@ -1134,10 +1089,7 @@ func TestMatchesListsEveryMatch(t *testing.T) {
 }
 
 func TestFindQuoteReadsNoTablePaddingInAQuote(t *testing.T) {
-	doc, err := Parse("A **bold** word.\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	doc := recorded(t, "A **bold** word.\n")
 	for _, quote := range []string{
 		"| **bold** " + strings.Repeat("|  ", 98) + "|\n" + strings.Repeat("| --- ", 99) + "|\n" + strings.Repeat("| |\n", 99),
 		"| **bold** |\n| --- | --- |\n| |\n",
@@ -1145,7 +1097,7 @@ func TestFindQuoteReadsNoTablePaddingInAQuote(t *testing.T) {
 		runtime.GC()
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		_, err = FindQuote(doc, quote, nil)
+		_, err := FindQuote(doc, quote, nil)
 		runtime.ReadMemStats(&after)
 		allocated := after.TotalAlloc - before.TotalAlloc
 		t.Logf("allocated=%d", allocated)

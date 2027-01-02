@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"bytes"
 	"reflect"
 	"testing"
 )
@@ -80,27 +81,21 @@ func TestStripAnchorMarksSharesNothingWithItsDocument(t *testing.T) {
 	doc := stripSampleDoc()
 	doc.Children[0].Attrs.carried = carriedAttrs{"note": "node"}
 	doc.Children[1].Children[3].Marks[0].Attrs.carried = carriedAttrs{"note": "mark"}
-	before, err := Render(doc)
+	before, err := doc.JSON()
 	if err != nil {
-		t.Fatalf("Render of the sample document: %v", err)
+		t.Fatalf("JSON of the sample document: %v", err)
 	}
 	stripped := StripAnchorMarks(doc)
-	written := asWritten(doc)
-	for _, tree := range []struct {
-		name string
-		tree *Node
-	}{{"the document", doc}, {"the tree its rendering reads", written}} {
-		if shared := sharedWith(stripped, tree.tree); shared != "" {
-			t.Errorf("StripAnchorMarks' tree shares %s with %s", shared, tree.name)
-		}
+	if shared := sharedWith(stripped, doc); shared != "" {
+		t.Errorf("StripAnchorMarks' tree shares %s with the document", shared)
 	}
 	writeOverTree(stripped)
-	after, err := Render(doc)
+	after, err := doc.JSON()
 	if err != nil {
-		t.Fatalf("Render of the sample document after writing over the copy: %v", err)
+		t.Fatalf("JSON of the sample document after writing over the copy: %v", err)
 	}
-	if after != before {
-		t.Fatalf("writing over StripAnchorMarks' tree changed the rendering of its document to %q, want %q", after, before)
+	if !bytes.Equal(after, before) {
+		t.Fatalf("writing over StripAnchorMarks' tree changed its document to %s, want %s", after, before)
 	}
 }
 

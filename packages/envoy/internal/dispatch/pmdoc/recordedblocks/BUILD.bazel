@@ -1,0 +1,10 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "recordedblocks",
+    testonly = True,
+    srcs = ["recordedblocks.go"],
+    embedsrcs = ["testdata/recorded.json"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/recordedblocks",
+    visibility = ["//packages/envoy:__subpackages__"],
+)

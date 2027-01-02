@@ -6,62 +6,54 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"slices"
-	"strings"
 	"testing"
 )
 
-type alignSample struct{ name, live, upload string }
-
-func (s alignSample) trees(t *testing.T) (live, next *Node) {
-	t.Helper()
-	live, err := Parse(s.live)
-	if err != nil {
-		t.Fatalf("%s: parse live: %v", s.name, err)
-	}
-	EnsureBlockIDs(live)
-	next, err = parseUnstamped(s.upload, NewWriteBudget())
-	if err != nil {
-		t.Fatalf("%s: parse upload: %v", s.name, err)
-	}
-	return StripAnchorMarks(live), next
+type alignSample struct {
+	name         string
+	live, upload *Node
 }
 
-func alignSamples() []alignSample {
+func recordedSample(t *testing.T, name, live, upload string) alignSample {
+	t.Helper()
+	return alignSample{name, recordedWithoutIDs(t, live), recordedWithoutIDs(t, upload)}
+}
+
+func (s alignSample) trees() (live, next *Node) {
+	live = StripAnchorMarks(s.live)
+	EnsureBlockIDs(live)
+	return live, cloneNode(s.upload)
+}
+
+func alignSamples(t *testing.T) []alignSample {
+	t.Helper()
 	var samples []alignSample
 	for _, group := range alignRowGroups() {
 		for _, row := range group.rows {
-			samples = append(samples, alignSample{"ids/" + group.name + "/" + row.name, row.live, row.upload})
+			samples = append(samples, recordedSample(t, "ids/"+group.name+"/"+row.name, row.live, row.upload))
 		}
 	}
 	for _, row := range alignStandRows() {
-		samples = append(samples, alignSample{"alignment stand-ins/" + row.name, row.live, row.upload})
+		samples = append(samples, recordedSample(t, "alignment stand-ins/"+row.name, row.live, row.upload))
 	}
 	for _, row := range standInRows {
 		if !row.noBlocks {
-			samples = append(samples, alignSample{"decided stand-ins/" + row.name, row.live, row.upload})
+			samples = append(samples, recordedSample(t, "decided stand-ins/"+row.name, row.live, row.upload))
 		}
 	}
 	for seed := range uint64(192) {
-		if live, upload, shaped := oracleDrawnPair(rand.New(rand.NewPCG(seed, 7439))); shaped {
+		if live, upload, writable := oracleDrawnPair(rand.New(rand.NewPCG(seed, 7439))); writable {
 			samples = append(samples, alignSample{fmt.Sprintf("draw %d", seed), live, upload})
 		}
 	}
 	for seed := range uint64(400) {
 		g := &alignGen{rng: rand.New(rand.NewPCG(seed, 7440)), budget: 4 + int(seed%37), capped: alignGenCapped{places: 3, rows: 2}}
 		drawn := g.cappedDocument()
-		tree, err := Parse(drawn)
-		if err != nil {
-			continue
-		}
-		edited := cloneNode(tree)
+		edited := cloneNode(drawn)
 		g.cappedEdit(edited)
-		upload, err := Render(edited)
-		if err != nil {
-			continue
-		}
-		samples = append(samples, alignSample{fmt.Sprintf("capped draw %d", seed), drawn, alignGenUnnamed.ReplaceAllString(upload, "")})
+		samples = append(samples, alignSample{fmt.Sprintf("capped draw %d", seed), drawn, uploadedBlocks(edited)})
 	}
-	return slices.DeleteFunc(samples, func(s alignSample) bool { return strings.Contains(s.upload, "<<id ") })
+	return samples
 }
 
 func alignedComplete(got *alignedUpload) bool {

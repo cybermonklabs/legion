@@ -1,0 +1,41 @@
+M='''TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault TestACalloutWithoutKindAndTitleIsWrittenWithTheirDefaults
+TestTablesShareOneSpanBudgetInDocumentOrder TestTheRendererDrawsTheTablesThatShareOneSpanBudget
+TestAHeadingLevelTheEditorCannotHoldNeverReachesTheRenderer TestAHeadingLevelTheEditorCannotHoldReadsBackAsAHeading
+TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun TestMarksCoveringGivesEachOfTwoMarksOfOneTypeOnOneRun
+TestAnIssueAttributeNamesExactlyOneIssue TestTheReaderRefusesAnIssueAttributeThatNamesNoOneIssue
+TestTreesDeeperThanTheBoundAreOutsideTheSchema TestATreeAtTheDepthBoundRenders
+TestAStoredEnumValueThisBuildDoesNotListIsNamedByItsAttribute TestAStoredRenderingNamesAnEnumValueThisBuildDoesNotListByItsAttribute
+TestTypedBlockNamesItsUndeclaredAttributesSorted TestTheReaderNamesATypedBlocksUndeclaredAttributesSorted
+TestCountTasksSkipsAnEmptiedTaskHoldingBlocks TestARenderedTaskWithoutTextCountsAsNoTask
+TestCountTasksSkipsAnEmptyTaskItem TestARenderedTaskWithoutTextCountsAsNoTask
+TestTaskBoxQuotesAgree TestTheReaderCountsTheTasksOfEachTaskForm
+TestTwoTreesRenderAsOneWhereOnlyAnchorMarksTellThemApart TestATreeWithAnchorMarksRendersAsTheTreeWithout
+TestStripAnchorMarksSharesNothingWithItsDocument TestStripAnchorMarksSharesNothingWithTheTreeThatARenderingReads
+TestAnUploadThatChangesTypedTextGivesItsBlockAnotherID TestAChangedTypedTextIsNoUnchangedUploadedBlock
+TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne TestHoldsWaitingOpenerFindsAnOpenerInEachRendering
+TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered TestWaitingOpenersFindTheBlockInItsRendering
+TestMinutesAttributeValueRoundTrips TestMinutesAttributeIsWrittenInMarkdownAsAPlainCount
+TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs TestABlockPointerAttributeIsWrittenInMarkdown
+TestTheDisplayEncodingLeavesOutOnlyWhatTheSchemaFillsBack TestTheDisplayReadsEncodingFillsBackAndDecodes
+TestADisplayTreeDecodesToTheTreeItWasEncodedFrom TestTheDisplayReadsEncodingFillsBackAndDecodes
+TestTheDisplayWireOfAnImage TestTheDisplayReadOfAnImageHasItsWire
+TestUncoveredBlocksIsWhatOfARemovalTheGuardDoesNotCover TestTheRemovalOfAnEditIsTheOneWhoseUncoveredBlocksAreAsked
+TestAZeroValidDocumentRefusesAsItsExportedCounterpartsRefuseANilTree TestAZeroValidDocumentRendersAsANilTree
+TestTheZeroValidDocumentWantsADocument TestAnEditOfTheZeroValidDocumentWantsADocument
+TestPlanTaskSizeIsWholeMinutes TestAPlanTaskWritesItsSizeInMarkdownAsWholeMinutes'''
+out=[l.replace(' ','\t') for l in M.split('\n')]
+import re
+names=[l.split('\t')[1] for l in open('tests.tsv')]
+files={l.split('\t')[1]:l.split('\t')[0] for l in open('tests.tsv')}
+def add(pred,c):
+    have={o.split('\t')[0] for o in out}
+    for n in names:
+        if pred(n) and n not in have: out.append(n+'\t'+c)
+add(lambda n: re.match('TestTheUploadAlignmentHolds|TestTwentyThousand|TestTheDrawnDocumentsReach|TestEveryStandInIsWhere|TestWithHeadroom.*DrawnDocuments',n),'TestAGeneratedUploadIsReadAndMatchedAsItsBlocks')
+add(lambda n: files[n] in('alignment_oracle_test.go','alignment_id_contract_test.go'),'TestTheOraclesDrawnTreesAreTheReadersBlocks')
+add(lambda n: n in('TestEveryAttributeEncodingIsTheBases',),'attribute_encodings_markdown_test.go')
+add(lambda n: n in('TestFindMarksMatchesFindMarkOnRealSizeDocuments','TestCommentTrialWrites','TestWalkMatchesTheReferenceWalk','TestYTextRangesMatchesFrozenOnDocuments','TestReanchorReuseMatchesPerCall'),'TestTheLargeDrawnDocumentsAreTheReadersBlocks')
+add(lambda n: files[n] in('carry_block_ids_test.go','carry_fallback_test.go'),'TestTheMatchOfRecordedBlocksIsTheReadersCarry')
+add(lambda n: files[n] in('readings_shortcut_test.go','reading_id_choice_test.go'),'TestTheRandomDocumentsOfTheReadingsAreTheReadersBlocks')
+add(lambda n: files[n]=='alignment_cost_test.go','TestTheDrawnBlocksAreTheReadersBlocks and TestMostShortParagraphsIsWhatOneUploadMayHold')
+open('beside.txt','w').write('\n'.join(out)+'\n')

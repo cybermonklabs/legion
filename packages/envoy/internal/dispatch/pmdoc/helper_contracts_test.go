@@ -45,10 +45,7 @@ func TestAttributeEqualityCallerContracts(t *testing.T) {
 		}
 	})
 	t.Run("malformed-typed-block-value", func(t *testing.T) {
-		a, err := Parse(":::ask{#a urgency=\"med\"}\nQuestion?\n:::\n")
-		if err != nil {
-			t.Fatal(err)
-		}
+		a := recorded(t, ":::ask{#a urgency=\"med\"}\nQuestion?\n:::\n")
 		b := cloneNode(a)
 		a.Children[0].Attrs.Block["urgency"] = []any{math.NaN()}
 		b.Children[0].Attrs.Block["urgency"] = []any{math.NaN()}

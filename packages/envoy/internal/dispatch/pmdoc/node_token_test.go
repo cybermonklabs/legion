@@ -8,10 +8,7 @@ import (
 
 func TestTokenJSONTracksMarksButNotIdentityOrServerState(t *testing.T) {
 	t.Parallel()
-	base, err := Parse(":::ask{#decision urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n")
-	if err != nil {
-		t.Fatalf("parse base: %v", err)
-	}
+	base := recorded(t, ":::ask{#decision urgency=\"med\" multiple=\"false\"}\nShip it?\n:::\n")
 	baseToken, err := EncodeTokenJSON(base, nil)
 	if err != nil {
 		t.Fatalf("token base: %v", err)
@@ -51,15 +48,12 @@ func TestTokenJSONTracksMarksButNotIdentityOrServerState(t *testing.T) {
 
 func TestTokenJSONIsWhatEncodingJSONMakesOfTheRepresentation(t *testing.T) {
 	t.Parallel()
-	parsed, err := Parse("---\ntitle: <T&C>\n---\n\n# Heading \"quoted\" & <b>\n\n" +
-		":::ask{#decision urgency=\"high\" multiple=\"true\" state=\"answered\"}\nShip it?\n\n- Yes: now\n- No\n:::\n\n" +
-		"| a | b |\n| :- | -: |\n| x \\| y | <i>z</i> |\n\n" +
-		"3. third\n4. fourth\n   - nested `code`\n\n" +
-		"```go\nfunc main() {}\n```\n\n" +
+	parsed := recorded(t, "---\ntitle: <T&C>\n---\n\n# Heading \"quoted\" & <b>\n\n"+
+		":::ask{#decision urgency=\"high\" multiple=\"true\" state=\"answered\"}\nShip it?\n\n- Yes: now\n- No\n:::\n\n"+
+		"| a | b |\n| :- | -: |\n| x \\| y | <i>z</i> |\n\n"+
+		"3. third\n4. fourth\n   - nested `code`\n\n"+
+		"```go\nfunc main() {}\n```\n\n"+
 		"![alt](https://example.com/i.png \"title\") [link](https://example.com?a=1&b=2) **bold _both_** \u2028 snowman \u2603 tab\there\n")
-	if err != nil {
-		t.Fatalf("parse: %v", err)
-	}
 	marked := cloneNode(parsed)
 	var text *Node
 	walk(marked, func(node *Node, _ []int, _, _ int) bool {
