@@ -54,9 +54,10 @@ func TestAPageOfMarksComesWithoutTheRestOfTheList(t *testing.T) {
 			select md5('document ' || n)::uuid, 'd-' || n, 'd-' || n, 'doc', '{"kind":"user","id":"alice"}', `+project+`, `+project+targets,
 		`insert into asks (id, issue_key, author, question, project_key)
 			select md5('ask ' || n)::uuid, `+issue+`, '{"kind":"user","id":"alice"}', 'Why?', `+project+targets,
-		`insert into comments (id, issue_key, direct_session_id, author, body)
-			select md5('message ' || n)::uuid, case when n % 4 < 2 then `+issue+` end, case when n % 4 >= 2 then `+either(agentsOf[countsPrivateProject], agentsOf[countsPublicProject])+` end,
-				'{"kind":"user","id":"alice"}', 'Ready?'`+targets,
+		`insert into comments (id, direct_session_id, author, body)
+			select md5('message ' || n)::uuid, `+either(agentsOf[countsPrivateProject], agentsOf[countsPublicProject])+`, '{"kind":"user","id":"alice"}', 'Ready?'`+targets,
+		`insert into comments (direct_session_id, author, body, reply_to)
+			select direct_session_id, jsonb_build_object('kind', 'session', 'id', direct_session_id), 'Yes.', id from comments where direct_session_id is not null`,
 		`insert into session_projects (session_id, project_key) values
 			('`+agentsOf[countsPrivateProject]+`', '`+countsPrivateProject+`'), ('`+agentsOf[countsPublicProject]+`', '`+countsPublicProject+`')`,
 		`insert into session_projects (session_id, project_key) select 'agent ' || n, `+project+targets,
@@ -220,8 +221,8 @@ func TestEveryPageOfMarksIsItsCutOfTheWholeList(t *testing.T) {
 		`{"kind":"document","id":"` + later + `","read_version":9,"read_at":"2026-01-03T00:00:00Z"}`,
 	}
 	threadMarks := []string{
-		`{"kind":"thread","id":"` + ask + `","read_through":"2026-01-04T00:00:00Z","dismissed":true,"dismissed_at":"2026-01-05T00:00:00.5Z","version":4}`,
-		`{"kind":"thread","id":"` + laterAsk + `","read_through":"2026-01-04T00:00:00Z","dismissed":false,"version":1}`,
+		`{"kind":"thread","id":"` + ask + `","read_through":"2026-01-04T00:00:00Z","dismissed":true,"dismissed_at":"2026-01-05T00:00:00.5Z","muted":false,"version":4}`,
+		`{"kind":"thread","id":"` + laterAsk + `","read_through":"2026-01-04T00:00:00Z","dismissed":false,"muted":false,"version":1}`,
 	}
 	messageMarks := []string{
 		`{"kind":"message","id":"` + message + `","dismissed":true,"dismissed_at":"2026-01-06T00:00:00Z"}`,

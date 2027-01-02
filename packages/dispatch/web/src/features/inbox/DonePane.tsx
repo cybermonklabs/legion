@@ -1,6 +1,6 @@
 import type { AskRead, MyAnswerRow, OpenAskOwner } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { Icon } from "@legion/design/ui";
+import { ChipText, Icon } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
   createContext,
@@ -15,7 +15,6 @@ import { askThreadQuery, issueQuery } from "../../api/queries";
 import { CappedGroup } from "../../components/CappedGroup";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
-import { LabelPill, Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, linkText, textPrimaryOnCanvas } from "../../theme/shell-classes";
@@ -271,19 +270,17 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
           {(answer.selected ?? []).length === 0 ? null : (
             <CappedGroup className="flex flex-wrap gap-2" label="options" name="options">
               {(answer.selected ?? []).map((label, index) => (
-                <Pill className="max-w-full" key={label} tone="selected-label">
-                  <span className="min-w-0 whitespace-normal [overflow-wrap:anywhere]">
-                    <MarkdownBody
-                      taskComments={WHOLE_TEXT}
-                      markdown={label}
-                      source={source}
-                      surface="answers-chosen-options"
-                      tree={answer.selected_trees?.[index]}
-                      variant="inline"
-                      wholeText
-                    />
-                  </span>
-                </Pill>
+                <ChipText key={label} wrap>
+                  <MarkdownBody
+                    taskComments={WHOLE_TEXT}
+                    markdown={label}
+                    source={source}
+                    surface="answers-chosen-options"
+                    tree={answer.selected_trees?.[index]}
+                    variant="inline"
+                    wholeText
+                  />
+                </ChipText>
               ))}
             </CappedGroup>
           )}
@@ -308,7 +305,7 @@ function RecordEntry({ entry, replaced }: { entry: MyAnswerRow; replaced: boolea
         {state === undefined ? null : state === WORDS.current ? (
           <span data-done-entry-state="current">{state}</span>
         ) : (
-          <LabelPill>{state}</LabelPill>
+          <ChipText label={state} tone="label" />
         )}
         {agreed ? (
           <span className="flex items-center gap-1" data-done-entry-agreed="">

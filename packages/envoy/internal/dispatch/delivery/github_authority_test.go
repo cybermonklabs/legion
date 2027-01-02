@@ -6,15 +6,18 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/github"
 	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
@@ -289,6 +292,188 @@ func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testin
 		if row.every {
 			payloadcases.RequireNewest(t, pool, "../model/testdata/event_payloads/github_repository.invalidated-writer-every-repository.json", nil)
 		}
+	}
+}
+
+func authorityIdentityEnvelope(t *testing.T, guid, action, current, previous string, issued time.Time) *contracts.Envelope {
+	t.Helper()
+	changes := map[string]any{"repository": map[string]any{"name": map[string]any{"from": previous}}}
+	if action == "transferred" {
+		changes = map[string]any{"owner": map[string]any{"from": map[string]any{"user": map[string]any{"login": previous}}}}
+	}
+	items := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
+		Event: "repository", Delivery: guid, EventID: "event-" + guid, TraceID: "trace-" + guid,
+		Body: map[string]any{
+			"action": action, "repository": map[string]any{"id": int64(3130), "full_name": current},
+			"changes": changes,
+		},
+	}, "@legion")
+	if len(items) != 1 {
+		t.Fatalf("published %d identity envelopes, want one", len(items))
+	}
+	items[0].IssuedAt = issued.UnixMilli()
+	return &items[0]
+}
+
+func identityGenerationRows(t *testing.T, ctx context.Context, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(ctx, `insert into github_repository_generations (repository,repository_id)
+		values ('canonicalorg/new-name',7001),('canonicalorg/old-name',7002),('requested/alias',7003)`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireIdentityGenerations(t *testing.T, ctx context.Context, pool *store.Pool, current, previous, alias int64) {
+	t.Helper()
+	got, err := github.GenerationsForNobody(ctx, pool, []string{
+		"canonicalorg/new-name", "canonicalorg/old-name", "requested/alias",
+	})
+	want := map[string]int64{"canonicalorg/new-name": current, "canonicalorg/old-name": previous, "requested/alias": alias}
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("identity generations = %v, %v; want %v", got, err, want)
+	}
+}
+
+func TestGitHubAuthorityEventConsumerUsesBothTypedRepositoryNames(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	identityGenerationRows(t, ctx, pool)
+	in := &Intake{pool: pool, events: events.NewBroker(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	envelope := authorityIdentityEnvelope(t, "rename-3130", "renamed", "CanonicalOrg/New-Name", "Old-Name", time.Unix(1_800_000_000, 0))
+	if err := in.applyGitHubAuthority(withDeliveryID(ctx, envelope.SourceEventID), envelope); err != nil {
+		t.Fatal(err)
+	}
+	requireIdentityGenerations(t, ctx, pool, 1, 1, 0)
+}
+
+func TestGitHubAuthorityEventStoresItsObservedNamesWithItsEffect(t *testing.T) {
+	t.Parallel()
+	for _, fault := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failed write %t", fault), func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			identityGenerationRows(t, ctx, pool)
+			in := &Intake{pool: pool, events: events.NewBroker(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+			issued := time.Unix(1_800_000_000, 0).UTC()
+			envelope := authorityIdentityEnvelope(t, "rename-3130", "renamed", "CanonicalOrg/New-Name", "Old-Name", issued)
+			if fault {
+				if _, err := pool.Exec(ctx, `create function refuse_identity_generation() returns trigger language plpgsql as
+					$$ begin raise exception 'identity generation fault'; end $$;
+					create trigger refuse_identity_generation before update on github_repository_generations
+					for each row execute function refuse_identity_generation()`); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := in.route(ctx, nil, envelope); err == nil {
+					t.Fatal("generation failure committed the authority delivery")
+				}
+				var observations, effects, notices int
+				if err := pool.QueryRow(ctx, `select
+					(select count(*) from github_repository_observations),
+					(select count(*) from applied_deliveries where effect = 'github_authority'),
+					(select count(*) from events where type = $1)`, wireevents.GitHubRepositoryInvalidatedEvent).
+					Scan(&observations, &effects, &notices); err != nil {
+					t.Fatal(err)
+				}
+				if observations != 0 || effects != 0 || notices != 0 {
+					t.Fatalf("rolled-back authority left observations=%d effects=%d notices=%d", observations, effects, notices)
+				}
+				requireIdentityGenerations(t, ctx, pool, 0, 0, 0)
+				if _, err := pool.Exec(ctx, `drop trigger refuse_identity_generation on github_repository_generations;
+					drop function refuse_identity_generation()`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for index := range 2 {
+				envelope.EventID = fmt.Sprintf("listener-replay-%d", index)
+				if handled, err := in.route(ctx, nil, envelope); handled || err != nil {
+					t.Fatalf("route: handled=%t error=%v", handled, err)
+				}
+			}
+			var id int64
+			var current, previous, queried, action, visibility string
+			var observed, last time.Time
+			if err := pool.QueryRow(ctx, `select repository_id,repository,previous_repository,queried_repository,
+				action,visibility,observed_at,last_observed_at from github_repository_observations
+				where source = 'github_delivery' and source_key = 'rename-3130'`).
+				Scan(&id, &current, &previous, &queried, &action, &visibility, &observed, &last); err != nil {
+				t.Fatal(err)
+			}
+			if id != 3130 || current != "CanonicalOrg/New-Name" || previous != "CanonicalOrg/Old-Name" ||
+				queried != "" || action != "renamed" || visibility != "" || !observed.Equal(issued) || !last.Equal(issued) {
+				t.Fatalf("stored observation = %d %q %q %q %q %q %s %s", id, current, previous, queried, action, visibility, observed, last)
+			}
+			var observations, effects int
+			if err := pool.QueryRow(ctx, `select (select count(*) from github_repository_observations),
+				(select count(*) from applied_deliveries where effect = 'github_authority')`).
+				Scan(&observations, &effects); err != nil {
+				t.Fatal(err)
+			}
+			if observations != 1 || effects != 1 {
+				t.Fatalf("duplicate: observations=%d effects=%d, want one each", observations, effects)
+			}
+			requireIdentityGenerations(t, ctx, pool, 1, 1, 0)
+			notices := invalidatedEvents(t, ctx, pool)
+			if len(notices) != 1 {
+				t.Fatalf("browser notices = %d, want one", len(notices))
+			}
+			requireInvalidatedEvent(t, "rename", notices[0], false, "3130")
+		})
+	}
+}
+
+func TestGitHubAuthorityEventKeepsLateAndPredecessorEvidenceWithoutRestoringAuthority(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	identityGenerationRows(t, ctx, pool)
+	in := &Intake{pool: pool, events: events.NewBroker(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	issued := time.Unix(1_800_000_000, 0).UTC()
+	newer := authorityIdentityEnvelope(t, "newer", "renamed", "CanonicalOrg/New-Name", "Middle-Name", issued)
+	if _, err := in.route(ctx, nil, newer); err != nil {
+		t.Fatal(err)
+	}
+	var before string
+	if err := pool.QueryRow(ctx, `select row_to_json(o)::text from github_repository_observations o
+		where source = 'github_delivery' and source_key = 'newer'`).Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	older := authorityIdentityEnvelope(t, "predecessor", "transferred", "CanonicalOrg/Middle-Name", "PreviousOrg", issued.Add(-time.Hour))
+	if _, err := pool.Exec(ctx, `insert into applied_deliveries (delivery_id,effect) values ('predecessor','github_authority')`); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := in.route(ctx, nil, older); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var after string
+	var oldID int64
+	var oldCurrent, oldPrevious string
+	var oldTime time.Time
+	if err := pool.QueryRow(ctx, `select row_to_json(o)::text from github_repository_observations o
+		where source = 'github_delivery' and source_key = 'newer'`).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if err := pool.QueryRow(ctx, `select repository_id,repository,previous_repository,observed_at
+		from github_repository_observations where source = 'github_delivery' and source_key = 'predecessor'`).
+		Scan(&oldID, &oldCurrent, &oldPrevious, &oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if before != after || oldID != 3130 || oldCurrent != "CanonicalOrg/Middle-Name" ||
+		oldPrevious != "PreviousOrg/Middle-Name" || !oldTime.Equal(issued.Add(-time.Hour)) {
+		t.Fatalf("late observation changed newer=%t; older=%d %q %q %s", before != after, oldID, oldCurrent, oldPrevious, oldTime)
+	}
+	requireIdentityGenerations(t, ctx, pool, 1, 0, 0)
+	if notices := invalidatedEvents(t, ctx, pool); len(notices) != 1 {
+		t.Fatalf("predecessor replay repeated %d notices, want the original one only", len(notices))
+	}
+	legacy := authorityTestEnvelope(t, "legacy-without-prior", "renamed")
+	if _, err := in.route(ctx, nil, legacy); err != nil {
+		t.Fatal(err)
+	}
+	var fabricated int
+	if err := pool.QueryRow(ctx, `select count(*) from github_repository_observations
+		where source_key = 'legacy-without-prior'`).Scan(&fabricated); err != nil || fabricated != 0 {
+		t.Fatalf("legacy delivery fabricated %d observations: %v", fabricated, err)
 	}
 }
 

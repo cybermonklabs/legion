@@ -6,7 +6,11 @@ import {
 } from "../../../contracts/src/held-secrets";
 import type { ApproveRoute } from "../../../envoy-client/src/bearer";
 import { brokerCredential } from "../../../envoy-client/src/broker-credential";
-import { DispatchClient } from "../../../envoy-client/src/dispatch-http";
+import {
+  type ApproveRouteProxy,
+  approveRouteProxy,
+  DispatchClient,
+} from "../../../envoy-client/src/dispatch-http";
 import { answerBody, directURL, env, fail, PUBLIC, setting } from "./dispatch-env";
 
 function say(answer: Record<string, unknown>): void {
@@ -14,7 +18,7 @@ function say(answer: Record<string, unknown>): void {
 }
 
 const localFetch = Object.assign(
-  async (input: Parameters<typeof fetch>[0], init?: RequestInit & { proxy?: string }) => {
+  async (input: Parameters<typeof fetch>[0], init?: BunFetchRequestInit) => {
     const url = String(input);
     const to = init?.proxy === undefined ? directURL(url) : url;
     return await fetch(to === url ? input : to, init);
@@ -80,10 +84,8 @@ async function proxied(
   path: string,
   body?: unknown
 ): Promise<Response> {
-  const proxy = new URL(route.proxyUrl);
-  proxy.username = "agent";
-  proxy.password = route.proxyPassword;
-  const init: RequestInit & { proxy: string; tls: { ca: string } } = {
+  const proxy = approveRouteProxy(route);
+  const init: BunFetchRequestInit & { readonly proxy: ApproveRouteProxy } = {
     method,
     headers: {
       Accept: "application/json",
@@ -91,7 +93,7 @@ async function proxied(
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
     },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    proxy: holdUrlUserinfo(proxy.toString()),
+    proxy: { ...proxy, url: holdUrlUserinfo(proxy.url) },
     tls: { ca: route.caCertificate },
   };
   return await fetch(PUBLIC + path, init);

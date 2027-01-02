@@ -29,6 +29,15 @@ func threadColumns(threads []Thread) (ids, projects []string) {
 	return ids, projects
 }
 
+func seenColumns(threads []SeenThread) (ids, projects []string, versions []int64) {
+	found, versions := make([]Thread, 0, len(threads)), make([]int64, 0, len(threads))
+	for _, thread := range threads {
+		found, versions = append(found, thread.Thread), append(versions, thread.Version)
+	}
+	ids, projects = threadColumns(found)
+	return ids, projects, versions
+}
+
 // Enrolment holds one SQL expression for each value of a post.
 type Enrolment struct{ Thread, Kind, IssueKey, ArtifactID, At, Write string }
 
@@ -67,8 +76,8 @@ const lockThreads = `
 	order by t.thread_id
 	for no key update of t`
 
-// LockThreads takes the person's rows of the threads, in the order of their IDs. ReadThreads, DismissThreads and
-// RestoreThreads follow it in one transaction.
+// LockThreads takes the person's rows of the threads, in the order of their IDs. ReadThreads, DismissThreads,
+// MuteThreads and RestoreThreads follow it in one transaction.
 func LockThreads(ctx context.Context, tx pgx.Tx, login string, threads []Thread) error {
 	ids, projects := threadColumns(threads)
 	if _, err := store.LockRows(ctx, tx, lockThreads, login, ids, projects); err != nil {
@@ -100,11 +109,7 @@ var dismissThreads = `
 // DismissThreads dismisses each thread that still stands at the version the person saw, and answers the project of each
 // row that moved.
 func DismissThreads(ctx context.Context, tx pgx.Tx, login string, through *string, threads []SeenThread) ([]string, error) {
-	found, versions := make([]Thread, 0, len(threads)), make([]int64, 0, len(threads))
-	for _, thread := range threads {
-		found, versions = append(found, thread.Thread), append(versions, thread.Version)
-	}
-	ids, projects := threadColumns(found)
+	ids, projects, versions := seenColumns(threads)
 	return projectsMoved(ctx, tx, dismissThreads, login, through, ids, projects, versions)
 }
 

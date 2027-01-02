@@ -463,13 +463,42 @@ func TestRenderAndReadBackLeaveTheirInputUntouched(t *testing.T) {
 func TestWrittenMarksDoesNotAliasABareURLsMarks(t *testing.T) {
 	t.Parallel()
 	const url = "https://example.com"
-	node := &Node{Type: "text", Text: url, Marks: []Mark{{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url)}}}, {Type: "strong"}}}
-	want := slices.Clone(node.Marks)
-	written := writtenMarks(node, false, false)
-	if len(written) != 1 || written[0].Type != "strong" {
-		t.Fatalf("writtenMarks = %v, want the bare URL's link left out", written)
+	link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url)}}}
+	for _, marks := range [][]Mark{{link, {Type: "strong"}}, {link}} {
+		node := &Node{Type: "text", Text: url, Marks: marks}
+		want := slices.Clone(node.Marks)
+		written := writtenMarks(node, false, false)
+		if !reflect.DeepEqual(written, want[1:]) {
+			t.Fatalf("writtenMarks = %v, want the bare URL's link left out: %v", written, want[1:])
+		}
+		written = append(written, Mark{Type: "emphasis"})
+		if !reflect.DeepEqual(node.Marks, want) {
+			t.Fatalf("with a mark appended to what writtenMarks returned, %v, the node's marks are %v, want %v", written, node.Marks, want)
+		}
 	}
-	if !reflect.DeepEqual(node.Marks, want) {
-		t.Fatalf("writtenMarks left the node's marks %v, want %v", node.Marks, want)
+}
+
+func TestTheBufferIsSizedByTheTextAlone(t *testing.T) {
+	t.Parallel()
+	address := "https://x.test/" + strings.Repeat("a", 262_144-len("https://x.test/"))
+	code := Mark{Type: "inlineCode"}
+	var oneLink, twoLinks []*Node
+	for range 4_096 {
+		oneLink = append(oneLink, typedLink("x", address), typedLink("y", address, code))
+		twoLinks = append(twoLinks, typedLink("x", address, typedLink("", address+"b").Marks...))
+	}
+	for _, row := range []struct {
+		name        string
+		inline      []*Node
+		least, most int
+	}{
+		{"one link with a long address around texts and code", oneLink, 8_192, 2 * 8_192},
+		{"two links with long addresses on each text", twoLinks, 4_096, 2 * 4_096},
+		{"more text than a document may hold", []*Node{typedText(strings.Repeat("a", 2*MaxDocumentBytes))}, MaxDocumentBytes, MaxDocumentBytes},
+	} {
+		doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: row.inline}}}
+		if size := bufferSize(doc); size < row.least || size > row.most {
+			t.Errorf("%s: bufferSize = %d, want %d to %d", row.name, size, row.least, row.most)
+		}
 	}
 }
