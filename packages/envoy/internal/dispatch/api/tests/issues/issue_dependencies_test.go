@@ -45,7 +45,7 @@ func TestIssueBlockedByRoundTrip(t *testing.T) {
 		for name, value := range fields {
 			body[name] = value
 		}
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", body, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
 		}
@@ -59,7 +59,7 @@ func TestIssueBlockedByRoundTrip(t *testing.T) {
 		t.Fatalf("created blocked_by = %v, want %v", dependent.BlockedBy, want)
 	}
 
-	detail := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+dependent.Key, nil, "alice")
+	detail := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+dependent.Key, nil, "alice")
 	if detail.Code != http.StatusOK {
 		t.Fatalf("read issue: status=%d body=%s", detail.Code, detail.Body.String())
 	}
@@ -67,12 +67,16 @@ func TestIssueBlockedByRoundTrip(t *testing.T) {
 		t.Fatalf("read blocked_by = %v, want %v", got, want)
 	}
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CORE", nil, "alice")
+	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=CORE&limit=200", nil, "alice")
 	if listed.Code != http.StatusOK {
 		t.Fatalf("list issues: status=%d body=%s", listed.Code, listed.Body.String())
 	}
+	page := apitest.DecodeBody[core.PageForTest[issueRead]](t, listed)
+	if page.Total != len(page.Items) {
+		t.Fatalf("list returned %d of %d issues", len(page.Items), page.Total)
+	}
 	var listedDependent *issueRead
-	for _, row := range apitest.DecodeBody[[]issueRead](t, listed) {
+	for _, row := range page.Items {
 		if row.Key == dependent.Key {
 			listedDependent = &row
 			break
@@ -111,7 +115,7 @@ func TestIssueBlockedByRoundTrip(t *testing.T) {
 		t.Fatalf("issue events = %s, want issue.created", events.Body.String())
 	}
 
-	cleared := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+dependent.Key, map[string]any{
+	cleared := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+dependent.Key, map[string]any{
 		"blocked_by": []string{},
 	}, "alice")
 	if cleared.Code != http.StatusOK {
@@ -142,11 +146,7 @@ func TestIssueBlockedByRefusesDependencyCycles(t *testing.T) {
 		for name, value := range fields {
 			body[name] = value
 		}
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[model.Issue](t, response)
+		return apitest.CreateIssue(t, handler, body, "alice")
 	}
 	expectRefusal := func(name string, response *httptest.ResponseRecorder, status int, code string) {
 		t.Helper()
@@ -157,15 +157,15 @@ func TestIssueBlockedByRefusesDependencyCycles(t *testing.T) {
 
 	first := create("CORE", "First", nil)
 	second := create("CORE", "Second", map[string]any{"blocked_by": []string{first.Key}})
-	expectRefusal("dependency loop", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first.Key, map[string]any{
+	expectRefusal("dependency loop", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+first.Key, map[string]any{
 		"blocked_by": []string{second.Key},
-	}, "alice"), http.StatusConflict, "DEPENDENCY_CYCLE")
+	}, "alice"), http.StatusConflict, "ISSUE_CYCLE")
 
 	parent := create("CORE", "Parent", nil)
 	child := create("CORE", "Child", map[string]any{"parent": parent.Key})
-	expectRefusal("child waits on its parent", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{
+	expectRefusal("child waits on its parent", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+child.Key, map[string]any{
 		"blocked_by": []string{parent.Key},
-	}, "alice"), http.StatusConflict, "DEPENDENCY_CYCLE")
+	}, "alice"), http.StatusConflict, "ISSUE_CYCLE")
 	create("CORE", "Sibling", map[string]any{"parent": parent.Key, "blocked_by": []string{child.Key}})
 
 	childToReparent := create("CORE", "Child to reparent", nil)
@@ -173,18 +173,18 @@ func TestIssueBlockedByRefusesDependencyCycles(t *testing.T) {
 	parentWithBlocker := create("CORE", "Parent with blocker", map[string]any{
 		"blocked_by": []string{intermediate.Key},
 	})
-	expectRefusal("reparent closes dependency loop", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+childToReparent.Key, map[string]any{
+	expectRefusal("reparent closes dependency loop", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+childToReparent.Key, map[string]any{
 		"parent": parentWithBlocker.Key,
-	}, "alice"), http.StatusConflict, "DEPENDENCY_CYCLE")
+	}, "alice"), http.StatusConflict, "ISSUE_CYCLE")
 
 	foreign := create("SIDE", "Foreign", nil)
 	crossing := create("CORE", "Cross-project dependency", map[string]any{"blocked_by": []string{foreign.Key}})
 	if !slices.Equal(crossing.BlockedBy, []string{foreign.Key}) {
 		t.Fatalf("a blocker in another project = %v, want %v", crossing.BlockedBy, []string{foreign.Key})
 	}
-	expectRefusal("cross-project dependency loop", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+foreign.Key, map[string]any{
+	expectRefusal("cross-project dependency loop", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+foreign.Key, map[string]any{
 		"blocked_by": []string{crossing.Key},
-	}, "alice"), http.StatusConflict, "DEPENDENCY_CYCLE")
+	}, "alice"), http.StatusConflict, "ISSUE_CYCLE")
 }
 
 func TestIssueBlockedByConcurrentWritesDoNotDeadlock(t *testing.T) {
@@ -200,13 +200,9 @@ func TestIssueBlockedByConcurrentWritesDoNotDeadlock(t *testing.T) {
 			}
 			create := func(title string, parent *string) string {
 				t.Helper()
-				response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+				return apitest.CreateIssue(t, handler, map[string]any{
 					"project": "CORE", "title": title, "force": true, "parent": parent,
-				}, "alice")
-				if response.Code != http.StatusCreated {
-					t.Fatalf("create issue: %d %s", response.Code, response.Body.String())
-				}
-				return apitest.DecodeBody[model.Issue](t, response).Key
+				}, "alice").Key
 			}
 			for round := range 8 {
 				first := create(fmt.Sprintf("First %d", round), nil)
@@ -236,11 +232,11 @@ func TestIssueBlockedByConcurrentWritesDoNotDeadlock(t *testing.T) {
 				}
 				responses := make(chan *httptest.ResponseRecorder, 2)
 				go func() {
-					responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+firstKey, firstBody, "alice")
+					responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+firstKey, firstBody, "alice")
 				}()
 				apitest.WaitForDatabaseLocks(t, gate, 1)
 				go func() {
-					responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+secondKey, secondBody, "alice")
+					responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v2/issues/"+secondKey, secondBody, "alice")
 				}()
 				apitest.WaitForDatabaseLocks(t, gate, 2)
 				if err := gate.Commit(context.Background()); err != nil {
@@ -256,8 +252,8 @@ func TestIssueBlockedByConcurrentWritesDoNotDeadlock(t *testing.T) {
 						refusal := apitest.DecodeBody[struct {
 							Code string `json:"code"`
 						}](t, response)
-						if refusal.Code != "DEPENDENCY_CYCLE" {
-							t.Fatalf("round %d: refusal = %s, want DEPENDENCY_CYCLE", round, response.Body.String())
+						if refusal.Code != "ISSUE_CYCLE" {
+							t.Fatalf("round %d: refusal = %s, want ISSUE_CYCLE", round, response.Body.String())
 						}
 						conflicts++
 					default:
@@ -283,24 +279,16 @@ func TestIssueBlockedByCountLimitOnCreateAndPatch(t *testing.T) {
 	}
 	var blockers []string
 	for index := range 21 {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		blockers = append(blockers, apitest.CreateIssue(t, handler, map[string]any{
 			"project": "CORE", "title": fmt.Sprintf("Blocker %d", index), "force": true,
-		}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create blocker: %d %s", response.Code, response.Body.String())
-		}
-		blockers = append(blockers, apitest.DecodeBody[model.Issue](t, response).Key)
+		}, "alice").Key)
 	}
-	atCap := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	dependent := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "CORE", "title": "Dependent at cap", "blocked_by": blockers[:20],
 	}, "alice")
-	if atCap.Code != http.StatusCreated {
-		t.Fatalf("create at cap: %d %s", atCap.Code, atCap.Body.String())
-	}
-	dependent := apitest.DecodeBody[model.Issue](t, atCap)
 	for _, method := range []string{http.MethodPost, http.MethodPatch} {
 		t.Run(method, func(t *testing.T) {
-			path := "/api/v1/issues"
+			path := "/api/v2/issues"
 			body := map[string]any{"project": "CORE", "title": "Too many blockers", "blocked_by": blockers, "force": true}
 			if method == http.MethodPatch {
 				path += "/" + dependent.Key
@@ -319,7 +307,7 @@ func TestIssueBlockedByCountLimitOnCreateAndPatch(t *testing.T) {
 			}
 		})
 	}
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+dependent.Key, nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+dependent.Key, nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read after refusal: %d %s", read.Code, read.Body.String())
 	}
@@ -338,19 +326,13 @@ func TestIssueBlockedByIgnoresIndirectRowActivity(t *testing.T) {
 	}
 	var keys []string
 	for index := range 3 {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		keys = append(keys, apitest.CreateIssue(t, handler, map[string]any{
 			"project": "CORE", "title": fmt.Sprintf("Node %d", index), "force": true,
-		}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create node: %d %s", response.Code, response.Body.String())
-		}
-		keys = append(keys, apitest.DecodeBody[model.Issue](t, response).Key)
+		}, "alice").Key)
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[1], map[string]any{
+	apitest.ChangeIssue(t, handler, keys[1], map[string]any{
 		"blocked_by": []string{keys[2]},
-	}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("seed dependency: %d %s", response.Code, response.Body.String())
-	}
+	}, "alice")
 	gate, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -362,7 +344,7 @@ func TestIssueBlockedByIgnoresIndirectRowActivity(t *testing.T) {
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	body := map[string]any{"blocked_by": []string{keys[1]}}
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], body, "alice")
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], body, "alice")
 	}()
 	response := apitest.AwaitResponse(t, responses)
 	if response.Code != http.StatusOK || !slices.Equal(apitest.DecodeBody[model.Issue](t, response).BlockedBy, []string{keys[1]}) {
@@ -387,7 +369,7 @@ func TestStatusPatchRacingReparentUsesCommittedParent(t *testing.T) {
 	}
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[2], map[string]string{"status": "todo"}, "alice")
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[2], map[string]string{"status": "todo"}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 1)
 	if err := gate.Commit(context.Background()); err != nil {
@@ -423,7 +405,7 @@ func TestReparentIgnoresUnrelatedGrandchildRowActivity(t *testing.T) {
 	}
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]string{"parent": keys[2]}, "alice")
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], map[string]string{"parent": keys[2]}, "alice")
 	}()
 	response := apitest.AwaitResponse(t, responses)
 	if response.Code != http.StatusOK {
@@ -457,12 +439,12 @@ func TestReparentUnderSiblingDoesNotDeadlockWithItsStatusWrite(t *testing.T) {
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moving, map[string]string{"parent": sibling}, "alice")
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+moving, map[string]string{"parent": sibling}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 1)
 	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+sibling, map[string]string{"status": "todo"}, "alice")
+		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v2/issues/"+sibling, map[string]string{"status": "todo"}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 2)
 	if err := gate.Commit(context.Background()); err != nil {
@@ -473,10 +455,10 @@ func TestReparentUnderSiblingDoesNotDeadlockWithItsStatusWrite(t *testing.T) {
 			t.Errorf("reparent beside a status write on the new parent: %d %s", response.Code, response.Body.String())
 		}
 	}
-	if issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+moving, nil, "alice")); issue.Parent == nil || *issue.Parent != sibling {
+	if issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+moving, nil, "alice")); issue.Parent == nil || *issue.Parent != sibling {
 		t.Fatalf("reparent did not persist: %v", issue.Parent)
 	}
-	if issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+sibling, nil, "alice")); issue.Status != "todo" {
+	if issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+sibling, nil, "alice")); issue.Status != "todo" {
 		t.Fatalf("status write did not persist: %s", issue.Status)
 	}
 }
@@ -502,11 +484,9 @@ func TestReparentDoesNotDeadlockWithBoardMoveBetweenItsEnds(t *testing.T) {
 			moving, parent, child := keys[scenario.moving], keys[scenario.parent], keys[scenario.child]
 			after, before := parent, child
 			if scenario.childFirst {
-				if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{
+				apitest.ChangeIssue(t, handler, child, map[string]any{
 					"rank": map[string]string{"before": parent},
-				}, "alice"); response.Code != http.StatusOK {
-					t.Fatalf("rank the child first: %d %s", response.Code, response.Body.String())
-				}
+				}, "alice")
 				after, before = child, parent
 			}
 			gate, err := database.Pool.Begin(context.Background())
@@ -519,12 +499,12 @@ func TestReparentDoesNotDeadlockWithBoardMoveBetweenItsEnds(t *testing.T) {
 			}
 			responses := make(chan *httptest.ResponseRecorder, 2)
 			go func() {
-				responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"parent": parent}, "alice")
+				responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+child, map[string]string{"parent": parent}, "alice")
 			}()
 			apitest.WaitForDatabaseLocks(t, gate, 1)
 			elsewhere := testserver.AnotherProcess(t, database)
 			go func() {
-				responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+moving, map[string]any{
+				responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v2/issues/"+moving, map[string]any{
 					"rank": map[string]string{"after": after, "before": before},
 				}, "alice")
 			}()
@@ -539,7 +519,7 @@ func TestReparentDoesNotDeadlockWithBoardMoveBetweenItsEnds(t *testing.T) {
 			}
 			issues := map[string]model.Issue{}
 			for _, key := range keys {
-				issues[key] = apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice"))
+				issues[key] = apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice"))
 			}
 			if got := issues[child].Parent; got == nil || *got != parent {
 				t.Fatalf("reparent did not persist: %v", got)
@@ -572,7 +552,7 @@ func TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue(t *testing.T) {
 	}
 	moves := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		moves <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moving, map[string]any{
+		moves <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+moving, map[string]any{
 			"rank": map[string]string{"after": after, "before": before},
 		}, "alice")
 	}()
@@ -580,7 +560,7 @@ func TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue(t *testing.T) {
 	reparents := make(chan *httptest.ResponseRecorder, 1)
 	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		reparents <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+moving, map[string]string{"parent": before}, "alice")
+		reparents <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v2/issues/"+moving, map[string]string{"parent": before}, "alice")
 	}()
 	var reparented *httptest.ResponseRecorder
 	testwait.Until(t, "the reparent to answer beside the waiting board move (the owner-lock waiters while it has not)", func() (int, bool) {
@@ -611,7 +591,7 @@ func TestReparentDoesNotDeadlockWithABoardMoveOfTheSameIssue(t *testing.T) {
 	}
 	issues := map[string]model.Issue{}
 	for _, key := range keys {
-		issues[key] = apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice"))
+		issues[key] = apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice"))
 	}
 	if got := issues[moving].Parent; got == nil || *got != before {
 		t.Fatalf("reparent did not persist: %v", got)
@@ -635,11 +615,9 @@ func TestStatusWriteDoesNotDeadlockWithBoardMoveBetweenTheIssueAndItsParent(t *t
 	if _, err := database.Pool.Exec(context.Background(), `update issues set parent_key = $1 where key = $2`, parent, child); err != nil {
 		t.Fatal(err)
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{
+	apitest.ChangeIssue(t, handler, child, map[string]any{
 		"rank": map[string]string{"before": parent},
-	}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("rank the child above its parent: %d %s", response.Code, response.Body.String())
-	}
+	}, "alice")
 	gate, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -650,12 +628,12 @@ func TestStatusWriteDoesNotDeadlockWithBoardMoveBetweenTheIssueAndItsParent(t *t
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "todo"}, "alice")
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+child, map[string]string{"status": "todo"}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 1)
 	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+moving, map[string]any{
+		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v2/issues/"+moving, map[string]any{
 			"rank": map[string]string{"after": child, "before": parent},
 		}, "alice")
 	}()
@@ -670,7 +648,7 @@ func TestStatusWriteDoesNotDeadlockWithBoardMoveBetweenTheIssueAndItsParent(t *t
 	}
 	issues := map[string]model.Issue{}
 	for _, key := range keys {
-		issues[key] = apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice"))
+		issues[key] = apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice"))
 	}
 	if issues[child].Status != "todo" {
 		t.Fatalf("status write did not persist: %s", issues[child].Status)
@@ -706,12 +684,12 @@ func TestReparentToGrandparentDoesNotDeadlockWithAStatusWriteOnTheOldParent(t *t
 	}
 	responses := make(chan *httptest.ResponseRecorder, 2)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"parent": grandparent}, "alice")
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+child, map[string]string{"parent": grandparent}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 1)
 	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+parent, map[string]string{"status": "todo"}, "alice")
+		responses <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v2/issues/"+parent, map[string]string{"status": "todo"}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 2)
 	if err := gate.Commit(context.Background()); err != nil {
@@ -722,10 +700,10 @@ func TestReparentToGrandparentDoesNotDeadlockWithAStatusWriteOnTheOldParent(t *t
 			t.Errorf("reparent to the grandparent beside a status write on the old parent: %d %s", response.Code, response.Body.String())
 		}
 	}
-	if issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+child, nil, "alice")); issue.Parent == nil || *issue.Parent != grandparent {
+	if issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+child, nil, "alice")); issue.Parent == nil || *issue.Parent != grandparent {
 		t.Fatalf("reparent did not persist: %v", issue.Parent)
 	}
-	if issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+parent, nil, "alice")); issue.Status != "todo" {
+	if issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+parent, nil, "alice")); issue.Status != "todo" {
 		t.Fatalf("status write did not persist: %s", issue.Status)
 	}
 }
@@ -753,7 +731,7 @@ func TestStatusWriteRefusesAParentThatMovesAtEveryAttempt(t *testing.T) {
 		}
 		apitest.SeedExec(t, database, "move the parent once the write has read it", `update issues set parent_key = $1 where key = $2`, stands, child)
 	}
-	response := apitest.DispatchRequest(t, reads.On(handler), http.MethodPatch, "/api/v1/issues/"+child, map[string]string{"status": "todo"}, "alice")
+	response := apitest.DispatchRequest(t, reads.On(handler), http.MethodPatch, "/api/v2/issues/"+child, map[string]string{"status": "todo"}, "alice")
 	if response.Code != http.StatusConflict {
 		t.Fatalf("status write whose parent moved at every attempt: %d %s", response.Code, response.Body.String())
 	}
@@ -762,7 +740,7 @@ func TestStatusWriteRefusesAParentThatMovesAtEveryAttempt(t *testing.T) {
 	}](t, response); refusal.Code != "PARENT_CONTENDED" {
 		t.Fatalf("refusal = %s, want PARENT_CONTENDED", response.Body.String())
 	}
-	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+child, nil, "alice"))
+	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+child, nil, "alice"))
 	if issue.Status == "todo" || issue.Parent == nil || *issue.Parent != stands {
 		t.Fatalf("the refused write applied something: status %s, parent %v", issue.Status, issue.Parent)
 	}
@@ -782,7 +760,7 @@ func TestChildCreateWithoutBlockersDoesNotWaitOnParentRow(t *testing.T) {
 	}
 	responses := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		responses <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		responses <- apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": "CORE", "title": "Child while parent is busy", "parent": parent, "force": true,
 		}, "alice")
 	}()
@@ -801,17 +779,14 @@ func TestConcurrentThreeWayDependenciesDoNotCommitCycle(t *testing.T) {
 	keys := apitest.CreateListedIssues(t, handler, "CORE", 3)
 	for round := range 20 {
 		for _, key := range keys {
-			response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"blocked_by": []string{}}, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("clear round %d: %d %s", round, response.Code, response.Body.String())
-			}
+			apitest.ChangeIssue(t, handler, key, map[string]any{"blocked_by": []string{}}, "alice")
 		}
 		start := make(chan struct{})
 		responses := make(chan *httptest.ResponseRecorder, 3)
 		for index, key := range keys {
 			go func() {
 				<-start
-				responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
+				responses <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{
 					"blocked_by": []string{keys[(index+1)%3]},
 				}, "alice")
 			}()
@@ -823,7 +798,7 @@ func TestConcurrentThreeWayDependenciesDoNotCommitCycle(t *testing.T) {
 			switch {
 			case response.Code == http.StatusOK:
 				successes++
-			case response.Code == http.StatusConflict && strings.Contains(response.Body.String(), `"code":"DEPENDENCY_CYCLE"`):
+			case response.Code == http.StatusConflict && strings.Contains(response.Body.String(), `"code":"ISSUE_CYCLE"`):
 				refused++
 			default:
 				t.Fatalf("ring round %d: %d %s", round, response.Code, response.Body.String())
@@ -831,11 +806,7 @@ func TestConcurrentThreeWayDependenciesDoNotCommitCycle(t *testing.T) {
 		}
 		edges := 0
 		for index, key := range keys {
-			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("read ring: %d %s", response.Code, response.Body.String())
-			}
-			targets := apitest.DecodeBody[model.Issue](t, response).BlockedBy
+			targets := apitest.ReadIssue(t, handler, key, "alice").BlockedBy
 			if slices.Equal(targets, []string{keys[(index+1)%3]}) {
 				edges++
 			} else if len(targets) != 0 {
@@ -873,7 +844,7 @@ func TestBoardMoveStatusAndDependencyWriteDoNotDeadlock(t *testing.T) {
 	}
 	moves := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		moves <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+moving, map[string]any{
+		moves <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+moving, map[string]any{
 			"rank": map[string]string{"after": anchor, "before": neighbor}, "status": "todo",
 		}, "alice")
 	}()
@@ -881,12 +852,12 @@ func TestBoardMoveStatusAndDependencyWriteDoNotDeadlock(t *testing.T) {
 	statusWrites := make(chan *httptest.ResponseRecorder, 1)
 	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		statusWrites <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v1/issues/"+neighbor, map[string]string{"status": "todo"}, "alice")
+		statusWrites <- apitest.DispatchRequest(t, elsewhere, http.MethodPatch, "/api/v2/issues/"+neighbor, map[string]string{"status": "todo"}, "alice")
 	}()
 	apitest.WaitForDatabaseLocks(t, gate, 2)
 	dependencyWrites := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		dependencyWrites <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+dependent, map[string]any{"blocked_by": []string{neighbor}}, "alice")
+		dependencyWrites <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+dependent, map[string]any{"blocked_by": []string{neighbor}}, "alice")
 	}()
 	if response := apitest.AwaitResponse(t, dependencyWrites); response.Code != http.StatusOK {
 		t.Fatalf("dependency write beside a waiting board move: %d %s", response.Code, response.Body.String())
@@ -917,13 +888,13 @@ func TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks(t *testing.T) {
 	}
 	waiting := make(chan *httptest.ResponseRecorder, 2)
 	go func() {
-		waiting <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], map[string]any{
+		waiting <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+keys[0], map[string]any{
 			"blocked_by": []string{keys[1]}, "rank": map[string]string{"after": keys[1]},
 		}, "alice")
 	}()
 	elsewhere := testserver.AnotherProcess(t, database)
 	go func() {
-		waiting <- apitest.DispatchRequest(t, elsewhere, http.MethodPost, "/api/v1/issues", map[string]any{
+		waiting <- apitest.DispatchRequest(t, elsewhere, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": "CORE", "title": "Waiting dependent", "blocked_by": []string{keys[1]}, "force": true,
 		}, "alice")
 	}()
@@ -934,10 +905,10 @@ func TestDependencyWaitDoesNotHoldIssueRankOrNumberLocks(t *testing.T) {
 		body   map[string]any
 		status int
 	}{
-		{http.MethodPatch, "/api/v1/issues/" + keys[0], map[string]any{"status": "todo"}, http.StatusOK},
-		{http.MethodPatch, "/api/v1/issues/" + keys[2], map[string]any{"rank": map[string]string{"after": keys[1]}}, http.StatusOK},
-		{http.MethodPost, "/api/v1/issues", map[string]any{"project": "CORE", "title": "Independent root", "force": true}, http.StatusCreated},
-		{http.MethodPatch, "/api/v1/issues/" + other[0], map[string]any{"blocked_by": []string{other[1]}}, http.StatusOK},
+		{http.MethodPatch, "/api/v2/issues/" + keys[0], map[string]any{"status": "todo"}, http.StatusOK},
+		{http.MethodPatch, "/api/v2/issues/" + keys[2], map[string]any{"rank": map[string]string{"after": keys[1]}}, http.StatusOK},
+		{http.MethodPost, "/api/v2/issues", map[string]any{"project": "CORE", "title": "Independent root", "force": true}, http.StatusCreated},
+		{http.MethodPatch, "/api/v2/issues/" + other[0], map[string]any{"blocked_by": []string{other[1]}}, http.StatusOK},
 	} {
 		responses := make(chan *httptest.ResponseRecorder, 1)
 		go func() {
@@ -971,9 +942,7 @@ func TestIssuePatchKeepsRankRevisionForAnUnchangedBlockerSet(t *testing.T) {
 	keys := apitest.CreateListedIssues(t, handler, "CORE", 3)
 	patch := func(body map[string]any) {
 		t.Helper()
-		if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+keys[0], body, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("patch %v: %d %s", body, response.Code, response.Body.String())
-		}
+		apitest.ChangeIssue(t, handler, keys[0], body, "alice")
 	}
 	revision := func() int64 {
 		t.Helper()

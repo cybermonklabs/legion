@@ -28,7 +28,7 @@ func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 	}
 	create := func(title string) issue {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CAP", "title": title, "force": true}, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "CAP", "title": title, "force": true}, "alice")
 		if response.Code != http.StatusCreated {
 			t.Fatalf("create a title of %d units: status=%d body=%.300s", text.Units16(title), response.Code, response.Body.String())
 		}
@@ -36,7 +36,7 @@ func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 	}
 	read := func(key string) issue {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("read %s: status=%d body=%.300s", key, response.Code, response.Body.String())
 		}
@@ -44,11 +44,7 @@ func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 	}
 	count := func() int {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=CAP", nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("list CAP: status=%d body=%.300s", response.Code, response.Body.String())
-		}
-		return len(apitest.DecodeBody[[]issue](t, response))
+		return len(apitest.ListIssues(t, handler, "project=CAP", "alice"))
 	}
 
 	atLimit := issuestest.DistinctIdeographs(1)
@@ -57,10 +53,7 @@ func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 		t.Fatalf("created title is %d units, want the %d it was sent without its spaces", text.Units16(created.Title), contracts.IssueTitleMax)
 	}
 	retitledTo := issuestest.DistinctIdeographs(2)
-	retitled := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"title": " " + retitledTo + " "}, "alice")
-	if retitled.Code != http.StatusOK {
-		t.Fatalf("retitle at the limit: status=%d body=%.300s", retitled.Code, retitled.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, created.Key, map[string]any{"title": " " + retitledTo + " "}, "alice")
 	if title := read(created.Key).Title; title != retitledTo {
 		t.Fatalf("retitled title is %d units, want %d", text.Units16(title), contracts.IssueTitleMax)
 	}
@@ -68,9 +61,9 @@ func TestIssueTitlesAreCappedOnCreateAndRetitle(t *testing.T) {
 
 	for name, test := range apitest.OverCapCases(contracts.IssueTitleMax) {
 		t.Run(name, func(t *testing.T) {
-			creation := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "CAP", "title": test.Text, "force": true}, "alice")
+			creation := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "CAP", "title": test.Text, "force": true}, "alice")
 			testserver.AssertCapExceeded(t, "create", creation, "title", test.Length, contracts.IssueTitleMax, "")
-			retitled := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"title": test.Text}, "alice")
+			retitled := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"title": test.Text}, "alice")
 			testserver.AssertCapExceeded(t, "retitle", retitled, "title", test.Length, contracts.IssueTitleMax, "")
 			if after := count(); after != issues {
 				t.Fatalf("the refused creation left %d issues in CAP, want %d", after, issues)

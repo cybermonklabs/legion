@@ -66,11 +66,7 @@ func newIssueChildrenFixture(t *testing.T) issueChildrenFixture {
 		for name, value := range fields {
 			body[name] = value
 		}
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", body, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[model.Issue](t, response)
+		return apitest.CreateIssue(t, handler, body, "alice")
 	}
 	root := create("Root", nil)
 	branch := create("The **branch** title", map[string]any{"parent": root.Key})
@@ -79,28 +75,19 @@ func newIssueChildrenFixture(t *testing.T) issueChildrenFixture {
 	leaf := create("The **leaf** title", map[string]any{"parent": root.Key})
 	blockers := []string{create("The **visible** blocker", nil).Key, create("The *hidden* blocker", nil).Key}
 	slices.Sort(blockers)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+leaf.Key, map[string]any{
+	apitest.ChangeIssue(t, handler, leaf.Key, map[string]any{
 		"blocked_by": blockers,
-	}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("block the leaf: status=%d body=%s", response.Code, response.Body.String())
-	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+branch.Key+"/claim",
-		map[string]any{}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("claim the branch: status=%d body=%s", response.Code, response.Body.String())
-	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+branch.Key, map[string]any{
+	}, "alice")
+	apitest.ClaimIssue(t, handler, branch.Key, map[string]any{}, "alice")
+	apitest.ChangeIssue(t, handler, branch.Key, map[string]any{
 		"external_links": []map[string]string{
 			{"url": "https://github.com/owner/repo/pull/12", "kind": "github_pr"},
 			{"url": "https://github.com/owner/repo/pull/7", "kind": "github_pr"},
 		},
-	}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("link the branch: status=%d body=%s", response.Code, response.Body.String())
-	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+grandchild.Key, map[string]string{
+	}, "alice")
+	apitest.ChangeIssue(t, handler, grandchild.Key, map[string]string{
 		"status": "done",
-	}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("close the grandchild: status=%d body=%s", response.Code, response.Body.String())
-	}
+	}, "alice")
 	return issueChildrenFixture{
 		database: database, handler: handler, root: root.Key,
 		branch: branch.Key, leaf: leaf.Key, blockers: blockers,
@@ -242,7 +229,7 @@ func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 		}
 	}
 
-	response := apitest.DispatchRequest(t, fixture.handler, http.MethodGet, "/api/v1/issues/"+fixture.root, nil, "alice")
+	response := apitest.DispatchRequest(t, fixture.handler, http.MethodGet, "/api/v2/issues/"+fixture.root+"?include=children", nil, "alice")
 	fields := map[string]map[string]json.RawMessage{}
 	for _, child := range apitest.DecodeBody[struct {
 		Children []map[string]json.RawMessage `json:"children"`
@@ -319,7 +306,7 @@ func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 
 func readIssueChildren(t *testing.T, handler http.Handler, key string) []model.IssueChild {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key+"?include=children,plan_needs", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read %s: status=%d body=%s", key, response.Code, response.Body.String())
 	}

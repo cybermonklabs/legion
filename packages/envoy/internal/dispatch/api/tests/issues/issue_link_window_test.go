@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/pglisten"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -53,12 +52,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 	seedLinkWindowRepositoryIdentity(t, h)
 	issue := func(title string) string {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
-			map[string]any{"project": "WIN", "title": title, "force": true}, "alice")
-		if response.Code != http.StatusCreated {
-			t.Fatalf("create %q: status=%d body=%s", title, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[model.Issue](t, response).Key
+		return apitest.CreateIssue(t, handler, map[string]any{"project": "WIN", "title": title, "force": true}, "alice").Key
 	}
 	high, other, low := issue("S's second issue"), issue("T's work"), issue("S's first issue")
 
@@ -132,10 +126,7 @@ func TestAnIssueLinkReadsItsPullRequestOnceAndMovesTheMergeWindow(t *testing.T) 
 	}
 
 	link := fmt.Sprintf("https://github.com/%s/pull/401", mergewindowtest.Repo)
-	if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+low,
-		map[string]any{"external_links": []map[string]string{{"url": link}}}, "alice"); response.Code != http.StatusOK {
-		t.Fatalf("link #401 from %s: status=%d body=%s", low, response.Code, response.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, low, map[string]any{"external_links": []map[string]string{{"url": link}}}, "alice")
 	testwait.Until(t, "a read of #401 through the App after "+low+" linked it", func() (string, bool) {
 		reads := h.GitHub.PullReads()
 		return fmt.Sprintf("REST reads %+v; #401's row: %s; refresh wakes %q", reads, head(), wakes()), len(reads) > 0
@@ -215,7 +206,7 @@ func TestALinkPatchAndAnAttributionMoveDoNotDeadlock(t *testing.T) {
 
 	patched := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		patched <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+to, map[string]any{
+		patched <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+to, map[string]any{
 			"external_links": []map[string]string{{"url": "https://github.com/" + repo + "/pull/401"}},
 		}, "alice")
 	}()

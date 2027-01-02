@@ -50,12 +50,9 @@ func TestAnIssueCreateOnARepeatableReadDatabaseCommits(t *testing.T) {
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	apitest.CreateIssue(t, handler, map[string]string{
 		"project": "RR", "title": "An issue on a repeatable-read database",
 	}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create issue: status=%d body=%s, want 201", response.Code, response.Body.String())
-	}
 	var committed int
 	if err := plain.QueryRow(ctx, "select count(*) from issues where key = 'RR-1'").Scan(&committed); err != nil || committed != 1 {
 		t.Errorf("another connection finds %d issues RR-1 (%v), want the one committed", committed, err)

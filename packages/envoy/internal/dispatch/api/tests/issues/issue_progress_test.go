@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -157,7 +158,7 @@ func TestIssueProgressCountsDirectChildren(t *testing.T) {
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	root := apitest.CreateInteractionIssue(t, handler, "TEST", "Root", "- [ ] root task\n")
 	createChild := func(title, parent string) string {
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{
 			"project": "TEST", "title": title, "parent": parent,
 		}, "alice")
 		if response.Code != http.StatusCreated {
@@ -170,9 +171,7 @@ func TestIssueProgressCountsDirectChildren(t *testing.T) {
 	first := createChild("First child", root.Key)
 	second := createChild("Second child", root.Key)
 	createChild("Grandchild", first)
-	if patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+second, map[string]any{"status": "icebox"}, "alice"); patched.Code != http.StatusOK {
-		t.Fatalf("icebox second child: status=%d body=%s", patched.Code, patched.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, second, map[string]any{"status": "icebox"}, "alice")
 
 	progress := apitest.ProgressOf(t, handler, root.Key)
 	apitest.WantCount(t, "root tasks", progress.Tasks, 0, 1)
@@ -180,29 +179,22 @@ func TestIssueProgressCountsDirectChildren(t *testing.T) {
 	apitest.WantCount(t, "first child's children", apitest.ProgressOf(t, handler, first).Children, 0, 1)
 	wantNull(t, "second child's children", apitest.ProgressOf(t, handler, second).Children)
 
-	if closed := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first, map[string]any{"status": "done"}, "alice"); closed.Code != http.StatusOK {
-		t.Fatalf("close first child: status=%d body=%s", closed.Code, closed.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, first, map[string]any{"status": "done"}, "alice")
 	apitest.WantCount(t, "root children after a close", apitest.ProgressOf(t, handler, root.Key).Children, 1, 2)
 
-	if pinned := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+root.Key+"/state", map[string]bool{"pinned": true}, "alice"); pinned.Code != http.StatusOK {
+	if pinned := apitest.PatchMarksV2(t, handler, "alice", map[string]any{"items": []map[string]any{{"kind": "issue", "id": root.Key, "pinned": true}}}); pinned.Code != http.StatusOK {
 		t.Fatalf("pin root: status=%d body=%s", pinned.Code, pinned.Body.String())
 	}
 	for _, target := range []string{
-		"/api/v1/issues?project=TEST",
-		"/api/v1/issues?project=TEST&limit=10",
-		"/api/v1/issues?pinned=true",
+		"/api/v2/issues?project=TEST",
+		"/api/v2/issues?project=TEST&limit=10",
+		"/api/v2/issues?pinned=true",
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 		}
-		var rows []displaymodel.IssueSummary
-		if target == "/api/v1/issues?project=TEST&limit=10" {
-			rows = apitest.DecodeBody[displaymodel.IssueSummaryPage](t, response).Issues
-		} else {
-			rows = apitest.DecodeBody[[]displaymodel.IssueSummary](t, response)
-		}
+		rows := apitest.DecodeBody[core.PageForTest[displaymodel.IssueSummary]](t, response).Items
 		found := false
 		for _, row := range rows {
 			if row.Key != root.Key {
@@ -222,7 +214,7 @@ func TestIssueProgressCountsOnlyTheChildrenThatItsReaderSees(t *testing.T) {
 	t.Parallel()
 	handler, database, settle := issuestest.NewIssueAtCutServer(t)
 	for _, key := range []string{"PROPUB", "PROSEC"} {
-		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": key, "name": key}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects", map[string]string{"key": key, "name": key}, "alice")
 	}
 	issue := func(project, title, parent string) string {
 		fields := map[string]any{"project": project, "title": title}
@@ -232,12 +224,12 @@ func TestIssueProgressCountsOnlyTheChildrenThatItsReaderSees(t *testing.T) {
 		return apitest.AsOfIssue(t, handler, fields).Key
 	}
 	finish := func(key string) {
-		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"status": "done"}, "alice")
 	}
 	const priority = "counted-children"
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/priorities", map[string]any{"id": priority, "title": "Counted children"}, "alice")
 	top := issue("PROPUB", "The issue that is read", "")
-	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+top, map[string]any{"advances": []string{priority}}, "alice")
+	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+top, map[string]any{"advances": []string{priority}}, "alice")
 	visible := issue("PROPUB", "A visible child", top)
 	issue("PROPUB", "Another visible child", top)
 	hidden := issue("PROSEC", "A hidden child", top)
@@ -265,14 +257,14 @@ func TestIssueProgressCountsOnlyTheChildrenThatItsReaderSees(t *testing.T) {
 		switch body := answer.Body.Bytes(); {
 		case strings.Contains(target, "/issues/"):
 			rows = []row{apitest.DecodeBody[row](t, answer)}
-		case strings.Contains(target, "limit="):
-			rows = apitest.DecodeBody[struct {
-				Issues []row `json:"issues"`
-			}](t, answer).Issues
 		case strings.HasPrefix(target, "/api/v2/"):
 			rows = apitest.DecodeBody[struct {
 				Items []row `json:"items"`
 			}](t, answer).Items
+		case strings.Contains(target, "limit="):
+			rows = apitest.DecodeBody[struct {
+				Issues []row `json:"issues"`
+			}](t, answer).Issues
 		default:
 			if err := json.Unmarshal(body, &rows); err != nil {
 				t.Fatalf("GET %s as %s: %v: %s", target, login, err, body)
@@ -299,7 +291,7 @@ func TestIssueProgressCountsOnlyTheChildrenThatItsReaderSees(t *testing.T) {
 		}
 	}
 	lists := []string{"/api/v1/issues?project=PROPUB", "/api/v1/issues?project=PROPUB&limit=50"}
-	priorityPage := "/api/v1/issues?advances=" + priority + "&limit=50"
+	priorityPage := "/api/v2/issues?advances=" + priority + "&limit=50"
 	require(priorityPage, top, "1/2", "2/4")
 	for _, list := range append(lists, "/api/v2/issues?project=PROPUB") {
 		require(list, top, "1/2", "2/4")
@@ -433,15 +425,15 @@ func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *t
 
 	apitest.WantCount(t, "the present read", apitest.ProgressOf(t, handler, issue.Key).Tasks, 3, 4)
 	apitest.WantCount(t, "the present list", apitest.ListedIssue(t, handler, "project="+project, issue.Key).Progress.Tasks, 3, 4)
-	atCut := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v1/issues/"+issue.Key, cut), nil, "alice")
+	atCut := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v2/issues/"+issue.Key+"?include=progress", cut), nil, "alice")
 	if atCut.Code != http.StatusOK {
 		t.Fatalf("the issue read at the cut: status=%d body=%s", atCut.Code, atCut.Body.String())
 	}
 	apitest.WantCount(t, "the read at the cut", apitest.DecodeBody[struct {
 		Progress model.IssueProgress `json:"progress"`
 	}](t, atCut).Progress.Tasks, 1, 2)
-	rows, _ := issuestest.ReadAsAlice[[]displaymodel.IssueSummary](t, handler, testserver.WithAsOf(t, "/api/v1/issues?project="+project, cut))
-	listed, found := issuestest.ListedRow(rows, issue.Key)
+	page, _ := issuestest.ReadAsAlice[core.PageForTest[displaymodel.IssueSummary]](t, handler, testserver.WithAsOf(t, "/api/v2/issues?project="+project, cut))
+	listed, found := issuestest.ListedRow(page.Items, issue.Key)
 	if !found {
 		t.Fatalf("the list at the cut holds no %s", issue.Key)
 	}

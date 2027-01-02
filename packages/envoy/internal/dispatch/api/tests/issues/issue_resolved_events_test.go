@@ -70,7 +70,7 @@ func TestAWriteAppendsAQuietEventOnEachIssueWhoseResolvedPriorityItChanged(t *te
 	patch := func(key string, body map[string]any) func(*testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
 			t.Helper()
-			return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice")
+			return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, body, "alice")
 		}
 	}
 	resolvedOnly, fromOnly := []string{"resolved_priority"}, []string{"priority_from"}
@@ -165,7 +165,7 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{OutboxPublisher: published, Relay: true}, nil)
 	seed := seedResolvedEvents(t, rig.Handler, "ACME", "OTHER")
 	const routed, claimant = "ses-route-of-c", "ses-claimant-of-c"
-	apitest.RequireTaken(t, "route C to a session", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+seed.c, map[string]any{
+	apitest.RequireTaken(t, "route C to a session", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+seed.c, map[string]any{
 		"route": "session:" + routed,
 	}, "alice"), http.StatusOK)
 	apitest.RequireTaken(t, "a session's claim of C", apitest.SessionRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+seed.c+"/claim", map[string]any{
@@ -174,7 +174,7 @@ func TestAResolvedPriorityEventWakesNoSession(t *testing.T) {
 	head := apitest.EventHead(t, rig.Database)
 	client := rig.DialBuild(t, "dev", apitest.AsUser("alice"))
 	testserver.SubscribeEvents(t, client, "feed", &head)
-	apitest.RequireTaken(t, "a person's write of R's priority to 0", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+seed.r, map[string]any{
+	apitest.RequireTaken(t, "a person's write of R's priority to 0", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+seed.r, map[string]any{
 		"priority": 0,
 	}, "alice"), http.StatusOK)
 
@@ -268,10 +268,10 @@ func TestEveryIssueEventThatCarriesTheIssueCarriesTheResolvedPriority(t *testing
 	names := testserver.IssueNames{}
 	parent := testserver.FileNamed(t, handler, names, "the parent at P1", "ACME", "", new(1))
 	child := testserver.FileNamed(t, handler, names, "its child, with no priority of its own", "ACME", parent, nil)
-	apitest.RequireTaken(t, "a person's retitle of the child", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{
+	apitest.RequireTaken(t, "a person's retitle of the child", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{
 		"title": "The child, retitled",
 	}, "alice"), http.StatusOK)
-	apitest.RequireTaken(t, "a person's close of the child", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+child, map[string]any{
+	apitest.RequireTaken(t, "a person's close of the child", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+child, map[string]any{
 		"status": "done",
 	}, "alice"), http.StatusOK)
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+child+"/events", nil, "alice")
@@ -329,7 +329,7 @@ func TestAnOwnPriorityWriteNamesTheResolvedFieldsThatMoved(t *testing.T) {
 		{"M1's own priority from 1 to 3", seed.m1, map[string]any{"priority": 3}, []string{"priority", "resolved_priority"}},
 		{"a retitle of C", seed.c, map[string]any{"title": "C, retitled"}, []string{"title"}},
 	} {
-		apitest.RequireTaken(t, write.name, apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+write.key, write.body, "alice"), http.StatusOK)
+		apitest.RequireTaken(t, write.name, apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+write.key, write.body, "alice"), http.StatusOK)
 		if changed := apitest.NewestEventPayload[apitest.IssueEventFields](t, database, "issue.updated", write.key).Changed; !slices.Equal(changed, write.want) {
 			t.Errorf("%s: %s's issue.updated names changed %v, want %v", write.name, seed.Name(write.key), changed, write.want)
 		}
@@ -348,9 +348,9 @@ func TestAWriteOverALargeSubtreeAppendsOneEventEachInOneTransaction(t *testing.T
 	ctx := context.Background()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	apitest.CreateTestProject(t, handler, "WIDE")
-	root := apitest.CreatedIssue(t, "file the root at P2", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	root := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "WIDE", "title": "A root at P2 over a large tree", "priority": 2, "force": true,
-	}, "alice"))
+	}, "alice")
 	if want := fmt.Sprintf("WIDE-%d", root.Number); root.Key != want {
 		t.Fatalf("the root's key is %s, want %s: the statement below names each issue by its number", root.Key, want)
 	}
@@ -377,7 +377,7 @@ func TestAWriteOverALargeSubtreeAppendsOneEventEachInOneTransaction(t *testing.T
 
 	head := apitest.EventHead(t, database)
 	began := time.Now()
-	written := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+root.Key, map[string]any{"priority": 0}, "alice")
+	written := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+root.Key, map[string]any{"priority": 0}, "alice")
 	took := time.Since(began)
 	apitest.RequireTaken(t, "a person's write of the root's priority to 0", written, http.StatusOK)
 	t.Logf("a person's write of %s's priority from 2 to 0, over the %d issues under it, answered in %s", root.Key, descendants, took)
@@ -498,12 +498,12 @@ func TestTwoPriorityWritesOnOneTreeEndWithRightEvents(t *testing.T) {
 	holding.Store(&m)
 	cleared := make(chan *httptest.ResponseRecorder, 1)
 	running.Go(func() {
-		cleared <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+m, map[string]any{"priority": nil}, "alice")
+		cleared <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+m, map[string]any{"priority": nil}, "alice")
 	})
 	testwait.Receive(t, "the clear of M's own priority to reach its hold, once it has read M under M's owner lock", reached)
 	raised := make(chan *httptest.ResponseRecorder, 1)
 	running.Go(func() {
-		raised <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+r, map[string]any{"priority": 0}, "alice")
+		raised <- apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+r, map[string]any{"priority": 0}, "alice")
 	})
 	first := testwait.UntilPolling(t, 5*time.Millisecond, "the write of R's priority to 0 to wait on a lock of the test's database, or to answer (what was last read)", func() (secondWrite, bool) {
 		select {

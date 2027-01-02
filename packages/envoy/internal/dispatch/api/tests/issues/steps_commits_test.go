@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -87,7 +88,7 @@ func TestTheCommitsRouteWritesEachFieldOnce(t *testing.T) {
 			for _, read := range []struct {
 				name string
 				runs []model.StepRecord
-			}{{"GET /api/v1/issues/{key}/steps", apitest.StepsOf(t, handler, issue)}, {"GET /api/v2/issues/{key}/steps", v2StepsOf(t, handler, issue)}} {
+			}{{"GET /api/v2/issues/{key}/runs", readAs[apiissues.IssueRuns](t, handler, "/api/v2/issues/"+issue+"/runs", "alice").Runs}, {"GET /api/v2/issues/{key}/steps", v2StepsOf(t, handler, issue)}} {
 				got := map[string]string{}
 				for _, record := range read.runs {
 					got[record.ID] = commitsOf(record)
@@ -96,7 +97,7 @@ func TestTheCommitsRouteWritesEachFieldOnce(t *testing.T) {
 					t.Errorf("%s lists start_commit, end_commit, fix_check %v, want %v", read.name, got, want)
 				}
 			}
-			raw := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, "alice").Body.String()
+			raw := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/runs", nil, "alice").Body.String()
 			for _, member := range []string{`"start_commit":null`, `"end_commit":null`, `"fix_check":null`} {
 				if !strings.Contains(raw, member) {
 					t.Fatalf("the read %s does not carry %s for a record that holds none", raw, member)
@@ -243,9 +244,14 @@ func TestTheProjectReadCountsFixes(t *testing.T) {
 			}
 
 			want := map[string][2]int{fixed: {row.fixes, 1}, plain: {0, 0}}
-			v1 := map[string][2]int{}
-			for _, issue := range apitest.ReadPlans(t, handler, "LEG", "").Issues {
-				v1[issue.Issue] = [2]int{issue.Fixes, issue.FailedSteps}
+			finished := apitest.WantStatus(t, "list the finished issues with their plan facts",
+				apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=LEG&status=done&include=plan_facts", nil, "alice"), http.StatusOK)
+			facts := map[string][2]int{}
+			for _, issue := range apitest.DecodeBody[core.PageForTest[struct {
+				Key       string          `json:"key"`
+				PlanFacts model.PlanFacts `json:"plan_facts"`
+			}]](t, finished).Items {
+				facts[issue.Key] = [2]int{issue.PlanFacts.Fixes, issue.PlanFacts.Failures}
 			}
 			listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/LEG/plans", nil, "alice")
 			if listed.Code != http.StatusOK {
@@ -258,12 +264,12 @@ func TestTheProjectReadCountsFixes(t *testing.T) {
 			for _, read := range []struct {
 				name   string
 				counts map[string][2]int
-			}{{"GET /api/v1/projects/LEG/plans", v1}, {"GET /api/v2/projects/LEG/plans", v2}} {
+			}{{"GET /api/v2/issues?include=plan_facts", facts}, {"GET /api/v2/projects/LEG/plans", v2}} {
 				if !maps.Equal(read.counts, want) {
-					t.Errorf("%s counts fixes and failed_steps %v, want %v", read.name, read.counts, want)
+					t.Errorf("%s counts fixes and failed steps %v, want %v", read.name, read.counts, want)
 				}
 			}
-			raw := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/LEG/plans", nil, "alice").Body.String()
+			raw := finished.Body.String()
 			if !strings.Contains(raw, `"fixes":0`) {
 				t.Fatalf("the read %s does not carry \"fixes\":0 for the issue with no fix", raw)
 			}

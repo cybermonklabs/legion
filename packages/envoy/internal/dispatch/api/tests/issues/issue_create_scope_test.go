@@ -59,7 +59,7 @@ func TestEveryIssueCreatorRequiresItsAuthorizedScope(t *testing.T) {
 
 func requireCredentialCreates(t *testing.T, rig *testserver.BrokerTokenRig, on bool) {
 	t.Helper()
-	parentResponse := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+	parentResponse := rig.AsPerson(t, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.BrokerTestProject, "title": "Parent of the scope probes", "force": true,
 	})
 	if parentResponse.Code != http.StatusCreated {
@@ -610,7 +610,7 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		for _, target := range []string{projectA, projectB} {
 			serial++
 			rig.RequireCreateRefused(t, func() *http.Request {
-				return sharedPublic.Presenting(t, http.MethodPost, "/api/v1/issues", sharedPublicToken, map[string]any{
+				return sharedPublic.Presenting(t, http.MethodPost, "/api/v2/issues", sharedPublicToken, map[string]any{
 					"project": target, "title": fmt.Sprintf("Shared public spoofed %d", serial), "force": true,
 				})
 			})
@@ -627,7 +627,7 @@ func TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject(t *testing.
 		}
 		serial++
 		rig.RequireCreateRefused(t, func() *http.Request {
-			return spoofedBoth.Presenting(t, http.MethodPost, "/api/v1/issues", spoofedBothToken, map[string]any{
+			return spoofedBoth.Presenting(t, http.MethodPost, "/api/v2/issues", spoofedBothToken, map[string]any{
 				"project": projectA, "title": fmt.Sprintf("Combined scopes refused %d", serial), "force": true,
 			})
 		})

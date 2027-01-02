@@ -266,7 +266,7 @@ func TestIssueCollaboratorsTakesEachEventTypesReason(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	key := apitest.CreateInteractionIssue(t, handler, "TEST", "Event types", "spec").Key
-	apitest.WantStatus(t, "unassign", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"assignee": nil}, "alice"), http.StatusOK)
+	apitest.WantStatus(t, "unassign", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"assignee": nil}, "alice"), http.StatusOK)
 	at := time.Date(2026, 10, 26, 12, 0, 0, 0, time.UTC)
 	want := map[string]string{
 		"issue.claimed":    "claimed",
@@ -317,7 +317,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	key := apitest.CreateInteractionIssue(t, handler, "TEST", "Login case", "spec").Key
-	apitest.WantStatus(t, "assign bob", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"assignee": "bob"}, "alice"), http.StatusOK)
+	apitest.WantStatus(t, "assign bob", apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"assignee": "bob"}, "alice"), http.StatusOK)
 	early := time.Date(2026, 10, 26, 9, 0, 0, 0, time.UTC)
 	late := early.Add(time.Hour)
 	insertIssueEvent(t, database, key, "comment.created", `{"kind":"user","id":" Bob "}`, early)

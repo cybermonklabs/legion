@@ -47,10 +47,10 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 		body                      map[string]any
 		wantTitle, wantStatus     string
 	}{
-		{"patch", patched, http.MethodPatch, "/api/v1/issues/" + patched,
+		{"patch", patched, http.MethodPatch, "/api/v2/issues/" + patched,
 			map[string]any{"title": "Renamed child"}, "Renamed child", "triage"},
-		{"status change", moved, http.MethodPost, "/api/v1/issues/" + moved + "/status-change",
-			map[string]any{"status": "in_progress"}, "Child to start", "in_progress"},
+		{"status change", moved, http.MethodPatch, "/api/v2/issues/" + moved,
+			map[string]any{"status": "in_progress", "include_parent": true}, "Child to start", "in_progress"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			before := lost.Failed.Load()
@@ -58,7 +58,7 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 			if lost.Failed.Load() == before {
 				t.Fatal("the relationship visibility query did not encounter the injected failure")
 			}
-			stored := rig.AsPerson(t, http.MethodGet, "/api/v1/issues/"+tc.issue, nil)
+			stored := rig.AsPerson(t, http.MethodGet, "/api/v2/issues/"+tc.issue, nil)
 			apitest.RequireTaken(t, "read the committed change", stored, http.StatusOK)
 			if got := apitest.DecodeBody[model.Issue](t, stored); got.Title != tc.wantTitle || got.Status != tc.wantStatus {
 				t.Fatalf("the write did not commit before the query failure: %s", stored.Body)
@@ -68,7 +68,7 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 				t.Errorf("the reply disclosed an unverified relationship: %s", answer.Body)
 			}
 			issue := apitest.DecodeBody[model.Issue](t, answer)
-			if tc.method == http.MethodPost {
+			if tc.body["include_parent"] == true {
 				change := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, answer)
 				issue = change.Issue
 				if keys := testserver.ChangedKeys(change.Changed); !slices.Equal(keys, []string{tc.issue}) {
@@ -86,18 +86,19 @@ func TestCommittedIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 func TestKeptIssueWriteAnswersMaskWhatWasMadePrivate(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name, version string
-		body          map[string]any
+		name         string
+		body         map[string]any
+		statusChange bool
 	}{
-		{"patch", "v1", map[string]any{"title": "Renamed visible child"}},
-		{"status dry run", "v2", map[string]any{"status": "in_progress", "dry_run": true}},
+		{"patch", map[string]any{"title": "Renamed visible child"}, false},
+		{"status dry run", map[string]any{"status": "in_progress", "dry_run": true}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 			parent := rig.Issue(t, apitest.PrivateTestProject, "Parent with priority", map[string]any{"priority": 1})
 			blocker := rig.Issue(t, apitest.PrivateTestProject, "Open blocker", nil)
 			child := rig.Issue(t, apitest.BrokerTestProject, "Visible child", map[string]any{"parent": parent, "blocked_by": []string{blocker}})
-			path := "/api/" + tc.version + "/issues/" + child
+			path := "/api/v2/issues/" + child
 			insideKey, outsideKey := uuid.NewString(), uuid.NewString()
 			inside := func() *httptest.ResponseRecorder {
 				body, err := json.Marshal(tc.body)
@@ -122,22 +123,19 @@ func TestKeptIssueWriteAnswersMaskWhatWasMadePrivate(t *testing.T) {
 				t.Fatalf("the first scoped answer did not carry the public parent: %s", public.Body)
 			}
 			unmet := func(response *httptest.ResponseRecorder) []string {
-				if tc.version == "v2" {
+				if tc.statusChange {
 					return apitest.DecodeBody[core.StatusChangeAnswerForTest](t, response).Issue.UnmetBlockers
 				}
 				return apitest.DecodeBody[model.Issue](t, response).UnmetBlockers
 			}
-			var named, masked []string
-			if tc.version == "v2" {
-				named, masked = []string{blocker}, []string{}
-			}
+			named, masked := []string{blocker}, []string{}
 			if got := unmet(public); !reflect.DeepEqual(got, named) {
 				t.Fatalf("the first scoped answer names the unmet blockers %#v, want %#v", got, named)
 			}
 
 			rig.MakePrivate(t)
 			apitest.RequireTaken(t, "the parent is now inaccessible",
-				rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusNotFound)
+				rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v2/issues/"+parent, nil), http.StatusNotFound)
 			replayedFull, replayedScoped := inside(), outside()
 			for _, response := range []*httptest.ResponseRecorder{replayedFull, replayedScoped} {
 				apitest.RequireTaken(t, "replay the kept write answer", response, http.StatusOK)
@@ -155,7 +153,7 @@ func TestKeptIssueWriteAnswersMaskWhatWasMadePrivate(t *testing.T) {
 				t.Errorf("the scoped replay names the unmet blockers %#v, want %#v", got, masked)
 			}
 			issue := apitest.DecodeBody[model.Issue](t, replayedScoped)
-			if tc.version == "v2" {
+			if tc.statusChange {
 				answer := apitest.DecodeBody[core.StatusChangeAnswerForTest](t, replayedScoped)
 				issue = answer.Issue
 				if len(answer.Changed) != 1 || answer.Changed[0].Key != child || answer.Changed[0].Parent != nil {
@@ -379,7 +377,7 @@ func TestARepeatedStatusWriteLeavesOutWhatItsCallerMayNotSee(t *testing.T) {
 		{"PATCH", http.MethodPatch, patch, map[string]any{"status": "done", "include_children": true}, false, ""},
 		{"PATCH, dry run", http.MethodPatch, patch, map[string]any{"status": "done", "include_children": true, "dry_run": true}, false, ""},
 		{"status-change", http.MethodPost, change, map[string]any{"status": "done", "include_children": true}, false, ""},
-		{"status-change, dry run, below the private child", http.MethodPost, change, map[string]any{"status": "done", "include_children": true, "dry_run": true}, false, privateChild},
+		{"PATCH, dry run, below the private child", http.MethodPatch, patch, map[string]any{"status": "done", "include_children": true, "dry_run": true}, false, privateChild},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			t.Parallel()
@@ -700,7 +698,7 @@ func TestARepeatedRefusalOfAParentKeepsItsReason(t *testing.T) {
 		name, method, path string
 		body               map[string]any
 	}{
-		{"create", http.MethodPost, "/api/v1/issues", map[string]any{"project": apitest.BrokerTestProject, "title": "Child to file"}},
+		{"create", http.MethodPost, "/api/v2/issues", map[string]any{"project": apitest.BrokerTestProject, "title": "Child to file"}},
 		{"patch", http.MethodPatch, "/api/v2/issues/" + child, map[string]any{}},
 	} {
 		for name, parent := range map[string]string{"hidden": hidden, "absent": apitest.PrivateTestProject + "-9999"} {
@@ -781,7 +779,7 @@ func TestKeptIssueReplyOmitsUnverifiedRelationships(t *testing.T) {
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: lost})
 	parent := rig.Issue(t, apitest.PrivateTestProject, "Public parent at the original write", map[string]any{"priority": 1})
 	child := rig.Issue(t, apitest.BrokerTestProject, "Visible child", map[string]any{"parent": parent})
-	path := "/api/v1/issues/" + child
+	path := "/api/v2/issues/" + child
 	key := uuid.NewString()
 	send := func() *httptest.ResponseRecorder {
 		request := rig.Caller.Presenting(t, http.MethodPatch, path, apitest.ScopedToken, map[string]string{"title": "Renamed child"})
@@ -930,7 +928,7 @@ func TestKeptParentStatusConflictDoesNotNameAPrivateChild(t *testing.T) {
 				}
 				rig.MakePrivate(t)
 				apitest.RequireTaken(t, "read the hidden child after revocation",
-					rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+hidden, nil), http.StatusNotFound)
+					rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v2/issues/"+hidden, nil), http.StatusNotFound)
 				fullReplay, scopedReplay := inside(), outside()
 				for _, response := range []*httptest.ResponseRecorder{fullReplay, scopedReplay} {
 					if response.Header().Get(contracts.IdempotencyReplayedHeader) != "?1" {
@@ -1142,7 +1140,7 @@ func TestARepeatedDuplicateRefusalMatchesANewRequest(t *testing.T) {
 				rig.Issue(t, apitest.BrokerTestProject, title, map[string]any{"spec": apitest.DuplicateSpecAstrolabe})
 			}
 			send := func(key string) *httptest.ResponseRecorder {
-				return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues",
+				return apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues",
 					map[string]any{"project": apitest.BrokerTestProject, "title": title, "spec": apitest.DuplicateSpecAstrolabe},
 					"bob", key)
 			}

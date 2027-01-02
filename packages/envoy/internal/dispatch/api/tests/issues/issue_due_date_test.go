@@ -161,13 +161,9 @@ func TestAPatchSetsChangesAndClearsTheDueDate(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	apitest.CreateTestProject(t, handler, "ACME")
 
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	key := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "ACME", "title": "Patch due date", "force": true,
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create: status=%d body=%s", created.Code, created.Body.String())
-	}
-	key := apitest.DecodeBody[model.Issue](t, created).Key
+	}, "alice").Key
 	eventCount := len(readDueDateEvents(t, handler, key))
 
 	steps := []struct {
@@ -178,12 +174,12 @@ func TestAPatchSetsChangesAndClearsTheDueDate(t *testing.T) {
 		wantChanged bool
 	}{
 		{name: "v1 set", version: "v1", body: map[string]any{"due_date": "2026-12-03"}, want: new("2026-12-03"), wantChanged: true},
-		{name: "v1 change", version: "v1", body: map[string]any{"due_date": "2026-12-10"}, want: new("2026-12-10"), wantChanged: true},
-		{name: "v1 past day", version: "v1", body: map[string]any{"due_date": "2026-11-01"}, want: new("2026-11-01"), wantChanged: true},
-		{name: "v1 clear", version: "v1", body: map[string]any{"due_date": nil}, want: nil, wantChanged: true},
+		{name: "v2 change", version: "v2", body: map[string]any{"due_date": "2026-12-10"}, want: new("2026-12-10"), wantChanged: true},
+		{name: "v2 past day", version: "v2", body: map[string]any{"due_date": "2026-11-01"}, want: new("2026-11-01"), wantChanged: true},
+		{name: "v2 clear", version: "v2", body: map[string]any{"due_date": nil}, want: nil, wantChanged: true},
 		{name: "v2 set", version: "v2", body: map[string]any{"due_date": "2026-12-15"}, want: new("2026-12-15"), wantChanged: true},
-		{name: "v1 resend held day", version: "v1", body: map[string]any{"due_date": "2026-12-15"}, want: new("2026-12-15"), wantChanged: false},
-		{name: "v1 title alone keeps day", version: "v1", body: map[string]any{"title": "Retitled"}, want: new("2026-12-15"), wantChanged: false},
+		{name: "v2 resend held day", version: "v2", body: map[string]any{"due_date": "2026-12-15"}, want: new("2026-12-15"), wantChanged: false},
+		{name: "v2 title alone keeps day", version: "v2", body: map[string]any{"title": "Retitled"}, want: new("2026-12-15"), wantChanged: false},
 	}
 
 	for _, step := range steps {
@@ -221,13 +217,9 @@ func TestARefusedDueDateChangesNothingAndWritesNoEvent(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	apitest.CreateTestProject(t, handler, "ACME")
 
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	issue := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "ACME", "title": "Existing issue", "due_date": "2026-12-03", "force": true,
 	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create: status=%d body=%s", created.Code, created.Body.String())
-	}
-	issue := apitest.DecodeBody[model.Issue](t, created)
 	beforeSeq := issue.LastSeq
 	beforeEvents := len(readDueDateEvents(t, handler, issue.Key))
 
@@ -244,7 +236,7 @@ func TestARefusedDueDateChangesNothingAndWritesNoEvent(t *testing.T) {
 					version, issue.Key, bad, patchResp.Code, code, patchResp.Body.String())
 			}
 
-			readResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice")
+			readResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key, nil, "alice")
 			if readResp.Code != http.StatusOK {
 				t.Fatalf("read after refused patch: status=%d body=%s", readResp.Code, readResp.Body.String())
 			}
@@ -272,13 +264,13 @@ func TestARefusedDueDateChangesNothingAndWritesNoEvent(t *testing.T) {
 		}
 	}
 
-	listResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACME", nil, "alice")
+	listResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=ACME&limit=200", nil, "alice")
 	if listResp.Code != http.StatusOK {
 		t.Fatalf("list issues: status=%d body=%s", listResp.Code, listResp.Body.String())
 	}
-	listed := apitest.DecodeBody[[]map[string]json.RawMessage](t, listResp)
-	if len(listed) != 1 {
-		t.Fatalf("project ACME holds %d issues after refused creates, want 1", len(listed))
+	listed := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, listResp)
+	if listed.Total != len(listed.Items) || len(listed.Items) != 1 {
+		t.Fatalf("project ACME lists %d of %d issues after refused creates, want 1", len(listed.Items), listed.Total)
 	}
 }
 
@@ -290,17 +282,13 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateTestProject(t, handler, "ACME")
 
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	key := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "ACME", "title": "Held due date", "due_date": day, "force": true,
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("seed issue: status=%d body=%s", created.Code, created.Body.String())
-	}
-	key := apitest.DecodeBody[model.Issue](t, created).Key
+	}, "alice").Key
 
-	if pin := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/me/issues/"+key+"/state", map[string]any{
-		"pinned": true,
-	}, "alice"); pin.Code != http.StatusOK {
+	if pin := apitest.PatchMarksV2(t, handler, "alice", map[string]any{
+		"items": []map[string]any{{"kind": "issue", "id": key, "pinned": true}},
+	}); pin.Code != http.StatusOK {
 		t.Fatalf("pin %s: status=%d body=%s", key, pin.Code, pin.Body.String())
 	}
 
@@ -348,14 +336,6 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 				assertDueDateMember(t, findRow(t, apitest.DecodeBody[[]map[string]json.RawMessage](t, unpaged), "v1 unpaged"), want, "GET /api/v1/issues unpaged")
 
 				checkPage(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACME&limit=10&offset=0", nil, "alice"), "issues", "GET /api/v1/issues paged")
-
-				pinned := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACME&pinned=true", nil, "alice")
-				if pinned.Code != http.StatusOK {
-					t.Fatalf("pinned: status=%d body=%s", pinned.Code, pinned.Body.String())
-				}
-				assertDueDateMember(t, findRow(t, apitest.DecodeBody[[]map[string]json.RawMessage](t, pinned), "v1 pinned"), want, "GET /api/v1/issues pinned")
-
-				checkPage(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=ACME&pinned=true&limit=10&offset=0", nil, "alice"), "issues", "GET /api/v1/issues pinned paged")
 
 				atCut := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v1/issues?project=ACME", cut), nil, "alice")
 				if atCut.Code != http.StatusOK {
@@ -419,10 +399,10 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 			},
 		},
 		{
-			name: "POST /api/v1/issues/{key}/status-change",
+			name: "PATCH /api/v2/issues/{key} with include_parent",
 			run: func(t *testing.T) {
-				resp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/status-change", map[string]any{
-					"status": "todo",
+				resp := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{
+					"status": "todo", "include_parent": true,
 				}, "alice")
 				if resp.Code != http.StatusOK {
 					t.Fatalf("status=%d body=%s", resp.Code, resp.Body.String())
@@ -432,7 +412,7 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 				if err := json.Unmarshal(envelope["issue"], &topIssue); err != nil {
 					t.Fatalf("decode issue: %v", err)
 				}
-				assertDueDateMember(t, topIssue, want, "POST /api/v1/issues/{key}/status-change issue")
+				assertDueDateMember(t, topIssue, want, "PATCH /api/v2/issues/{key} with include_parent issue")
 				var changed []map[string]json.RawMessage
 				if err := json.Unmarshal(envelope["changed"], &changed); err != nil {
 					t.Fatalf("decode changed: %v", err)
@@ -444,7 +424,7 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 				if err := json.Unmarshal(changed[0]["issue"], &stepIssue); err != nil {
 					t.Fatalf("decode changed[0].issue: %v", err)
 				}
-				assertDueDateMember(t, stepIssue, want, "POST /api/v1/issues/{key}/status-change changed[0].issue")
+				assertDueDateMember(t, stepIssue, want, "PATCH /api/v2/issues/{key} with include_parent changed[0].issue")
 			},
 		},
 		{
@@ -454,6 +434,8 @@ func TestEveryRouteAnsweringAnIssueCarriesItsDueDate(t *testing.T) {
 				if _, ok := row["last_event_id"]; !ok {
 					t.Errorf("GET /api/v2/issues row %s omits last_event_id", key)
 				}
+				checkPage(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=ACME&pinned=true", nil, "alice"), "items", "GET /api/v2/issues pinned")
+				checkPage(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=ACME&pinned=true&limit=10&offset=0", nil, "alice"), "items", "GET /api/v2/issues pinned paged")
 			},
 		},
 		{
@@ -558,27 +540,19 @@ func TestAnIssueReadAtACutAnswersTheDueDateItHeldThen(t *testing.T) {
 		return cut
 	}
 
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	key := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "ACME", "title": "Due date at cuts", "force": true,
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create: status=%d body=%s", created.Code, created.Body.String())
-	}
-	key := apitest.DecodeBody[model.Issue](t, created).Key
+	}, "alice").Key
 	beforeSet := takeCutAfter(asof.Cut{})
 
-	if resp := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
+	apitest.ChangeIssue(t, handler, key, map[string]any{
 		"due_date": "2026-12-03",
-	}, "alice"); resp.Code != http.StatusOK {
-		t.Fatalf("set due date: status=%d body=%s", resp.Code, resp.Body.String())
-	}
+	}, "alice")
 	betweenSetAndChange := takeCutAfter(beforeSet)
 
-	if resp := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
+	apitest.ChangeIssue(t, handler, key, map[string]any{
 		"due_date": "2026-12-10",
-	}, "alice"); resp.Code != http.StatusOK {
-		t.Fatalf("change due date: status=%d body=%s", resp.Code, resp.Body.String())
-	}
+	}, "alice")
 	afterChange := takeCutAfter(betweenSetAndChange)
 
 	for _, check := range []struct {
@@ -591,21 +565,21 @@ func TestAnIssueReadAtACutAnswersTheDueDateItHeldThen(t *testing.T) {
 		{name: "after change", cut: afterChange, want: new("2026-12-10")},
 	} {
 		t.Run(check.name, func(t *testing.T) {
-			readResp := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v1/issues/"+key, check.cut), nil, "alice")
+			readResp := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v2/issues/"+key, check.cut), nil, "alice")
 			if readResp.Code != http.StatusOK {
 				t.Fatalf("GET issue as_of %s: status=%d body=%s", check.cut, readResp.Code, readResp.Body.String())
 			}
 			assertDueDateMember(t, apitest.DecodeBody[map[string]json.RawMessage](t, readResp), check.want, "issue read "+check.name)
 
-			listResp := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v1/issues?project=ACME", check.cut), nil, "alice")
+			listResp := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v2/issues?project=ACME&limit=200", check.cut), nil, "alice")
 			if listResp.Code != http.StatusOK {
 				t.Fatalf("GET list as_of %s: status=%d body=%s", check.cut, listResp.Code, listResp.Body.String())
 			}
-			rows := apitest.DecodeBody[[]map[string]json.RawMessage](t, listResp)
-			if len(rows) != 1 {
-				t.Fatalf("listing %s returned %d rows, want 1", check.name, len(rows))
+			page := apitest.DecodeBody[core.PageForTest[map[string]json.RawMessage]](t, listResp)
+			if page.Total != len(page.Items) || len(page.Items) != 1 {
+				t.Fatalf("listing %s returned %d of %d rows, want 1", check.name, len(page.Items), page.Total)
 			}
-			assertDueDateMember(t, rows[0], check.want, "listing "+check.name)
+			assertDueDateMember(t, page.Items[0], check.want, "listing "+check.name)
 		})
 	}
 }
@@ -615,36 +589,22 @@ func TestADueDateIsRefusedOnAClosedIssue(t *testing.T) {
 	handler := testserver.NewTestHandler(t)
 	apitest.CreateTestProject(t, handler, "ACME")
 
-	otherResp := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	other := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "ACME", "title": "Neighbour for rank", "force": true,
 	}, "alice")
-	if otherResp.Code != http.StatusCreated {
-		t.Fatalf("create neighbour: status=%d body=%s", otherResp.Code, otherResp.Body.String())
-	}
-	other := apitest.DecodeBody[model.Issue](t, otherResp)
 
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	key := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "ACME", "title": "Closed due date", "due_date": "2026-12-03", "force": true,
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create: status=%d body=%s", created.Code, created.Body.String())
-	}
-	key := apitest.DecodeBody[model.Issue](t, created).Key
+	}, "alice").Key
 
 	existingLinks := []model.ExternalLink{{URL: "https://example.com/issue/1", Kind: "url"}}
-	if resp := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
+	apitest.ChangeIssue(t, handler, key, map[string]any{
 		"external_links": existingLinks,
-	}, "alice"); resp.Code != http.StatusOK {
-		t.Fatalf("seed link: status=%d body=%s", resp.Code, resp.Body.String())
-	}
-
-	closedResp := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
-		"status": "done",
 	}, "alice")
-	if closedResp.Code != http.StatusOK {
-		t.Fatalf("close issue: status=%d body=%s", closedResp.Code, closedResp.Body.String())
-	}
-	closedSeq := apitest.DecodeBody[model.Issue](t, closedResp).LastSeq
+
+	closedSeq := apitest.ChangeIssue(t, handler, key, map[string]any{
+		"status": "done",
+	}, "alice").LastSeq
 
 	refused := []struct {
 		name string
@@ -658,12 +618,12 @@ func TestADueDateIsRefusedOnAClosedIssue(t *testing.T) {
 	}
 
 	for _, tc := range refused {
-		resp := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, tc.body, "alice")
+		resp := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, tc.body, "alice")
 		code, _ := testserver.RefusalOf(t, resp)
 		if resp.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
 			t.Fatalf("%s on closed issue: status=%d code=%q body=%s, want 409 ISSUE_CLOSED", tc.name, resp.Code, code, resp.Body.String())
 		}
-		readResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+key, nil, "alice")
+		readResp := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+key, nil, "alice")
 		if readResp.Code != http.StatusOK {
 			t.Fatalf("read after %s: status=%d body=%s", tc.name, readResp.Code, readResp.Body.String())
 		}
@@ -678,12 +638,10 @@ func TestADueDateIsRefusedOnAClosedIssue(t *testing.T) {
 		}
 	}
 
-	if reopen := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
+	apitest.ChangeIssue(t, handler, key, map[string]any{
 		"status": "todo",
-	}, "alice"); reopen.Code != http.StatusOK {
-		t.Fatalf("reopen: status=%d body=%s", reopen.Code, reopen.Body.String())
-	}
-	afterReopen := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{
+	}, "alice")
+	afterReopen := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{
 		"due_date": "2026-12-10",
 	}, "alice")
 	if afterReopen.Code != http.StatusOK {

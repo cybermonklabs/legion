@@ -317,7 +317,7 @@ func TestTwoPersonsWhoTurnACheckInOnAtOnceGetOneCheckIn(t *testing.T) {
 	f := newCheckInFixture(t)
 	const rounds = 20
 	for round := range rounds {
-		created := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		created := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/issues", map[string]any{
 			"project": "ANS", "title": fmt.Sprintf("Race %d", round), "spec": "Two turn-ons at once.", "force": true,
 		}, "alice")
 		requireStatus(t, fmt.Sprintf("create race %d", round), created, http.StatusCreated, "")
@@ -431,7 +431,7 @@ func TestACheckInRefusesAHiddenSessionAsAnUnknownOne(t *testing.T) {
 		_, _ = w.Write([]byte(`[{"session_id":"` + live + `","title":"Connected","state":"live"}]`))
 		return true
 	})
-	requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
+	requireStatus(t, "alice creates a project", f.send(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": "PRIV", "name": "Private"}, "alice"), http.StatusCreated, "")
 	testserver.MakeProjectPrivate(t, f.Database, f.Deps, "PRIV")
 	testserver.SeedMember(t, f.Database, f.Deps, "mallory", "full", "")
 	thread, target := f.thread(t, "Report here on the hour."), checkInTarget(f.Issue)
@@ -557,7 +557,7 @@ func TestACheckInTakesEverySessionIDEnvoyRoutes(t *testing.T) {
 	if got := f.readIssue(t, f.Issue, "alice").CheckIn; got == nil || got.SessionID != slashed {
 		t.Fatalf("after the agent change the check-in reads %+v, want %s", got, slashed)
 	}
-	requireStatus(t, "GET /agents/known of "+slashed, f.send(t, http.MethodGet, "/api/v1/agents/known?id="+slashed, nil, "alice"),
+	requireStatus(t, "GET /known-sessions of "+slashed, f.send(t, http.MethodGet, "/api/v2/known-sessions?id="+slashed, nil, "alice"),
 		http.StatusBadRequest, "INVALID_QUERY")
 }
 

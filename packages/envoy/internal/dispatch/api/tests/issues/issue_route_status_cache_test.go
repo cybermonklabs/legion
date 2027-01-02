@@ -161,7 +161,7 @@ func TestAFailingListenerIsAskedOnceWithinTheSilenceWindow(t *testing.T) {
 			t.Fatalf("read %d with the listener down: %s, want unknown null", read, got)
 		}
 	}
-	blind := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status=no_holder", nil, "alice")
+	blind := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues?project=TEST&route_status=no_holder", nil, "alice")
 	if blind.Code != http.StatusServiceUnavailable {
 		t.Fatalf("route_status=no_holder with the listener down: status=%d body=%s, want 503", blind.Code, blind.Body.String())
 	}

@@ -273,7 +273,7 @@ func TestAnAgentFailureNotifiesNobody(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Relay: true, OutboxPublisher: published})
 	issue := testserver.RoleHolderIssue(t, handler)
 	const routed = "ses-routed"
-	apitest.RequireTaken(t, "route "+issue+" to "+routed, apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue,
+	apitest.RequireTaken(t, "route "+issue+" to "+routed, apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/issues/"+issue,
 		map[string]any{"route": "session:" + routed}, "alice"), http.StatusOK)
 	inboxRows := func(when string) int {
 		t.Helper()

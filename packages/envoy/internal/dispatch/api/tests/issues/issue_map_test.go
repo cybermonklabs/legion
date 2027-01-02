@@ -42,10 +42,7 @@ func seedIssueMap(t *testing.T) apitest.IssueMapFixture {
 	f.WaitOn(t, "B2", "B1")
 	f.WaitOn(t, "C1", "B2a")
 	f.WaitOn(t, "A", "X")
-	response := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues/"+f.Keys["B"]+"/claim", map[string]any{}, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("claim B: %d %s", response.Code, response.Body.String())
-	}
+	apitest.ClaimIssue(t, f.Handler, f.Keys["B"], map[string]any{}, "alice")
 	return f
 }
 
@@ -665,7 +662,7 @@ func TestIssueMapCrossProjectTreeAndAncestorBlockers(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create other project: %d %s", response.Code, response.Body.String())
 	}
-	response = apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v1/issues",
+	response = apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/issues",
 		map[string]any{"project": "OTHER", "title": "B", "parent": root, "force": true}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create cross-project child: %d %s", response.Code, response.Body.String())

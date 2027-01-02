@@ -39,7 +39,7 @@ func TestIssueCreateSpecCitingTheIssueItOpensStoresAndCountsIt(t *testing.T) {
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues", map[string]string{
 		"project": "TEST", "title": "An issue citing itself",
 		"spec": "Tracked by TEST-1, specified in dispatch://TEST-1/spec.\n",
 	}, "alice")

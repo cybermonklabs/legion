@@ -38,13 +38,9 @@ func TestAnIssuesOwnLongRepoLabelSurvivesALabelsReplacement(t *testing.T) {
 			}, "alice"); response.Code != http.StatusCreated {
 				t.Fatalf("create the default project: status=%d body=%s", response.Code, response.Body.String())
 			}
-			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			key := apitest.CreateIssue(t, handler, map[string]any{
 				"project": "DEFAULT", "title": "An issue an earlier import made", "force": true,
-			}, "alice")
-			if created.Code != http.StatusCreated {
-				t.Fatalf("create the issue: status=%d body=%s", created.Code, created.Body.String())
-			}
-			key := apitest.DecodeBody[model.Issue](t, created).Key
+			}, "alice").Key
 			if _, err := database.Pool.Exec(t.Context(), `update issues set labels = $2 where key = $1`,
 				key, append(slices.Clone(others), own)); err != nil {
 				t.Fatalf("store %s's labels: %v", key, err)

@@ -22,6 +22,7 @@ type stepsDocument struct {
 
 type stepsDocumentRun struct {
 	ID           string          `json:"id"`
+	Task         string          `json:"task"`
 	PlanDocument json.RawMessage `json:"plan_document"`
 }
 
@@ -124,18 +125,19 @@ func TestIssueStepsNameEachRunsPlanDocument(t *testing.T) {
 	apitest.PutPlanRecordOK(t, handler, defaults, defaultPlanID, apitest.DefaultPlanBody(daemon, 1))
 	defaultAt := apitest.DatabaseClock(t, database)
 	defaultRun := apitest.StartRun(t, handler, "LEG", defaults, "default", "planner", 1, 1, defaultAt)
-	answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+defaults+"/steps", nil, "alice")
+	answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+defaults+"/runs", nil, "alice")
 	if answer.Code != http.StatusOK {
 		t.Fatalf("read default steps: %d %s", answer.Code, answer.Body.String())
 	}
-	defaultTasks := apitest.DecodeBody[struct {
+	defaultRead := apitest.DecodeBody[struct {
 		Tasks []stepsDocumentTask `json:"tasks"`
-	}](t, answer).Tasks
-	if len(defaultTasks) != 1 || len(defaultTasks[0].Steps) != 1 {
-		t.Fatalf("default tasks = %+v", defaultTasks)
+		Runs  []stepsDocumentRun  `json:"runs"`
+	}](t, answer)
+	if len(defaultRead.Tasks) != 1 || len(defaultRead.Runs) != 1 || defaultRead.Runs[0].Task != defaultRead.Tasks[0].Task {
+		t.Fatalf("default tasks and runs = %+v", defaultRead)
 	}
-	requireStepsDocument(t, "default task document", defaultTasks[0].Document, nil)
-	requireStepsDocument(t, "default run plan_document", defaultTasks[0].Steps[0].PlanDocument, nil)
+	requireStepsDocument(t, "default task document", defaultRead.Tasks[0].Document, nil)
+	requireStepsDocument(t, "default run plan_document", defaultRead.Runs[0].PlanDocument, nil)
 
 	t.Run("default run after owner plan", func(t *testing.T) {
 		apitest.AwaitDatabasePast(t, database, defaultAt)
@@ -201,15 +203,16 @@ func TestIssueStepsRunWithoutStartTakesItsGenerationsNewestPlan(t *testing.T) {
 		"artifact_id": artifact, "version": 7, "tasks": []map[string]any{{"id": "t1", "steps": []string{"implementer"}}}})
 	id := uuid.NewString()
 	apitest.PutStepOK(t, handler, issue, id, map[string]any{"actor": daemon, "task": "t1", "step": 1, "kind": "step", "role": "implementer", "generation": 1})
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue+"/steps", nil, "alice")
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/runs", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read steps: %d %s", response.Code, response.Body.String())
 	}
 	read := apitest.DecodeBody[struct {
 		Tasks []stepsDocumentTask `json:"tasks"`
+		Runs  []stepsDocumentRun  `json:"runs"`
 	}](t, response)
-	if len(read.Tasks) != 1 || len(read.Tasks[0].Steps) != 1 {
-		t.Fatalf("tasks = %+v", read.Tasks)
+	if len(read.Tasks) != 1 || len(read.Runs) != 1 || read.Runs[0].Task != read.Tasks[0].Task {
+		t.Fatalf("tasks and runs = %+v", read)
 	}
-	requireStepsDocument(t, "run without start plan_document", read.Tasks[0].Steps[0].PlanDocument, &stepsDocument{artifact, 5})
+	requireStepsDocument(t, "run without start plan_document", read.Runs[0].PlanDocument, &stepsDocument{artifact, 5})
 }

@@ -130,7 +130,7 @@ func TestAnIssueClosesOnlyAfterItsNextChangeMergesAndItsChecksPassAtThatMerge(t 
 	if err != nil || len(retained) != 1 || retained[0].Key != late {
 		t.Fatalf("the closed issue retains defects %+v (%v), want the late fail %s", retained, err, late)
 	}
-	apitest.WantStatus(t, "a person reopens the issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+rig.Issue,
+	apitest.WantStatus(t, "a person reopens the issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+rig.Issue,
 		map[string]any{"status": "in_progress"}, "alice"), http.StatusOK)
 	if state := rig.CloseState(t, rig.Daemon); !slices.ContainsFunc(state.Blockers, func(blocker issuekit.IssueCloseBlockerForTest) bool {
 		return blocker.Rule == apicode.CloseDefectOpen.Name() && slices.Equal(blocker.Keys, []string{late})

@@ -48,11 +48,7 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 		t.Helper()
 		body["project"] = "BOOT"
 		body["force"] = true
-		resp := apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues", body, "alice")
-		if resp.Code != http.StatusCreated {
-			t.Fatalf("create issue %v: status=%d body=%s", body["title"], resp.Code, resp.Body.String())
-		}
-		return apitest.DecodeBody[model.Issue](t, resp)
+		return apitest.CreateIssue(t, rig.Handler, body, "alice")
 	}
 
 	parent := createIssue(map[string]any{
@@ -123,7 +119,7 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 
 	t.Run("ancestor priority and components change", func(t *testing.T) {
 		beforeBoot, _, _ := compareOK(t, child.Key)
-		if resp := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+parent.Key, map[string]any{
+		if resp := apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+parent.Key, map[string]any{
 			"priority":   1,
 			"components": map[string]any{"mode": "explicit", "ids": []string{"api"}},
 		}, "alice"); resp.Code != http.StatusOK {
@@ -163,7 +159,7 @@ func TestTheBootReadAnswersWhatTheFullReadAnswers(t *testing.T) {
 		caller := testserver.NewBrokerCaller(t)
 		cut := apitest.DatabaseCut(t, rig.Database)
 		apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-		apitest.AsOfWrite(t, rig.Handler, http.MethodPatch, "/api/v1/issues/"+child.Key, map[string]any{"title": "Renamed after the cut"}, "alice")
+		apitest.AsOfWrite(t, rig.Handler, http.MethodPatch, "/api/v2/issues/"+child.Key, map[string]any{"title": "Renamed after the cut"}, "alice")
 		const cutToken = "boot-read-cut-token"
 		testserver.SayCutToken(t, rig, caller, cutToken, cut)
 		bootResp := rig.Serve(caller.Presenting(t, http.MethodGet, issueRowReadPath(child.Key), cutToken, nil))

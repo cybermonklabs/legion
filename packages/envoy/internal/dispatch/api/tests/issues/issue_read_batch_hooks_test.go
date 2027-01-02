@@ -11,13 +11,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
 
 func countedIssueRead(t *testing.T, handler http.Handler, key string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.CountedGet(t, handler, "/api/v1/issues/"+key)
+	return apitest.CountedGet(t, handler, "/api/v2/issues/"+key+"?include=approval_gate")
 }
 
 // If this test fails because it is brittle, delete it.
@@ -37,8 +37,8 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	if len(trips) != 2 {
 		t.Fatalf("the read made %d round trips, want 2: %v", len(trips), trips)
 	}
-	steps, versions := slices.Index(batched, issues.IssueGatedStepsStatementForTest), slices.Index(batched, core.ArtifactVersionsStatementForTest)
-	if steps < 0 || versions < 0 || steps >= versions {
+	steps, heads := slices.Index(batched, issues.IssueGatedStepsStatementForTest), slices.Index(batched, documentkit.ArtifactHeadsStatementForTest)
+	if steps < 0 || heads < 0 || steps >= heads {
 		t.Errorf("the project steps must be batched before the artifact details: %v", issueReadStatementNames(batched))
 	}
 

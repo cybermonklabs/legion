@@ -4,14 +4,12 @@ package issues_test
 
 import (
 	"context"
-	"net/http"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func TestAnIssueLinkChangeLeavesThePullRequestsHeadUnread(t *testing.T) {
@@ -19,13 +17,9 @@ func TestAnIssueLinkChangeLeavesThePullRequestsHeadUnread(t *testing.T) {
 	ctx := context.Background()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	apitest.CreateTestProject(t, handler, "WIDG")
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	key := apitest.CreateIssue(t, handler, map[string]any{
 		"project": "WIDG", "title": "Link the pull request", "force": true,
-	}, "alice")
-	if created.Code != http.StatusCreated {
-		t.Fatalf("create the issue: status=%d body=%s", created.Code, created.Body.String())
-	}
-	key := apitest.DecodeBody[model.Issue](t, created).Key
+	}, "alice").Key
 
 	read := time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
 	if err := delivery.UpsertPullRequestHead(ctx, database.Pool, nil, delivery.PullRequestHead{
@@ -55,9 +49,7 @@ func TestAnIssueLinkChangeLeavesThePullRequestsHeadUnread(t *testing.T) {
 	}
 	patch := func(what string, body map[string]any) {
 		t.Helper()
-		if response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+key, body, "alice"); response.Code != http.StatusOK {
-			t.Fatalf("%s: status=%d body=%s", what, response.Code, response.Body.String())
-		}
+		apitest.ChangeIssue(t, handler, key, body, "alice")
 	}
 
 	patch("link the pull request", map[string]any{

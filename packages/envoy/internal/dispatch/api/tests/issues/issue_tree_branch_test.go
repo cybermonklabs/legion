@@ -303,7 +303,7 @@ func TestTreeChildIssueBranchPages(t *testing.T) {
 	}
 	slices.Sort(want)
 	parent := want[53]
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+parent+"/claim", map[string]any{}, "alice")
+	apitest.ClaimIssue(t, handler, parent, nil, "alice")
 	grandchild := apitest.CreateAtCutIssue(t, handler, "TRCH", "Grandchild", map[string]any{"parent": parent})
 	path := "/api/v2/issues/" + root + "/tree"
 	read := func(branch string, cursor *string) branchPageTestAnswer {
