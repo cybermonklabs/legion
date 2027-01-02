@@ -363,15 +363,15 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 					fused = true
 					r.segments.fuse(textSegment)
 				}
-				afterRun := len(active) != common && len(next) == common && first.flanking ||
+				afterRun := len(active) != common && len(next) == common && (first.flanking || firstRune(n.Text) == byteOrderMark) ||
 					fusesRuns(active, next, common) && writtenWith(next[common:], markDelimiter(next[common])) && first.flankingFused
-				flankFirst = afterRun && r.closesAfterPunctuation() && !flankingNeutral(firstRune(n.Text))
+				flankFirst = afterRun && r.closesAfterPunctuation() && codedOutsideMark(firstRune(n.Text))
 				for _, mark := range next[common:] {
 					r.openInlineMark(mark, nodes, index, spelling.codeAlone)
 				}
 				r.recordMarkRuns(marksFrom, closed)
 				wroteRun := r.b.Len() > marksFrom && (r.endsWith('*') || r.endsWith('~'))
-				flankFirst = flankFirst || first.flankingAll && wroteRun && !flankingNeutral(firstRune(n.Text))
+				flankFirst = flankFirst || first.flankingAll && wroteRun && codedOutsideMark(firstRune(n.Text))
 				if position.atLineStart && (len(active) != common || len(next) != common) {
 					position.afterMarker = true
 				}
@@ -394,10 +394,10 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				position.atLineStart, position.atTextStart, position.afterMarker = false, false, false
 				continue
 			}
-			beforeRun := spelling.flanking && opensBeforePunctuation(nodes, index, next, following) ||
+			beforeRun := (spelling.flanking || lastRune(n.Text) == byteOrderMark) && opensBeforePunctuation(nodes, index, next, following) ||
 				spelling.flankingFused && fusesBeforePunctuation(nodes, index, next, following) ||
 				spelling.flankingAll && delimiterRunAfter(nodes, index, next, following)
-			flankLast := beforeRun && !flankingNeutral(lastRune(n.Text))
+			flankLast := beforeRun && codedOutsideMark(lastRune(n.Text))
 			label := labelBracketsNone
 			if containsMark(next, "link") {
 				label = r.labelBrackets
