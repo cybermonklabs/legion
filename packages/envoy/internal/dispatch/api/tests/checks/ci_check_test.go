@@ -336,12 +336,13 @@ func TestACheckHoldingHandResultsBecomesCIsAcrossAnOpenPullRequest(t *testing.T)
 
 // A read at a cut judges a check by its words at the cut. c1 holds a pass recorded by hand and then
 // takes ci_check: a read at a cut before the conversion reads c1 as an ordinary check, and a read at
-// a cut after it reads c1 as CI's, as the present read does, with the earlier pass still listed.
+// a cut after it reads c1 as CI's, as the present read does, with the earlier pass still listed. The read
+// of the results and the list of the checks both do.
 func TestAReadAtACutAfterTheConversionReadsTheCheckAsCIs(t *testing.T) {
 	t.Parallel()
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := apitest.CreateInteractionIssue(t, handler, "CIA", "CI checks", "A spec\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner, listed := "/api/v1/issues/"+issue.Key, "/api/v2/issues/"+issue.Key+"/checks"
 	apitest.UploadDocument(t, handler, owner, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckOrdinary))
 	recorded := testserver.RecordResult(t, handler, issue.Key, apitest.ResultBody("c1", "pass", apitest.HeadCommit, nil))
 	if recorded.Code != http.StatusCreated {
@@ -353,8 +354,18 @@ func TestAReadAtACutAfterTheConversionReadsTheCheckAsCIs(t *testing.T) {
 		t.Fatalf("give c1 a ci_check: status=%d body=%s, want 201", converted.Code, converted.Body.String())
 	}
 	after := testserver.SettledResultsCut(t, database, served)
-	if live := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1"); live.CICheck != apitest.CiCheckRun || live.CI == nil {
-		t.Fatalf("control: the present read of c1 after the conversion reads %+v, want the check CI proves", live)
+	present := apitest.DispatchRequest(t, handler, http.MethodGet, listed, nil, "alice")
+	apitest.RequireTaken(t, "read the checks after the conversion", present, http.StatusOK)
+	items := apitest.DecodeBody[struct{ Items []displaymodel.CheckBlock }](t, present).Items
+	for path, read := range map[string]apitest.IssueResults{owner + "/results": apitest.ReadResults(t, handler, issue.Key), listed: {Checks: items}} {
+		live := apitest.CheckOf(t, read, "c1")
+		if live.CICheck != apitest.CiCheckRun || live.CI == nil {
+			t.Fatalf("control: GET %s after the conversion reads c1 as %+v, want the check CI proves", path, live)
+		}
+		if len(live.Results) != 1 || live.Results[0].ID != pass || live.Results[0].CheckWordsMoved == nil || !*live.Results[0].CheckWordsMoved ||
+			live.PassStands.Answer == model.PassStandsYes {
+			t.Errorf("GET %s after the conversion reads c1 as %+v, want the pass %s listed under its earlier words, and not standing", path, live, pass)
+		}
 	}
 
 	for _, at := range []struct {
@@ -365,14 +376,19 @@ func TestAReadAtACutAfterTheConversionReadsTheCheckAsCIs(t *testing.T) {
 		{"before the conversion", before, false},
 		{"after the conversion", after, true},
 	} {
-		checks, absent := testserver.ReadChecksAtTheCut(t, handler, owner+"/results", at.cut)
-		check, held := checks["c1"]
-		if !held || len(check.Results) != 1 || check.Results[0]["id"] != pass {
-			t.Fatalf("the read at the cut %s holds c1 %+v, want the pass %s listed", at.what, check, pass)
-		}
-		for _, pointer := range []string{"/checks/*/ci", "/checks/*/ci_unread"} {
-			if named := slices.Contains(strings.Split(absent, ","), pointer); named != at.ci {
-				t.Errorf("the read at the cut %s names %q as left out; it names %s: %t, want %t", at.what, absent, pointer, named, at.ci)
+		for path, list := range map[string]string{owner + "/results": "/checks", listed: "/items"} {
+			checks, absent := testserver.ReadChecksAtTheCut(t, handler, path, at.cut)
+			check, held := checks["c1"]
+			if !held || len(check.Results) != 1 || check.Results[0]["id"] != pass {
+				t.Fatalf("GET %s at the cut %s holds c1 %+v, want the pass %s listed", path, at.what, check, pass)
+			}
+			if named := check.Members["ci_check"] == apitest.CiCheckRun; named != at.ci {
+				t.Errorf("GET %s at the cut %s reads c1 as %+v; it names its CI check: %t, want %t", path, at.what, check.Members, named, at.ci)
+			}
+			for _, pointer := range []string{list + "/*/ci", list + "/*/ci_unread"} {
+				if named := slices.Contains(strings.Split(absent, ","), pointer); named != at.ci {
+					t.Errorf("GET %s at the cut %s names %q as left out; it names %s: %t, want %t", path, at.what, absent, pointer, named, at.ci)
+				}
 			}
 		}
 	}
