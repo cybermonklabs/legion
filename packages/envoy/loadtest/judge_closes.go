@@ -306,6 +306,10 @@ func readStepCloses(step string, sum summary) (*mixCloseRecord, error) {
 	return &rec, nil
 }
 
+func closedAt(method, route string) bool {
+	return mixCloseFields[mixKey{method, route}] != "" || method == http.MethodPatch && route == "/api/v2/issues/{key}"
+}
+
 func readCloseCalls(r io.Reader, byKey map[string]*mixCloseSent) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 1<<16), 1<<20)
@@ -319,7 +323,7 @@ func readCloseCalls(r io.Reader, byKey map[string]*mixCloseSent) error {
 			continue
 		}
 		line, err := requestLineOf(time.Time{}, fields)
-		if err != nil || mixCloseFields[mixKey{line.Method, line.Route}] == "" {
+		if err != nil || !closedAt(line.Method, line.Route) {
 			continue
 		}
 		key, _, _ := strings.Cut(strings.TrimPrefix(line.Path, line.Route[:strings.Index(line.Route, "{key}")]), "/")

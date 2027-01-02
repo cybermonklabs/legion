@@ -43,6 +43,7 @@ type report struct {
 	Closes             *reportCloses        `json:"closes,omitempty"`
 	RouteCalls         *reportRouteCalls    `json:"route_calls,omitempty"`
 	Refusals           *reportRefusals      `json:"refusals,omitempty"`
+	NotServed          []addressNotServed   `json:"not_served,omitempty"`
 	Readings           *reportReadings      `json:"readings,omitempty"`
 	SearchSlots        *searchSlotReadings  `json:"search_slots,omitempty"`
 }
@@ -176,6 +177,9 @@ type reportRun struct {
 	TopUp                 *mixTopUpRecord            `json:"top_up,omitempty"`
 	Search                *searchRecord              `json:"search_text,omitempty"`
 	GraphQLPricing        *githubfake.GraphQLPricing `json:"graphql_pricing,omitempty"`
+	SetAside              *setAsideSummary           `json:"set_aside,omitempty"`
+	ItemsFile             *mixItemsSource            `json:"items_file,omitempty"`
+	ItemDraws             []routeItemDraw            `json:"item_draws,omitempty"`
 }
 
 func (r reportRun) harnessIdentityNote() string {

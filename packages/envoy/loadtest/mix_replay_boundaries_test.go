@@ -7,7 +7,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -142,6 +144,50 @@ func TestNormalMixStillSendsSessionMessages(t *testing.T) {
 	if calls.Load() != 1 || st.mix.msgSent.Load() != 1 || st.mix.msgOK.Load() != 1 || st.mix.messages.Sessions != 1 {
 		t.Errorf("normal mix: %d calls, %d sent, %d OK, %d message sessions; want one of each",
 			calls.Load(), st.mix.msgSent.Load(), st.mix.msgOK.Load(), st.mix.messages.Sessions)
+	}
+}
+
+func TestTheRequestsOutsideTheMixGoToTheNewAddresses(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		served routeSet
+		want   []string
+	}{
+		"old": {nil, []string{"POST /api/v1/issues/FIXT-1/status-change", "POST /api/v1/issues/FIXT-1/claim", "POST /api/v1/agents/session-1/messages"}},
+		"new": {newRouteSet(newMounts()...), []string{"PATCH /api/v2/issues/FIXT-1", "PUT /api/v2/issues/FIXT-1/claim", "POST /api/v2/agents/session-1/messages"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var mu sync.Mutex
+			var seen []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				mu.Lock()
+				defer mu.Unlock()
+				if len(seen) == 0 && !strings.Contains(string(body), `"dry_run":true`) {
+					t.Errorf("the dry run of a close sent %s, which would close the issue", body)
+				}
+				seen = append(seen, r.Method+" "+r.URL.Path)
+				_, _ = io.WriteString(w, "{}")
+			}))
+			defer srv.Close()
+			ctx, a := t.Context(), newAPI(srv.URL, "", 4)
+			s := &mixSetup{opt: mixReplayOptions{served: c.served}}
+			person := mixRequest{caller: mixPersonKind, who: who{person: "person-0"}}
+			if refusal, err := s.dryRunClose(ctx, a, mixCloseIssue{key: "FIXT-1", caller: person}); err != nil || refusal != "" {
+				t.Errorf("the dry run of a close gave %q, %v", refusal, err)
+			}
+			if err := claimAsPerson(ctx, a, c.served, "FIXT-1", []string{"person-0"}); err != nil {
+				t.Error(err)
+			}
+			st := &step{cfg: runConfig{duration: 50 * time.Millisecond, rngSeed: 1}, ids: []string{"session-1"}, lg: newLogger("test", io.Discard)}
+			st.mix = newMixRun(s, st.lg)
+			st.openWindow(time.Now())
+			st.startMessages(ctx, a).Wait()
+			if !slices.Equal(seen, c.want) {
+				t.Errorf("the server saw %q, want %q", seen, c.want)
+			}
+		})
 	}
 }
 

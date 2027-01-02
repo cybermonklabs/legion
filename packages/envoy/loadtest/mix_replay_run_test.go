@@ -897,7 +897,7 @@ func TestTheFailedRequestsFileSaysHowManyLinesItDropped(t *testing.T) {
 			t.Parallel()
 			var f failedRequests
 			for range c.add {
-				f.add(e, c.address, "", 1, reqRec{status: http.StatusBadGateway})
+				f.add(e, e.address(), c.address, "", 1, reqRec{status: http.StatusBadGateway})
 			}
 			head, all := failedRequestsWritten(t, &f)
 			lines := bytes.Count(all, []byte{'\n'}) - 2

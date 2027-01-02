@@ -113,7 +113,7 @@ func (st *step) preparePersonClaims(ctx context.Context, a *api) error {
 		return fmt.Errorf("mix claims by a person: %w", err)
 	}
 	for _, t := range claims {
-		if err := claimAsPerson(ctx, a, t.id, people); err != nil {
+		if err := claimAsPerson(ctx, a, s.opt.served, t.id, people); err != nil {
 			return fmt.Errorf("mix claims by a person: %w", err)
 		}
 	}
@@ -122,10 +122,10 @@ func (st *step) preparePersonClaims(ctx context.Context, a *api) error {
 	return nil
 }
 
-func claimAsPerson(ctx context.Context, a *api, key string, people []string) error {
+func claimAsPerson(ctx context.Context, a *api, served routeSet, key string, people []string) error {
 	last := "the copy holds no person with an inbox"
 	for _, person := range people {
-		res := a.callMix(ctx, http.MethodPost, "/api/v1/issues/"+url.PathEscape(key)+"/claim", who{person: person}, map[string]any{}, sendOptions{})
+		res := served.call(ctx, a, mixClaimRoute, "/api/v1/issues/"+url.PathEscape(key)+"/claim", who{person: person}, map[string]any{}, sendOptions{})
 		switch {
 		case res.err != nil:
 			return fmt.Errorf("the claim of %s: %w", key, res.err)

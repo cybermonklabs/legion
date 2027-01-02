@@ -120,6 +120,8 @@ func bodySession(body any) string {
 		actor = b.Actor
 	case *mixEdit:
 		actor = b.actor
+	case mixMovedBody:
+		return bodySession(b.drawn)
 	}
 	if actor["kind"] != "session" {
 		return ""
@@ -130,7 +132,7 @@ func bodySession(body any) string {
 
 func (req mixRequest) namedSender(body any) string {
 	if req.entry.poll {
-		return pathSession(req.entry.Route, req.path)
+		return pathSession(req.entry.Route, req.drawnPath())
 	}
 	if id := bodySession(body); id != "" {
 		return id
@@ -164,7 +166,7 @@ func (t *sessionTraffic) wrote(req mixRequest, body any) {
 		t.sent[sender] = true
 	}
 	if req.entry.Kind == kindWrite {
-		t.countWrite(sender, pathSession(req.entry.Route, req.path))
+		t.countWrite(sender, pathSession(req.entry.Route, req.drawnPath()))
 	} else if req.caller == accesslog.KindSession && sender == "" {
 		t.client[req.reader] = true
 	}

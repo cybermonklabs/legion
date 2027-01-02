@@ -381,7 +381,7 @@ func (s *mixSetup) dryRunClose(ctx context.Context, a *api, issue mixCloseIssue)
 	req := issue.caller
 	session := req.writeAs(nil, mixBoardMoveRoute, issue.key)
 	path := "/api/v1/issues/" + url.PathEscape(issue.key) + "/status-change"
-	res := a.callMix(ctx, http.MethodPost, path, req.who, mixActor(map[string]any{"status": mixDoneStatus, "dry_run": true}, session),
+	res := s.opt.served.call(ctx, a, "POST /api/v1/issues/{key}/status-change", path, req.who, mixActor(map[string]any{"status": mixDoneStatus, "dry_run": true}, session),
 		sendOptions{credential: s.credentials[req.credentialKey()]})
 	switch {
 	case res.err != nil:

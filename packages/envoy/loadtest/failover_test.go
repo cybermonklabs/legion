@@ -20,6 +20,58 @@ import (
 
 const failoverTestIntakeRule = "R1 of EXAMPLE-1"
 
+func TestTheFailoverJournalNamesAMovedWriteByItsOldAddress(t *testing.T) {
+	t.Parallel()
+	tag := markerTag(newMarkerNonce(), 1)
+	cases := []struct {
+		rule                       string
+		drawn                      drawnWrite
+		method, path, sent, answer string
+		named                      map[string]string
+	}{
+		{failoverGatesRoute, drawnWrite{http.MethodPut, "/api/v1/issues/LGA-1/design-gates", []byte(`{"gates":[{"step":"plan"}]}`)},
+			http.MethodPatch, "/api/v2/issues/LGA-1", `{"design_gates":[{"step":"plan"}]}`, `{"key":"LGA-1"}`, map[string]string{"issue": "LGA-1", "gates": `[{"step":"plan"}]`}},
+		{"POST /api/v1/results/{id}/retract", drawnWrite{http.MethodPost, "/api/v1/results/r-1/retract", []byte(`{"reason":"` + tag + `"}`)},
+			http.MethodPut, "/api/v2/results/r-1/state", `{"reason":"` + tag + `","state":"retracted"}`, `{"id":"r-1"}`, map[string]string{"result_id": "r-1"}},
+		{"POST /api/v1/deploys", drawnWrite{http.MethodPost, "/api/v1/deploys", nil},
+			http.MethodPost, "/api/v2/deploys", `{"repo":"example/repo","program":"server","commit":"abc"}`, `{"id":7}`, map[string]string{"id": "7", "program": "server"}},
+		{failoverDocumentReadRoute, drawnWrite{http.MethodPut, "/api/v1/me/documents/d-1/read", nil},
+			http.MethodPatch, "/api/v2/me/marks/document/d-1", `{}`, `{"kind":"document","id":"d-1","read_at":"2027-01-01T00:00:00Z"}`, map[string]string{"artifact_id": "d-1", "read_at": "2027-01-01T00:00:00Z"}},
+		{"POST /api/v1/me/inbox/dismiss", drawnWrite{http.MethodPost, "/api/v1/me/inbox/dismiss", []byte(`{"threads":["reply:c-1"],"seen_replies":{"c-1":{"version":3}}}`)},
+			http.MethodPatch, "/api/v2/me/marks", `{"items":[]}`, `{"updated":1}`, map[string]string{"dismissed": "1", "seen": "3"}},
+	}
+	dir := t.TempDir()
+	journal, err := openWriteJournal(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journal.recordDrawn(&drawnWrite{method: http.MethodGet, path: "/api/v1/search"}, http.MethodPost, "/api/v2/search", "", "", nil, callResult{status: http.StatusOK})
+	for _, c := range cases {
+		journal.recordDrawn(&c.drawn, c.method, c.path, plantedLogin, "", []byte(c.sent), callResult{status: http.StatusOK, body: []byte(c.answer)})
+	}
+	if err := journal.finish(); err != nil {
+		t.Fatal(err)
+	}
+	writes, cut, err := readWriteJournal(dir)
+	if err != nil || cut != 0 || len(writes) != len(cases) {
+		t.Fatalf("the journal reads as %d writes and %d cut lines (%v), want %d writes, none of them the read", len(writes), cut, err, len(cases))
+	}
+	for i, c := range cases {
+		w := writes[i]
+		if w.name() != c.rule || w.Path != c.drawn.path || w.SentAs != c.method+" "+c.path {
+			t.Errorf("%s is in the journal as %s at %s, sent as %q", c.rule, w.name(), w.Path, w.SentAs)
+		}
+		if lacks := failoverRules[c.rule].lacks(w); lacks != "" {
+			t.Errorf("%s cannot be judged: %s", c.rule, lacks)
+		}
+		for name, want := range c.named {
+			if w.Named[name] != want {
+				t.Errorf("%s names %s as %q, want %q", c.rule, name, w.Named[name], want)
+			}
+		}
+	}
+}
+
 func TestTheFailoverJournalHoldsEachWriteAndCountsACutLine(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

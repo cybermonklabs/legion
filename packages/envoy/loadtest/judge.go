@@ -76,6 +76,9 @@ type judgeInput struct {
 	Entries                 []replayEntryCounts
 	EntryCodes              map[string]codeTally
 	AnswerSizes             []routeAnswerSize
+	HourAnswers             *hourAnswers
+	NoAddress               *noAddressReading
+	SetAside                *setAsideSummary
 	RouteCalls              []runRouteCalls
 	Explained               explainedRoutes
 	RequestLineP95          map[routeFamily]float64
@@ -159,6 +162,7 @@ type replayEntryCounts struct {
 	Entry       string            `json:"entry"`
 	Method      string            `json:"method,omitempty"`
 	Route       string            `json:"route,omitempty"`
+	MovedFrom   string            `json:"moved_from,omitempty"`
 	Offered     int64             `json:"offered"`
 	Sent        int64             `json:"sent"`
 	Answered    int64             `json:"answered"`
@@ -327,8 +331,8 @@ func runJudgeMeasures(in judgeInput) []measure {
 
 	measures = append(measures, in.Probe...)
 	measures = append(measures, in.Unwritten...)
-	measures = withLackedChanges(withSmallAnswers(withStandInAnswers(measures, in), in.AnswerSizes), in.NamedChanges)
-	return withLighterRoutes(measures, in.comparedRoutes())
+	measures = withLackedChanges(withAnswerSizes(withStandInAnswers(measures, in), in.comparedAnswers()), in.NamedChanges)
+	return withSetAside(withLighterRoutes(measures, in.comparedRoutes()), in.SetAside)
 }
 
 func (in judgeInput) judgedRoutes() []string {
@@ -2019,6 +2023,7 @@ type requestLines struct {
 	searchMs         map[string][]int64
 	treeFill         []treeFillLine
 	calls            callTallies
+	noAddress        noAddressReading
 }
 
 type searchMinuteLines struct {
@@ -2085,6 +2090,7 @@ func (rl *requestLines) read(r io.Reader) error {
 		rl.held = true
 		rl.dbMs.add(line, fields)
 		rl.calls.addReplayed(line)
+		rl.noAddress.add(line)
 		if class.Family != familyNone {
 			rl.byFamily[class.Family] = append(rl.byFamily[class.Family], line.ElapsedMS)
 			if class.Family == familySearch {
@@ -2517,6 +2523,8 @@ func atMostMeasure(id string, value, limit float64, unit string) measure {
 func renderReportMarkdown(r report) string {
 	var b strings.Builder
 	fmt.Fprint(&b, "# Load test report\n\n")
+	renderSetAsideFirst(&b, r.Run.SetAside)
+	renderAnswerSizesFirst(&b, r.AnswerSizes)
 	for _, note := range r.Notes {
 		fmt.Fprintf(&b, "Note: %s\n\n", note)
 	}
@@ -2622,8 +2630,10 @@ func renderReportMarkdown(r report) string {
 	renderLoadPlanMarkdown(&b, r.LoadPlan)
 	renderClosesMarkdown(&b, r.Closes)
 	renderAnswerSizesMarkdown(&b, r.AnswerSizes)
+	renderItemDrawsMarkdown(&b, r.Run.ItemDraws)
 	renderRouteCallsMarkdown(&b, r.RouteCalls)
 	renderRefusalsMarkdown(&b, r.Refusals)
+	renderNotServedMarkdown(&b, r.NotServed)
 	renderSearchSlotsMarkdown(&b, r.SearchSlots)
 	renderSearchMarkdown(&b, r.Run.Search)
 	renderGraphQLPricingMarkdown(&b, r.Run.GraphQLPricing)
@@ -2690,6 +2700,8 @@ type judgeInputJSON struct {
 	Entries                 []replayEntryCounts      `json:"entries"`
 	EntryCodes              map[string]codeTally     `json:"entry_codes,omitempty"`
 	AnswerSizes             []routeAnswerSize        `json:"answer_sizes"`
+	HourAnswers             *hourAnswers             `json:"hour_answers,omitempty"`
+	NoAddress               *noAddressReading        `json:"no_address,omitempty"`
 	RouteCalls              []runRouteCalls          `json:"route_calls,omitempty"`
 	IO                      *pgIOWindow              `json:"io,omitempty"`
 	HotSet                  *pgHotSet                `json:"hot_set,omitempty"`
@@ -2791,6 +2803,9 @@ func readJudgeInput(step string) (judgeInput, reportRun, error) {
 		Entries:                 j.Entries,
 		EntryCodes:              j.EntryCodes,
 		AnswerSizes:             j.AnswerSizes,
+		HourAnswers:             j.HourAnswers,
+		NoAddress:               j.NoAddress,
+		SetAside:                j.Run.SetAside,
 		RouteCalls:              j.RouteCalls,
 		IO:                      j.IO,
 		HotSet:                  j.HotSet,

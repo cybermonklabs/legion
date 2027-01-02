@@ -491,6 +491,31 @@ func TestARedrawDrawsEachListProjectAtMostItsBound(t *testing.T) {
 	}
 }
 
+func TestARedrawMeasuresItsBoundFromAPageAtTheNewAddress(t *testing.T) {
+	t.Parallel()
+	var path, project string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path, project = r.URL.Path, r.URL.Query().Get("project")
+		_, _ = io.WriteString(w, `{"items":[{"key":"CHARLIE-1"},{"key":"CHARLIE-2"}]}`)
+	}))
+	defer srv.Close()
+	s, err := redrawTestSetup(t, []string{"redraw GET /api/v1/issues max-bytes=25000"}, mixPools{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.moveAddresses(newRouteSet(newMounts()...))
+	s.credentials = mixCredentials{accesslog.KindToken: &callerCredential{token: "personal-secret"}}
+	if err := s.measureRedraws(t.Context(), newAPI(srv.URL, "shared", 4), newLogger("test", io.Discard)); err != nil {
+		t.Fatal(err)
+	}
+	if path != "/api/v2/issues" || project != "CHARLIE" {
+		t.Errorf("the bound was measured at %s for the project %q, want /api/v2/issues for CHARLIE", path, project)
+	}
+	if b := s.changes[0].Redraw; b == nil || b.Issues != 2 {
+		t.Errorf("the change's record holds %+v, want the page's 2 issues", b)
+	}
+}
+
 // TestARedrawMeasuresItsBoundFromOneListOfTheCopy: under max-bytes=n, loadgen lists the largest
 // project whose span times the multiple is at most 2,000 through the copy's Dispatch, with the
 // replay's query and credential, and bounds the lists at floor(n / (bytes / issues)). An answer

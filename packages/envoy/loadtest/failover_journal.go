@@ -36,6 +36,7 @@ type journalWrite struct {
 	Method   string            `json:"method"`
 	Route    string            `json:"route"`
 	Path     string            `json:"path"`
+	SentAs   string            `json:"sent_as,omitempty"`
 	Body     string            `json:"body_sha256"`
 	Key      string            `json:"idempotency_key"`
 	Person   string            `json:"person,omitempty"`
@@ -97,10 +98,28 @@ func openWriteJournal(dir string) (*writeJournal, error) {
 	return j, nil
 }
 
+type drawnWrite struct {
+	method, path string
+	payload      []byte
+}
+
 func (j *writeJournal) record(method, path, person, key string, payload []byte, res callResult) {
+	j.recordDrawn(nil, method, path, person, key, payload, res)
+}
+
+func (j *writeJournal) recordDrawn(drawn *drawnWrite, method, path, person, key string, payload []byte, res callResult) {
+	if drawn != nil && !isWrite(drawn.method) {
+		return
+	}
 	path, _, _ = strings.Cut(path, "?")
 	w := journalWrite{Seq: j.seq.Add(1), Sent: time.Unix(0, res.start).UTC(), Answered: time.Unix(0, res.end).UTC(),
 		Method: method, Path: path, Body: fmt.Sprintf("%x", sha256.Sum256(payload)), Key: key, Status: res.status}
+	if drawn != nil {
+		w.Method, w.Path, w.SentAs = drawn.method, drawn.path, method+" "+path
+		if drawn.payload != nil {
+			payload = drawn.payload
+		}
+	}
 	if res.err != nil {
 		w.Error = res.err.Error()
 	}
@@ -256,7 +275,11 @@ func (w *journalWrite) describe(payload, answer []byte) {
 	nameFields(w.Named, rule.Optional, request)
 	if w.acknowledged() {
 		told := bodyFields(answer)
-		nameFields(w.Named, rule.Names, told)
+		names := rule.Names
+		if w.SentAs != "" && rule.MovedNames != nil {
+			names = rule.MovedNames
+		}
+		nameFields(w.Named, names, told)
 		nameFields(w.Named, rule.Optional, told)
 		w.Events = answerEvents(answer)
 	}

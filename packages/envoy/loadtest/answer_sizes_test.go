@@ -84,7 +84,7 @@ func TestAnAnswersSizeIsTheBytesItsServerSent(t *testing.T) {
 
 // The mix record gives each route's median answer beside production's, over every answer of the
 // route's entries but its 304s, which carry no body and are counted apart; a refusal is an answer,
-// and a request with no answer is none.
+// and a request with no answer is none. The sizes of the answers with success stand beside it alone.
 func TestTheMixRecordGivesEachRoutesMedianAnswerBesideProductions(t *testing.T) {
 	t.Parallel()
 	const events = "/api/v1/issues/{key}/events"
@@ -117,7 +117,9 @@ func TestTheMixRecordGivesEachRoutesMedianAnswerBesideProductions(t *testing.T) 
 		t.Fatalf("the gzipped answer is %d bytes, not above the median's 30", gz)
 	}
 	got := mr.record(load.recs.snapshot(), nil, nil, mixSocketCounts{}).AnswerSizes
-	want := []routeAnswerSize{{Method: http.MethodGet, Route: events, Answers: 8, NotModified: 3, Refused: 1, P50: 30, DecodedP50: 30, ProductionP50: 4000}}
+	gzipped, text := sent("/gzip/long"), int64(len(long))
+	want := []routeAnswerSize{{Method: http.MethodGet, Route: events, Answers: 8, NotModified: 3, Refused: 1, P50: 30, DecodedP50: 30, ProductionP50: 4000,
+		Succeeded: succeededSizes{Answers: 4, P50: 30, P90: gzipped, P95: gzipped, DecodedP50: 30, DecodedP90: text, DecodedP95: text}}}
 	if !slices.Equal(got, want) {
 		t.Errorf("the mix record's answer sizes are %#v, want %+v", got, want)
 	}
@@ -125,7 +127,8 @@ func TestTheMixRecordGivesEachRoutesMedianAnswerBesideProductions(t *testing.T) 
 	load = &requestLoad{recs: newCollector[reqRec](4)}
 	mr.send(t.Context(), a, mixRequest{entry: entry, method: http.MethodGet, path: "/gzip/long"}, true, load)
 	got = mr.record(load.recs.snapshot(), nil, nil, mixSocketCounts{}).AnswerSizes
-	want = []routeAnswerSize{{Method: http.MethodGet, Route: events, Answers: 1, P50: sent("/gzip/long"), DecodedP50: int64(len(long)), ProductionP50: 4000}}
+	want = []routeAnswerSize{{Method: http.MethodGet, Route: events, Answers: 1, P50: gzipped, DecodedP50: text, ProductionP50: 4000,
+		Succeeded: succeededSizes{Answers: 1, P50: gzipped, P90: gzipped, P95: gzipped, DecodedP50: text, DecodedP90: text, DecodedP95: text}}}
 	if !slices.Equal(got, want) {
 		t.Errorf("over one gzipped answer the answer sizes are %#v, want %+v", got, want)
 	}
@@ -138,8 +141,25 @@ func TestARouteThatAnsweredOnly304HasAMedianOfNothing(t *testing.T) {
 	entry := s.entries[0]
 	recs := []reqRec{{route: entry.Name, status: http.StatusNotModified}, {route: entry.Name, status: http.StatusNotModified}}
 	got := newMixRun(s, newLogger("test", io.Discard)).record(recs, nil, nil, mixSocketCounts{}).AnswerSizes
-	if len(got) != 1 || got[0].Answers != 2 || got[0].NotModified != 2 || got[0].P50 != 0 || !got[0].small() {
-		t.Errorf("the answer sizes are %#v, want one route of two 304s with a median of 0, a small one", got)
+	if len(got) != 1 || got[0].Answers != 2 || got[0].NotModified != 2 || got[0].P50 != 0 || got[0].Succeeded != (succeededSizes{}) {
+		t.Fatalf("the answer sizes are %#v, want one route of two 304s with a median of 0", got)
+	}
+	if r := (judgeInput{AnswerSizes: got}).comparedAnswers()[0]; !r.outside() || !strings.HasPrefix(r.sizes(), "no answer with success against a median of ") {
+		t.Errorf("the route compares as %+v, want one that is not of production's size, for want of an answer with success", r)
+	}
+}
+
+func TestTheMixRecordGivesTheSizesOfARouteThatTheMixHasNone(t *testing.T) {
+	t.Parallel()
+	const events = "/api/v1/issues/{key}/events"
+	s := mixTestSetup(t, mixReplayOptions{only: "GET " + events, hour: "22"})
+	for i := range s.doc.Routes {
+		s.doc.Routes[i].AnswerBytes = mixBytes{}
+	}
+	recs := []reqRec{{route: s.entries[0].Name, status: http.StatusOK, answerBytes: 7, decodedBytes: 9}}
+	got := newMixRun(s, newLogger("test", io.Discard)).record(recs, nil, nil, mixSocketCounts{}).AnswerSizes
+	if len(got) != 1 || got[0].Answers != 1 || got[0].P50 != 7 || got[0].ProductionP50 != 0 {
+		t.Errorf("the answer sizes are %#v, want the route's one answer of 7 bytes and no size of production's", got)
 	}
 }
 
@@ -160,43 +180,48 @@ func stepOfAnswerSizes(t *testing.T, sizes []routeAnswerSize) (measures []measur
 	return measures, rep, renderReportMarkdown(rep)
 }
 
-const smallIssueRead = "the run's median answer is under half of production's: GET /api/v1/issues/{key} 499 bytes against 1000"
+var (
+	shortIssueRead = routeAnswerSize{Method: http.MethodGet, Route: "/api/v1/issues/{key}", Answers: 97, NotModified: 7, Refused: 2, P50: 499, DecodedP50: 1200, ProductionP50: 1000,
+		Succeeded: succeededSizes{Answers: 88, P50: 499, P90: 900, P95: 950, DecodedP50: 1200, DecodedP90: 2000, DecodedP95: 2100}}
+	evenProjects = routeAnswerSize{Method: http.MethodGet, Route: "/api/v1/projects", Answers: 5, P50: 3000, ProductionP50: 1606,
+		Succeeded: succeededSizes{Answers: 5, P50: 3000, P90: 3000, P95: 3000, DecodedP50: 9000, DecodedP90: 9000, DecodedP95: 9000}}
+)
 
-// A route whose median answer is under half of production's stands in the report's table with both
-// medians, and each line of the route and of its family names it beside the limit; its state is
-// still what the window measured. A route at half of production's size stands in no table, and no
-// line names it.
-func TestTheReportNamesARouteOfSmallAnswersBesideItsLimits(t *testing.T) {
+const shortIssueReadNamed = "GET /api/v1/issues/{key}, 95.1% of the requests: median 499 bytes against 1000; no reason given"
+
+// A route whose median answer is under half of production's stands in the report's first lines and in
+// its table with both medians, and each line of the route and of its family names it beside the
+// limit; its state is still what the window measured. A route at half of production's size is named
+// in no line.
+func TestTheReportNamesARouteOfAnotherAnswerSizeBesideItsLimits(t *testing.T) {
 	t.Parallel()
-	small := routeAnswerSize{Method: http.MethodGet, Route: "/api/v1/issues/{key}", Answers: 97, NotModified: 7, Refused: 2, P50: 499, DecodedP50: 1200, ProductionP50: 1000}
-	half := small
-	half.P50 = 500
-	other := routeAnswerSize{Method: http.MethodGet, Route: "/api/v1/projects", Answers: 5, P50: 4000, ProductionP50: 1606}
-
-	named, rep, markdown := stepOfAnswerSizes(t, []routeAnswerSize{small, other})
-	if rep.AnswerSizes == nil || rep.AnswerSizes.Compared != 2 || !slices.Equal(rep.AnswerSizes.Small, []routeAnswerSize{small}) {
-		t.Errorf("the report's answer sizes are %#v, want the one small route of the two compared", rep.AnswerSizes)
+	named, rep, markdown := stepOfAnswerSizes(t, []routeAnswerSize{shortIssueRead, evenProjects})
+	if s := rep.AnswerSizes; s == nil || s.Compared != 2 || s.Inside != 1 || s.Large != 2 || s.LargeInside != 1 || len(s.Routes) != 2 {
+		t.Errorf("the report's answer sizes are %+v, want one of the two routes inside", s)
 	}
-	if row := "| GET /api/v1/issues/{key} | 97 | 7 | 2 | 499 | 1200 | 1000 |"; !strings.Contains(markdown, row) {
+	first := "# Load test report\n\n**The run does not answer 1 route with production's size**, each with more than 1% of its requests (bytes as sent, the run's against production's):\n\n- " + shortIssueReadNamed + "\n\n"
+	if !strings.HasPrefix(markdown, first) {
+		t.Errorf("the report does not begin with\n%s\nit is\n%s", first, markdown)
+	}
+	if row := "| GET /api/v1/issues/{key} | 95.1% | 97 | 7 | 2 | 499 / 1200 / 1000 | p95 950 / 2100 / — | the day's sample | **no** | no reason given |"; !strings.Contains(markdown, row) {
 		t.Errorf("the report has no row %q:\n%s", row, markdown)
 	}
 
-	unnamed, rep, markdown := stepOfAnswerSizes(t, []routeAnswerSize{half, other})
-	if rep.AnswerSizes == nil || rep.AnswerSizes.Compared != 2 || len(rep.AnswerSizes.Small) != 0 {
-		t.Errorf("at half of production's size the report's answer sizes are %#v, want two compared and none small", rep.AnswerSizes)
-	}
-	if !strings.Contains(markdown, "none of the 2 routes") {
-		t.Errorf("the report does not say that none of the 2 routes is small:\n%s", markdown)
+	half := shortIssueRead
+	half.Succeeded.P50 = 500
+	unnamed, rep, markdown := stepOfAnswerSizes(t, []routeAnswerSize{half, evenProjects})
+	if s := rep.AnswerSizes; s == nil || s.Inside != 2 || len(s.MetLimits) != 0 || strings.Contains(markdown, "does not answer") {
+		t.Errorf("at half of production's size the report's answer sizes are %+v, want both routes inside:\n%s", s, markdown)
 	}
 	for _, m := range unnamed {
-		if strings.Contains(m.Reason, "median answer") {
+		if strings.Contains(m.Reason, anotherAnswerSize) {
 			t.Errorf("at half of production's size %s says %q", m.ID, m.Reason)
 		}
 	}
 	for _, id := range []string{"family.issue-read.read.p95", "family.issue-read.read.p99", "family.issue-read.read.5xx_rate"} {
 		m, control := measureByID(t, named, id), measureByID(t, unnamed, id)
-		if m.State != control.State || m.Reason != joinReasons(smallIssueRead, control.Reason) {
-			t.Errorf("%s is %s and says %q, want %s, as with an answer of production's size, and %q named first", id, m.State, m.Reason, control.State, smallIssueRead)
+		if m.State != control.State || m.Reason != joinReasons(anotherAnswerSize+shortIssueReadNamed, control.Reason) {
+			t.Errorf("%s is %s and says %q, want %s, as with an answer of production's size, and %q named first", id, m.State, m.Reason, control.State, shortIssueReadNamed)
 		}
 	}
 }
@@ -205,19 +230,19 @@ func TestTheReportNamesARouteOfSmallAnswersBesideItsLimits(t *testing.T) {
 func TestAStepWithNoAnswerSizeSaysSo(t *testing.T) {
 	t.Parallel()
 	_, rep, markdown := stepOfAnswerSizes(t, nil)
-	if rep.AnswerSizes != nil || !strings.Contains(markdown, "The run recorded no answer's size") || strings.Contains(markdown, "The median answer of none of the") {
+	if rep.AnswerSizes != nil || !strings.Contains(markdown, "The run recorded no answer's size") || strings.Contains(markdown, "routes compared") {
 		t.Errorf("the report's answer sizes are %#v, want none and a line that says the run recorded none:\n%s", rep.AnswerSizes, markdown)
 	}
 }
 
-// The judge's own output names each small route, whatever the exit status its limits give.
-func TestTheJudgeLogsEachRouteOfSmallAnswers(t *testing.T) {
+// The judge's own output names each route of another answer size, whatever the exit status its limits give.
+func TestTheJudgeLogsEachRouteOfAnotherAnswerSize(t *testing.T) {
 	t.Parallel()
-	small := routeAnswerSize{Method: http.MethodGet, Route: "/api/v1/agents", Answers: 9, P50: 3, DecodedP50: 3, ProductionP50: 145649}
-	in := judgeInput{AnswerSizes: []routeAnswerSize{small, {Method: http.MethodGet, Route: "/api/v1/projects", Answers: 9, P50: 1606, ProductionP50: 1606}}}
+	in := judgeInput{AnswerSizes: []routeAnswerSize{shortIssueRead, evenProjects}}
 	var out bytes.Buffer
-	logSmallAnswers(newLogger("judge", &out), in.AnswerSizes)
-	if got := out.String(); strings.Count(got, "\n") != 1 || !strings.Contains(got, "SMALL ANSWERS GET /api/v1/agents 3 bytes against 145649") {
-		t.Errorf("the judge logs %q, want one line of the small route", got)
+	logAnswerSizes(newLogger("judge", &out), in.answerSizesReport(nil))
+	got := out.String()
+	if strings.Count(got, "\n") != 2 || !strings.Contains(got, "ANSWERS OF ANOTHER SIZE "+shortIssueReadNamed+"\n") || !strings.Contains(got, "answer sizes: 1 of the 2 routes compared, with 4.9% of the run's requests, ") {
+		t.Errorf("the judge logs %q, want one line of the route and one with the sum", got)
 	}
 }

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"net/url"
 	"os/exec"
 	"slices"
@@ -124,6 +123,7 @@ type probeConfig struct {
 	proxied      *pgx.ConnConfig
 	before       databaseServer
 	servers      []webServer
+	served       routeSet
 	issues       []string
 	token        string
 	every        time.Duration
@@ -245,12 +245,12 @@ func startFailoverProbes(ctx context.Context, cfg probeConfig) *failoverProbes {
 		issue := "/api/v1/issues/" + cfg.issues[i]
 		var turn atomic.Int64
 		eachTick(ctx, &p.wg, cfg.every, bounded(func(ctx context.Context, sent time.Time) {
-			watch.reads.add(sent, a.call(ctx, http.MethodGet, issue, who{}, nil))
+			watch.reads.add(sent, cfg.served.call(ctx, a, "GET /api/v1/issues/{key}", issue, who{}, nil, sendOptions{}))
 		}))
 		eachTick(ctx, &p.wg, cfg.writeEvery, bounded(func(ctx context.Context, sent time.Time) {
 			at := (i + int(turn.Add(1))*len(cfg.servers)) % len(cfg.issues)
 			body := mixActor(map[string]any{"body": markerTag(cfg.markerPrefix, cfg.written.Add(1)) + " a write probe of the failover run"}, failoverProbeSession)
-			watch.writes.add(sent, a.call(ctx, http.MethodPost, "/api/v1/issues/"+cfg.issues[at]+"/comments", who{}, body))
+			watch.writes.add(sent, cfg.served.call(ctx, a, mixCommentRoute, "/api/v1/issues/"+cfg.issues[at]+"/comments", who{}, body, sendOptions{}))
 		}))
 	}
 	return p

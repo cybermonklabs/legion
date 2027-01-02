@@ -17,6 +17,7 @@ type failoverRule struct {
 	Request    map[string]string
 	Names      map[string]string
 	Optional   map[string]string
+	MovedNames map[string]string
 	// Asks is the name under which the journal keeps the fields that a request asks to change.
 	Asks string
 
@@ -188,6 +189,7 @@ var failoverRules = map[string]*failoverRule{
 	},
 	failoverGatesRoute: {
 		Table: "design_gate_changes, design_gates", Key: "issue", Request: map[string]string{"gates": "gates"}, Names: map[string]string{"issue": "issue", "gates": "gates"}, Optional: map[string]string{"open": "open"},
+		MovedNames: map[string]string{"issue": "key"},
 	},
 	"PUT /api/v1/issues/{key}/role-holders": {
 		Table: "issue_role_holders", Key: "issue_key, role", Request: map[string]string{"holders": "holders"}, Names: map[string]string{"issue": "issue", "recorded": "holders"},
@@ -252,7 +254,8 @@ var failoverRules = map[string]*failoverRule{
 	"POST /api/v1/issues/{key}/results/dry-run": {Nothing: "a dry run stores nothing"},
 	"POST /api/v1/results/{id}/retract": {
 		Table: "check_result_retractions", Key: "result_id", Marked: []string{"reason"}, Names: map[string]string{"result_id": "result_id"},
-		From: "public.check_result_retractions t", Named: "t.result_id = (w.v->>'result_id')::uuid", Holds: failoverMarked("t.reason"),
+		MovedNames: map[string]string{"result_id": "id"},
+		From:       "public.check_result_retractions t", Named: "t.result_id = (w.v->>'result_id')::uuid", Holds: failoverMarked("t.reason"),
 		Trace: "t.result_id = " + failoverPathID + " and " + failoverMarked("t.reason"),
 		Event: "e.type = 'result.retracted' and e.payload->>'result_id' = w.v->>'path.id'", Is: failoverMarked("e.payload->>'reason'"),
 	},
@@ -310,7 +313,7 @@ var failoverRules = map[string]*failoverRule{
 		Group: "w.v->>'path.id'",
 	},
 	"POST /api/v1/deploys": {
-		Table: "deploys", Key: "id", Request: map[string]string{"repo": "repo", "program": "program", "commit": "commit"}, Names: map[string]string{"id": "deploy.id"},
+		Table: "deploys", Key: "id", Request: map[string]string{"repo": "repo", "program": "program", "commit": "commit"}, Names: map[string]string{"id": "deploy.id"}, MovedNames: map[string]string{"id": "id"},
 		From: "public.deploys t", Named: "t.id = (w.v->>'id')::bigint and " + failoverDeploy, Trace: failoverDeploy,
 	},
 	"POST /api/v1/projects/{key}/delivery-rank": {Nothing: "a delivery rank is a read"},
@@ -319,7 +322,8 @@ var failoverRules = map[string]*failoverRule{
 	"POST /api/v1/markdown/file-round-trip":     {Nothing: "a Markdown round trip stores nothing"},
 	failoverDocumentReadRoute: {
 		Personal: true, Table: "user_document_reads", Key: "login, artifact_id, read_at", Names: map[string]string{"artifact_id": "artifact_id", "read_at": "read_at"},
-		From: "public.user_document_reads t", Named: "t.artifact_id = " + failoverPathID + " and " + failoverPerson("t.login"),
+		MovedNames: map[string]string{"artifact_id": "id", "read_at": "read_at"},
+		From:       "public.user_document_reads t", Named: "t.artifact_id = " + failoverPathID + " and " + failoverPerson("t.login"),
 		Mark: "t.read_at", Slot: []string{"path.id"},
 	},
 	"PUT /api/v1/me/issues/{key}/state": {
@@ -336,8 +340,8 @@ var failoverRules = map[string]*failoverRule{
 	},
 	"POST /api/v1/me/inbox/dismiss": {
 		Personal: true, Table: "user_threads", Key: "login, thread_id, dismissed_at", Request: map[string]string{"row": "threads.0", "seen": "seen_replies.*.version"},
-		Names: map[string]string{"dismissed": "dismissed"},
-		From:  "public.user_threads t", Named: "t.thread_id = " + failoverDismissed + " and " + failoverPerson("t.login"),
+		Names: map[string]string{"dismissed": "dismissed"}, MovedNames: map[string]string{"dismissed": "updated"},
+		From: "public.user_threads t", Named: "t.thread_id = " + failoverDismissed + " and " + failoverPerson("t.login"),
 		Holds: "t.dismissed_at is not null or t.version > (w.v->>'seen')::bigint",
 		Event: "e.type = 'user_thread_state.updated' and not e.payload ? 'thread_id' and " + failoverPerson("e.payload->>'login'"),
 		Is:    "exists (select 1 from public.user_threads u where u.thread_id = " + failoverDismissed + " and " + failoverPerson("u.login") + " and u.project_key = e.project_key)",

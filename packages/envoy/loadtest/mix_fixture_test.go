@@ -50,3 +50,12 @@ func planEntry(t *testing.T, p mixPlanCounts, name string) mixPlanEntry {
 func within(got, want, tol float64) bool { return math.Abs(got-want) <= tol }
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+
+func leftOutWhy(s *mixSetup, name string) string {
+	for _, out := range s.leftOut {
+		if out.Name == name {
+			return out.Why
+		}
+	}
+	return ""
+}

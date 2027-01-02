@@ -59,13 +59,14 @@ func runJudgeInput(args []string) error {
 	noStatementText := fs.Bool("no-statement-text", false, "leave the text of Postgres's slowest statements out of judge-input.json, where queryid still names each: a utility statement's text holds the values it was given")
 	embedDelays := fs.String("embed-query-delays", "", "the stub embedder's -query-delays file, production's query-embedding answer times in whole microseconds, one a line, which void.embed.query.* hold the step's "+stubEmbedLogFile+" draws to (default: none, those lines unmeasured)")
 	productionAnswers := fs.String("production-answers", "", "production's median answer by route, a JSON list of {route, median_bytes, median_db_ms, median_db_calls}, for "+routeAnswersFile+" (default: the mix's medians, and no database time)")
+	mixItems := fs.String(mixItemsFlag, "", "the items file of production's hour that the run drew its items from; its sizes of each route's answers in that hour, without an item's name, go into judge-input.json, and the judge holds the run's answers to them (default: the sizes of the mix file)")
 	productionTablesFlag := fs.String("production-tables", "", "the rows that production added, changed and deleted in each table, JSON {from, to, tables: {name: {inserted, updated, deleted}}}, for the report's work of each background loop (default: no production beside it)")
 	baseBuild := fs.Bool("base-build", false, "the run's build is the base's control build: judge-input.json says so (base_build), and the judge writes "+measureRunBaseBuild+" in place of the search's void lines, since "+baseBuildNote)
 	sqlProxy := fs.Bool("sql-proxy", false, "the run's servers and driver connect through the Cloud SQL Auth Proxy: sql_proxies then names the proxy of each Dispatch pod that envoy-processes.jsonl names, and the driver's, unmeasured where cgroup.jsonl holds no sample of it in the window")
 	var notes reportNotes
 	fs.Var(&notes, "report-note", "a note the run's report states as a line under REPORT.md's header and in report.json's notes, in the order given; repeatable, and it decides nothing")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-no-statement-text] [-report-note <text>]... [-embed-query-delays <file>] [-production-answers <file>] [-production-tables <file>] [-base-build] [-sql-proxy]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge-input -step <step dir> [-mix <mix doc>] [-out <dir>] [-no-statement-text] [-report-note <text>]... [-embed-query-delays <file>] [-production-answers <file>] [-mix-items <file>] [-production-tables <file>] [-base-build] [-sql-proxy]")
 		_, _ = fmt.Fprintln(fs.Output(), "Assembles the step's files (the per-process scrapes and final metrics logs, summary.json,")
 		_, _ = fmt.Fprintln(fs.Output(), "the mix, pg-statements.json with its WAL fsyncs of each minute, the Postgres pod's postgres.log,")
 		_, _ = fmt.Fprintln(fs.Output(), "the restarts, the disturbed pods and the probe lines) into")
@@ -113,6 +114,17 @@ func runJudgeInput(args []string) error {
 	if err != nil {
 		return err
 	}
+	drove, err := findMixFile(*step, *mix)
+	if err != nil {
+		return err
+	}
+	doc, sha, err := readMixDocument(drove)
+	if err != nil {
+		return err
+	}
+	if j.HourAnswers, err = readHourAnswers(*mixItems, &doc); err != nil {
+		return err
+	}
 	j.Background.Work = backgroundWorkOf(backgroundLoops, j.Background, j.Writes, j.StatementsWindowS, productionWrites)
 	if *noStatementText {
 		for i := range j.Statements {
@@ -126,14 +138,6 @@ func runJudgeInput(args []string) error {
 		return err
 	}
 	if err := writeProcessesWindow(*step, *out, j.Run.Window); err != nil {
-		return err
-	}
-	drove, err := findMixFile(*step, *mix)
-	if err != nil {
-		return err
-	}
-	doc, sha, err := readMixDocument(drove)
-	if err != nil {
 		return err
 	}
 	if err := writeJudgedMix(*out, doc, sha); err != nil {
@@ -336,6 +340,7 @@ func assembleJudgeInput(step, mixFlag, embedDelays string, sqlProxy bool) (judge
 		RunnerMemory:          readStepRunnerMemory(step),
 		NATSMemory:            readStepNATSMemory(step, ws, we),
 		TreeFill:              logs.treeFill,
+		NoAddress:             logs.noAddress,
 	}
 	if stmts != nil {
 		j.Statements, j.StatementsPartial, j.LockWaits = stmts.Statements, stmts.StatementsPartial, new(len(stmts.LockWaits))
@@ -929,33 +934,51 @@ func plannedFamiliesAndRouteDaily(rec *mixRecord, doc mixDocument) ([]routeClass
 	var families []routeClass
 	seen := map[routeClass]bool{}
 	perDay := map[string]float64{}
-	sent := func(method, route string, family routeFamily, kind routeKind, day float64) {
-		if family == familyNone {
+	inMix := map[string]map[string]float64{}
+	sent := func(to sentMount, mixMount string, class routeClass, day float64) {
+		if class.Family == familyNone {
 			return
 		}
-		class := routeClass{Family: family, Kind: kind}
 		if !seen[class] {
 			seen[class] = true
 			families = append(families, class)
 		}
-		perDay[method+" "+route] += day
+		perDay[to.mount] += day * to.share
+		if inMix[to.mount] == nil {
+			inMix[to.mount] = map[string]float64{}
+		}
+		inMix[to.mount][mixMount] = to.share
 	}
 	if rec != nil {
 		for _, e := range rec.Entries {
-			if e.PerSecond > 0 || e.RequestsPerDay > 0 {
-				sent(e.Method, e.Route, e.Family, e.Kind, e.RequestsPerDay)
+			if e.PerSecond <= 0 && e.RequestsPerDay <= 0 {
+				continue
+			}
+			for _, to := range rec.sentAs(e) {
+				class := routeClass{Family: e.Family, Kind: e.Kind}
+				if e.MovedFrom != "" {
+					at := mountOf(to.mount)
+					if class = classifyRoute(at.Method, at.Pattern); class.Family == familyNone {
+						class.Family = e.Family
+					}
+				}
+				sent(to, mountPattern(e.inMix()), class, e.RequestsPerDay)
 			}
 		}
 		for _, s := range rec.Sockets {
 			if s.Sockets > 0 {
-				sent(s.Method, s.Route, s.Family, s.Kind, s.RequestsPerDay)
+				mount := s.Method + " " + s.Route
+				sent(sentMount{mount: mount, share: 1}, mount, routeClass{Family: s.Family, Kind: s.Kind}, s.RequestsPerDay)
 			}
 		}
 	}
 	if doc.Agents != nil {
 		inFile := doc.routesPerDay()
 		for route := range perDay {
-			perDay[route] = inFile[route]
+			perDay[route] = 0
+			for mount, share := range inMix[route] {
+				perDay[route] += inFile[mount] * share
+			}
 		}
 	}
 	daily := map[string]int64{}
@@ -973,8 +996,11 @@ func plannedRoutes(rec *mixRecord) []string {
 	}
 	planned := map[string]bool{}
 	for _, e := range rec.Entries {
-		if e.PerSecond > 0 {
-			planned[e.Method+" "+e.Route] = true
+		if e.PerSecond <= 0 {
+			continue
+		}
+		for _, to := range rec.sentAs(e) {
+			planned[to.mount] = true
 		}
 	}
 	for _, s := range rec.Sockets {
@@ -995,7 +1021,9 @@ func changedRoutes(rec *mixRecord) []string {
 			method, rest, _ := strings.Cut(c.Target, " ")
 			route, _, _ := strings.Cut(rest, " ")
 			route, _, _ = strings.Cut(route, "?")
-			changed[method+" "+route] = true
+			for _, to := range sentAs(rec.Differences.movedAddresses(), method+" "+route) {
+				changed[to.mount] = true
+			}
 		}
 	}
 	return sortedKeys(changed)
@@ -1066,7 +1094,7 @@ func loadFactsOf(meta metaFile, sum summary, ws, we time.Time) *loadFacts {
 	f := &loadFacts{
 		RunStart: meta.Start, WarmupS: sum.Config.WarmupS, WindowSeconds: we.Sub(ws).Seconds(), RateMultiple: sum.Mix.RateMultiple, Share: sum.Mix.Share,
 		SessionMultiple: sum.Mix.SessionMultiple, MixSHA256: sum.Mix.MixSHA256, LeftOut: sum.Mix.LeftOut, BusiestHour: sum.Mix.Tenfold.Hour,
-		MixHour: sum.Mix.MixHour, SessionsScheduled: sum.Mix.Sessions,
+		MixHour: sum.Mix.MixHour, SessionsScheduled: sum.Mix.Sessions, NotServed: sum.Mix.NotServed, Addresses: sum.Mix.Differences.movedAddresses(),
 		SocketsMean: map[string]float64{accesslog.LiveSocketRoute: sum.Mix.LiveSockets.MeanOpen, mixDocSocketRoute: sum.Mix.DocSockets.MeanOpen},
 	}
 	for _, c := range sum.Mix.Changes {
@@ -1314,8 +1342,8 @@ func replayEntries(sum summary) []replayEntryCounts {
 	}
 	out := make([]replayEntryCounts, 0, len(sum.Mix.Entries))
 	for _, e := range sum.Mix.Entries {
-		counts := replayEntryCounts{Entry: e.Name, Method: e.Method, Route: e.Route, Offered: e.Offered, Sent: e.Sent, Answered: e.Answered, Dropped: e.Dropped, FiveXX: e.FiveXX}
-		if (mountedRoute{Method: e.Method, Pattern: e.Route}) == rumForward {
+		counts := replayEntryCounts{Entry: e.Name, Method: e.Method, Route: e.Route, MovedFrom: e.MovedFrom, Offered: e.Offered, Sent: e.Sent, Answered: e.Answered, Dropped: e.Dropped, FiveXX: e.FiveXX}
+		if e.inMix() == rumForward {
 			counts.RUMDisabled = int64(sum.Requests.Routes[e.Name].Codes[rumDisabled])
 			counts.FiveXX -= counts.RUMDisabled
 		}
@@ -1335,6 +1363,7 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 		ListsS:          meta.ListsS,
 		FamiliesVersion: familiesVersion,
 		Window:          reportWindow{From: ws, To: we},
+		SetAside:        sum.SetAside,
 	}
 	var absent []string
 	if run.HarnessCommit == "" {
@@ -1363,6 +1392,7 @@ func runIdentity(step string, meta metaFile, sum summary, ws, we time.Time) repo
 			run.Uploads = &u
 		}
 		run.WriteKinds, run.Differences = sum.Mix.WriteKinds, sum.Mix.Differences
+		run.ItemsFile, run.ItemDraws = sum.Mix.ItemsFile, sum.Mix.ItemDraws
 		run.Multiples = reportMultiples{
 			Corpus:  sum.Mix.CorpusMultiple,
 			Rate:    sum.Mix.RateMultiple,

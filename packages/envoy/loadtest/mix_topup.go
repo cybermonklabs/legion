@@ -122,6 +122,11 @@ func (s *mixSetup) applyTopUp() error {
 	for i := range in.doc.Routes {
 		r := in.doc.Routes[i]
 		r.PerSecond *= share
+		if slices.ContainsFunc(s.leftOut, func(l mixLeftOut) bool { return l.Name == r.Method+" "+r.Route && l.Why == mixLeftOutOnPurpose }) {
+			s.topUp.Routes = append(s.topUp.Routes, mixTopUpRate{Method: r.Method, Route: r.Route, Basis: r.Basis, GivenPerSecond: in.doc.Routes[i].PerSecond, LeftOut: mixLeftOutOnPurpose})
+			s.topUp.LeftOutPerSecond += r.PerSecond
+			continue
+		}
 		var templates []*mixEntry
 		var baseline float64
 		note := ""

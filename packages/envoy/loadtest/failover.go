@@ -301,6 +301,7 @@ type failoverRun struct {
 	earlier *pgx.ConnConfig
 	token   string
 	issues  []string
+	served  routeSet
 	journal *writeJournal
 	later   *failoverProbes
 }
@@ -449,7 +450,17 @@ func (r *failoverRun) chooseIssues(ctx context.Context) error {
 		if len(r.issues) == max(failoverProbeIssues, len(r.servers)) {
 			break
 		}
-		if a.call(ctx, http.MethodGet, "/api/v1/issues/"+key, who{}, nil).ok() {
+		read := func() callResult {
+			return r.served.call(ctx, a, "GET /api/v1/issues/{key}", "/api/v1/issues/"+key, who{}, nil, sendOptions{})
+		}
+		res := read()
+		if r.served == nil && notServedBy(res.status, res.body) != "" {
+			if r.served, err = servedRoutes(ctx, a); err != nil {
+				return err
+			}
+			res = read()
+		}
+		if res.ok() {
 			r.issues = append(r.issues, key)
 		}
 	}
@@ -555,7 +566,7 @@ func (r *failoverRun) failOver(run context.Context, loadEnded <-chan error, lead
 	if err != nil {
 		return &cutShort{why: "the database refused a connection before the failover", err: err}
 	}
-	cfg := probeConfig{direct: r.direct, proxied: r.proxied, before: before, servers: r.servers, issues: r.issues, token: r.token,
+	cfg := probeConfig{direct: r.direct, proxied: r.proxied, before: before, servers: r.servers, served: r.served, issues: r.issues, token: r.token,
 		every: r.probeEvery, writeEvery: r.writeProbeEvery, timeout: r.probeTimeout, journal: r.journal, markerPrefix: newMarkerNonce(), written: &atomic.Int64{}}
 	schedule := r.record.Load.Schedule
 	if schedule != nil {

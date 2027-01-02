@@ -278,7 +278,11 @@ type mixTypedWrite interface {
 }
 
 func (req mixRequest) eventType() string {
-	if typed, ok := req.body.(mixTypedWrite); ok {
+	body := req.body
+	if moved, ok := body.(mixMovedBody); ok {
+		body = moved.drawn
+	}
+	if typed, ok := body.(mixTypedWrite); ok {
 		return typed.eventType()
 	}
 	return req.entry.eventType()

@@ -271,6 +271,7 @@ type sendOptions struct {
 	asks        bool
 	form        *encodedForm
 	unread      bool
+	drawn       *drawnWrite
 }
 
 func (a *api) callMix(ctx context.Context, method, path string, w who, body any, opts sendOptions) callResult {
@@ -403,7 +404,7 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 		res.connFailure = connFailureOf(err, dialErr, gotConn.Load() != 0)
 	}
 	if a.journal != nil && isWrite(method) {
-		a.journal.record(method, path, w.person, key, payload, res)
+		a.journal.recordDrawn(opts.drawn, method, path, w.person, key, payload, res)
 	}
 	return res
 }

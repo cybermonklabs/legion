@@ -217,7 +217,7 @@ func (day failoverDay) formOf(edit *mixEdit) string {
 	return form
 }
 
-func matchEachWriteOfTheMix(t *testing.T) *failoverMatched {
+func matchEachWriteOfTheMix(t *testing.T, served routeSet) *failoverMatched {
 	t.Helper()
 	if alarm, bounded := t.Deadline(); bounded {
 		end, _ := testwait.GiveUpAt(t)
@@ -234,6 +234,9 @@ func matchEachWriteOfTheMix(t *testing.T) *failoverMatched {
 		t.Fatal(err)
 	}
 	t.Cleanup(setup.edits.close)
+	if served != nil {
+		setup.moveAddresses(served)
+	}
 	phase("kept day")
 	ctx := t.Context()
 	cfg, err := pgx.ParseConfig(isolatedTestDatabaseURL(t, ctx, database))
@@ -316,7 +319,7 @@ func matchEachWriteOfTheMix(t *testing.T) *failoverMatched {
 
 func TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy(t *testing.T) {
 	t.Parallel()
-	m := matchEachWriteOfTheMix(t)
+	m := matchEachWriteOfTheMix(t, nil)
 	ctx := t.Context()
 	control, err := matchWithDouble(ctx, m.cfg, m.writes, m.base, m.proof, m.whole, failoverDoubleWait)
 	if err != nil {
@@ -343,17 +346,27 @@ func TestTheFailoverMatchFindsEachWriteOfTheMixAndMissesItInAnEarlierCopy(t *tes
 	m.phase("control: a held owner")
 }
 
+func TestTheFailoverMatchFindsEachWriteOfTheMixAtItsNewAddress(t *testing.T) {
+	t.Parallel()
+	m := matchEachWriteOfTheMix(t, serverWithoutTheOldAddresses())
+	for _, w := range m.writes {
+		if moved := len(mixAddresses[w.Method+" "+w.Route]) > 0; moved && !strings.Contains(w.SentAs, " /api/v2/") {
+			t.Errorf("the journal says that %s %s was sent as %q, want its new address", w.Method, w.Path, w.SentAs)
+		}
+	}
+}
+
 // The writes with no answer are checked here because this half of the damage takes the fewest matches.
 func TestTheFailoverMatchFindsDamageToEachEvenRoute(t *testing.T) {
 	t.Parallel()
-	m := matchEachWriteOfTheMix(t)
+	m := matchEachWriteOfTheMix(t, nil)
 	checkFailoverMatchOfRouteDamage(t, m, 0)
 	checkFailoverMatchOfWritesWithNoAnswer(t, m)
 }
 
 func TestTheFailoverMatchFindsDamageToEachOddRoute(t *testing.T) {
 	t.Parallel()
-	m := matchEachWriteOfTheMix(t)
+	m := matchEachWriteOfTheMix(t, nil)
 	checkFailoverMatchOfRouteDamage(t, m, 1)
 	checkFailoverMatchOfUploadAnswers(t, m)
 }
@@ -361,6 +374,16 @@ func TestTheFailoverMatchFindsDamageToEachOddRoute(t *testing.T) {
 // The kept mix has no request of these writes, so they are sent here, each checked as the mix's own are.
 func TestTheFailoverMatchFindsEachWriteOfTheDaemon(t *testing.T) {
 	t.Parallel()
+	for name, served := range map[string]routeSet{"old addresses": nil, "new addresses": serverWithoutTheOldAddresses()} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			matchEachWriteOfTheDaemon(t, served)
+		})
+	}
+}
+
+func matchEachWriteOfTheDaemon(t *testing.T, served routeSet) {
+	t.Helper()
 	c := writeDaemonCopy(t)
 	ctx := t.Context()
 	cfg, err := pgx.ParseConfig(c.url)
@@ -383,6 +406,9 @@ func TestTheFailoverMatchFindsEachWriteOfTheDaemon(t *testing.T) {
 		for _, mount := range []string{roleSessionsMount, attestationMount, stepCommitsMount, rankMount} {
 			method, route, _ := strings.Cut(mount, " ")
 			mr, drawer := c.drawer(t, method, route, accesslog.KindSession, landing)
+			if served != nil {
+				mr.setup.moveAddresses(served)
+			}
 			r := rand.New(rand.NewPCG(7170, 1))
 			for range failoverTestRounds {
 				req, drawn := drawer.draw(r)

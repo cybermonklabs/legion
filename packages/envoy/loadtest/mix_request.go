@@ -35,6 +35,9 @@ type mixRequest struct {
 	topUp              bool
 	search             *searchDraw
 	closing            *mixCloseIssue
+	drawn, label       string
+	find               *mixRequest
+	pages              bool
 }
 
 // mixAuthor is the session that a broker's token speaks for where its item has an author, and the person that the
@@ -239,6 +242,9 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 				value = ids[r.IntN(len(ids))]
 			}
 		}
+		if value == "" && e.Kind == kindWrite {
+			return req, false
+		}
 		b.WriteString(url.PathEscape(value))
 	}
 	if e.Kind == kindWrite && !e.closes && issueKey != "" && s.pools.visibleIssues != nil && !s.pools.visibleIssues[issueKey] {
@@ -291,6 +297,7 @@ func (d *mixDrawer) draw(r *rand.Rand) (mixRequest, bool) {
 	default:
 		req.sender = req.namedSender(nil)
 	}
+	req.move()
 	return req, true
 }
 

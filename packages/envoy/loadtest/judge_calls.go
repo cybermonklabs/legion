@@ -33,7 +33,7 @@ func (e explainedRoutes) Set(v string) error {
 	case method == "" || !strings.HasPrefix(pattern, "/"):
 		return fmt.Errorf("%q is not a method and a pattern, as the report names a route (POST /api/v1/issues)", route)
 	case reason == "" || strings.ContainsAny(reason, "\r\n"):
-		return fmt.Errorf("%s needs one line of text after its =, which says why the run is lighter", route)
+		return fmt.Errorf("%s needs one line of text after its =, which says why the run is not as production", route)
 	case e[route] != "":
 		return fmt.Errorf("%s is explained twice", route)
 	}
@@ -181,13 +181,14 @@ func (in judgeInput) comparedRoutes() *reportRouteCalls {
 		if n == 0 || n/total[r.Kind] < comparedRouteShare {
 			continue
 		}
-		run := runRouteCalls{Method: r.Method, Route: r.Route}
-		if j := slices.IndexFunc(in.RouteCalls, func(c runRouteCalls) bool { return c.Method == r.Method && c.Route == r.Route }); j >= 0 {
-			run = in.RouteCalls[j]
+		for _, to := range sentAs(in.Load.Addresses, r.Method+" "+r.Route) {
+			var run runRouteCalls
+			if j := slices.IndexFunc(in.RouteCalls, func(c runRouteCalls) bool { return c.Method+" "+c.Route == to.mount }); j >= 0 {
+				run = in.RouteCalls[j]
+			}
+			out.Routes = append(out.Routes, comparedRoute{Route: to.mount, Kind: r.Kind, Share: n / total[r.Kind] * to.share, Requests: run.Requests, Succeeded: run.Succeeded,
+				Numbers: compareCalls(r.Calls, &run.mixRouteCalls), Explained: in.Explained[to.mount]})
 		}
-		name := mixEntryName(r.Method, r.Route, "")
-		out.Routes = append(out.Routes, comparedRoute{Route: name, Kind: r.Kind, Share: n / total[r.Kind], Requests: run.Requests, Succeeded: run.Succeeded,
-			Numbers: compareCalls(r.Calls, &run.mixRouteCalls), Explained: in.Explained[name]})
 	}
 	slices.SortFunc(out.Routes, func(a, b comparedRoute) int {
 		return cmp.Or(cmp.Compare(b.Kind, a.Kind), cmp.Compare(b.Share, a.Share), cmp.Compare(a.Route, b.Route))

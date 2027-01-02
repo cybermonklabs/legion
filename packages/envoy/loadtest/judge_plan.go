@@ -91,6 +91,42 @@ func (in judgeInput) planUnread() string {
 	return ""
 }
 
+type sentMount struct {
+	mount string
+	share float64
+}
+
+func sentAs(moved []mixAddressMoved, inMix string) []sentMount {
+	var out []sentMount
+	ended := false
+	for _, m := range moved {
+		if m.From != inMix {
+			continue
+		}
+		if m.To == "" {
+			ended = true
+			continue
+		}
+		mount := mountPattern(mountOf(m.To))
+		i := slices.IndexFunc(out, func(s sentMount) bool { return s.mount == mount })
+		if i < 0 {
+			i, out = len(out), append(out, sentMount{mount: mount})
+		}
+		out[i].share += cmp.Or(m.Share, 1)
+	}
+	if len(out) == 0 && !ended {
+		return []sentMount{{mount: inMix, share: 1}}
+	}
+	return out
+}
+
+func (rec *mixRecord) sentAs(e mixEntryRecord) []sentMount {
+	if e.MovedFrom == "" {
+		return []sentMount{{mount: e.Method + " " + e.Route, share: 1}}
+	}
+	return sentAs(rec.Differences.movedAddresses(), e.MovedFrom)
+}
+
 func (in judgeInput) agentsPlan() (*mixAgents, []mixPlannedRoute, string) {
 	p, why := in.Plan, in.planUnread()
 	switch {
@@ -103,7 +139,7 @@ func (in judgeInput) agentsPlan() (*mixAgents, []mixPlannedRoute, string) {
 	if err != nil {
 		return nil, nil, fmt.Sprintf("%s gives no planned rates: %v", p.Name, err)
 	}
-	return p.Doc.Agents, routes, ""
+	return p.Doc.Agents, movePlanned(routes, in.Load.Addresses), ""
 }
 
 func planMeasures(in judgeInput, line loadLine) []measure {
@@ -243,8 +279,13 @@ func (in judgeInput) plannedRouteMeasure(idFormat string, r mixPlannedRoute, lin
 	var offered, sent int64
 	entered := false
 	for _, e := range in.Entries {
-		if e.Method == r.Method && e.Route == r.Route {
+		if e.MovedFrom == "" && e.Method == r.Method && e.Route == r.Route {
 			entered, offered, sent = true, offered+e.Offered, sent+e.Sent
+		}
+	}
+	for _, m := range in.Load.Addresses {
+		if mountOf(m.To) == (mountedRoute{Method: r.Method, Pattern: r.Route}) {
+			entered, offered, sent = true, offered+m.Offered, sent+m.Sent
 		}
 	}
 	count := r.PerSecond * seconds

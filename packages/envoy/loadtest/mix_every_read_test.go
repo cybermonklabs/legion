@@ -373,6 +373,21 @@ func readForms(e *mixEntry) []*mixEntry {
 	return out
 }
 
+func drawOnlyDocumentsThatTheSeedHolds(s *mixSetup) {
+	for route, c := range s.pools.docJoint {
+		if len(c.pairs) == 0 {
+			continue
+		}
+		held := *c
+		held.pairCum = slices.Clone(c.pairCum)
+		for i := range held.pairCum {
+			held.pairCum[i] /= c.sent
+		}
+		held.sent = 1
+		s.pools.docJoint[route] = &held
+	}
+}
+
 func serveRosterStandIn(t *testing.T, ids []string) string {
 	t.Helper()
 	rows := map[string]listenerwire.SessionInfo{}
@@ -553,6 +568,7 @@ func TestTheServerAnswersEveryReadThatTheReplaySends(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(s.edits.close)
+	drawOnlyDocumentsThatTheSeedHolds(s)
 	notSent := checkReadsNotSent(t, s)
 	const embedKey = "read-test-key"
 	endpoint, embedClient, _ := serveStubEmbed(t, stubEmbedOptions{key: embedKey})

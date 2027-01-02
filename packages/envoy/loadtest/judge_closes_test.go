@@ -229,7 +229,7 @@ func TestTheGitHubCallsOfACloseComeFromItsRequestLine(t *testing.T) {
 		}
 		for _, l := range [][4]string{
 			{"PATCH", closesRoute, "/api/v1/issues/FIXT-1", " github_calls=4"},
-			{"PATCH", closesRoute, "/api/v1/issues/FIXT-2", " github_calls=0"},
+			{"PATCH", "/api/v2/issues/{key}", "/api/v2/issues/FIXT-2", " github_calls=0"},
 			{"PATCH", closesRoute, "/api/v1/issues/FIXT-3", ""},
 			{"PATCH", closesRoute, "/api/v1/issues/FIXT-30", " github_calls=9"},
 			{"GET", closesRoute, "/api/v1/issues/FIXT-3", " github_calls=9"},

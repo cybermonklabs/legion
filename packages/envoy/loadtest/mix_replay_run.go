@@ -73,6 +73,7 @@ type mixEntryCounts struct {
 	topUpOffered, topUpSent                  atomic.Int64
 	offered, dropped, sent, trees            atomic.Int64
 	searchAnswers, searchFound, searchNoList atomic.Int64
+	moved                                    mixMovedCounts
 }
 
 type mixWrite struct {
@@ -123,6 +124,7 @@ type mixRun struct {
 	sessionTraffic         *sessionTraffic
 	search                 *searchLedger
 	failed                 failedRequests
+	addresses              addressLedger
 }
 
 func newMixRun(s *mixSetup, lg *log.Logger) *mixRun {
@@ -440,8 +442,11 @@ func mixWindowAgent(markerNonce string) string {
 }
 
 func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, load *requestLoad) {
+	if !mr.findItem(ctx, a, &req, in) {
+		return
+	}
 	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, asks: req.asks, credential: mr.setup.credentials.of(req), userAgent: mixReplayAgent}
-	opts.unread = req.entry.Method == http.MethodGet && req.entry.Family != familySearch
+	opts.unread = req.entry.Method == http.MethodGet && req.entry.Family != familySearch && !req.pages
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path, req.browser)
 	}
@@ -469,6 +474,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 		case mixIssueUploadRoute, mixDocumentEditRoute, mixCommentRoute:
 			key = cryptorand.Text()
 		}
+		opts.drawn = req.asDrawn(body)
 		res := a.send(ctx, req.method, path, req.who, contentType, payload, key, opts)
 		if in && res.wrote != 0 {
 			mr.sessionTraffic.wrote(req, body)
@@ -476,6 +482,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 		return res
 	}
 	var res callResult
+	defer func() { mr.readPages(ctx, a, req, res, in) }()
 	if held, ok := req.body.(mixHeldWrite); ok {
 		var sent bool
 		if res, sent = held.write(ctx, call); !sent {
@@ -484,6 +491,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 	} else {
 		res = call(req.body)
 	}
+	mr.countAddress(req.sentRoute(), address, in, res)
 	if mr.recordSend(req.entry, req.scheduleMinute, in, req.trees, res.wrote, load) {
 		mr.search.observe(req.search, true)
 		if t := mr.docCouplings[req.entry.Name]; t != nil {
@@ -492,6 +500,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 		if req.topUp {
 			mr.recordTopUpSend(req.entry, req.scheduleMinute)
 		}
+		mr.countMoved(req, 1, 0, 0)
 	}
 	if mr.phaseReceipts != nil && begin != 0 {
 		end := res.wrote
@@ -578,7 +587,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 		decodedBytes: res.decoded,
 	}
 	load.recs.add(rec)
-	mr.failed.add(req.entry, address, res.process, res.arrival(), rec)
+	mr.failed.add(req.entry, req.sentRoute(), address, res.process, res.arrival(), rec)
 }
 
 const (
@@ -587,8 +596,8 @@ const (
 	failedRequestsMostBytes = 32 << 20
 )
 
-var idQueryFields = []string{"after", "approver", "artifacts", "base", "comparisons", "counts", "from", "id", "ids", "issue", "keywords_only",
-	"kind", "limit", "node_kind", "offset", "order", "project", "read", "ref", "repo", "results", "state", "surface", "to", "version_from", "version_to", "versions"}
+var idQueryFields = []string{"after", "approver", "artifacts", "base", "comparisons", "counts", "exclude", "from", "id", "ids", "include", "issue", "keywords_only",
+	"kind", "limit", "node_kind", "offset", "order", "phase", "project", "read", "ref", "relation", "repo", "results", "slug", "sort", "source", "state", "surface", "to", "version_from", "version_to", "versions"}
 
 func addressWithoutText(mount, address string) string {
 	path, query, asked := strings.Cut(address, "?")
@@ -617,7 +626,7 @@ type failedRequests struct {
 	kept, count int
 }
 
-func (f *failedRequests) add(e *mixEntry, address, pod string, sent int64, rec reqRec) {
+func (f *failedRequests) add(e *mixEntry, to mountedRoute, address, pod string, sent int64, rec reqRec) {
 	if !requestFailed(e, rec) {
 		return
 	}
@@ -634,7 +643,7 @@ func (f *failedRequests) add(e *mixEntry, address, pod string, sent int64, rec r
 	f.kept++
 	w := csv.NewWriter(&f.rows)
 	w.Comma = '\t'
-	_ = w.Write([]string{time.Unix(0, sent).UTC().Format(time.RFC3339Nano), e.Method, e.Route, addressWithoutText(e.Method+" "+e.Route, address),
+	_ = w.Write([]string{time.Unix(0, sent).UTC().Format(time.RFC3339Nano), to.Method, to.Pattern, addressWithoutText(mountPattern(to), address),
 		strconv.Itoa(rec.status), failure, strconv.FormatFloat(float64(rec.latency)/1e6, 'f', 3, 64), pod})
 	w.Flush()
 }
@@ -959,7 +968,7 @@ func (st *step) startLiveOpens(ctx context.Context, d *dashboard, load *requestL
 					rec.connFailure = connFailureOf(err, nil, false)
 				}
 				load.recs.add(rec)
-				mr.failed.add(e, e.Route, "", start, rec)
+				mr.failed.add(e, e.address(), e.Route, "", start, rec)
 			}, func(closed int) {
 				if in {
 					mr.liveOpened.Add(1)
@@ -1115,7 +1124,7 @@ func (st *step) startMessages(ctx context.Context, a *api) *sync.WaitGroup {
 				return
 			}
 			mr.msgSent.Add(1)
-			res := a.callMix(ctx, http.MethodPost, "/api/v1/agents/"+id+"/messages", who{person: "person-0"}, body, sendOptions{})
+			res := mr.setup.opt.served.call(ctx, a, "POST /api/v1/agents/{session_id}/messages", "/api/v1/agents/"+id+"/messages", who{person: "person-0"}, body, sendOptions{})
 			mr.writes.add(mixWrite{marker: marker, entry: "message to a session", status: res.status, inWindow: true, sent: res.start, acked: res.end})
 			if res.ok() {
 				mr.msgOK.Add(1)
@@ -1160,6 +1169,7 @@ type mixRecord struct {
 	Only              string                `json:"only,omitempty"`
 	Entries           []mixEntryRecord      `json:"entries"`
 	AnswerSizes       []routeAnswerSize     `json:"answer_sizes"`
+	NotServed         []addressNotServed    `json:"not_served"`
 	Sockets           []mixSocketPlan       `json:"sockets,omitempty"`
 	Unmeasured        bool                  `json:"unmeasured"`
 	UnmeasuredEntries []string              `json:"unmeasured_entries,omitempty"`
@@ -1249,6 +1259,7 @@ type mixEntryRecord struct {
 	Project             string      `json:"project,omitempty"`
 	Method              string      `json:"method"`
 	Route               string      `json:"route"`
+	MovedFrom           string      `json:"moved_from,omitempty"`
 	Family              routeFamily `json:"family"`
 	Kind                routeKind   `json:"kind"`
 	PerSecond           float64     `json:"per_second"`
@@ -1287,7 +1298,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		Uploads:     s.uploadCounts(mr.uploads.Load(), mr.uploadBytes.Load()),
 		Edits:       s.edits.counts(),
 		WriteKinds:  s.pools.weights.record(),
-		Differences: s.differences(),
+		Differences: s.differences().withAddresses(mr.movedAddresses()),
 		LiveSockets: live,
 		DocSockets:  docs,
 		Messages:    mixMessageCounts{Sessions: mr.messages.Sessions, Sent: mr.msgSent.Load(), OK: mr.msgOK.Load()},
@@ -1297,6 +1308,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	out.Documents, out.Callers = s.docReports(mr.docCouplings), s.callers
 	out.PersonClaims = s.pools.personClaims
 	out.AnswerSizes = s.answerSizes(recs)
+	out.NotServed = mr.addresses.notServed()
 	mr.targetRecordMu.Lock()
 	out.TargetRecordFailures, out.TargetRecordError = mr.targetRecordFailures, mr.targetRecordError
 	mr.targetRecordMu.Unlock()
@@ -1335,12 +1347,16 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 	}
 	for _, e := range s.recorded() {
 		c := mr.counts[e.Name]
-		rec := mixEntryRecord{Name: e.Name, Project: s.entryProject(e), Method: e.Method, Route: e.Route, Family: e.Family, Kind: e.Kind, PerSecond: e.total,
+		to := e.address()
+		rec := mixEntryRecord{Name: e.Name, Project: s.entryProject(e), Method: to.Method, Route: to.Pattern, Family: e.Family, Kind: e.Kind, PerSecond: e.total,
 			RequestsPerDay: e.perDay, Offered: c.offered.Load(), Dropped: c.dropped.Load(), Sent: c.sent.Load(), MixNotModifiedShare: e.source.NotModifiedShare,
 			MixBrowserShare: e.source.browserShare(),
 			SearchAnswers:   c.searchAnswers.Load(), SearchFound: c.searchFound.Load(), SearchUnlisted: c.searchNoList.Load()}
 		rec.TopUpOffered, rec.TopUpSent = c.topUpOffered.Load(), c.topUpSent.Load()
 		rec.Unsent = max(0, rec.Offered-rec.Dropped-rec.Sent)
+		if e.served != nil {
+			rec.MovedFrom = e.Method + " " + e.Route
+		}
 		if rec.Sent > 0 {
 			rec.TreesShare = float64(c.trees.Load()) / float64(rec.Sent)
 		}
@@ -1362,7 +1378,7 @@ func (mr *mixRun) record(recs []reqRec, commits []commitRow, frames []liveFrame,
 		for i := range out.TopUp.Routes {
 			row := &out.TopUp.Routes[i]
 			for _, e := range out.Entries {
-				if e.Method == row.Method && e.Route == row.Route {
+				if e.inMix() == (mountedRoute{Method: row.Method, Pattern: row.Route}) {
 					row.Offered += e.Offered
 					row.Sent += e.Sent
 				}

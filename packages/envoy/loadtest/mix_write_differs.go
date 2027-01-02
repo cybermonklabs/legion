@@ -16,6 +16,7 @@ type mixDifferences struct {
 	NoReadForms  bool                  `json:"no_read_forms,omitempty"`
 	FormsPlain   []mixFormSentPlain    `json:"forms_sent_plain,omitempty"`
 	TopCallers   []mixRouteTopCaller   `json:"top_callers,omitempty"`
+	Addresses    []mixAddressMoved     `json:"addresses,omitempty"`
 }
 
 type mixChangeDifferences struct {
@@ -146,6 +147,7 @@ func (d *mixDifferences) markdown() string {
 		}
 		b.WriteByte('\n')
 	}
+	b.WriteString(addressesText(d.Addresses))
 	return b.String()
 }
 

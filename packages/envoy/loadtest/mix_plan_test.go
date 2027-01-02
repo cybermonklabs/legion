@@ -55,15 +55,6 @@ func planServerMix(t *testing.T, doc mixDocument) *mixSetup {
 	return s
 }
 
-func leftOutWhy(s *mixSetup, name string) string {
-	for _, out := range s.leftOut {
-		if out.Name == name {
-			return out.Why
-		}
-	}
-	return ""
-}
-
 // The reads of the named day whose subject is in their query (the reference targets, a
 // repository's deploys, an issue's resolve, the bodies of named handoffs, a document's changes,
 // the references of /api/v2) each go out naming that subject, and none is refused.
