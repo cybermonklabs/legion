@@ -1014,6 +1014,37 @@ func readingTreeBlocks(t *testing.T, tree json.RawMessage) []string {
 	return blocks
 }
 
+func TestADecisionInAQuoteOrAListItemIsAnEntryOfTheDecisionsRead(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
+	apitest.AgentUploadAs(t, handler, issue.Key, "choices.md",
+		"::::decision{#d1}\nWe ship on Friday.\n\n:::reading{#g1}\nThe agent reads it as Friday.\n:::\n::::\n\n"+
+			"> ::::decision{#d2}\n> We ship on Monday.\n>\n> :::reading{#g2}\n> The agent reads it as Monday.\n> :::\n> ::::\n\n"+
+			"- ::::decision{#d3}\n  We ship on Tuesday.\n\n  :::reading{#g3}\n  The agent reads it as Tuesday.\n  :::\n  ::::\n", nil)
+	choices := apitest.ReadDecisionDocument(t, database, issue.Key, "choices-md")
+	for _, target := range []string{"/api/v1/issues/" + issue.Key + "/decisions", "/api/v2/issues/" + issue.Key + "/decisions?include=entries"} {
+		answer := apitest.DecodeBody[struct {
+			Entries []nodes.DecisionEntryForTest `json:"entries"`
+		}](t, apitest.TreesRequest(t, handler, target, false))
+		for _, want := range []struct{ decision, where, day string }{
+			{"d1", "at the document's level", "Friday"},
+			{"d2", "in a quote", "Monday"},
+			{"d3", "in a list item", "Tuesday"},
+		} {
+			what := fmt.Sprintf("GET %s answers the decision %s written %s", target, want.decision, want.where)
+			entry := testserver.RequireEntry(t, answer.Entries, what, refs.BlockNodeKind+":"+choices.Address(want.decision))
+			if text := ":::decision{#" + want.decision + " replaced=\"false\"}\nWe ship on " + want.day + ".\n:::\n"; entry.Text != text {
+				t.Errorf("%s with the text %q, want its own words %q", what, entry.Text, text)
+			}
+			if words := "The agent reads it as " + want.day + "."; len(entry.Readings) != 1 || entry.Readings[0].Text == nil || *entry.Readings[0].Text != words {
+				t.Errorf("%s with the readings %s, want one reading of the words %q", what, apitest.AsJSON(t, entry.Readings), words)
+			}
+		}
+	}
+}
+
 func withAskReading(t *testing.T, markdown, blockID, readingID, words string) string {
 	t.Helper()
 	at := strings.Index(markdown, "ask{#"+blockID+" ")
