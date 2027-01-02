@@ -3047,12 +3047,12 @@ case $verb in
           printf 'instance %s\n' "$(cat "$FAKE_DIR/answer.$inst")"
           exit 0
         fi
+        [[ ${sq[0]} != set || " ${sq[*]} " != *" --flag max_worker_processes=32 "* ]] || : >"$FAKE_DIR/workers"
         if [[ ${sq[0]} = set && ${sq[3]:-} = deadlock_timeout* ]]; then
           side=main
           [[ $inst != *-m1-* ]] || side=m1
           if [ "${sq[2]} ${sq[3]}" = "--flag deadlock_timeout=10000" ]; then
             : >"$FAKE_DIR/deadlock.$side"
-            [[ " ${sq[*]} " != *" --flag max_worker_processes=32 "* ]] || : >"$FAKE_DIR/workers"
             change='.databaseFlags.deadlock_timeout = "10000"'
           else
             rm -f -- "$FAKE_DIR/deadlock.$side"
@@ -13120,6 +13120,10 @@ prepare_stop_setup "$tmp/root-prepare-index-builds-held"
 FAKE_SCRATCH_FLAGS='{"max_worker_processes": "32"}' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --index-builds 3
 ((RC == 1)) && grep -qF "nothing connects to $inst: its flag max_worker_processes is 32" "$tmp/out" && [ ! -s "$fake/applied.yaml" ] ||
   fail "prepare went on with an instance that held max_worker_processes before its multiply, or did not name it: exit $RC: $(cat "$tmp/out")"
+prepare_stop_setup "$tmp/root-prepare-index-builds-named"
+run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --index-builds 3 --flag max_worker_processes=32
+((RC == 1)) && grep -qF "nothing connects to $inst: its flag max_worker_processes is 32" "$tmp/out" && [ ! -s "$fake/applied.yaml" ] ||
+  fail "prepare made a copy that gives its clones the max_worker_processes that it names: exit $RC: $(cat "$tmp/out")"
 pass "--index-builds reaches the copy's multiply alone, with its instance's tier, and --fill-workers and --fill-graphs the fill of the copy and of its clone; the copy has 32 worker processes until its last index stands, and one that does not come back to 8 is not ready"
 }
 
@@ -14683,7 +14687,7 @@ part_shape_instance_checks() {
 
 local k want
 shape_setup
-for k in track flag cache workers; do
+for k in track flag cache workers workers-named workers-source; do
   reset_fake
   export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-$k
   if [ "$k" = track ]; then
@@ -14695,6 +14699,13 @@ for k in track flag cache workers; do
   elif [ "$k" = workers ]; then
     FAKE_WORKERS_STUCK=8 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
     want="the target guard of $inst with max_worker_processes 8 refused it"
+  elif [ "$k" = workers-named ]; then
+    FAKE_TRACK_IO_TIMING=off run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours --flag max_worker_processes=32
+    want='database dispatch runs with track_io_timing off, not on'
+    [ -n "$(kline '-max-worker-processes 32')" ] || fail "shape did not hold its clone to the max_worker_processes that it names: $(cat "$tmp/out")"
+  elif [ "$k" = workers-source ]; then
+    FAKE_SCRATCH_FLAGS='{"max_worker_processes": "32"}' run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
+    want="nothing connects to $inst: its flag max_worker_processes is 32"
   else
     FAKE_SCRATCH_DATA_CACHE=1 run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${shape_base[@]}" --drop-neighbours
     want="has its data cache on (instance.json's dataCacheEnabled), which no --data-cache of the shape turned on"
