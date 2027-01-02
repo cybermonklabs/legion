@@ -1204,6 +1204,10 @@ func (a MarkAttrs) mapStrings(typ string, lists bool, change func(string) string
 	return a, core || carried
 }
 
+func (n *Node) Strings() iter.Seq[string] {
+	return attrStrings(n.Attrs.appendEntries(nil, n.Type, false))
+}
+
 func (m Mark) Strings() iter.Seq[string] {
 	return attrStrings(m.Attrs.appendEntries(nil, m.Type, appendAttrs))
 }

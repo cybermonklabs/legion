@@ -72,7 +72,7 @@ func (r *uploadRig) upload(t *testing.T, stored, upload string, open bool, codec
 	settleCurrentGeneration(t, r.service, artifactID)
 	writeTree(&out, live, "stored ")
 	for _, read := range []string{
-		`select coalesce(jsonb_agg(to_jsonb(v) - '{id,artifact_id,created_at}'::text[] order by v.number), '[]')::text from artifact_versions v where artifact_id = $1`,
+		`select coalesce(jsonb_agg(to_jsonb(v) - '{id,artifact_id,created_at}'::text[] || jsonb_build_object('doc_update_row', v.doc_update_row is not null) order by v.number), '[]')::text from artifact_versions v where artifact_id = $1`,
 		`select coalesce(jsonb_agg(to_jsonb(k) - '{artifact_id,text_sha256}'::text[]), '[]')::text from document_version_totals k where artifact_id = $1`,
 		`select coalesce(jsonb_agg(to_jsonb(n) - '{artifact_id,due_at}'::text[]), '[]')::text from document_edit_notices n where artifact_id = $1`,
 	} {
@@ -107,10 +107,15 @@ func writeTree(out *strings.Builder, node *pmdoc.Node, indent string) {
 
 func (r *uploadRig) compare(t *testing.T, stored, upload string, open bool) {
 	t.Helper()
-	want := r.upload(t, stored, upload, open, doctext.Go())
-	got := r.upload(t, stored, upload, open, editorsCode())
-	if got != want {
-		t.Errorf("the upload of\n%s\nover\n%s\nleaves\n%s\nand with the Go copy\n%s", upload, stored, got, want)
+	want := strings.Split(r.upload(t, stored, upload, open, doctext.Go()), "\n")
+	got := strings.Split(r.upload(t, stored, upload, open, editorsCode()), "\n")
+	for index := range min(len(got), len(want)) {
+		if got[index] != want[index] {
+			t.Fatalf("the upload of %q over %q leaves\n%s\nand with the Go copy\n%s", upload, stored, got[index], want[index])
+		}
+	}
+	if len(got) != len(want) {
+		t.Fatalf("the upload of %q over %q leaves %d lines, and %d with the Go copy", upload, stored, len(got), len(want))
 	}
 }
 

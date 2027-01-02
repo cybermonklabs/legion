@@ -1,14 +1,13 @@
 // Package blockcut finds the stretch of a long paragraph that holds a change, so that the document
 // editor's code reads and writes that stretch and not the whole block. It compares letters and knows
-// no rule of Markdown: a stretch ends with its paragraph, or at a blank between words that stand once
-// in the block's nodes and once in its text. What it answers is a guess. The editor's code decides
+// no rule of Markdown: a stretch ends with its paragraph, or at a blank whose neighbours stand once in
+// the block's nodes, once in its text, and in no attribute. What it answers is a guess. The editor's code decides
 // whether the stretch reads and writes alone as it does in its block.
 package blockcut
 
 import (
 	"sort"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -73,15 +72,16 @@ func OfEdit(block *pmdoc.Node, text string, changes []pmdoc.Range) (cuts []Cut, 
 }
 
 const (
-	mostBlanks  = 64
-	wordsBeside = 24
-	leaf        = "\ufffc"
+	mostBlanks = 32
+	beside     = 24
+	leaf       = "\ufffc"
 )
 
 type block struct {
 	text       string
 	nested     bool
 	letters    string
+	values     string
 	paragraphs []*paragraph
 	runs       []run
 	cuts       []stretch
@@ -117,12 +117,30 @@ type stretch struct {
 
 func blockOf(node *pmdoc.Node, text string) *block {
 	b := &block{text: text, nested: node.Type != "paragraph"}
-	var letters strings.Builder
+	var letters, values strings.Builder
+	value := func(text string) {
+		values.WriteString(text)
+		values.WriteString("\n")
+	}
+	pmdoc.Walk(node, func(node *pmdoc.Node) bool {
+		for text := range node.Strings() {
+			value(text)
+		}
+		for _, mark := range node.Marks {
+			for text := range mark.Strings() {
+				value(text)
+			}
+		}
+		return true
+	})
 	var walk func(node *pmdoc.Node, at int, inCell bool)
 	walk = func(node *pmdoc.Node, at int, inCell bool) {
 		if node.Type == "paragraph" {
 			b.addParagraph(&letters, node, at+1, inCell)
 			return
+		}
+		if node.Type == "text" {
+			value(node.Text)
 		}
 		at++
 		for _, child := range node.Children {
@@ -131,7 +149,7 @@ func blockOf(node *pmdoc.Node, text string) *block {
 		}
 	}
 	walk(node, 0, false)
-	b.letters = letters.String()
+	b.letters, b.values = letters.String(), values.String()
 	return b
 }
 
@@ -195,12 +213,11 @@ func (b *block) plainRun(at int) (run, bool) {
 
 func (b *block) borderOfText(from, step int) (found border, ok bool) {
 	blanks(b.text, from, step, func(at int) bool {
-		words := wordsAround(b.text, at, textparts.Range{End: len(b.text)})
-		place, stands := lone(b.text, b.letters, words)
+		place, stands := b.placeOf(at, b.text, b.letters, textparts.Range{End: len(b.text)})
 		if !stands {
 			return false
 		}
-		found, ok = b.borderAt(place+at-words.Start, at)
+		found, ok = b.borderAt(place, at)
 		return ok
 	})
 	return found, ok
@@ -212,12 +229,11 @@ func (b *block) borderOfLetters(from, step int) (found border, ok bool) {
 		if !plain {
 			return false
 		}
-		words := wordsAround(b.letters, at, r.letters)
-		place, stands := lone(b.letters, b.text, words)
+		place, stands := b.placeOf(at, b.letters, b.text, r.letters)
 		if !stands {
 			return false
 		}
-		found, ok = b.borderAt(at, place+at-words.Start)
+		found, ok = b.borderAt(at, place)
 		return ok
 	})
 	return found, ok
@@ -243,42 +259,34 @@ func blanks(text string, from, step int, found func(at int) bool) {
 	}
 }
 
-func inWords(char rune) bool {
-	return char == ' ' || char == ',' || unicode.IsLetter(char) || unicode.IsDigit(char)
-}
-
-func wordsAround(text string, at int, within textparts.Range) textparts.Range {
-	out := textparts.Range{Start: at, End: at}
-	for out.Start > within.Start && at-out.Start < wordsBeside {
-		char, size := utf8.DecodeLastRuneInString(text[within.Start:out.Start])
-		if !inWords(char) {
+func (b *block) placeOf(at int, own, other string, within textparts.Range) (place int, ok bool) {
+	_, size := utf8.DecodeRuneInString(own[at:])
+	from, to := at, at+size
+	for size := beside; size > 0; size /= 2 {
+		if start := runeFrom(own, max(at-size, within.Start)); strings.Contains(other, own[start:to]) {
+			from = start
 			break
 		}
-		out.Start -= size
 	}
-	for out.End < within.End && out.End-at < wordsBeside {
-		char, size := utf8.DecodeRuneInString(text[out.End:within.End])
-		if !inWords(char) {
+	for size := beside; size > 0; size /= 2 {
+		if end := runeFrom(own, min(at+size, within.End)); end > to && strings.Contains(other, own[from:end]) {
+			to = end
 			break
 		}
-		out.End += size
 	}
-	for out.Start < at && text[out.Start] == ' ' {
-		out.Start++
-	}
-	for out.End > at+1 && text[out.End-1] == ' ' {
-		out.End--
-	}
-	return out
-}
-
-func lone(own, other string, words textparts.Range) (int, bool) {
-	key := own[words.Start:words.End]
-	if key == "" || strings.Index(own, key) != words.Start || strings.Contains(own[words.Start+1:], key) {
+	key := own[from:to]
+	place = strings.Index(other, key)
+	if place < 0 || strings.Contains(other[place+1:], key) || strings.Index(own, key) != from || strings.Contains(own[from+1:], key) || strings.Contains(b.values, key) {
 		return 0, false
 	}
-	at := strings.Index(other, key)
-	return at, at >= 0 && !strings.Contains(other[at+1:], key)
+	return place + at - from, true
+}
+
+func runeFrom(text string, at int) int {
+	for at < len(text) && !utf8.RuneStart(text[at]) {
+		at++
+	}
+	return at
 }
 
 func (b *block) stretchOf(first, last border, starts, ends bool) (stretch, bool) {
@@ -319,12 +327,11 @@ func (b *block) opening(p *paragraph) (border, bool) {
 	if !b.nested {
 		return border{in: p, letters: p.letters.Start}, true
 	}
-	if len(p.node.Children) == 0 || p.node.Children[0].Type != "text" {
+	if len(p.node.Children) == 0 || p.node.Children[0].Type != "text" || len(p.node.Children[0].Marks) > 0 {
 		return border{}, false
 	}
 	at := p.letters.Start
-	words := wordsAround(b.letters, at, textparts.Range{Start: at, End: at + len(p.node.Children[0].Text)})
-	place, ok := lone(b.letters, b.text, words)
+	place, ok := b.placeOf(at, b.letters, b.text, textparts.Range{Start: at, End: at + len(p.node.Children[0].Text)})
 	return border{in: p, letters: at, text: place}, ok && b.letters[at] != ' '
 }
 

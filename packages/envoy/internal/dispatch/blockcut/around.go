@@ -15,7 +15,7 @@ type signs [utf8.RuneSelf][len(sides) * len(sides)]int
 
 func sideOf(char rune) int {
 	switch {
-	case unicode.IsDigit(char):
+	case char >= '0' && char <= '9':
 		return 1
 	case unicode.IsSpace(char):
 		return 2
