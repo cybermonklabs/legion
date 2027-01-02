@@ -41,6 +41,8 @@
 # An independent evaluation imports nothing of the code that it evaluates: nothing of the
 # Envoy module but its own package.
 # revive refuses each import of test support from production code.
+# A package that stands in dispatch/internal keeps its rows here: they name it by the path internal/dispatch/<package>,
+# and the tests put it there before they run.
 version: "2"
 run:
   tests: false
