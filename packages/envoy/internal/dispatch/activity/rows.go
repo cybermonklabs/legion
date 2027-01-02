@@ -3,8 +3,8 @@ package activity
 // Page is the answer of GET /api/v2/activity: the rows of the requested page in the reader's
 // order, Total over every row of the scope before paging, or null beside TotalUnknown when the
 // rows may be incomplete, the request's Limit, Offset and Window, and Telemetry, the state of the
-// store reads the answer made. Items is empty, not null, when no row is selected. Stuck and
-// Timeline hold the facts of the whole page that only their own reader states: a fact that every
+// store reads the answer made. Items is empty, not null, when no row is selected. Stuck, Timeline
+// and Hours hold the facts of the whole page that only their own reader states: a fact that every
 // row would else repeat. Each is nil for every other reader and left out of their answers.
 type Page[T any] struct {
 	Items        []T           `json:"items" nullable:"false"`
@@ -16,6 +16,7 @@ type Page[T any] struct {
 	Telemetry    Telemetry     `json:"telemetry"`
 	Stuck        *StuckPage    `json:"stuck,omitempty"`
 	Timeline     *TimelinePage `json:"timeline,omitempty"`
+	Hours        *HoursPage    `json:"hours,omitempty"`
 }
 
 // Telemetry is the state of the store reads an answer made: TelemetryConfigured when the store
@@ -38,7 +39,8 @@ const (
 
 // IssueRow is one row of GET /api/v2/activity with by=issue: an issue of the scope, with its key,
 // title, Dispatch state and parent, and the part that the reader of the request adds: Stuck with
-// state=stuck, Timeline with view=timeline. The other part is left out of the row.
+// state=stuck, Timeline with view=timeline, Hours with view=hours. The other parts are left out of
+// the row.
 type IssueRow struct {
 	Key      string       `json:"key"`
 	Title    string       `json:"title"`
@@ -46,4 +48,5 @@ type IssueRow struct {
 	Parent   *string      `json:"parent"`
 	Stuck    *StuckRow    `json:"stuck,omitempty"`
 	Timeline *TimelineRow `json:"timeline,omitempty"`
+	Hours    *HoursRow    `json:"hours,omitempty"`
 }

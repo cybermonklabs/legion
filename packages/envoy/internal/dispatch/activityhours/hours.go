@@ -1,0 +1,447 @@
+// Package activityhours answers GET /api/v2/activity with by=issue and view=hours: for each issue of
+// the scope, the agents at once in each whole UTC hour of the window, their peak, the agent hours,
+// the agents at work now by role, and the events the chart's strip draws; and the same agent
+// figures for the whole scope, each session counted once.
+//
+// The agent figures come from one read of the store's hour rows of span sessions
+// (activity.HoursStore), for every issue of the scope at once. The agents at once in an hour are
+// the work time of the hour (activity.WorkStates) divided by the hour; the hour that holds the
+// request's clock is divided by its part before that clock. An issue with no hour row has each
+// agent figure null beside the reason no_agent_data, never 0. The issues, their states and the
+// marks come from Dispatch's own PostgreSQL.
+package activityhours
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math"
+	"sort"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/activity"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+)
+
+const hour = time.Hour
+
+// Reader is the reader of view=hours over store. A nil store is a deployment with no telemetry
+// reader: every agent figure is then null beside the reason not_configured.
+func Reader(store activity.HoursStore) activity.IssueReader {
+	return func(ctx context.Context, read activity.Read) (activity.Page[activity.IssueRow], error) {
+		return readHours(ctx, read, store)
+	}
+}
+
+type chart struct {
+	first time.Time
+	count int
+	cut   time.Time
+	now   time.Time
+}
+
+func chartOf(read activity.Read) chart {
+	cut := read.Request.Window.To
+	if read.Now.Before(cut) {
+		cut = read.Now
+	}
+	first := read.Request.Window.From.UTC().Truncate(hour)
+	count := 0
+	if cut.After(first) {
+		count = int((cut.Sub(first)-time.Nanosecond)/hour) + 1
+	}
+	return chart{first: first, count: count, cut: cut, now: read.Now}
+}
+
+func (c chart) start(index int) time.Time { return c.first.Add(time.Duration(index) * hour) }
+
+func (c chart) index(at time.Time) (int, bool) {
+	if at.Before(c.first) {
+		return 0, false
+	}
+	index := int(at.Sub(c.first) / hour)
+	return index, index < c.count
+}
+
+func (c chart) spanMs(index int) int64 {
+	start := c.start(index)
+	if !c.now.Before(start) && c.now.Before(start.Add(hour)) {
+		return c.now.Sub(start).Milliseconds()
+	}
+	return hour.Milliseconds()
+}
+
+func (c chart) isNow(index int) bool {
+	return c.start(index).Add(hour).After(c.cut.Add(-activity.HoursNowSpan))
+}
+
+type issueFacts struct {
+	key    string
+	title  string
+	state  string
+	parent *string
+}
+
+type session struct {
+	role     string
+	subagent bool
+}
+
+type tally struct {
+	work     []int64
+	held     bool
+	sessions map[string]session
+	roles    map[string]int64
+}
+
+func newTally(count int) *tally {
+	return &tally{work: make([]int64, count), sessions: map[string]session{}, roles: map[string]int64{}}
+}
+
+func (t *tally) add(c chart, index int, row activity.IssueHour) {
+	t.held = true
+	work := row.WorkMs()
+	t.work[index] += work
+	t.roles[row.WorkerRole] += work
+	if work > 0 && c.isNow(index) {
+		if _, seen := t.sessions[row.SessionID]; !seen {
+			t.sessions[row.SessionID] = session{role: row.WorkerRole, subagent: row.AgentName != ""}
+		}
+	}
+}
+
+type figures struct {
+	agents     []float64
+	peak       *float64
+	agentHours *float64
+	lastWorkAt *time.Time
+	now        *activity.HoursNow
+	unknown    *activity.Unknown
+}
+
+func round(value float64, places int) float64 {
+	scale := math.Pow(10, float64(places))
+	return math.Round(value*scale) / scale
+}
+
+func (t *tally) figures(c chart, unknown *activity.Unknown) figures {
+	if unknown != nil {
+		return figures{unknown: unknown}
+	}
+	if t == nil || !t.held {
+		return figures{unknown: activity.NewUnknown(activity.ReasonNoAgentData, "no agent data")}
+	}
+	agents := make([]float64, c.count)
+	var peak float64
+	var total int64
+	var last *time.Time
+	for index, work := range t.work {
+		if span := c.spanMs(index); span > 0 {
+			agents[index] = round(float64(work)/float64(span), 2)
+		}
+		peak = max(peak, agents[index])
+		total += work
+		if work > 0 {
+			end := c.start(index).Add(hour)
+			if end.After(c.cut) {
+				end = c.cut
+			}
+			last = &end
+		}
+	}
+	hours := round(float64(total)/float64(hour.Milliseconds()), 3)
+	return figures{agents: agents, peak: &peak, agentHours: &hours, lastWorkAt: last, now: t.atWorkNow()}
+}
+
+func (t *tally) atWorkNow() *activity.HoursNow {
+	byRole := map[string]*activity.RoleNow{}
+	for _, s := range t.sessions {
+		role := byRole[s.role]
+		if role == nil {
+			role = &activity.RoleNow{Role: s.role}
+			byRole[s.role] = role
+		}
+		if s.subagent {
+			role.Subagents++
+		} else {
+			role.Agents++
+		}
+	}
+	roles := make([]activity.RoleNow, 0, len(byRole))
+	for _, role := range byRole {
+		roles = append(roles, *role)
+	}
+	sort.Slice(roles, func(i, j int) bool {
+		if a, b := roles[i].Agents+roles[i].Subagents, roles[j].Agents+roles[j].Subagents; a != b {
+			return a > b
+		}
+		return roles[i].Role < roles[j].Role
+	})
+	return &activity.HoursNow{Agents: len(t.sessions), Roles: roles}
+}
+
+func (t *tally) roleHours() []activity.RoleHours {
+	roles := make([]activity.RoleHours, 0, len(t.roles))
+	for role, work := range t.roles {
+		roles = append(roles, activity.RoleHours{Role: role, AgentHours: round(float64(work)/float64(hour.Milliseconds()), 3)})
+	}
+	sort.Slice(roles, func(i, j int) bool {
+		if roles[i].AgentHours != roles[j].AgentHours {
+			return roles[i].AgentHours > roles[j].AgentHours
+		}
+		return roles[i].Role < roles[j].Role
+	})
+	return roles
+}
+
+type sessionHour struct {
+	session string
+	index   int
+}
+
+type tallies struct {
+	issues  map[string]*tally
+	scope   *tally
+	through *time.Time
+}
+
+func tallyRows(c chart, rows []activity.IssueHour) tallies {
+	out := tallies{issues: map[string]*tally{}, scope: newTally(c.count)}
+	counted := map[sessionHour]bool{}
+	for _, row := range rows {
+		index, ok := c.index(row.Hour)
+		if !ok {
+			continue
+		}
+		issue := out.issues[row.IssueKey]
+		if issue == nil {
+			issue = newTally(c.count)
+			out.issues[row.IssueKey] = issue
+		}
+		issue.add(c, index, row)
+		if key := (sessionHour{row.SessionID, index}); !counted[key] {
+			counted[key] = true
+			out.scope.add(c, index, row)
+		}
+		if at := row.PublishedAt.UTC(); out.through == nil || at.After(*out.through) {
+			out.through = &at
+		}
+	}
+	return out
+}
+
+func readHours(ctx context.Context, read activity.Read, store activity.HoursStore) (activity.Page[activity.IssueRow], error) {
+	c := chartOf(read)
+	telemetry := activity.Telemetry{State: activity.TelemetryConfigured}
+	var unknown *activity.Unknown
+	var rows []activity.IssueHour
+	switch {
+	case store == nil:
+		note := "The deployment sets no telemetry reader, so no agent figure is known."
+		telemetry = activity.Telemetry{State: activity.TelemetryNotConfigured, Note: &note}
+		unknown = activity.NewUnknown(activity.ReasonNotConfigured, "the deployment sets no telemetry reader")
+	case c.count > 0 && len(read.Scope.Issues) > 0:
+		found, err := store.IssueHours(ctx, read.Scope, read.Scope.Issues, activity.Window{From: read.Request.Window.From, To: c.cut})
+		if err != nil {
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return activity.Page[activity.IssueRow]{}, errors.Join(ctxErr, err)
+			}
+			note := "The store refused the read of the hour rows: " + err.Error()
+			telemetry = activity.Telemetry{State: activity.TelemetryFailed, Note: &note}
+			unknown = activity.NewUnknown(activity.ReasonStoreRefused, "the store refused the read of the hour rows")
+		} else {
+			rows = found
+		}
+	}
+	issues, err := readIssues(ctx, read, c.cut)
+	if err != nil {
+		return activity.Page[activity.IssueRow]{}, err
+	}
+	marks, err := readMarks(ctx, read, c.cut)
+	if err != nil {
+		return activity.Page[activity.IssueRow]{}, err
+	}
+	if _, err := read.Recheck(ctx); err != nil {
+		return activity.Page[activity.IssueRow]{}, err
+	}
+	counted := tallyRows(c, rows)
+	items := answerRows(c, issues, counted, marks, unknown)
+	total := len(items)
+	scope := counted.scope.figures(c, unknown)
+	totals := activity.HoursTotals{Agents: scope.agents, Peak: scope.peak, AgentHours: scope.agentHours,
+		LastWorkAt: scope.lastWorkAt, Now: scope.now, Unknown: scope.unknown}
+	if scope.unknown == nil {
+		totals.AgentHoursByRole = counted.scope.roleHours()
+	}
+	return activity.Page[activity.IssueRow]{
+		Items:     page(items, read.Request.Limit, read.Request.Offset),
+		Total:     &total,
+		Limit:     read.Request.Limit,
+		Offset:    read.Request.Offset,
+		Window:    read.Request.Window,
+		Telemetry: telemetry,
+		Hours: &activity.HoursPage{
+			HourMs:    hour.Milliseconds(),
+			FirstHour: c.first,
+			Count:     c.count,
+			NowFrom:   c.cut.Add(-activity.HoursNowSpan),
+			Through:   counted.through,
+			Scope:     totals,
+		},
+	}, nil
+}
+
+func open(state string) bool {
+	return state != "done" && state != "canceled" && state != "cancelled"
+}
+
+func answerRows(c chart, issues []issueFacts, counted tallies, marks map[string][]activity.HoursMark,
+	unknown *activity.Unknown) []activity.IssueRow {
+	type placed struct {
+		row   activity.IssueRow
+		hours *float64
+	}
+	var rows []placed
+	for _, issue := range issues {
+		t := counted.issues[issue.key]
+		if !open(issue.state) && (t == nil || !t.held) {
+			continue
+		}
+		f := t.figures(c, unknown)
+		issueMarks := marks[issue.key]
+		if issueMarks == nil {
+			issueMarks = []activity.HoursMark{}
+		}
+		rows = append(rows, placed{hours: f.agentHours, row: activity.IssueRow{
+			Key: issue.key, Title: issue.title, State: issue.state, Parent: issue.parent,
+			Hours: &activity.HoursRow{Agents: f.agents, Peak: f.peak, AgentHours: f.agentHours, LastWorkAt: f.lastWorkAt,
+				Now: f.now, Unknown: f.unknown, Marks: issueMarks},
+		}})
+	}
+	sort.SliceStable(rows, func(i, j int) bool {
+		a, b := rows[i].hours, rows[j].hours
+		switch {
+		case a != nil && b != nil && *a != *b:
+			return *a > *b
+		case (a == nil) != (b == nil):
+			return a != nil
+		}
+		return rows[i].row.Key < rows[j].row.Key
+	})
+	out := make([]activity.IssueRow, len(rows))
+	for i, r := range rows {
+		out[i] = r.row
+	}
+	return out
+}
+
+func page(rows []activity.IssueRow, limit, offset int) []activity.IssueRow {
+	if offset >= len(rows) {
+		return []activity.IssueRow{}
+	}
+	rows = rows[offset:]
+	if limit > 0 && limit < len(rows) {
+		rows = rows[:limit]
+	}
+	return rows
+}
+
+const issuesStatement = `
+with asked as (select distinct key from unnest($1::text[]) as asked(key))
+select i.key, i.title, i.status, i.parent_key
+from asked
+join issues i on i.key = asked.key
+order by i.key`
+
+const marksStatement = `
+with asked as (select distinct key from unnest($1::text[]) as asked(key))
+select e.issue_key, 'closed', e.created_at from events e
+join asked on asked.key = e.issue_key
+where e.created_at >= $2 and e.created_at < $3
+	and (e.type in ('issue.created', 'issue.closed', 'issue.reopened')
+		or (e.type = 'issue.updated' and e.payload->'changed' @> '"status"'))
+	and e.payload->>'status' = 'done'
+union all
+select e.issue_key, 'ask', e.created_at from events e
+join asked on asked.key = e.issue_key
+where e.created_at >= $2 and e.created_at < $3 and e.type = 'ask.opened'`
+
+const mergedStatement = `
+select h.issue_key, 'merged', h.merged_at from pull_request_heads h
+where h.issue_key = any($1::text[]) and h.merged_at >= $2 and h.merged_at < $3 and ` + delivery.HeadWinsItsSpellings
+
+func queryAtCut(ctx context.Context, read activity.Read, cut time.Time, statement string, args ...any) (pgx.Rows, error) {
+	bound, err := asof.Bind(statement, asof.CutAt(cut))
+	if err != nil {
+		return nil, fmt.Errorf("bind the chart's read to %s: %w", cut.UTC(), err)
+	}
+	return read.DB.Query(ctx, bound, args...)
+}
+
+func readIssues(ctx context.Context, read activity.Read, cut time.Time) ([]issueFacts, error) {
+	rows, err := queryAtCut(ctx, read, cut, issuesStatement, read.Scope.Issues)
+	if err != nil {
+		return nil, fmt.Errorf("read the issues of the chart: %w", err)
+	}
+	issues, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (issueFacts, error) {
+		var issue issueFacts
+		err := row.Scan(&issue.key, &issue.title, &issue.state, &issue.parent)
+		return issue, err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read the issues of the chart: %w", err)
+	}
+	return issues, nil
+}
+
+func readMarks(ctx context.Context, read activity.Read, cut time.Time) (map[string][]activity.HoursMark, error) {
+	marks := map[string][]activity.HoursMark{}
+	if !cut.After(read.Request.Window.From) {
+		return marks, nil
+	}
+	type markRow struct {
+		issue string
+		mark  activity.HoursMark
+	}
+	collect := func(rows pgx.Rows, err error) ([]markRow, error) {
+		if err != nil {
+			return nil, fmt.Errorf("read the marks of the chart: %w", err)
+		}
+		found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (markRow, error) {
+			var m markRow
+			err := row.Scan(&m.issue, &m.mark.Kind, &m.mark.At)
+			m.mark.At = m.mark.At.UTC()
+			return m, err
+		})
+		if err != nil {
+			return nil, fmt.Errorf("read the marks of the chart: %w", err)
+		}
+		return found, nil
+	}
+	recorded, err := collect(queryAtCut(ctx, read, cut, marksStatement, read.Scope.Issues, read.Request.Window.From, cut))
+	if err != nil {
+		return nil, err
+	}
+	merged, err := collect(read.DB.Query(ctx, mergedStatement, read.Scope.Issues, read.Request.Window.From, cut))
+	if err != nil {
+		return nil, err
+	}
+	found := append(recorded, merged...)
+	sort.SliceStable(found, func(i, j int) bool {
+		a, b := found[i], found[j]
+		if !a.mark.At.Equal(b.mark.At) {
+			return a.mark.At.Before(b.mark.At)
+		}
+		if a.mark.Kind != b.mark.Kind {
+			return a.mark.Kind < b.mark.Kind
+		}
+		return a.issue < b.issue
+	})
+	for _, m := range found {
+		marks[m.issue] = append(marks[m.issue], m.mark)
+	}
+	return marks, nil
+}
