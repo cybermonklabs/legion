@@ -57,8 +57,6 @@ func Load(getenv func(string) string) (Settings, error) {
 	case "", "false":
 	case "true":
 		settings.WithoutCipher = true
-	default:
-		return Settings{}, fmt.Errorf("%s must be true or false, got %q", withoutCipherSetting, without)
 	}
 	for _, needed := range []struct {
 		setting string

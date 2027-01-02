@@ -63,9 +63,7 @@ func databaseLook(settings Settings, own func() string, broker *ciphertoken.Logi
 		switch _, named, err := broker.Read(asking, noToken); {
 		case err != nil:
 			return err
-		case named == "" && !settings.WithoutCipher:
-			return errBrokerNamesNone
-		case named != "" && named != id:
+		case named != "" && settings.DatabaseID != "" && named != settings.DatabaseID:
 			return fmt.Errorf("%w: it has %s", errBrokersOtherDatabase, named)
 		}
 		return nil

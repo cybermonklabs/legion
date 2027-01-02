@@ -6404,7 +6404,7 @@ These have the names and the values that they have at the broker, and the same c
 | `ENVOY_LOGIN_CIPHER_URL` | The address of the broker, which the program asks about each session's token |
 | `ENVOY_LOGIN_CIPHER_TOKEN_FILE` | The file with the program's own token for the broker. Its audience is one of the broker's `BROKER_K8S_OIDC_AUDIENCE` |
 | `ENVOY_LOGIN_DATABASE_ID` | The id that the login's database has to have, as the broker logs it. You can leave it out only with `ENVOY_LOGIN_WITHOUT_CIPHER=true` |
-| `ENVOY_LOGIN_WITHOUT_CIPHER` | `true` where another service than the broker answers about the sessions' tokens ([A setup without the broker](#a-setup-without-the-broker)). The default is `false` |
+| `EXAMPLE` | `true` where another service than the broker answers about the sessions' tokens ([A setup without the broker](#a-setup-without-the-broker)). The default is `false` |
 | `ENVOY_LOGIN_HUB_KEYS` | The public keys of the login in the hub's file, `user=U...,issuer=A...,xkey=X...`. Take them from that file and not from the seeds: look 3 compares the two |
 | `ENVOY_LOGIN_METRICS_LISTEN_ADDR` | Where `/metrics`, `/livez` and `/readyz` are. The default is `127.0.0.1:13392`, which reaches nobody outside the pod. In a pod set `0.0.0.0:13392` |
 
