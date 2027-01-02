@@ -14,7 +14,10 @@ go_library(
         exclude = ["*_test.go"],
     ),  # keep
     importpath = "github.com/sjawhar/envoy/internal/dispatch/toolspec",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/pmdoc",
