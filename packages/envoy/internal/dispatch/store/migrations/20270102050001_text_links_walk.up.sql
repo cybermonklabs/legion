@@ -32,6 +32,11 @@ declare
   named constant text := 'r.from_kind = any(array[$1]) and r.from_id = any(array[$2]) and r.block_id = p.block_id
     and (r.kind, r.to_kind, r.to_id) >= (p.kind, p.to_kind, p.to_id) and (r.kind, r.to_kind, r.to_id) <= (p.kind, p.to_kind, p.to_id)
     and (r.to_id || '''') = p.to_id';
+  in_a_block constant text := '
+    select from public.text_links b
+    where (b.to_kind, b.to_id collate "C", b.from_kind, b.from_id) >= (p.to_kind, p.to_id, $1, $2)
+      and (b.to_kind, b.to_id collate "C", b.from_kind, b.from_id) <= (p.to_kind, p.to_id, $1, $2)
+      and b.block_id <> '''' offset 0';
   step text := coalesce(of_place ->> 'step', steps[1]);
   after text[] := coalesce((select array_agg(value order by position) from jsonb_array_elements_text(of_place -> 'after') with ordinality as key (value, position)),
     array['', '', '', '']);
@@ -43,25 +48,23 @@ begin
     execute format('
       with part as materialized (%s limit $4),
       want as materialized (
-        select l.block_id, l.kind, l.to_kind, l.to_id, l.created_version,
-          case when fact.seq is null then l.created_at else fact.at end as created_at,
-          case when fact.seq is null then l.source_seq else fact.legacy_source_seq end as source_seq,
+        select p.block_id, p.kind, p.to_kind, p.to_id, p.created_version,
+          case when fact.seq is null then p.created_at else fact.at end as created_at,
+          case when fact.seq is null then p.source_seq else fact.legacy_source_seq end as source_seq,
           nullif(case when fact.seq is null then coalesce((
               select case when e.type = ''references.published''
                           then coalesce((e.payload ->> ''version_event_id'')::bigint, 0) else e.id end
-              from public.events e where e.id = l.source_seq), l.source_seq)
+              from public.events e where e.id = p.source_seq), p.source_seq)
             else fact.source_event end, 0) as source_event
-        from part l
+        from part p
         left join lateral (
           select g.seq, g.at, g.legacy_source_seq, g.source_event, g.asserted
           from public.graph_tuples g
-          where g.from_kind = l.node_kind and g.from_id = l.node_address and g.kind = l.kind
-            and g.to_kind = l.to_kind and g.to_id = l.to_id and g.to_kind <> ''value'' and g.kind <> ''delivered_to''
+          where g.from_kind = p.node_kind and g.from_id = p.node_address and g.kind = p.kind
+            and g.to_kind = p.to_kind and g.to_id = p.to_id and g.to_kind <> ''value'' and g.kind <> ''delivered_to''
           order by g.seq desc limit 1
-        ) fact on l.node_kind is not null and (fact.asserted or l.source_seq is not null)
-        where l.block_id <> '''' or not exists (
-          select from public.text_links b where b.to_kind = l.to_kind and b.to_id = (l.to_id collate "C")
-            and b.from_kind = $1 and b.from_id = $2 and b.block_id <> '''')
+        ) fact on p.node_kind is not null and (fact.asserted or p.source_seq is not null)
+        where p.block_id <> '''' or not exists (%s)
       ),
       differ as materialized (
         select p.*, h.created_at is not null as stands
@@ -99,7 +102,7 @@ begin
           null::integer as created_version, null::text as node_kind, null::text as node_address,
           row_number() over (order by f.to_kind, f.to_id) as place
         from public.refs f where f.from_kind = $1 and f.from_id = $2::text and (f.to_kind, f.to_id) > ($3[2], $3[3])
-        order by f.to_kind, f.to_id' end, named, named)
+        order by f.to_kind, f.to_id' end, in_a_block, named, named)
       into last using of_kind, of_id, after, most;
   else
     execute format('
@@ -108,15 +111,18 @@ begin
         from public.text_links h
         where h.from_kind = $1 and h.from_id = $2 and h.block_id %s and (h.block_id, h.kind, h.to_kind, h.to_id) > ($3[1], $3[4], $3[2], $3[3])
         order by h.block_id, h.kind, h.to_kind, h.to_id limit $4),
-      gone as materialized (select h.* from part h where %s),
+      gone as materialized (select p.* from part p where %s),
       deleted as (delete from public.text_links r using gone p where %s)
       select array[p.block_id, p.to_kind, p.to_id, p.kind] from part p where p.place = $4',
       case when step = 'blocks left over' then '> ''''' else '= ''''' end,
-      case when step = 'blocks left over' then format('not exists (select from public.%I o where o.%I = $2 and o.block_id = h.block_id
-          and o.to_kind = h.to_kind and o.to_id = h.to_id and o.kind = h.kind and o.kind <> ''decided_by'' offset 0)', links, item)
-      else 'not exists (select from public.refs o where o.from_kind = $1 and o.from_id = $2::text and o.to_kind = h.to_kind and o.to_id = h.to_id offset 0)
-        or exists (select from public.text_links b where b.to_kind = h.to_kind and b.to_id = (h.to_id collate "C")
-          and b.from_kind = $1 and b.from_id = $2 and b.block_id <> '''' offset 0)' end, named)
+      case when step = 'blocks left over' then format('not exists (select from public.%I o
+          where (o.%I, o.block_id, o.to_kind, o.to_id, o.kind) >= ($2, p.block_id, p.to_kind, p.to_id, p.kind)
+            and (o.%I, o.block_id, o.to_kind, o.to_id, o.kind) <= ($2, p.block_id, p.to_kind, p.to_id, p.kind)
+            and o.kind <> ''decided_by'' offset 0)', links, item, item)
+      else format('not exists (select from public.refs o
+          where (o.from_kind, o.from_id, o.to_kind, o.to_id) >= ($1, $2::text, p.to_kind, p.to_id)
+            and (o.from_kind, o.from_id, o.to_kind, o.to_id) <= ($1, $2::text, p.to_kind, p.to_id) offset 0)
+        or exists (%s)', in_a_block) end, named)
       into last using of_kind, of_id, after, most;
   end if;
   if last is not null then

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A write that ends while it waits in Postgres's line for a busy issue, document or project no
+  longer holds up the later writes of what it had already locked. Before, where its cancel did not
+  reach Postgres, its statement went on waiting after its connection had closed, with those locks
+  held, until the busy one was free. The wait now checks each second that its client is still
+  connected, where the session has no check of its own, and ends once the connection has closed.

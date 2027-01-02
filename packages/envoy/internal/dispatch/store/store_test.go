@@ -233,7 +233,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"event_delivery_state",
 		"event_delivery_queue",
 		"event_delivery_publications",
-		"event_delivery_rollout",
 		"event_horizon",
 		"event_recipients",
 		"event_recipients_written",
@@ -307,6 +306,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"issues_created_order",
 		"issues_project_created_order",
 		"pull_request_heads_merged_repository_merge_commit",
+		"embeddings_embedded_model",
 		"issue_external_links_url",
 		"artifacts_one_primary",
 		"asks_open",
@@ -318,9 +318,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"meaning_vectors_owner_repairs_owner_idx",
 		"graph_tuples_placed_in",
 		"refs_excerpt_drift",
-		"events_outbox_fresh",
-		"events_outbox_retry",
-		"events_outbox_owner",
 		"event_delivery_queue_fresh",
 		"event_delivery_queue_retry",
 		"event_delivery_queue_owner",
@@ -396,8 +393,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"events_comment_created_id",
 		"document_blocks_naming_no_node",
 		"block_refs_naming_no_node",
-		"events_person_words_destinations",
-		"events_person_words_published",
 		"person_answers_page",
 		"person_nodes_page",
 		"person_nodes_uncounted",
@@ -414,6 +409,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"user_threads_login_thread_project",
 		"user_threads_login_thread_part",
 		"artifact_versions_without_words",
+		"artifact_versions_session_lists",
 		"comments_artifact_created",
 		"refs_to_source",
 		"comment_block_refs_to_source",
@@ -443,7 +439,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		select viewname
 		from pg_views
 		where schemaname = current_schema()
-	`, []string{"graph_edges", "event_delivery", "event_delivery_outstanding", "event_delivery_published"})
+	`, []string{"graph_edges", "graph_ties", "event_delivery", "event_delivery_outstanding", "event_delivery_published"})
 
 	// Every search column is filled by its table's BEFORE trigger (0057-0061), never by application code.
 	assertDatabaseObjects(t, ctx, store.Pool, `
@@ -553,8 +549,6 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"event_delivery_state_pkey",
 		"event_delivery_queue_pkey",
 		"event_delivery_publications_pkey",
-		"event_delivery_rollout_pkey",
-		"event_delivery_rollout_one_check",
 		"refs_pkey",
 		"events_pkey",
 		"events_issue_key_fkey",

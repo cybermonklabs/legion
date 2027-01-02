@@ -37,7 +37,7 @@ func blockKindList(kinds ...string) string {
 	return `(` + store.QuoteLiterals(listed) + `)`
 }
 
-// edgeFrom is the from end of the graph_edges row alias as the from side names a node everywhere
+// edgeFrom is the from end of the graph_ties row alias as the from side names a node everywhere
 // else: an artifact by its uuid (Query, resolveNodes). The view's tuple arm names a node as
 // graph_nodes keys it, and the store keys a document's node by its ref_key
 // (graphstore.ArtifactNode), so the one relation the store states out of a document with no
@@ -72,9 +72,8 @@ func itemBlockIDs(kind ItemKind, param string) string {
 }
 
 // itemBlockCurrent is the condition that the item's block aliased b is one of its item's current
-// ones. A removed block keeps its row with no position. A read that takes the links of an item's
-// blocks from their own table does not ask for it, since a write that removes a block deletes the
-// links that the block held, in the same transaction; the view graph_edges still asks.
+// ones. A removed block keeps its row with no position. A read of the links of an item's blocks does
+// not ask for it, since a write that removes a block deletes the links that the block held.
 const itemBlockCurrent = `b.position is not null`
 
 // keyedBlockArm is the arm of an "in" read over the current blocks of the node read, of storage
@@ -108,7 +107,7 @@ const (
 					and t.to_kind = b.to_kind and t.to_id = b.to_id and t.to_kind <> '` + graphstore.KindValue + `'`
 )
 
-// keyedStoreArm is graph_edges' two arms of the store alone (migration 20261126050007) for the
+// keyedStoreArm is graph_ties' two arms of the store alone (migration 20261126050007) for the
 // edges that end at the block k.node_id, of storage kind blockKind: its tuple arm's class store,
 // the relations the view answers from the tuples with no projection row behind them, and the arm
 // beside it that answers the same relations out of a finding of a lens, as lens_block. A lens
@@ -170,7 +169,7 @@ func sourceLives(alias string) string {
 				and live.state <> '` + graphstore.StateGone + `' offset 0)`
 }
 
-// blockRepliesArm is graph_edges' arm of the replies to a block of an item of kind owner, keyed
+// blockRepliesArm is graph_ties' arm of the replies to a block of an item of kind owner, keyed
 // by the block's node id k.node_id through the replies' partial index on replies_to_block
 // (comments_replies_to_block, messages_replies_to_block). A comment answers a comment's block and
 // an ask's part, both named in comments.replies_to_block, and the node id's prefix tells the two
@@ -189,7 +188,7 @@ func blockRepliesArm(owner ItemKind) string {
 				from ` + tables.items + ` x where x.replies_to_block = k.node_id` + prefix
 }
 
-// repliesToABlockOf is true of a graph_edges row alias that is the replies_to edge of a reply of
+// repliesToABlockOf is true of a graph_ties row alias that is the replies_to edge of a reply of
 // kind replies naming a current block of the item of kind owner whose uuid is the numbered
 // parameter param: the reply is listed under that block, by its replies_to edge to it. The two
 // kinds are the same for a comment's blocks and a message's; an ask's thread is comments, so a
@@ -325,8 +324,12 @@ func edgeRowsStatement(who model.Actor, argument []byte, query Query) (statement
 			}
 			sql.WriteString(")))")
 		} else {
-			sql.WriteString(` and not (kind = 'answers' and exists (
-				select 1 from comments c where c.id::text = ` + id + ` and (c.reply_to::text = other_id or exists (
+			whole, besideHead := edgeAnswers, `c.reply_to::text = other_id or `
+			if !listsEdges(query, edgeAnswers) {
+				whole, besideHead = edgeRepliesTo, `c.reply_to is distinct from c.answers and c.answers::text = other_id and `
+			}
+			sql.WriteString(` and not (kind = '` + whole + `' and exists (
+				select 1 from comments c where c.id::text = ` + id + ` and (` + besideHead + `exists (
 					select 1 from comment_blocks b where b.node_id = c.replies_to_block
 					and b.comment_id::text = other_id and b.position is not null))))`)
 		}

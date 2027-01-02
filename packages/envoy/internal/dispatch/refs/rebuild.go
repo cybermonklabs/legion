@@ -188,16 +188,6 @@ func sweepOrphans(ctx context.Context, pool Pool) (int, error) {
 		delete from refs_decisions_forms_seed_owed o`+goneSourceOwed); err != nil {
 		return 0, fmt.Errorf("settle the bootstrap decisions index owed by the sources the orphan sweep found gone: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `
-		with owed as (
-			delete from reference_excerpt_owed o
-			where not exists (select 1 from artifacts a where a.id = o.artifact_id)
-		)
-		delete from reference_excerpt_freshness f
-		where not exists (select 1 from artifacts a where a.id = f.artifact_id)
-	`); err != nil {
-		return 0, fmt.Errorf("delete the excerpt freshness and owed rows of the documents the orphan sweep found gone: %w", err)
-	}
 	return int(orphans.RowsAffected()), tx.Commit(ctx)
 }
 

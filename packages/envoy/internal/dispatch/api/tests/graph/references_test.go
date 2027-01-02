@@ -219,14 +219,14 @@ func TestIssueReferencesRefuseAtTheClosureBound(t *testing.T) {
 	if response := apitest.IssueReferencesRequest(t, handler, issue.Key, ""); response.Code != http.StatusOK {
 		t.Fatalf("references before the lock: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
-	apitest.HoldLock(t, database, "lock table refs in access exclusive mode")
+	apitest.HoldLock(t, database, "lock table text_links in access exclusive mode")
 	acquired := database.Pool.Stat().AcquiredConns()
 	held, release := trace.holdBegin(t)
 	answered := apitest.StartRead(t, handler, "/api/v1/issues/"+issue.Key+"/references")
 	awaitReadHeld(t, held, answered, "the read's transaction to be held before it begins")
 	fake.Advance(issues.ReferencesClosureBoundForTest - readBoundLeft)
 	release()
-	response := testwait.Receive(t, fmt.Sprintf("the answer of references past the bound while refs stays locked, its read bound by a %s statement_timeout", readBoundLeft), answered)
+	response := testwait.Receive(t, fmt.Sprintf("the answer of references past the bound while text_links stays locked, its read bound by a %s statement_timeout", readBoundLeft), answered)
 	if response.Code != http.StatusServiceUnavailable {
 		t.Fatalf("references past the bound: status=%d body=%s, want 503", response.Code, response.Body.String())
 	}

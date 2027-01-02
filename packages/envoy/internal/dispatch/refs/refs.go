@@ -133,50 +133,10 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 	})
 }
 
-// QueueWithExcerpts queues the replacement and records at version the excerpts of the mentions that
-// it adds. It sends no excerpt of a mention the document already held: ExcerptRecord.Queue, queued
-// behind it, writes those that differ.
-func (r Replacement) QueueWithExcerpts(b *store.WriteBatch, version int, excerpts map[Target]model.GraphExcerpt) {
-	if excerpts == nil || r.fromKind != "artifact" {
-		r.Queue(b)
-		return
-	}
-	var keptKinds, keptIDs, newKinds, newIDs []string
-	var blockIDs, texts []*string
-	for _, target := range r.held {
-		if _, kept := r.stored[target]; kept {
-			keptKinds, keptIDs = append(keptKinds, target.Kind), append(keptIDs, target.ID)
-			continue
-		}
-		var blockID, excerptText *string
-		if excerpt, found := excerpts[target]; found {
-			blockID, excerptText = &excerpt.BlockID, &excerpt.Text
-		}
-		newKinds, newIDs = append(newKinds, target.Kind), append(newIDs, target.ID)
-		blockIDs, texts = append(blockIDs, blockID), append(texts, excerptText)
-	}
-	store.QueueAsOwner(b, store.OwnerWritesTextReferences, func(b *store.WriteBatch) {
-		r.queueDropped(b)
-		r.queueInsert(b, keptKinds, keptIDs)
-		if len(newKinds) > 0 {
-			b.Queue("write reference with excerpts", insertReferencesWithExcerptsStatement,
-				r.fromKind, r.fromID, newKinds, newIDs, r.insertedAt, version, blockIDs, texts)
-		}
-		queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
-	})
-}
-
 const insertReferencesStatement = `
 	insert into refs (from_kind, from_id, to_kind, to_id, created_at)
 	select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
 	from unnest($3::text[], $4::text[]) as target(kind, id)
-	on conflict (from_kind, from_id, to_kind, to_id) do nothing
-`
-
-const insertReferencesWithExcerptsStatement = `
-	insert into refs (from_kind, from_id, to_kind, to_id, created_at, excerpt_version, excerpt_block_id, excerpt_text)
-	select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now()), $6, target.block_id, target.text
-	from unnest($3::text[], $4::text[], $7::text[], $8::text[]) as target(kind, id, block_id, text)
 	on conflict (from_kind, from_id, to_kind, to_id) do nothing
 `
 

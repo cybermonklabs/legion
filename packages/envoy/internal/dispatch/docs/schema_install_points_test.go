@@ -280,24 +280,6 @@ func TestAWindowMembershipRepairAnInstallOvertakesIsLeftForTheNextStep(t *testin
 	}
 }
 
-// An excerpt record whose read an install overtook is not committed and is left for the next
-// pass, without a deferral; under the served schema the record is kept.
-//
-//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAnExcerptRecordAnInstallOvertookIsLeftForTheNextPass(t *testing.T) {
-	useCalloutKindUncreatable(t)
-	service, id := newTestService(t)
-	read := pmdoc.ServedSchema()
-	installRespellingSchema(t)
-	drift := refs.ExcerptDrift{FromID: id, Version: 1}
-	if outcome, err := service.recordReconciledExcerpts(context.Background(), drift, nil, nil, read); err != nil || outcome != excerptOvertaken {
-		t.Fatalf("an excerpt record whose read an install overtook = %v (%v), want it left for the next pass", outcome, err)
-	}
-	if outcome, err := service.recordReconciledExcerpts(context.Background(), drift, nil, nil, pmdoc.ServedSchema()); err != nil || outcome != excerptRecorded {
-		t.Fatalf("the excerpt record read under the served schema = %v (%v), want it recorded", outcome, err)
-	}
-}
-
 // A rebuild from new markdown of a document whose history cannot load, which an install
 // overtakes, stores its version spelled whole under the installed schema.
 //

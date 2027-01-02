@@ -42,7 +42,8 @@ func (c *Client) Ref(ctx context.Context, token, owner, repo, branch string) (st
 		return "", fmt.Errorf("%w: %s on %s/%s", ErrNoBranch, branch, owner, repo)
 	}
 	if status != http.StatusOK {
-		return "", &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
+		err := fmt.Errorf("GET %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
+		return "", githubreads.OfKind(kindOfStatus(status), err)
 	}
 	sha := strings.TrimSpace(string(body))
 	if !commitid.Valid(sha) {
@@ -78,7 +79,8 @@ func (c *Client) Branch(ctx context.Context, token, owner, repo, branch string) 
 	case http.StatusConflict, http.StatusUnprocessableEntity:
 		return "", noBranch
 	default:
-		return "", &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
+		err := fmt.Errorf("GET %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
+		return "", githubreads.OfKind(kindOfStatus(status), err)
 	}
 	var ref struct {
 		Ref    string `json:"ref"`
@@ -104,12 +106,16 @@ type Dir struct {
 }
 
 // DirFile is one file directly inside the directory that the listing's keep
-// rule accepts.
+// rule accepts. Type and Mode are the entry's, as GitHub's tree answered them,
+// so a caller that keeps a listing can apply another keep rule to it later
+// (notes.GitKind reads the entry's kind from them).
 type DirFile struct {
 	Name string
 	Path string
 	SHA  string
 	Size int64
+	Type string `json:",omitempty"`
+	Mode string `json:",omitempty"`
 }
 
 type gitTreeResponse struct {
@@ -151,7 +157,8 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 		return Dir{}, nil
 	}
 	if status != http.StatusOK {
-		return Dir{}, &failedAnswer[[]byte]{method: http.MethodGet, target: target, status: status, detail: body}
+		err := fmt.Errorf("GET %s: %w", ShownBody(target), &StatusError{Status: status, Body: string(body)})
+		return Dir{}, githubreads.OfKind(kindOfStatus(status), err)
 	}
 	var tree struct {
 		gitTreeResponse
@@ -172,7 +179,7 @@ func (c *Client) Dir(ctx context.Context, token, owner, repo, sha, dir string, k
 			continue
 		}
 		listing.Files = append(listing.Files, DirFile{
-			Name: entry.Path, Path: dir + "/" + entry.Path, SHA: entry.SHA, Size: entry.Size,
+			Name: entry.Path, Path: dir + "/" + entry.Path, SHA: entry.SHA, Size: entry.Size, Type: entry.Type, Mode: entry.Mode,
 		})
 	}
 	return listing, nil
@@ -304,6 +311,14 @@ func (c *Client) GitCommit(ctx context.Context, token, owner, repo, sha string) 
 // GitHub's text (Dir), so the errors of notes.CheckSet and notes.CheckSize
 // name it as ShownBody shows it.
 func (c *Client) DirFiles(ctx context.Context, token, owner, repo string, listing Dir) (map[string][]byte, error) {
+	return c.DirFilesFrom(ctx, token, owner, repo, listing, nil)
+}
+
+// DirFilesFrom is DirFiles that takes the content of each file whose blob SHA known holds from
+// known instead of asking GitHub, and adds each blob it reads to a non-nil known as it reads it: a
+// blob never changes, so a caller whose read failed part way keeps the blobs it got for the next
+// read.
+func (c *Client) DirFilesFrom(ctx context.Context, token, owner, repo string, listing Dir, known map[string][]byte) (map[string][]byte, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
@@ -324,9 +339,15 @@ func (c *Client) DirFiles(ctx context.Context, token, owner, repo string, listin
 	repoBase := c.base + "/repos/" + url.PathEscape(owner) + "/" + url.PathEscape(repo)
 	files := make(map[string][]byte, len(listing.Files))
 	for _, file := range listing.Files {
-		content, err := c.blob(ctx, token, repoBase, file.Path, file.SHA)
-		if err != nil {
-			return nil, &FileError{path: file.Path, err: err}
+		content, held := known[file.SHA]
+		if !held {
+			var err error
+			if content, err = c.blob(ctx, token, repoBase, file.Path, file.SHA); err != nil {
+				return nil, &FileError{path: file.Path, err: err}
+			}
+			if known != nil {
+				known[file.SHA] = content
+			}
 		}
 		files[file.Name] = content
 	}
@@ -362,7 +383,8 @@ func (c *Client) blob(ctx context.Context, token, repoBase, path, sha string) ([
 		return nil, err
 	}
 	if status != http.StatusOK {
-		return nil, githubreads.OfKind(kindOfStatus(status), fmt.Errorf("GET %s%s: %s", ShownBody(target), inBrackets(path), StatusText(status, body)))
+		err := fmt.Errorf("GET %s%s: %w", ShownBody(target), inBrackets(path), &StatusError{Status: status, Body: string(body)})
+		return nil, githubreads.OfKind(kindOfStatus(status), err)
 	}
 	var payload struct {
 		Content  string `json:"content"`

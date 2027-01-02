@@ -31,7 +31,9 @@ type linkWorld struct {
 	texts    []linkedText
 	refKeys  map[string]string
 	events   []int64
-	ownNodes bool
+	// likeServers has the writer of the build before give each save an event of its own and each link the node of its own
+	// block, as a server does.
+	likeServers bool
 }
 
 var linkTargets = [][2]string{{"issue", "LNK-1"}, {"artifact", "LNK/a-md"}, {"block", "LNK/a-md#b1"}, {"person", "alice"}, {"ask", "9c2a1e40-0a1b-4c3d-8e9f-a0b1c2d3e4f5"}}
@@ -240,6 +242,12 @@ func (w *linkWorld) writeLink(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 	block := fmt.Sprintf("b%d", 1+random.IntN(4))
 	kind := []string{"mentions", "mentions", "needs", "decided_by"}[random.IntN(4)]
 	event := w.events[random.IntN(len(w.events))]
+	if w.likeServers {
+		var err error
+		if event, err = newEvent(ctx, tx, "comment.created"); err != nil {
+			return err
+		}
+	}
 	at := fmt.Sprintf("2026-11-%02dT10:00:00.%06dZ", 1+random.IntN(28), random.IntN(1_000_000))
 	document := text.Kind == "artifact"
 	node := w.refKeys[text.ID] + "#" + []string{"b1", "b2", "b3"}[random.IntN(3)]
@@ -260,10 +268,10 @@ func (w *linkWorld) writeLink(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 			return err
 		}
 		var nodeKind, nodeAddress any
-		if w.ownNodes {
+		if w.likeServers {
 			node = w.refKeys[text.ID] + "#" + block
 		}
-		if block != "b4" && random.IntN(3) > 0 || !w.ownNodes && random.IntN(3) > 0 {
+		if (block != "b4" || !w.likeServers) && random.IntN(3) > 0 {
 			nodeKind, nodeAddress = "block", node
 		}
 		inserted, err := tx.Exec(ctx, `insert into block_refs (artifact_id, block_id, from_node, kind, to_kind, to_id, created_at, created_version, node_kind, node_address) values ($1, $2, '', $3, $4, $5, $6, $7, $8, $9) on conflict do nothing`,
@@ -292,11 +300,11 @@ func (w *linkWorld) writeLink(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 			_, err := tx.Exec(ctx, `update `+source.links+` set created_at = $3`+one, text.ID, pick, at)
 			return err
 		}
-		if w.ownNodes {
+		if w.likeServers {
 			one += ` and block_id <> 'b4'`
 		}
 		if _, err := tx.Exec(ctx, `update block_refs set node_kind = 'block', node_address = case when $4 then $5 || '#' || block_id else $3 end`+one,
-			text.ID, pick, node, w.ownNodes, w.refKeys[text.ID]); err != nil {
+			text.ID, pick, node, w.likeServers, w.refKeys[text.ID]); err != nil {
 			return err
 		}
 		if err := state(event, event, random.IntN(3) > 0); err != nil {
@@ -310,6 +318,12 @@ func (w *linkWorld) writeLink(ctx context.Context, tx pgx.Tx, random *rand.Rand,
 	}
 	_, err := tx.Exec(ctx, `delete from refs where from_kind = $1 and from_id = $2`, text.Kind, text.ID)
 	return err
+}
+
+func newEvent(ctx context.Context, tx pgx.Tx, kind string) (event int64, err error) {
+	err = tx.QueryRow(ctx, `insert into events (issue_key, seq, type, actor, payload, notify)
+		select 'LNK-1', max(seq) + 1, $1, '{"kind":"user","id":"alice"}', '{}', false from events where issue_key = 'LNK-1' returning id`, kind).Scan(&event)
+	return event, err
 }
 
 func (w *linkWorld) newJob() *store.TableCopyJob {

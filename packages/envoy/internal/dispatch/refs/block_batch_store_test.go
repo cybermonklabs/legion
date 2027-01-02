@@ -986,18 +986,6 @@ func TestADocumentsStatementsPassNoRowsOfOthersWithoutStatistics(t *testing.T) {
 		equalities           [][2]string
 	}{
 		{
-			"the excerpts", queueRecordExcerptsStatement,
-			[]string{"text", "int", "text[]", "text[]", "text[]", "text[]"},
-			[]string{artifact, "2", "'{issue,issue,issue}'", "'{HOT-1,COLD-1,COLD-2}'", "'{b1,b2,b3}'", "'{one,two,three}'"},
-			[][2]string{targetAlone},
-		},
-		{
-			"the differing excerpts", recordDifferingExcerptsStatement,
-			[]string{"text", "int", "text[]", "text[]", "text[]", "text[]", "bool[]"},
-			[]string{artifact, "2", "'{issue,issue,issue}'", "'{HOT-1,COLD-1,COLD-2}'", "'{b1,b2,b3}'", "'{one,two,three}'", "'{f,f,f}'"},
-			[][2]string{targetAlone},
-		},
-		{
 			"the dropped references", dropped[0].SQL,
 			[]string{"text", "text", "text[]", "text[]"},
 			[]string{"'artifact'", artifact, "'{issue}'", "'{HOT-1}'"},

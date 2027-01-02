@@ -25,7 +25,7 @@ create or replace function public.text_links_back() returns trigger
 language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin return null; end; $$;
 create or replace function public.text_links_back_decided() returns trigger
 language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin return null; end; $$;
-create or replace function public.text_links_back_excerpts() returns trigger
+create or replace function public.artifact_versions_owe_excerpts() returns trigger
 language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin return null; end; $$;
 create or replace function public.text_links_follow_row() returns trigger
 language plpgsql set search_path = pg_catalog, public, pg_temp as $$ begin return null; end; $$;

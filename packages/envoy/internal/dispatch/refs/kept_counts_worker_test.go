@@ -169,15 +169,15 @@ const keptIndexBuildLockTimeout = 8 * time.Second
 func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T) {
 	t.Parallel()
 	w := newKeptWorld(t)
-	w.write(`insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('message', 'a-slow-writer', 'ask', $1, 'mentions')`, w.ids.ask)
+	w.write(`insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at) values ('message', gen_random_uuid(), '', 'mentions', 'ask', $1, now())`, w.ids.ask)
 	holder, err := w.pools[1].Begin(w.ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = holder.Rollback(context.Background()) }()
 	holderPID := int32(storetest.ConnOf(holder).PgConn().PID())
-	if _, err := holder.Exec(w.ctx, `lock table refs in access exclusive mode`); err != nil {
-		t.Fatalf("hold refs: %v", err)
+	if _, err := holder.Exec(w.ctx, `lock table text_links in access exclusive mode`); err != nil {
+		t.Fatalf("hold text_links: %v", err)
 	}
 	// The worker runs on a pool of one connection, so the test watches that one backend queue
 	// behind the holder. It reads the backend's blockers on a connection of its own rather than
@@ -196,7 +196,7 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 		_, err := worker.Pass(ctx)
 		unit <- err
 	}()
-	testwait.UntilBeforeAnswer(t, "the worker's backend queued behind the session holding refs", "the worker's unit", unit, func() (bool, bool) {
+	testwait.UntilBeforeAnswer(t, "the worker's backend queued behind the session holding text_links", "the worker's unit", unit, func() (bool, bool) {
 		var queued bool
 		if err := w.pools[1].QueryRow(w.ctx, `select $1::int = any(pg_blocking_pids($2::int))`, holderPID, workerPID).Scan(&queued); err != nil {
 			t.Fatalf("read the worker's backend's blockers: %v", err)

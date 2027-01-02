@@ -22,7 +22,7 @@ import (
 // each in its last wait, behind a snapshot that a session of the test's own holds, and a third waits
 // for their memory. A migration of the first graph's table applies inside the runner's bounds. That
 // build alone ends, the third does not start in the memory it freed, and the second turns valid once
-// the snapshot goes. The next pass builds the other two.
+// the snapshot goes. The next pass builds the other two at once, so it may name them in either order.
 func TestAMigrationCancelsTheGraphInItsWayAndNoOther(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)

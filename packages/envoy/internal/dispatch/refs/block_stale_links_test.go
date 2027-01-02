@@ -296,7 +296,7 @@ func requireCurrentOut(t *testing.T, q store.Queryer, address, kind string, want
 // document for each named link, one of these statements handles over a hundred million rows.
 func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 	t.Parallel()
-	const links, rowsForEach = 13107, 16
+	const links, rowsForEach = 13107, 20
 	database := storetest.Open(t)
 	ctx := context.Background()
 	setup, err := database.Pool.Begin(ctx)
@@ -346,7 +346,12 @@ func TestThousandsOfLinksAreWrittenFromFewRowsEach(t *testing.T) {
 			if _, err := tx.Exec(ctx, `select set_config('plan_cache_mode', $1, true)`, mode); err != nil {
 				t.Fatal(err)
 			}
-			writePhase(t, tx, "record the links of the blocks", indexing.queueBlockRefs)
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+				indexing.queueBlockRefs(b)
+				return nil
+			}); err != nil {
+				t.Fatalf("record the links of the blocks: %v", err)
+			}
 			var written, whole int
 			if err := tx.QueryRow(ctx, `
 				select count(*) filter (where block_id like 'block-%' and source_seq = 7), count(*) filter (where block_id = '')

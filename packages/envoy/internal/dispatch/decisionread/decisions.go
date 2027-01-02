@@ -159,6 +159,7 @@ type heldNode struct {
 	indexed                                []int32
 	latest                                 int
 	owed                                   bool
+	stated                                 bool
 	standing                               []agreements.Agreement
 }
 
@@ -176,7 +177,8 @@ var nodesRead = `
 	       coalesce((select max(v.number) from artifact_versions v where v.artifact_id = doc.id), 0),
 	       doc.id is not null and not exists (
 	         select 1 from document_block_versions b where b.artifact_id = doc.id and b.version is not null),
-	       case when g.kind = '` + refs.BlockNodeKind + `' then ` + agreements.Standing("doc.id", "place.block_id") + ` end
+	       case when g.kind = '` + refs.BlockNodeKind + `' then ` + agreements.Standing("doc.id", "place.block_id") + ` end,
+	       case g.kind when '` + graphstore.KindAsk + `' then not ` + refs.DecidesNow(`doc.ref_key || '#' || place.block_id`) + ` else g.state <> '` + graphstore.StateGone + `' end
 	from unnest($1::text[], $2::text[]) with ordinality as w (kind, id, n)
 	join graph_nodes g on g.kind = w.kind and g.id = w.id and ` + refs.VisibleRow("g", "$3") + `
 	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.IssueKey, askrows.BlockID, askrows.BlockArtifactID) + ` q on g.kind = '` + graphstore.KindAsk + `'
@@ -220,7 +222,7 @@ func readNodes(ctx context.Context, q store.Queryer, who model.Actor, kinds, ids
 			&node.document, &node.artifactID, &node.refKey, &node.slug, &node.artifactKind,
 			&node.issueKey, &node.project, &node.session, &node.primary,
 			&node.question, &node.askIssue, &node.blockID, &node.rowVersion, &texts,
-			&node.indexed, &node.latest, &node.owed, &standing); err != nil {
+			&node.indexed, &node.latest, &node.owed, &standing, &node.stated); err != nil {
 			return nil, fmt.Errorf("read a decision node: %w", err)
 		}
 		if texts != nil {
@@ -247,7 +249,7 @@ var factKinds = []string{graphstore.TupleDecidedBy, refs.ValueReplaced, refs.Val
 
 func places(held map[int]heldNode) (numbers []int, artifacts, blocks []string) {
 	for index, node := range held {
-		if node.document {
+		if node.document && node.stated {
 			numbers, artifacts, blocks = append(numbers, index), append(artifacts, node.artifactID), append(blocks, node.blockID)
 		}
 	}
