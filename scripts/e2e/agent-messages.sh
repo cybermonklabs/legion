@@ -397,8 +397,7 @@ agent_failed() {
 architect_told() { keep conversation told architect && jq -e --argjson said "$(jq .said "$dir/moments.json")" 'any(.[]; .kind == "message" and .at >= $said and (.text // "" | contains("worker-died")))' "$dir/told.json" >/dev/null; }
 started_again() {
   keep claims claims-started &&
-    jq -e --slurpfile old "$dir/claims-failed.json" 'map(select(.role == "implementer") | {agent, generation}) - ($old[0] | map({agent, generation})) != []' "$dir/claims-started.json" >/dev/null &&
-    runs
+    jq -e --slurpfile old "$dir/claims-failed.json" --arg claim "$claim" 'any(.[]; .agent == $claim and .state == "running" and .generation > ($old[0][] | select(.agent == $claim).generation))' "$dir/claims-started.json" >/dev/null
 }
 look_again() { met_now && keep conversation told architect && look; }
 
