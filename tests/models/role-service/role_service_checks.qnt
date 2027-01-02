@@ -28,8 +28,8 @@ module role_service_deep {
 /// name either session, also where the message has no outcome, as after a new copy was named and not stored.
 /// A receipt, a refusal or the pass may have one end under way, for a message whose copy is stored and has no
 /// end, so that each end is decided often: DECIDE is its next write. The session of a receipt is the holder.
-/// Half the starts aim at a repeat that is decided anew: the role is held, and the other session read each
-/// confirmed copy and is the only session that read a copy of it.
+/// Half the starts aim at a repeat that is decided anew: the holder runs with no mark and gave nothing back,
+/// each message has a confirmed copy that the other session read, and that session is the only reader.
 module role_service_replay {
   import role_service(BUDGETS = Set()) as M from "./role_service"
   action init = {
@@ -38,21 +38,25 @@ module role_service_replay {
     nondet by = M::SESSIONS.oneOf()
     nondet other = M::SESSIONS.exclude(Set(by)).oneOf()
     val kind = if (aimed) "held" else drawn
-    nondet back = Set(false, true).oneOf()
+    nondet drawnBack = Set(false, true).oneOf()
+    val back = drawnBack and not(aimed)
     nondet keyed = Set(M::NOBODY, "a", "b").oneOf()
     nondet keyEpoch = Set(2, 3).oneOf()
-    nondet marks = M::SESSIONS.setOfMaps(Set(0, 1, 2)).oneOf()
+    nondet drawnMarks = M::SESSIONS.setOfMaps(Set(0, 1, 2)).oneOf()
+    val marks = M::SESSIONS.mapBy(s => if (aimed and s == by) 0 else drawnMarks.get(s))
     nondet copies = M::MESSAGES.setOfMaps(Set(false, true)).oneOf()
     nondet numbers = M::MESSAGES.setOfMaps(Set(1, 2)).oneOf()
     nondet outcomes = M::MESSAGES.setOfMaps(Set("none", "stored", "refused")).oneOf()
-    nondet ends = M::MESSAGES.setOfMaps(Set(M::NO_END, "confirmed", "expired", "recipient_refused")).oneOf()
+    nondet drawnEnds = M::MESSAGES.setOfMaps(Set(M::NO_END, "confirmed", "expired", "recipient_refused")).oneOf()
+    val ends = M::MESSAGES.mapBy(m => if (aimed) "confirmed" else drawnEnds.get(m))
     nondet endsOf = M::MESSAGES.setOfMaps(Set(1, 2)).oneOf()
     nondet drawnReadBy = M::MESSAGES.setOfMaps(Set(M::NOBODY, "a", "b")).oneOf()
     nondet readAt = M::MESSAGES.setOfMaps(Set(1, 2, 3)).oneOf()
     nondet drawnReaders = M::MESSAGES.setOfMaps(Set(Set(), Set("a"), Set("b"), Set("a", "b"))).oneOf()
     val readBy = M::MESSAGES.mapBy(m => if (aimed) other else drawnReadBy.get(m))
     val readers = M::MESSAGES.mapBy(m => if (aimed) drawnReaders.get(m).intersect(Set(other)) else drawnReaders.get(m))
-    nondet deciding = Set(M::NO_END, "confirmed", "expired", "recipient_refused").oneOf()
+    nondet drawnDeciding = Set(M::NO_END, "confirmed", "expired", "recipient_refused").oneOf()
+    val deciding = if (aimed) M::NO_END else drawnDeciding
     nondet decidingOf = M::MESSAGES.oneOf()
     val holder = if (kind == "held") by else M::NOBODY
     val reader = if (deciding == "confirmed") by else M::NOBODY
