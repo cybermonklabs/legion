@@ -20,7 +20,7 @@ import (
 // carried pass repeats the run, the surface and the negative control of an earlier pass, so a viewer who does not see
 // them there does not see the carried pass either. One earlier pass that the viewer sees and that holds the same words is
 // enough here. The row policy of check_results compares no words and hides a carried pass as soon as one earlier pass is
-// hidden, so a read of a seen result's row reads under store.OwnerJudgesChecks.
+// hidden, so the lists read the texts of the results that they name under store.OwnerJudgesChecks.
 func SeenResults(ctx context.Context, results []displaymodel.CheckResult) []displaymodel.CheckResult {
 	withheld := WithheldResults(ctx, results)
 	if len(withheld) == 0 {
