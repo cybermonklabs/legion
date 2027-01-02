@@ -1,0 +1,202 @@
+package dispatchref
+
+import (
+	"regexp"
+	"strings"
+	"unicode"
+
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
+)
+
+var issueKeyPattern = regexp.MustCompile(`^` + keyshape.IssueKeyShape + `$`)
+var issueKeyPrefixPattern = regexp.MustCompile(`^` + keyshape.IssueKeyShape)
+
+// IsIssueKey reports whether key is a whole issue key as Dispatch writes one.
+func IsIssueKey(key string) bool { return issueKeyPattern.MatchString(key) }
+
+// IssueKeyPrefix is the length of the issue key that s starts with, or 0 where s starts with none.
+func IssueKeyPrefix(s string) int {
+	return len(issueKeyPrefixPattern.FindString(s))
+}
+
+var projectKeyPattern = regexp.MustCompile(keyshape.ProjectKeyPattern)
+
+// IsProjectKey reports whether key is a whole project key as Dispatch writes one.
+func IsProjectKey(key string) bool { return projectKeyPattern.MatchString(key) }
+
+var artifactSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
+
+// IsArtifactSlug reports whether value is a document's slug as a reference writes it: runs of
+// lower-case ASCII letters and digits, each joined to the next by one hyphen. A lens kind's slug
+// is written the same way.
+func IsArtifactSlug(value string) bool { return artifactSlugPattern.MatchString(value) }
+
+var versionPattern = regexp.MustCompile(`^[1-9][0-9]*$`)
+
+// IsVersion reports whether value is a document version or a block's pin as a reference writes
+// one after `@v`, or a dashboard page in its `v` or `version` query: a positive decimal, with no
+// sign and no leading zero.
+func IsVersion(value string) bool { return versionPattern.MatchString(value) }
+
+var uuidAddressedKinds = []string{"interaction", "lens", "risk", "constraint", "result"}
+
+const lensKindAddressed = "lens_kind"
+
+var storeUUIDPattern = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// IsStoreUUID reports whether value is a uuid as the store writes one, uuid.UUID.String's
+// spelling: lower-case hex in five hyphenated groups. The kinds of node a reference names by the
+// node's own id in the store, with no issue key or project in the address (an interaction, a lens,
+// a risk, a constraint and a recorded result, `dispatch://<kind>/<uuid>`), take no other spelling,
+// since the store keys each by this one. The dashboard's twin is storeAddressReference in
+// `web/src/features/refs/store-address.ts`.
+func IsStoreUUID(value string) bool { return storeUUIDPattern.MatchString(value) }
+
+// ComponentIDPattern is the component id charset (a lowercase slug), the regexp
+// IsComponentID matches; the architecture importer quotes it in its file-name error.
+const ComponentIDPattern = `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`
+
+var componentIDPattern = regexp.MustCompile(ComponentIDPattern)
+
+var roleTokenPattern = regexp.MustCompile(`^[a-z0-9-]+$`)
+
+var personLoginPattern = regexp.MustCompile(`^[a-z0-9._%+'-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$`)
+
+// IsPersonLogin reports whether login is a bare canonical Dispatch person login: an email
+// lowercased, the stored form of a login (model.CanonicalLogin) and the form a person's owner tag
+// is written in (policy.ValidPersonOwner), as `dispatch://person/<login>` names a person. A login
+// written any other way, with an upper-case letter or without a domain, is no login Dispatch
+// holds, so it names nobody.
+func IsPersonLogin(login string) bool { return personLoginPattern.MatchString(login) }
+
+func hasControl(value string) bool {
+	return strings.ContainsFunc(value, unicode.IsControl)
+}
+
+// IsComponentID reports whether value is a component id: a lowercase slug of
+// [a-z0-9] with single-character-bounded hyphens, such as web or dispatch-server.
+func IsComponentID(value string) bool {
+	return componentIDPattern.MatchString(value)
+}
+
+// IsSessionID reports whether value can own an artifact: an Envoy session id as the Agents page
+// shows it, which a reference carries as written. It is not empty and holds no `/`, `?` or `#`,
+// no whitespace or control character, and none of the characters that end a reference in text,
+// so every owner the API accepts is one a reference can name.
+func IsSessionID(value string) bool {
+	return value != "" && !strings.ContainsFunc(value, func(r rune) bool {
+		return strings.ContainsRune(`/?#<>"'`+"`"+`[]|`, r) || r == '\ufeff' ||
+			unicode.IsSpace(r) || unicode.Is(unicode.Z, r) || unicode.IsControl(r)
+	})
+}
+
+// Ref is a parsed Dispatch target. ID is the issue key for issue references,
+// an artifact slug for artifacts, the item identifier for asks and comments, the
+// component id for components, the uuid of an interaction, a lens, a risk, a constraint or a result, the
+// slug of a lens kind, and the party's own name - a session id, a role token or a login - for
+// the three parties (Kind "session", "role" and "person"), which name a reader rather than a
+// record and are the kinds the graph stores nothing for (refs.TargetOf). Project is set instead
+// of IssueKey for unlinked project-document references and for components, and Session instead
+// of both for an artifact an agent's conversation owns (`agent/<session id>/artifact/<slug>`);
+// none of the three is set for the kinds a reference names by their store id alone.
+// Document is the slug of the project document an ask or a comment is written on
+// (`dispatch://<PROJECT>/artifact/<slug>/ask/<id>`, and the dashboard address of the same item),
+// the owner such an item has in place of an issue; it is empty for every other reference,
+// an item of an issue's document included, since that item's reference names the issue alone.
+// A block (Kind "block") carries the block's id as written in Block, and in Pin the version or
+// revision a pinned reference (`@v<N>` after the fragment) names, or 0. A block of a document
+// carries its document's fields; a block of an ask, a comment or a message, or a finding of a
+// lens, carries the item's kind in Item and the item's fields, its id in ID. A document's version
+// is no part of it: ParseAddress and ParsePage answer the version beside the Ref.
+type Ref struct {
+	Kind     string
+	Item     string
+	IssueKey string
+	Project  string
+	Session  string
+	ID       string
+	Document string
+	Block    string
+	Pin      int
+}
+
+// IsParty reports whether the reference names a party rather than a record: an agent's session,
+// a role or a person, the three kinds ParseAddress reads out of `agent/<session id>`,
+// `role/<token>` and `person/<login>`. A party is a reader, so the graph keys no node for one
+// (refs.TargetOf) and a comment's delivering parties are read out of these alone
+// (api.commentPartiesOf). Its twin on the web is isPartyRoute in `party-references.ts`.
+func (r Ref) IsParty() bool {
+	return r.Kind == "session" || r.Kind == "role" || r.Kind == "person"
+}
+
+// MaxBlockIDBytes bounds a block id, decoded, in UTF-8 bytes. The reference graph keys a block by
+// it in B-tree keys - document_blocks', document_block_texts' and block_refs' primary keys, and a
+// reference's refs.to_id - and a Postgres B-tree key holds at most 2704 bytes, so an unbounded id
+// fails every write that indexes it. (A block's node id `<ref_key>#<block id>` holds the
+// document's unbounded ref_key too, so it is hash indexed, never a B-tree key.) Text citing a
+// longer id cites nothing (InBound), and the index makes no node of a block carrying one
+// (refs.PlanBlocks). It decides only which blocks the graph keys: a block whose id is longer is
+// written, stored, read and rendered as any other, and a request naming it (text.ParseRef) finds
+// no node. Its twin is MAX_BLOCK_ID_BYTES in @legion/contracts.
+const MaxBlockIDBytes = 256
+
+// MaxTargetBytes bounds a reference's target id in text, in bytes: TargetID, which refs.to_id and
+// block_refs.to_id store in B-tree keys (refs_pkey, refs_to, block_refs_pkey, block_refs_to_source)
+// of at most 2704 bytes. The grammar bounds no part of that id but a project key, and text no part
+// but a block id (MaxBlockIDBytes), so text citing a target whose id is past this cites nothing
+// (InBound): text.ExtractAt finds no reference there, and a live document page whose fragment
+// names a block past it names the document. The bound decides only what text indexes: data stored
+// under a longer name - a document whose ref_key is longer - is read and written all the same, and
+// a request naming it reads it (text.ParseRef). At the bound the widest of those keys,
+// block_refs_pkey with a citing block id of MaxBlockIDBytes, is about 2360 bytes,
+// block_refs_to_source with the citing document's uuid as text about 2130, and refs_pkey with a
+// uuid source and a `component` target about 2120. Its twin is MAX_REFERENCE_TARGET_BYTES in
+// @legion/contracts.
+const MaxTargetBytes = 2048
+
+// TargetID is the durable id the reference graph stores an edge to ref under, refs.to_id and
+// block_refs.to_id: an issue's key; a document's ref_key, `<issue key or project>/<slug>` (`spec`
+// for an issue's spec) or `agent/<session id>/<slug>`; a document block's `<document's
+// ref_key>#<block id>`; an ask's, a comment's or a message's block's `<item kind>/<item id>#<block
+// id>` (`comment/<uuid>#b2`, a lowercase kind no issue key, project or `agent/` can be), and a
+// finding's `lens/<uuid>#<block id>` the same way; a component's `<project>/<id>` node address;
+// an ask's, a comment's or a message's id; and the uuid of an interaction, a lens, a risk, a
+// constraint or a result and the slug of a lens kind, each the id the store keys that node by. A document's
+// version and a block's pin are not part of it: a pinned and an unpinned reference to one block
+// are one target. A party's id is its own name, and the graph stores no edge under it
+// (refs.TargetOf): it is read only to hold a party reference to the same bound as any other
+// (InBound).
+func TargetID(ref Ref) string {
+	switch ref.Kind {
+	case "artifact":
+		if ref.Session != "" {
+			return "agent/" + ref.Session + "/" + ref.ID
+		}
+		key := ref.IssueKey
+		if key == "" {
+			key = ref.Project
+		}
+		return key + "/" + ref.ID
+	case "component":
+		return ref.Project + "/" + ref.ID
+	case "block":
+		if ref.Item != "" {
+			return ref.Item + "/" + ref.ID + "#" + ref.Block
+		}
+		document := ref
+		document.Kind, document.Block, document.Pin = "artifact", "", 0
+		return TargetID(document) + "#" + ref.Block
+	}
+	return ref.ID
+}
+
+func targetFits(ref Ref) bool {
+	return len(TargetID(ref)) <= MaxTargetBytes
+}
+
+// InBound reports whether ref fits the bounds the index keys: its block id at most
+// MaxBlockIDBytes and its whole target id at most MaxTargetBytes. Text that cites a reference
+// past them cites nothing.
+func InBound(ref Ref) bool {
+	return len(ref.Block) <= MaxBlockIDBytes && targetFits(ref)
+}

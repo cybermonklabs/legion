@@ -24,7 +24,6 @@ go_library(
         "refs.go",
         "refs_address.go",
         "refs_extract.go",
-        "refs_page.go",
         "storable_text.go",
         "table_rows.go",
         "testhooks.go",
@@ -37,7 +36,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/contracts/keyshape",
-        "//packages/envoy/internal/weborigin",
+        "//packages/envoy/internal/dispatchref",
         "@com_github_pmezard_go_difflib//difflib",
     ],
 )
@@ -79,8 +78,10 @@ go_test(
 # keep
 exports_files(
     [
+        "dashboard-pages.json",
         "testdata/cases/fences.json",
         "testdata/cases/keys.json",
+        "testdata/dispatch-block-id-encodings.json",
         "testdata/dispatch-href-references.json",
         "testdata/dispatch-text-references.json",
         "testdata/cases/units16.json",
@@ -98,6 +99,8 @@ exports_files(
         "//packages/envoy/internal/dispatch/specform:__pkg__",
         "//packages/envoy/internal/dispatch/store:__pkg__",
         "//packages/envoy/internal/dispatch/text/mentions:__pkg__",
+        "//packages/envoy/internal/dispatchcli/docref:__pkg__",
+        "//packages/envoy/internal/dispatchref:__pkg__",
         "//packages/envoy/loadtest:__pkg__",
     ],
 )

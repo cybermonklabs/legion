@@ -3,6 +3,7 @@ package text
 import (
 	"encoding/json"
 	"math/rand/v2"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -806,7 +807,7 @@ func TestEveryReferenceIsBoundedByItsTargetID(t *testing.T) {
 		{"a component", "dispatch://CORE/component/", "", "", "", "a", len("CORE/"),
 			func(run string) Ref { return Ref{Kind: "component", Project: "CORE", ID: run} }},
 	} {
-		decoded, _ := decodeItemID(test.char)
+		decoded, _ := url.PathUnescape(test.char)
 		decodedChar := len(decoded)
 		atBound := strings.Repeat(test.char, (MaxTargetBytes-test.overhead)/decodedChar)
 		if (MaxTargetBytes-test.overhead)%decodedChar != 0 {

@@ -1,0 +1,36 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dispatchref",
+    srcs = [
+        "address.go",
+        "doc.go",
+        "grammar.go",
+        "origins.go",
+        "page.go",
+        "pages.go",
+        "span.go",
+        "units16.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchref",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts/keyshape",
+        "//packages/envoy/internal/weborigin",
+    ],
+)
+
+go_test(
+    name = "dispatchref_test",
+    srcs = [
+        "tables_test.go",
+        "version_test.go",
+    ],
+    data = [
+        "//packages/envoy/internal/dispatch/text:dashboard-pages.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-block-id-encodings.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",  # keep
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",  # keep
+    ],
+    embed = [":dispatchref"],
+)
