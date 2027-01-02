@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 )
@@ -77,7 +78,10 @@ func TestASecondSignInProviderIsHeldToTheHolderRule(t *testing.T) {
 			exchange: ExchangeConfig{Registry: registry},
 			store:    oauthstore.New(st.Pool),
 			approve: &ApproveSettings{
-				EntryDigest: strings.Repeat("ab", 32), ProxyURL: "http://proxy.test:3128", Host: "dispatch.test",
+				Entry: func(*policy.Set) (MintedEntry, bool) {
+					return MintedEntry{Digest: strings.Repeat("ab", 32), Hosts: []string{"dispatch.test"}}, true
+				},
+				ProxyURL: "http://proxy.test:3128",
 			},
 		}
 		_, err = p.grantApprove(t.Context(), oauthstore.NewExchangeSession(), oauthwire.Claims{}, secondSignInType, "credential-1")

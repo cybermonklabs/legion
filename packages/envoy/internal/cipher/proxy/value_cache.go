@@ -114,16 +114,17 @@ type grantValues struct {
 // of the whole grant, since AirlockValues answers a grant and not a name.
 //
 // The policy version is what carries a change the broker took by its periodic reload - a retag
-// a console or an infra-applier made, a raised tier, a disabled version - to the values a pod
-// already holds: a name's reread drops the names served from the value it read where it moved
-// that value (DropName), and nothing else did. It holds each profile's digest too
-// (policy.NewSet), so a broker serving an edited profile answers another version. The values are
-// read again, which runs the release checks again, and a grant those checks now refuse ends there:
-// one whose profile is not the one its request was decided under among them. A grant those checks
-// pass may be served a GitHub token it was served before: the broker serves every release of one
-// scope its one token (requests' scope tokens), and a scope is the stored value itself, the
-// account, the repositories and the permissions, which a change that leaves all four as they were
-// does not move.
+// a console or an infra-applier made, a raised tier, a disabled version - or by an activation to the
+// values a pod already holds: a name's reread drops the names served from the value it read where it
+// moved that value (DropName), and nothing else did. It covers each profile's digest and the
+// generation, profile file and configuration of the policy's head (policy.Set.ValuesVersion), since a
+// configuration binds what a type secret mints and a switch can change that alone: a value read
+// under one policy is spent under no other. The values are read again, which runs the release checks
+// again, and a grant those checks now refuse ends there: one whose profile is not the one its
+// request was decided under among them. A grant those checks pass may be served a GitHub token it was
+// served before: the broker serves every release of one scope its one token (requests' scope
+// tokens), and a scope is the stored value itself, the account, the repositories and the
+// permissions, which a change that leaves all four as they were does not move.
 //
 // keep is Options.KeepValues: it holds the answer across rereads, policy changes and
 // time limits. It is a negative control and is refused on a production start.
@@ -232,7 +233,16 @@ func (c *valueCache) keep(g *grantValues, values map[string]requests.AirlockSecr
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.watched = time.Time{}
-	if g.gone || g.drops != drops {
+	if g.gone {
+		return
+	}
+	if g.version != version {
+		for slot, token := range g.access {
+			delete(g.access, slot)
+			token.clear()
+		}
+	}
+	if g.drops != drops {
 		return
 	}
 	if g.values == nil {
@@ -343,10 +353,10 @@ func (g *grantValues) clear() {
 //     was revoked or whose lease lapsed (end);
 //   - and every entry when the proxy shuts down (close), after which the cache holds none.
 //
-// An access token leaves its entry at its own expiry and at a reread of its name, and the entry
-// stays. A reread of a name (DropName) takes that name's value out of each entry and leaves each
-// entry, its generation included, where it is: the entry's next read of its values begins its
-// next generation (advance).
+// An access token leaves its entry at its own expiry, at a reread of its name and at the first read
+// of the entry's values under another policy version (keep), and the entry stays. A reread of a name
+// (DropName) takes that name's value out of each entry and leaves each entry, its generation
+// included, where it is: the entry's next read of its values begins its next generation (advance).
 //
 // The expiry index holds every entry at or before the earliest of its deadlines, and one timer on
 // the proxy's clock is armed at the index's first: so a request that makes an entry reads no

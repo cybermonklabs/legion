@@ -1,0 +1,16 @@
+# proxy-one-authority-for-all: a handshake is signed by the first policy generation's authority,
+# whichever policy admitted its host.
+# must fail: TestAConnectAnsweredBeforeTheSwitchIsSignedByTheNewPolicyForAHostItKeeps
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/connect.go
++++ b/packages/envoy/internal/cipher/proxy/connect.go
+@@ -222,7 +222,7 @@
+ 		if !bound {
+ 			return nil, errors.New("no name of a live grant of this session is bound to " + host)
+ 		}
+-		signed, err := s.ca.leaf(grant.Policy.Head.ProfileGeneration, host)
++		signed, err := s.ca.leaf(1, host)
+ 		if err != nil {
+ 			return nil, err
+ 		}

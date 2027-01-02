@@ -32,11 +32,11 @@ func newStaleServer(t *testing.T) *staleServer {
 		s.view = &policytest.StaleStore{Store: local}
 		loader = policytest.Loader(s.view)
 		loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, d.Machine.Policy, staleProfiles))
+		loader.Configuration.GitHubAppFieldRequesters = []string{boxPerson}
+		loader.Configuration.GitHubAppFieldSecrets = []string{"GITHUB_APP_ADA"}
 		cur := policytest.Bound(t, loader, d.Machine.Store, nil)
 		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
 		d.Machine.Chain = requests.NewChainVerifier(d.Machine.Store, d.PublicURL, d.Machine.Skew, cur)
-		d.Machine.GitHubAppFieldRequesters = []string{boxPerson}
-		d.Machine.GitHubAppFieldSecrets = []string{"GITHUB_APP_ADA"}
 		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
 	})
 	loader.Store = s.Secrets

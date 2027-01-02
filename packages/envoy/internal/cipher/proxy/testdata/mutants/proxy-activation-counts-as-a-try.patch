@@ -1,0 +1,16 @@
+# proxy-activation-counts-as-a-try: a decision an activation overtook counts against the bound, so a
+# request that enough activations overtake is refused though each policy admits it.
+# must fail: TestActivationsOneAfterAnotherRefuseNoRequest
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/send.go
++++ b/packages/envoy/internal/cipher/proxy/send.go
+@@ -37,7 +37,7 @@
+ // that decision.
+ func (t *policyTries) under(decided requests.AirlockPolicy) bool {
+ 	if key := policyKeyOf(decided); key != t.last {
+-		t.last, t.made = key, 0
++		t.last = key
+ 	}
+ 	t.made++
+ 	return t.made <= triesPerPolicy

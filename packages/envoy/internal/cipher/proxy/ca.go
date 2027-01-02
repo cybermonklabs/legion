@@ -19,6 +19,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 )
 
 // leafLifetime is how long one host's leaf lasts from its start to its end, leafBackdate how far
@@ -69,13 +71,17 @@ type AuthorityOptions struct {
 	// ReleaseRoots are the roots of BROKER_PROXY_RELEASE_ROOTS_FILE, which every release carries
 	// beside the root of the authority's own chain.
 	ReleaseRoots []*x509.Certificate
-	// Hosts are the bound hosts, each an exact name or "*." before a domain. A certificate whose
-	// chain does not let it sign a trusted leaf for each of them is refused, since every command
-	// that dialled the host it leaves out would fail its verification.
+	// Hosts are the bound hosts, each an exact name or "*." before a domain, and the only hosts the
+	// authority signs a leaf for (leaf). A certificate whose chain does not let it sign a trusted
+	// leaf for each of them is refused, since every command that dialled the host it leaves out
+	// would fail its verification.
 	Hosts []string
 	// Log is where each certificate the authority takes is written, one INFO line each, and
 	// each failed request for an intermediate, one WARN line each; nil writes nowhere.
 	Log *slog.Logger
+	// roots is the root this authority shares with the others of its process (Authorities), and nil
+	// is one of its own.
+	roots *releaseRoots
 }
 
 // Authority is the proxy's certificate authority: the certificate it signs with, and one leaf
@@ -84,22 +90,16 @@ type AuthorityOptions struct {
 // is safe for concurrent use, since one map is shared by every connection and the renewal
 // (Intermediates) replaces the certificate while they run.
 type Authority struct {
-	clock        Clock
-	releaseRoots []*x509.Certificate
-	hosts        []string
-	log          *slog.Logger
+	clock Clock
+	roots *releaseRoots
+	hosts []string
+	log   *slog.Logger
 
 	mu     sync.Mutex
 	signer *signer
 	// previous is the certificate signer replaced, which signs in signer's place for
 	// newSignerHold after signer's start (signerAt).
 	previous *signer
-	// root is the root of the first certificate's chain. Every later one must chain to it,
-	// since every release this process has made names it and a command trusts no other.
-	root *x509.Certificate
-	// released is ReleaseRoots' answer, made again only when root is set: root and then each
-	// release root, as PEM.
-	released string
 	leaves   map[string]heldLeaf
 	// minted is the hosts of leaves in the order they were first signed, oldest first, which
 	// is the order the cap evicts in. A host signed again keeps the place it had: what the cap
@@ -132,6 +132,46 @@ type heldLeaf struct {
 // signs and readies with.
 var errNoIntermediate = errors.New("the proxy holds no intermediate yet: its first certificate request has not been answered")
 
+// releaseRoots is the one root every certificate of a process chains to, whichever policy
+// generation's authority holds it, and what a release hands a command to trust the proxy by. The
+// first certificate taken sets the root and every later one must chain to it, since every release
+// this process has made names it and a command trusts no other.
+type releaseRoots struct {
+	// extra are AuthorityOptions.ReleaseRoots.
+	extra []*x509.Certificate
+	// set is closed once root is.
+	set chan struct{}
+
+	mu   sync.Mutex
+	root *x509.Certificate
+	// released is root and then each of extra, as PEM, made again only when root is set.
+	released string
+}
+
+func newReleaseRoots(extra []*x509.Certificate) *releaseRoots {
+	return &releaseRoots{extra: extra, set: make(chan struct{}), released: rootsPEM(nil, extra)}
+}
+
+// hold makes root the root of every certificate from here on, or refuses it where another already is.
+func (r *releaseRoots) hold(root *x509.Certificate) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.root == nil {
+		r.root, r.released = root, rootsPEM(root, r.extra)
+		close(r.set)
+	}
+	if !r.root.Equal(root) {
+		return fmt.Errorf("it chains to another root (%s) than the one every release of this process names (%s)", root.Subject, r.root.Subject)
+	}
+	return nil
+}
+
+func (r *releaseRoots) pem() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.released
+}
+
 func newAuthority(o AuthorityOptions) *Authority {
 	clock := o.Clock
 	if clock == nil {
@@ -141,7 +181,11 @@ func newAuthority(o AuthorityOptions) *Authority {
 	if log == nil {
 		log = slog.New(slog.DiscardHandler)
 	}
-	return &Authority{clock: clock, releaseRoots: o.ReleaseRoots, released: rootsPEM(nil, o.ReleaseRoots), hosts: o.Hosts, log: log, leaves: map[string]heldLeaf{}}
+	roots := o.roots
+	if roots == nil {
+		roots = newReleaseRoots(o.ReleaseRoots)
+	}
+	return &Authority{clock: clock, roots: roots, hosts: o.Hosts, log: log, leaves: map[string]heldLeaf{}}
 }
 
 // NewAuthority is the mounted form: the PEM certificates of certFile, an authority and then each
@@ -340,17 +384,12 @@ func lowerNames(names []string) []string {
 }
 
 // take makes s the certificate the authority signs with, once it holds that s chains to root
-// now, that root is the root of every certificate taken before it, and that a leaf s signs for
-// each bound host verifies under root alone, name constraints and all. Then it logs the line an
-// operator reads each intermediate by: its serial number, its names and its end.
+// now, that a leaf s signs for each bound host verifies under root alone, name constraints and all,
+// and that root is the root of every certificate this process took before it, the other policy
+// generations' among them (releaseRoots). Then it logs the line an operator reads each intermediate
+// by: its serial number, its names and its end.
 func (a *Authority) take(s *signer, root *x509.Certificate) error {
 	now := a.clock.Now()
-	a.mu.Lock()
-	pinned := a.root
-	a.mu.Unlock()
-	if pinned != nil && !pinned.Equal(root) {
-		return fmt.Errorf("it chains to another root (%s) than the one every release of this process names (%s)", root.Subject, pinned.Subject)
-	}
 	if !now.Before(s.cert.NotAfter) {
 		return fmt.Errorf("its life ended at %s", s.cert.NotAfter.UTC().Format(time.RFC3339))
 	}
@@ -386,11 +425,10 @@ func (a *Authority) take(s *signer, root *x509.Certificate) error {
 			return fmt.Errorf("it signs no leaf a command trusts for %s: %w", host, err)
 		}
 	}
-	a.mu.Lock()
-	if a.root == nil {
-		a.root = root
-		a.released = rootsPEM(root, a.releaseRoots)
+	if err := a.roots.hold(root); err != nil {
+		return err
 	}
+	a.mu.Lock()
 	a.previous, a.signer = a.signer, s
 	a.log.Info("proxy intermediate", "serial", fmt.Sprintf("%x", s.cert.SerialNumber),
 		"names", strings.Join(s.cert.PermittedDNSDomains, " "),
@@ -490,9 +528,7 @@ func (a *Authority) ReleaseRoots() string {
 	if a == nil {
 		return ""
 	}
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return a.released
+	return a.roots.pem()
 }
 
 // rootsPEM is root and then each of extra, each once, as PEM blocks one after another; a nil
@@ -524,6 +560,10 @@ func rootsPEM(root *x509.Certificate, extra []*x509.Certificate) string {
 // signed again under the new one, so every handshake after a renewal shows the new chain, once
 // newSignerHold has passed since the new one's start (signerAt). Once the certificate's own life
 // is over there is nothing to sign with, and the handshake fails.
+//
+// A host outside the authority's own is refused, by the match the rules bind a host with
+// (proxyrules.HostBound): a mounted root constrains no name itself, so nothing else holds the
+// certificate of one policy generation to the hosts that generation binds.
 func (a *Authority) leaf(host string) (*tls.Certificate, error) {
 	now := a.clock.Now()
 	a.mu.Lock()
@@ -534,6 +574,9 @@ func (a *Authority) leaf(host string) (*tls.Certificate, error) {
 	}
 	if err := s.ended(now); err != nil {
 		return nil, err
+	}
+	if !proxyrules.HostBound(a.hosts, host) {
+		return nil, fmt.Errorf("the policy this certificate authority signs for binds no host %s, so it signs no certificate for it", host)
 	}
 	held, kept := a.leaves[host]
 	if kept && held.by == s && (now.Add(leafRenewBefore).Before(held.notAfter) || !s.leafEnd(now).After(held.notAfter)) {

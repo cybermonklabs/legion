@@ -123,7 +123,16 @@ func (g *rolledGrants) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID
 func (g *rolledGrants) ProxyPlaceholderGrant(ctx context.Context, placeholder string) (string, error) {
 	return g.machine.Load().ProxyPlaceholderGrant(ctx, placeholder)
 }
+
 func (g *rolledGrants) AirlockRules() proxyrules.Rules { return g.machine.Load().AirlockRules() }
+
+func (g *rolledGrants) HoldsPolicy(ctx context.Context, decided requests.AirlockPolicy) (bool, error) {
+	return g.machine.Load().HoldsPolicy(ctx, decided)
+}
+
+func (g *rolledGrants) HeadPolicy(ctx context.Context) (requests.AirlockPolicy, error) {
+	return g.machine.Load().HeadPolicy(ctx)
+}
 
 func (g *rolledGrants) ScopeTokenRefused(ctx context.Context, token string) []string {
 	return g.machine.Load().ScopeTokenRefused(ctx, token)

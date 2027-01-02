@@ -1,0 +1,17 @@
+# requests-revoke-holds-no-head: a person's revoke writes in a transaction that does not hold the policy head, so one an
+# activation overtakes withholds by the old profiles file and leaves a new profile's grant live.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestARevokeWithholdsByTheNewProfiles
+
+--- a/packages/envoy/internal/cipher/requests/revoke_approver.go
++++ b/packages/envoy/internal/cipher/requests/revoke_approver.go
+@@ -176,7 +176,8 @@
+ // this wrote them on, since a withheld name makes a box a predecessor whatever state it is in
+ // (adopt's withheld clause).
+ func (m *Machine) revokeJudged(ctx context.Context, set *policy.Set, grantID, login, actor string, judged grantJudged, standing approverStanding) error {
+-	tx, err := m.beginHeld(ctx, set)
++	// MUTANT: the transaction holds no head.
++	tx, err := m.Store.Pool.Begin(ctx)
+ 	if err != nil {
+ 		return err
+ 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/infra/barrierread"
 	"github.com/sjawhar/envoy/infra/buckets"
 	"github.com/sjawhar/envoy/infra/census"
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/fanoutcmd"
 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
 	"github.com/sjawhar/envoy/infra/render"
@@ -76,6 +77,12 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, open open
 	if len(args) > 0 && args[0] == "aws-role-token" {
 		return runAWSRoleToken(ctx, args[1:], stderr)
 	}
+	if len(args) > 0 && args[0] == core.CloudSQLBackupProbeName {
+		return newCloudSQLBackupProbe().run(ctx, args[1:], stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "ecs-task-arn" {
+		return runECSTaskARN(ctx, args[1:], stdout, stderr)
+	}
 	if len(args) == 1 && args[0] == "--version" {
 		if _, err := fmt.Fprintln(stdout, version); err != nil {
 			stderrf(stderr, "envoy-infra: could not print the version: %v\n", err)
@@ -85,7 +92,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, open open
 	}
 	help := len(args) > 0 && (args[0] == "-h" || args[0] == "-help" || args[0] == "--help")
 	if !help {
-		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, intake, routes, topology, census, barrier-read, step-read, accounts-compare, fanout, aws-role-token, or --version alone\n")
+		stderrf(stderr, "envoy-infra: the command is seed, render, buckets, intake, routes, topology, census, barrier-read, step-read, accounts-compare, fanout, aws-role-token, %s, ecs-task-arn, or --version alone\n", core.CloudSQLBackupProbeName)
 	}
 	stderrf(stderr, "usage: envoy-infra --version\n")
 	seed.Command(ctx, []string{"--help"}, stdout, stderr, open.stores)
@@ -99,6 +106,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer, open open
 	accountgate.Command(ctx, []string{"--help"}, stdout, stderr, open.cluster)
 	fanoutcmd.Command(ctx, []string{"--help"}, stdout, stderr)
 	awsRoleTokenUsage(stderr)
+	cloudSQLBackupProbeUsage(stderr)
+	ecsTaskARNUsage(stderr)
 	if help {
 		return 0
 	}

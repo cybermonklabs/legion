@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/cipher/store/policy_revisions.go
++++ b/packages/envoy/internal/cipher/store/policy_revisions.go
+@@ -698,7 +698,7 @@
+ 		head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest, r.Serves).Scan(&activated); err != nil {
+ 		return err
+ 	}
+-	if !slices.Equal(activated, []string{r.AccessDigest}) {
++	if false {
+ 		return fmt.Errorf("%w: generation %d at %s; start it with the settings that were activated, or give it that policy as its own",
+ 			policyrev.ErrCandidateAccess, head.ProfileGeneration, r.Serves)
+ 	}

@@ -28,6 +28,7 @@ type identityBootConfig struct {
 	SignInDomain          string
 	OIDCIssuers           []oidc.NamedIssuer
 	OIDCAudience          string
+	AWSServiceTokens      awsServiceTokenConfig
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
 	ProofOrigins          []string

@@ -212,11 +212,7 @@ func TestEachOfTheFiveFieldsIsRecorded(t *testing.T) {
 				if row == "configuration_only" {
 					r.loader.Configuration.SignInOff = true
 				}
-				var err error
-				c, err = r.start(r.loader)
-				if err != nil {
-					t.Fatal(err)
-				}
+				c = policytest.Bound(t, r.loader, r.st, r.clock)
 				wantRows = 0
 			default:
 				field := strings.TrimPrefix(row, "profile_")
@@ -229,11 +225,7 @@ func TestEachOfTheFiveFieldsIsRecorded(t *testing.T) {
 					entry = `{"name":"KEY","source":"KEY","proxy":"example","requesters":["ada@example.com"]}`
 				}
 				r.loader.Profiles = generation(t, 1, entry)
-				var err error
-				c, err = r.start(r.loader)
-				if err != nil {
-					t.Fatal(err)
-				}
+				c = policytest.Bound(t, r.loader, r.st, r.clock)
 			}
 			mustRefresh(t, c)
 			requireCounts(t, r, 2, wantRows)
@@ -456,6 +448,11 @@ func (r *revisionRig) gatedStart(loader policy.Loader, listed []secretstore.List
 	return entered, release, done
 }
 
+// TestProfileGenerationsCannotMoveBackwards: processes of generation 1 and generation 2 load over a
+// database with no head. The one that commits first takes the head. Where that is generation 1,
+// generation 2's start is refused (policyrev.ErrActivationRequired) and leaves the head there until
+// an activation raises it; where it is generation 2, generation 1's start is a configuration
+// conflict. Once the head is of generation 2, no later start of generation 1 moves it.
 // If this test fails because it is brittle, delete it.
 func TestProfileGenerationsCannotMoveBackwards(t *testing.T) {
 	t.Parallel()
@@ -470,27 +467,35 @@ func TestProfileGenerationsCannotMoveBackwards(t *testing.T) {
 			highEntered, highRelease, highDone := r.gatedStart(high, nil, nil)
 			testwait.Receive(t, "the generation-1 listing", lowEntered)
 			testwait.Receive(t, "the generation-2 listing", highEntered)
-			var lowPod, highPod startedPod
+			var second *policy.Current
 			if row == "lower_commits_first" {
 				close(lowRelease)
-				lowPod = testwait.Receive(t, "the generation-1 activation", lowDone)
+				if pod := testwait.Receive(t, "generation 1's start", lowDone); pod.err != nil {
+					t.Fatal(pod.err)
+				}
 				close(highRelease)
-				highPod = testwait.Receive(t, "the generation-2 activation", highDone)
+				if pod := testwait.Receive(t, "generation 2's start", highDone); !errors.Is(pod.err, policyrev.ErrActivationRequired) {
+					t.Fatalf("generation 2's start over generation 1 = %v; want %v", pod.err, policyrev.ErrActivationRequired)
+				}
+				if head := r.head(); head.ProfileGeneration != 1 {
+					t.Fatalf("generation 2's start left the head at generation %d; want 1 until an activation", head.ProfileGeneration)
+				}
+				second = policytest.Bound(t, high, r.st, r.clock)
 			} else {
 				close(highRelease)
-				highPod = testwait.Receive(t, "the generation-2 activation", highDone)
+				pod := testwait.Receive(t, "generation 2's start", highDone)
+				if pod.err != nil {
+					t.Fatal(pod.err)
+				}
+				second = pod.current
 				close(lowRelease)
-				lowPod = testwait.Receive(t, "the generation-1 activation", lowDone)
-			}
-			if highPod.err != nil {
-				t.Fatal(highPod.err)
+				if pod := testwait.Receive(t, "generation 1's start", lowDone); !errors.Is(pod.err, policyrev.ErrConfiguration) {
+					t.Fatalf("generation 1 after generation 2 = %v, want a configuration conflict", pod.err)
+				}
 			}
 			head := r.head()
-			if head.ProfileGeneration != 2 || highPod.current.Get().Head.Revision != head.Revision {
-				t.Fatalf("activation ended at generation %d revision %d, its pod at revision %d; want generation 2 at the head", head.ProfileGeneration, head.Revision, highPod.current.Get().Head.Revision)
-			}
-			if row == "higher_commits_first" && !errors.Is(lowPod.err, policyrev.ErrConfiguration) {
-				t.Fatalf("generation 1 after generation 2 = %v, want a configuration conflict", lowPod.err)
+			if head.ProfileGeneration != 2 || second.Get().Head.Revision != head.Revision {
+				t.Fatalf("the head is generation %d revision %d and generation 2's process is at revision %d; want generation 2 at the head", head.ProfileGeneration, head.Revision, second.Get().Head.Revision)
 			}
 			if _, err := r.start(low); !errors.Is(err, policyrev.ErrConfiguration) {
 				t.Fatalf("a later load at the lower generation = %v", err)
@@ -523,10 +528,7 @@ func TestRollbackUsesAHigherProfileGeneration(t *testing.T) {
 			entry = `{"name":"KEY","source":"KEY","proxy":"example","tier":"human"}`
 		}
 		l.Profiles = generation(t, n, entry)
-		c, err := r.start(l)
-		if err != nil {
-			t.Fatal(err)
-		}
+		c := policytest.Bound(t, l, r.st, r.clock)
 		want := policy.TierAgent
 		if n == 2 {
 			want = policy.TierHuman
@@ -620,6 +622,9 @@ func TestAFirstLoadWhoseStartHeadMovedLoadsAgain(t *testing.T) {
 	}
 }
 
+// TestOnlyAFullyLoadedProfileGenerationCanActivate: an activation of generation 1 moves nothing
+// where the candidate's list, its describe or the commit of its revision fails, and where the
+// candidate is no complete load.
 func TestOnlyAFullyLoadedProfileGenerationCanActivate(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"failed_list", "failed_describe", "failed_commit", "partial_reread"} {
@@ -641,12 +646,12 @@ func TestOnlyAFullyLoadedProfileGenerationCanActivate(t *testing.T) {
 				storetest.RejectRevisions(t, r.st)
 			}
 			if row == "partial_reread" {
-				candidate := policyrev.Candidate{Base: head.Revision, SnapshotDigest: "new", ProfileGeneration: 1, ConfigurationDigest: head.ConfigurationDigest}
-				if _, err := r.st.CommitPolicyRevision(t.Context(), candidate); !errors.Is(err, policyrev.ErrIncomplete) {
-					t.Fatalf("partial activation = %v", err)
+				candidate := policyrev.Candidate{Base: head.Revision, SnapshotDigest: "new", ProfileGeneration: 1, ProfileFileDigest: next.Profiles.FileDigest(), ConfigurationDigest: head.ConfigurationDigest}
+				if _, committed, err := r.st.ActivatePolicy(t.Context(), policytest.ActivationRequest(candidate, "https://a"), candidate); !errors.Is(err, policyrev.ErrIncomplete) || committed {
+					t.Fatalf("activating a partial load committed %t, %v; want %v", committed, err, policyrev.ErrIncomplete)
 				}
-			} else if c, err := r.start(next); err == nil {
-				t.Fatalf("generation 1 activated at revision %d although its load or commit failed", c.Get().Head.Revision)
+			} else if err := policytest.ActivateGeneration(t.Context(), next, r.st, r.clock); err == nil || !strings.Contains(err.Error(), "fixture") {
+				t.Fatalf("activating generation 1 = %v; want the fixture's own failure of its load or commit", err)
 			}
 			after := r.head()
 			if after.Revision != head.Revision || after.SnapshotDigest != head.SnapshotDigest || after.ProfileGeneration != head.ProfileGeneration ||
@@ -663,10 +668,10 @@ func TestOnlyAFullyLoadedProfileGenerationCanActivate(t *testing.T) {
 // as the broker reads it (config.LoadPolicyInputs) and boots the process cmd/cipherd builds from it
 // (configurationRig.deploy and machine); the fixture stores and the profiles file's entries stay as
 // the row arranged them. That process at the head's generation is refused
-// (policyrev.ErrConfiguration); at the next generation it activates, and the row's outcome then
-// shows the changed policy: the outcome under the row's first process differs from the one under
-// the activated process, which records its revision on each request. The excluded runtime rows
-// after them keep the configured identity.
+// (policyrev.ErrConfiguration); once the next generation is activated, the row's outcome shows the
+// changed policy: the outcome under the row's first process differs from the one under the
+// activated process, which records its revision on each request. The excluded runtime rows after
+// them keep the configured identity.
 func TestOneGenerationCannotNameDifferentPolicyConfigs(t *testing.T) {
 	t.Parallel()
 	for _, row := range configurationRows {
@@ -678,7 +683,7 @@ func TestOneGenerationCannotNameDifferentPolicyConfigs(t *testing.T) {
 			settings := with(deploymentSettings, c.base)
 			old := r.deploy(settings, generation(t, gen, c.profiles))
 			r.loader = old.loader
-			if got := c.outcome(r.current(), old); got != c.old {
+			if got := c.outcome(policytest.Bound(t, old.loader, r.st, r.clock), old); got != c.old {
 				t.Fatalf("under the first process the outcome is %q, want %q", got, c.old)
 			}
 			settings = with(settings, c.change)
@@ -686,10 +691,7 @@ func TestOneGenerationCannotNameDifferentPolicyConfigs(t *testing.T) {
 				t.Fatalf("configuration conflict started: %v", err)
 			}
 			changed := r.deploy(settings, generation(t, gen+1, c.profiles))
-			activated, err := r.start(changed.loader)
-			if err != nil {
-				t.Fatal(err)
-			}
+			activated := policytest.Bound(t, changed.loader, r.st, r.clock)
 			if activated.Get().Head.ConfigurationDigest == r.currentDigest() {
 				t.Fatal("higher generation did not bind changed configuration")
 			}
@@ -816,21 +818,15 @@ func (r *configurationRig) deploy(settings map[string]string, profiles policy.Pr
 	return d
 }
 
-// machine is the request machine d's process runs over current, as cmd/cipherd wires it: the
-// source rule of its store's two source prefixes, its service bindings and enrollers, its sign-in
-// switch, its GitHub-field settings, its azure-login secret, its minting sources and its
-// project-access client.
+// machine is the request machine d's process runs over current, as cmd/cipherd wires it: its
+// service bindings and its project-access client. Every setting of the policy configuration, and
+// the secret store, it reads off the set it decides under.
 func (r *configurationRig) machine(current *policy.Current, d deployment) *requests.Machine {
-	sourcePrefix, secondSourcePrefix := d.inputs.Secrets.SourcePrefixes()
 	return &requests.Machine{
-		Store: r.st, Policy: current, Secrets: d.loader.Store, Clock: r.clock, PendingTTL: 24 * time.Hour,
+		Store: r.st, Policy: current, Clock: r.clock, PendingTTL: 24 * time.Hour,
 		Audience: "https://revision-broker.example", Skew: time.Minute, Replay: (&enroll.Service{Store: r.st}).Replay,
-		Subjects: ciphertest.Identities(r.t), SourcePrefix: sourcePrefix, SecondSourcePrefix: secondSourcePrefix,
-		ServicesByAccount: d.inputs.ServicesByAccount, ServiceEnrollers: d.inputs.ServiceEnrollers,
-		SignInOff: d.inputs.Configuration.SignInOff, GitHubAppFieldOff: d.inputs.Configuration.GitHubAppFieldOff,
-		GitHubAppFieldRequesters: d.inputs.Configuration.GitHubAppFieldRequesters, GitHubAppFieldSecrets: d.inputs.Configuration.GitHubAppFieldSecrets,
-		AzureLoginSecret: d.inputs.Configuration.AzureLoginSecret, GoogleMintSources: d.inputs.Configuration.GoogleMintSources,
-		Projects: d.projects,
+		Subjects: ciphertest.Identities(r.t), ServicesByAccount: d.inputs.ServicesByAccount,
+		Projects: d.projects, ProjectsUnder: requests.ProjectsByPolicy,
 	}
 }
 
@@ -1009,9 +1005,9 @@ func (r *configurationRig) released(m *requests.Machine, g heldGrant) string {
 }
 
 // azureReleased is the outcome of an automatic release of AZURE_KEY, ada's own agent-tier
-// azure-login secret, granted at once through m: refused for want of a person's approval where
-// m.AzureLoginSecret names it, and past that gate to the minter, which this rig wires none of,
-// where it names none.
+// azure-login secret, granted at once through m: refused for want of a person's approval where the
+// policy's BROKER_AZURE_LOGIN_SECRET names it, and past that gate to the minter, which this rig
+// wires none of, where it names none.
 func (r *configurationRig) azureReleased(m *requests.Machine) string {
 	r.t.Helper()
 	g := r.granted(m, "AZURE_KEY")
@@ -1436,9 +1432,7 @@ func TestAPartialRereadOnAPodBehindTheHeadCommitsNothing(t *testing.T) {
 			if row == "immutable_generation" {
 				next := r.loader
 				next.Profiles = generation(t, 1, "")
-				if _, err := r.start(next); err != nil {
-					t.Fatal(err)
-				}
+				policytest.Bound(t, next, r.st, r.clock)
 			} else {
 				if row != "equal_notification" {
 					r.retag("OTHER", policy.TagOwner, "bob@example.com")
@@ -1853,11 +1847,14 @@ func TestABoundRereadCommitsAndPublishesOnlyWhatMoved(t *testing.T) {
 
 // storeActivation is a policy.Activation on the store's policy_replicas, as the broker's is: it
 // announces and withdraws its process's candidacy at its address, and each Wait marks entered and
-// answers what release sends, or its context's end. While withdrawFails is above zero, a
-// withdrawal fails, as one that timed out behind a commit holding the head does, and counts it.
+// answers what release sends, or its context's end. waits is set for a process that starts above
+// the head's generation: its row then names its generation with no served snapshot, and offers its
+// load as the process's candidate. While withdrawFails is above zero, a withdrawal fails, as one
+// that timed out behind a commit holding the head does, and counts it.
 type storeActivation struct {
 	st            *store.Store
 	row           store.PolicyReplica
+	waits         bool
 	entered       chan struct{}
 	release       chan error
 	withdrawFails atomic.Int32
@@ -1875,9 +1872,18 @@ func (a *storeActivation) Announce(ctx context.Context, candidacy policy.Candida
 		return a.announceFails
 	}
 	row := a.row
-	row.ProfileGeneration, row.ProfileFileDigest, row.ConfigurationDigest, row.SnapshotDigest =
-		candidacy.Generation, candidacy.ProfileFile, candidacy.Configuration, candidacy.Snapshot
-	return a.st.BeatPolicyReplica(ctx, row)
+	row.ProfileGeneration, row.ProfileFileDigest, row.ConfigurationDigest = candidacy.Generation, candidacy.ProfileFile, candidacy.Configuration
+	if a.waits {
+		row.PreparedGeneration, row.PreparedProfileFileDigest, row.PreparedConfigurationDigest, row.PreparedSnapshotDigest =
+			candidacy.Generation, candidacy.ProfileFile, candidacy.Configuration, candidacy.Snapshot
+	} else {
+		row.SnapshotDigest = candidacy.Snapshot
+	}
+	err := a.st.BeatPolicyReplica(ctx, row)
+	if errors.Is(err, store.ErrReplicaMissing) {
+		_, err = a.st.RegisterPolicyReplica(ctx, row)
+	}
+	return err
 }
 
 func (a *storeActivation) Withdraw(ctx context.Context) error {
@@ -1903,12 +1909,14 @@ func (a *storeActivation) Wait(ctx context.Context, _ policy.Candidacy) error {
 // switchedStore answers as its Store does, counting each List, until off is set, and then refuses
 // every List: a secret store that has stopped answering. While held is set, a List marks listing
 // and waits for its context's end instead: a store that does not answer yet. While answerHeld is
-// set, it answers as a store does that gives its last result (secretstore.HeldLister).
+// set, it answers as a store does that gives its last result (secretstore.HeldLister). onList, where
+// it is set, runs in each List that answers; a test sets it while no List runs.
 type switchedStore struct {
 	secretstore.Store
 	off, held, answerHeld atomic.Bool
 	lists                 atomic.Int32
 	listing               chan struct{}
+	onList                func()
 }
 
 func (s *switchedStore) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
@@ -1921,6 +1929,9 @@ func (s *switchedStore) List(ctx context.Context, prefix string, opts secretstor
 		return nil, errors.New("the secret store does not answer")
 	}
 	s.lists.Add(1)
+	if s.onList != nil {
+		s.onList()
+	}
 	return s.Store.List(ctx, prefix, opts)
 }
 
@@ -1929,86 +1940,165 @@ func (s *switchedStore) ListHeld(ctx context.Context, prefix string, opts secret
 	return listings, s.answerHeld.Load(), err
 }
 
+// rollRig is a revisionRig whose database records a process of profile generation 1 at address a
+// (a-old) and one at address b (b-old), neither of which holds a candidate, and which starts their
+// replacements at generation 2 on switched. Its clock starts at the present, since an activation
+// holds a candidate's age to the database's clock.
+type rollRig struct {
+	*revisionRig
+	two      policy.Profiles
+	booted   policyrev.Head
+	switched *switchedStore
+}
+
+func newRollRig(t *testing.T) *rollRig {
+	t.Helper()
+	r := &rollRig{revisionRig: newRevisionRig(t), two: generation(t, 2, "")}
+	r.clock = clocktest.New(time.Now().UTC().Truncate(time.Microsecond))
+	r.switched = &switchedStore{Store: r.loader.Store, listing: make(chan struct{}, 1)}
+	for _, process := range []*storeActivation{r.at("a-old", "https://a"), r.at("b-old", "https://b")} {
+		old := r.loader
+		old.Profiles, old.Activation = generation(t, 1, ""), process
+		current, err := r.start(old)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if current.Staged() {
+			t.Fatal("a process of the head's generation is staged")
+		}
+		if err := current.Activate(t.Context(), t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r.booted = r.head()
+	return r
+}
+
+// at is a process at serves. Each row says that its process serves requests, which cmd/cipherd says
+// only once Activate has returned: these tests are of the wait inside Activate, and the store's own
+// tests hold an activation to a process that serves at each address.
+func (r *rollRig) at(process, serves string) *storeActivation {
+	return &storeActivation{st: r.st, entered: make(chan struct{}, 1), release: make(chan error, 1),
+		row: store.PolicyReplica{Process: process, Serves: serves, Serving: true, LiveFor: time.Hour}}
+}
+
+// replacement is the loader of a process of generation 2 that takes part through activation.
+func (r *rollRig) replacement(activation *storeActivation) policy.Loader {
+	activation.waits = true
+	loader := r.loader
+	loader.Profiles, loader.Store, loader.Activation = r.two, r.switched, activation
+	return loader
+}
+
+// stopOld takes both generation-1 processes off the inventory, as their clean stops do.
+func (r *rollRig) stopOld() {
+	r.t.Helper()
+	for _, process := range []string{"a-old", "b-old"} {
+		if err := r.st.EndPolicyReplica(r.t.Context(), process); err != nil {
+			r.t.Fatal(err)
+		}
+	}
+}
+
+// activate runs the activation of the candidate current holds, at both addresses.
+func (r *rollRig) activate(current *policy.Current) (policyrev.ActivationReceipt, error) {
+	r.t.Helper()
+	candidate, _, held := current.PreparedCandidate()
+	if !held {
+		r.t.Fatal("the process holds no candidate to activate")
+	}
+	receipt, _, err := r.st.ActivatePolicy(r.t.Context(), policytest.ActivationRequest(candidate, "https://a", "https://b"), candidate)
+	return receipt, err
+}
+
+// requireRefused fails unless the activation of current's candidate is refused for each of lags,
+// not for the process holder, which offers it, and leaves the head as it booted.
+func (r *rollRig) requireRefused(current *policy.Current, holder string, lags ...string) {
+	r.t.Helper()
+	_, err := r.activate(current)
+	if !errors.Is(err, policyrev.ErrActivationIncomplete) || strings.Contains(err.Error(), "process "+holder+" ") {
+		r.t.Fatalf("activating what %s offers = %v; want %v, with %s not named", holder, err, policyrev.ErrActivationIncomplete, holder)
+	}
+	for _, lag := range lags {
+		if !strings.Contains(err.Error(), lag) {
+			r.t.Fatalf("activating what %s offers = %v; want it to name %q", holder, err, lag)
+		}
+	}
+	if head := r.head(); head.Revision != r.booted.Revision || head.ProfileGeneration != 1 {
+		r.t.Fatalf("a refused activation left the head at revision %d, generation %d; want revision %d at generation 1", head.Revision, head.ProfileGeneration, r.booted.Revision)
+	}
+}
+
+// offers is the snapshot digest process's row offers as its candidate, and "" for none.
+func (r *rollRig) offers(process string) string {
+	r.t.Helper()
+	var snapshot string
+	if err := r.st.Pool.QueryRow(r.t.Context(), `select prepared_snapshot_digest from policy_replicas where process = $1`, process).Scan(&snapshot); err != nil {
+		r.t.Fatalf("read %s's row: %v", process, err)
+	}
+	return snapshot
+}
+
+// awaitWait waits for a's process to enter its Wait, and fails if its Activate answers first.
+func awaitWait(t *testing.T, what string, a *storeActivation, done chan error) {
+	t.Helper()
+	testwait.UntilBeforeAnswer(t, what, "Activate", done, func() (struct{}, bool) {
+		return struct{}{}, len(a.entered) > 0
+	})
+	<-a.entered
+}
+
 // TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne: a process at address a and one at
 // address b serve profile generation 1, each announced by its Activate. a's replacement starts at
 // generation 2: its first load commits nothing and leaves it staged, its Get a set of no revision,
 // the head at generation 1, and a Refresh before its offer prepares again rather than publish. Its
-// Activate offers its prepared snapshot at a and waits, with b alone waited at, and from then on
-// its Refresh refuses.
+// Activate offers its prepared snapshot at a and waits, and from then on its Refresh refuses. An
+// activation of that snapshot is refused, since both old processes hold no candidate and b has no
+// process that does.
 //
-//   - cut_over: b's replacement stages and offers the same snapshot at b; then the secret store
-//     stops answering. b's replacement commits its prepared load and a's adopts that head, each
-//     publishing generation 2 with no read of the store.
-//   - won_before_withdraw: as cut_over, but a's Wait then answers policy.ErrPrepareAgain with the
-//     store not answering: a withdraws its offer, finds the head is the snapshot it holds, and
+//   - cut_over: b's replacement offers the same snapshot at b and both old processes stop; then the
+//     secret store stops answering. The activation counts both replacements, and each adopts the
+//     head it left with no read of the store.
+//   - won_before_withdraw: as cut_over, but a's Wait ends at its bound (context.DeadlineExceeded)
+//     after the activation: a withdraws its offer, finds the head is the snapshot it holds, and
 //     adopts it with no read of the store.
-//   - withdrawn_while_preparing: b's replacement offers the same snapshot; a's Wait answers
-//     policy.ErrPrepareAgain, and a withdraws its offer and then waits in its List. b's commit of
-//     that snapshot, which counted a's offer before, now waits at a, and the head stays at
-//     generation 1.
-//   - prepare_again: a's Wait answers policy.ErrPrepareAgain, and a's replacement loads again and
-//     offers its candidacy anew rather than refuse the start.
+//   - withdrawn_while_preparing: with both old processes stopped, a's Wait ends at its bound, and a
+//     withdraws its offer and then waits in its List. b keeps waiting, and the store refuses an activation of b's snapshot because a has no candidate.
+//   - prepare_again: a's Wait ends at its bound, and a's replacement loads again and offers its
+//     candidacy anew rather than refuse the start.
 //   - stale: the clock passes policy.PrepareEvery before Activate, and a's replacement loads again
 //     before it offers anything.
 //   - stopped: a signal while a's replacement waits ends its Activate with ErrActivationStopped,
 //     the head left as it was.
 //   - stopped_before: a signal before Activate ends it at once, with nothing offered.
 //   - no_activation: a Loader with no Activation is never staged, and NewCurrent fails with the
-//     commit's error, which waits at a and at b alike.
+//     commit's refusal, policyrev.ErrActivationRequired.
 func TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"cut_over", "won_before_withdraw", "withdrawn_while_preparing", "prepare_again", "stale", "stopped", "stopped_before", "no_activation"} {
 		t.Run(row, func(t *testing.T) {
 			t.Parallel()
-			r := newRevisionRig(t)
-			at := func(process, serves string) *storeActivation {
-				return &storeActivation{st: r.st, entered: make(chan struct{}, 1), release: make(chan error, 1),
-					row: store.PolicyReplica{Process: process, Serves: serves, LiveFor: time.Hour}}
-			}
-			one, two := generation(t, 1, ""), generation(t, 2, "")
-			for _, process := range []*storeActivation{at("a-old", "https://a"), at("b-old", "https://b")} {
-				old := r.loader
-				old.Profiles, old.Activation = one, process
-				current, err := r.start(old)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if current.Staged() {
-					t.Fatalf("a process of the head's generation is staged")
-				}
-				if err := current.Activate(t.Context(), t.Context()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			booted := r.head()
-
-			switched := &switchedStore{Store: r.loader.Store, listing: make(chan struct{}, 1)}
-			replacement := func(activation *storeActivation) policy.Loader {
-				loader := r.loader
-				loader.Profiles, loader.Store, loader.Activation = two, switched, activation
-				return loader
-			}
-			newA := at("a-new", "https://a")
+			r := newRollRig(t)
+			newA := r.at("a-new", "https://a")
 			if row == "no_activation" {
-				loader := replacement(newA)
+				loader := r.replacement(newA)
 				loader.Activation = nil
-				_, err := r.start(loader)
-				if !errors.Is(err, policyrev.ErrActivationWaiting) || !strings.Contains(err.Error(), "https://a") || !strings.Contains(err.Error(), "https://b") {
-					t.Fatalf("NewCurrent with no Activation = %v; want %v naming a and b", err, policyrev.ErrActivationWaiting)
+				if _, err := r.start(loader); !errors.Is(err, policyrev.ErrActivationRequired) {
+					t.Fatalf("NewCurrent with no Activation = %v; want %v", err, policyrev.ErrActivationRequired)
 				}
 				return
 			}
-			currentA, err := r.start(replacement(newA))
+			currentA, err := r.start(r.replacement(newA))
 			if err != nil {
 				t.Fatal(err)
 			}
-			lists := switched.lists.Load()
-			if err := currentA.Refresh(t.Context()); err != nil || !currentA.Staged() || currentA.Get() == nil || currentA.Get().Head.Revision != 0 || switched.lists.Load() != lists+1 {
+			lists := r.switched.lists.Load()
+			if err := currentA.Refresh(t.Context()); err != nil || !currentA.Staged() || currentA.Get() == nil || currentA.Get().Head.Revision != 0 || r.switched.lists.Load() != lists+1 {
 				t.Fatalf("a's replacement's Refresh before its offer = %v, leaving staged %t, publishing %v, after %d Lists; want it staged, publishing a set of no revision, having listed once more",
-					err, currentA.Staged(), currentA.Get(), switched.lists.Load()-lists)
+					err, currentA.Staged(), currentA.Get(), r.switched.lists.Load()-lists)
 			}
-			if head := r.head(); head.Revision != booted.Revision || head.ProfileGeneration != 1 {
-				t.Fatalf("a's replacement's NewCurrent left the head at revision %d, generation %d; want revision %d at generation 1", head.Revision, head.ProfileGeneration, booted.Revision)
+			if head := r.head(); head.Revision != r.booted.Revision || head.ProfileGeneration != 1 {
+				t.Fatalf("a's replacement's NewCurrent left the head at revision %d, generation %d; want revision %d at generation 1", head.Revision, head.ProfileGeneration, r.booted.Revision)
 			}
 			until, signal := context.WithCancel(t.Context())
 			defer signal()
@@ -2017,52 +2107,43 @@ func TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne(t *testing.T) 
 				if err := currentA.Activate(t.Context(), until); !errors.Is(err, policy.ErrActivationStopped) {
 					t.Fatalf("Activate signalled before it ran = %v; want %v", err, policy.ErrActivationStopped)
 				}
-				if rows := r.replicaRows(t, "a-new"); rows != 0 {
-					t.Fatalf("Activate signalled before it ran wrote %d rows; want none", rows)
+				var rows int
+				if err := r.st.Pool.QueryRow(t.Context(), `select count(*) from policy_replicas where process = 'a-new'`).Scan(&rows); err != nil || rows != 0 {
+					t.Fatalf("Activate signalled before it ran wrote %d rows, %v; want none", rows, err)
 				}
 				return
 			}
 			if row == "stale" {
 				r.clock.Advance(policy.PrepareEvery)
 			}
-			lists = switched.lists.Load()
+			lists = r.switched.lists.Load()
 			doneA := make(chan error, 1)
 			go func() { doneA <- currentA.Activate(t.Context(), until) }()
-			awaitWait := func(what string, a *storeActivation, done chan error) {
-				t.Helper()
-				testwait.UntilBeforeAnswer(t, what, "Activate", done, func() (struct{}, bool) {
-					return struct{}{}, len(a.entered) > 0
-				})
-				<-a.entered
-			}
-			awaitWait("a's replacement's Activate to wait", newA, doneA)
-			if listed := switched.lists.Load() - lists; row == "stale" && listed != 1 || row != "stale" && listed != 0 {
+			awaitWait(t, "a's replacement's Activate to wait", newA, doneA)
+			if listed := r.switched.lists.Load() - lists; row == "stale" && listed != 1 || row != "stale" && listed != 0 {
 				t.Fatalf("a's replacement listed %d times before its first offer; want %d", listed, map[bool]int{true: 1}[row == "stale"])
 			}
 			if !errors.Is(currentA.Refresh(t.Context()), policy.ErrPolicyStale) {
 				t.Fatalf("a's replacement's Refresh once its offer has begun did not refuse")
 			}
-			offered := r.replicaSnapshot(t, "a-new")
-			candidate := policyrev.Candidate{ProfileGeneration: 2, ProfileFileDigest: two.FileDigest(), ConfigurationDigest: r.configurationDigest(t), SnapshotDigest: offered}
-			if waiting, err := r.st.ActivationWaiting(t.Context(), candidate); err != nil || !slices.Equal(waiting, []string{"https://b"}) {
-				t.Fatalf("a's replacement waits at %v, %v; want b alone, a having its replacement", waiting, err)
-			}
+			offered := r.offers("a-new")
+			r.requireRefused(currentA, "a-new", "process a-old ", "process b-old ", "https://b: no process of this candidate")
 			switch row {
 			case "stopped":
 				signal()
 				if err := testwait.Receive(t, "Activate's answer", doneA); !errors.Is(err, policy.ErrActivationStopped) {
 					t.Fatalf("Activate signalled while it waited = %v; want %v", err, policy.ErrActivationStopped)
 				}
-				if head := r.head(); head.Revision != booted.Revision {
-					t.Fatalf("a stopped activation left the head at revision %d; want %d", head.Revision, booted.Revision)
+				if head := r.head(); head.Revision != r.booted.Revision {
+					t.Fatalf("a stopped activation left the head at revision %d; want %d", head.Revision, r.booted.Revision)
 				}
 				return
 			case "prepare_again", "stale":
 				if row == "prepare_again" {
-					newA.release <- policy.ErrPrepareAgain
-					awaitWait("a's replacement to load again and wait anew", newA, doneA)
+					newA.release <- context.DeadlineExceeded
+					awaitWait(t, "a's replacement to load again and wait anew", newA, doneA)
 				}
-				if got := r.replicaSnapshot(t, "a-new"); got != offered || offered == "" {
+				if got := r.offers("a-new"); got != offered || offered == "" {
 					t.Fatalf("a's replacement offers snapshot %q after loading again over an unchanged store; want %q", got, offered)
 				}
 				signal()
@@ -2070,8 +2151,8 @@ func TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne(t *testing.T) 
 				return
 			}
 
-			newB := at("b-new", "https://b")
-			currentB, err := r.start(replacement(newB))
+			newB := r.at("b-new", "https://b")
+			currentB, err := r.start(r.replacement(newB))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2079,24 +2160,23 @@ func TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne(t *testing.T) 
 			defer signalB()
 			doneB := make(chan error, 1)
 			go func() { doneB <- currentB.Activate(t.Context(), untilB) }()
-			awaitWait("b's replacement's Activate to wait", newB, doneB)
-			if got := r.replicaSnapshot(t, "b-new"); got != offered {
+			awaitWait(t, "b's replacement's Activate to wait", newB, doneB)
+			if got := r.offers("b-new"); got != offered {
 				t.Fatalf("b's replacement offers snapshot %s; want a's %s, both loads having read one store", got, offered)
 			}
+			r.stopOld()
 			if row == "withdrawn_while_preparing" {
-				switched.held.Store(true)
-				newA.release <- policy.ErrPrepareAgain
-				testwait.Receive(t, "a's replacement's List after it withdrew", switched.listing)
-				if got := r.replicaSnapshot(t, "a-new"); got != "" {
+				r.switched.held.Store(true)
+				newA.release <- context.DeadlineExceeded
+				testwait.Receive(t, "a's replacement's List after it withdrew", r.switched.listing)
+				if got := r.offers("a-new"); got != "" {
 					t.Fatalf("a's replacement offers %q while it lists again; want its offer withdrawn", got)
 				}
-				newB.release <- nil
-				awaitWait("b's replacement's commit to wait and its Activate to wait anew", newB, doneB)
-				if head := r.head(); head.Revision != booted.Revision {
-					t.Fatalf("b's replacement committed revision %d over a's withdrawn offer; want the head left at %d", head.Revision, booted.Revision)
-				}
-				if waiting, err := r.st.ActivationWaiting(t.Context(), candidate); err != nil || !slices.Equal(waiting, []string{"https://a"}) {
-					t.Fatalf("with a's offer withdrawn, a commit of the snapshot waits at %v, %v; want a alone", waiting, err)
+				r.requireRefused(currentB, "b-new", "process a-new ", "https://a: no process of this candidate")
+				select {
+				case err := <-doneB:
+					t.Fatalf("b's replacement's Activate answered before a commit: %v", err)
+				default:
 				}
 				signal()
 				signalB()
@@ -2104,13 +2184,17 @@ func TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne(t *testing.T) 
 				testwait.Receive(t, "b's replacement's Activate", doneB)
 				return
 			}
-			switched.off.Store(true)
+			r.switched.off.Store(true)
+			receipt, err := r.activate(currentA)
+			if err != nil || len(receipt.Processes) != 2 {
+				t.Fatalf("the activation both replacements offer = %+v, %v; want it committed, counting the two", receipt, err)
+			}
 			newB.release <- nil
 			if err := testwait.Receive(t, "b's replacement's Activate", doneB); err != nil {
-				t.Fatalf("b's replacement's Activate with the store not answering = %v; want its prepared load committed", err)
+				t.Fatalf("b's replacement's Activate with the store not answering = %v; want the head adopted", err)
 			}
 			if row == "won_before_withdraw" {
-				newA.release <- policy.ErrPrepareAgain
+				newA.release <- context.DeadlineExceeded
 			} else {
 				newA.release <- nil
 			}
@@ -2119,9 +2203,9 @@ func TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne(t *testing.T) 
 			}
 			head := r.head()
 			for name, current := range map[string]*policy.Current{"a": currentA, "b": currentB} {
-				if head.ProfileGeneration != 2 || head.SnapshotDigest != offered || current.Get().Head.Revision != head.Revision || current.Staged() {
-					t.Fatalf("%s's replacement publishes revision %d (staged %t) and the head is revision %d at generation %d; want it publishing the head of generation 2 and snapshot %s",
-						name, current.Get().Head.Revision, current.Staged(), head.Revision, head.ProfileGeneration, offered)
+				if head.ProfileGeneration != 2 || head.SnapshotDigest != offered || head.Revision != receipt.Revision || current.Get().Head.Revision != head.Revision || current.Staged() {
+					t.Fatalf("%s's replacement publishes revision %d (staged %t) and the head is revision %d at generation %d; want it publishing the activation's revision %d, of generation 2 and snapshot %s",
+						name, current.Get().Head.Revision, current.Staged(), head.Revision, head.ProfileGeneration, receipt.Revision, offered)
 				}
 			}
 		})
@@ -2132,20 +2216,20 @@ func TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne(t *testing.T) 
 // TestAProcessActivatesItsGenerationOnlyOnceEveryAddressHasOne, a and b serve generation 1 and a's
 // replacement at generation 2 is staged and offers its snapshot.
 //
-//   - withdraw_fails: b's replacement offers the same snapshot. a's Wait answers
-//     policy.ErrPrepareAgain, its withdrawal fails as one that timed out behind a commit does, and
-//     the store stops answering Lists. a keeps its candidate and pauses policy.RetryWithdraw; b
-//     commits the snapshot a's offer still counted for; once the pause ends, a withdraws, finds the
-//     snapshot it holds has won, and adopts it with no List.
+//   - withdraw_fails: b's replacement offers the same snapshot and both old processes stop. a's
+//     Wait ends at its bound, its withdrawal fails as one that timed out behind a commit does, and
+//     the store stops answering Lists. a keeps its candidate and pauses policy.RetryWithdraw; the
+//     activation counts the offer a could not take back; once the pause ends, a withdraws, finds
+//     the snapshot it holds has won, and adopts it with no List.
 //   - held_catch_up: a's catch-up Refresh before its offer gets the store's last result, no full
 //     load; Activate loads again before it offers anything, so it never offers a candidate the
 //     store would refuse to activate.
-//   - expires_waiting_for_lock: b's address offers the same snapshot, and a's commit of it waits for
-//     the head, which the test holds for update, until a's load turns policy.PrepareEvery old: the
-//     commit is rolled back, the head stays at generation 1, and once the head is let go a loads
-//     again and offers a fresh candidate.
-//   - expires_before_its_offer: a's Announce waits, as it does while the NATS hub refuses the
-//     process, until a's load turns policy.PrepareEvery old: a records no offer of that load, and
+//   - expires_waiting_for_lock: the activation has committed, and a peer has committed a later
+//     revision of generation 2 since, so a loads again and commits what it finds, as every load of
+//     an active generation does. That commit waits for the head, which the test holds for update,
+//     until a's load turns policy.PrepareEvery old: it is rolled back, and once the head is let go a
+//     loads again and commits that load, whose listing alone validates the head.
+//   - expires_before_its_offer: a's Announce waits, as it does while the replica registration is blocked, until a's load turns policy.PrepareEvery old: a records no offer of that load, and
 //     loads again before it announces anything.
 //   - offer_not_recorded: the write of a's offer ends at a time limit of its own, as it does on a
 //     store that does not answer: Activate fails with that error and loads nothing.
@@ -2154,52 +2238,22 @@ func TestAStagedProcessOffersAndCommitsOnlyWhatItCanStandBehind(t *testing.T) {
 	for _, row := range []string{"withdraw_fails", "held_catch_up", "expires_waiting_for_lock", "expires_before_its_offer", "offer_not_recorded"} {
 		t.Run(row, func(t *testing.T) {
 			t.Parallel()
-			r := newRevisionRig(t)
-			at := func(process, serves string) *storeActivation {
-				return &storeActivation{st: r.st, entered: make(chan struct{}, 1), release: make(chan error, 1),
-					row: store.PolicyReplica{Process: process, Serves: serves, LiveFor: time.Hour}}
-			}
-			one, two := generation(t, 1, ""), generation(t, 2, "")
-			for _, process := range []*storeActivation{at("a-old", "https://a"), at("b-old", "https://b")} {
-				old := r.loader
-				old.Profiles, old.Activation = one, process
-				current, err := r.start(old)
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := current.Activate(t.Context(), t.Context()); err != nil {
-					t.Fatal(err)
-				}
-			}
-			booted := r.head()
-			switched := &switchedStore{Store: r.loader.Store, listing: make(chan struct{}, 1)}
-			replacement := func(activation *storeActivation) policy.Loader {
-				loader := r.loader
-				loader.Profiles, loader.Store, loader.Activation = two, switched, activation
-				return loader
-			}
-			awaitWait := func(what string, a *storeActivation, done chan error) {
-				t.Helper()
-				testwait.UntilBeforeAnswer(t, what, "Activate", done, func() (struct{}, bool) {
-					return struct{}{}, len(a.entered) > 0
-				})
-				<-a.entered
-			}
-			newA := at("a-new", "https://a")
-			currentA, err := r.start(replacement(newA))
+			r := newRollRig(t)
+			newA := r.at("a-new", "https://a")
+			currentA, err := r.start(r.replacement(newA))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if row == "held_catch_up" {
-				switched.answerHeld.Store(true)
+				r.switched.answerHeld.Store(true)
 				if err := currentA.Refresh(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				switched.answerHeld.Store(false)
+				r.switched.answerHeld.Store(false)
 			}
 			until, signal := context.WithCancel(t.Context())
 			defer signal()
-			lists := switched.lists.Load()
+			lists := r.switched.lists.Load()
 			switch row {
 			case "expires_before_its_offer":
 				newA.holds.Store(1)
@@ -2210,7 +2264,7 @@ func TestAStagedProcessOffersAndCommitsOnlyWhatItCanStandBehind(t *testing.T) {
 				if err := testwait.Receive(t, "Activate to refuse the start", refused); !errors.Is(err, newA.announceFails) {
 					t.Fatalf("Activate whose offer could not be recorded = %v; want %v", err, newA.announceFails)
 				}
-				if listed := switched.lists.Load() - lists; listed != 0 {
+				if listed := r.switched.lists.Load() - lists; listed != 0 {
 					t.Fatalf("a's replacement listed %d times after its offer could not be recorded; want its start refused", listed)
 				}
 				return
@@ -2218,53 +2272,75 @@ func TestAStagedProcessOffersAndCommitsOnlyWhatItCanStandBehind(t *testing.T) {
 			doneA := make(chan error, 1)
 			go func() { doneA <- currentA.Activate(t.Context(), until) }()
 			if row == "expires_before_its_offer" {
-				awaitWait("a's replacement's Announce to wait", newA, doneA)
+				awaitWait(t, "a's replacement's Announce to wait", newA, doneA)
 				r.clock.Advance(policy.PrepareEvery - time.Nanosecond)
-				if rows, listed := r.replicaRows(t, "a-new"), switched.lists.Load()-lists; rows != 0 || listed != 0 {
+				var rows int
+				if err := r.st.Pool.QueryRow(t.Context(), `select count(*) from policy_replicas where process = 'a-new'`).Scan(&rows); err != nil {
+					t.Fatal(err)
+				}
+				if listed := r.switched.lists.Load() - lists; rows != 0 || listed != 0 {
 					t.Fatalf("a's replacement wrote %d rows and listed %d times while its Announce waited; want neither", rows, listed)
 				}
 				r.clock.Advance(time.Nanosecond)
-				awaitWait("a's replacement to load again and offer", newA, doneA)
-				if listed := switched.lists.Load() - lists; listed != 1 || r.replicaSnapshot(t, "a-new") == "" {
+				awaitWait(t, "a's replacement to load again and offer", newA, doneA)
+				if listed := r.switched.lists.Load() - lists; listed != 1 || r.offers("a-new") == "" {
 					t.Fatalf("a's replacement listed %d times before its first offer; want one load after the first turned old", listed)
 				}
 				signal()
 				testwait.Receive(t, "a's replacement's Activate", doneA)
 				return
 			}
-			awaitWait("a's replacement's Activate to wait", newA, doneA)
-			offered := r.replicaSnapshot(t, "a-new")
+			awaitWait(t, "a's replacement's Activate to wait", newA, doneA)
+			offered := r.offers("a-new")
 			if row == "held_catch_up" {
-				if listed := switched.lists.Load() - lists; listed != 1 || offered == "" {
+				if listed := r.switched.lists.Load() - lists; listed != 1 || offered == "" {
 					t.Fatalf("a's replacement listed %d times before its first offer, of snapshot %q; want one full load first", listed, offered)
 				}
 				signal()
 				testwait.Receive(t, "a's replacement's Activate", doneA)
 				return
 			}
+			r.stopOld()
 
 			if row == "expires_waiting_for_lock" {
-				candidacy := policy.Candidacy{Generation: 2, ProfileFile: two.FileDigest(), Configuration: r.configurationDigest(t), Snapshot: offered}
-				if err := at("b-new", "https://b").Announce(t.Context(), candidacy); err != nil {
+				candidate, _, _ := currentA.PreparedCandidate()
+				atB := r.at("b-new", "https://b")
+				atB.waits = true
+				if err := atB.Announce(t.Context(), policy.Candidacy{Generation: candidate.ProfileGeneration, ProfileFile: candidate.ProfileFileDigest,
+					Configuration: candidate.ConfigurationDigest, Snapshot: candidate.SnapshotDigest}); err != nil {
 					t.Fatal(err)
 				}
+				if _, err := r.activate(currentA); err != nil {
+					t.Fatal(err)
+				}
+				ofTwo := r.loader
+				ofTwo.Profiles = r.two
+				peer, err := r.start(ofTwo)
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.retag("KEY", policy.TagTier, policy.TierHuman)
+				mustRefresh(t, peer)
+				moved := r.head()
+				r.retag("OTHER", policy.TagOwner, "bob@example.com")
+
 				holder, err := r.st.Pool.Begin(t.Context())
 				if err != nil {
 					t.Fatal(err)
 				}
 				defer func() { _ = holder.Rollback(context.WithoutCancel(t.Context())) }()
-				if _, err := holder.Exec(t.Context(), `select from policy_head where singleton for update`); err != nil {
-					t.Fatal(err)
+				locked := make(chan error, 1)
+				r.switched.onList = func() {
+					r.switched.onList = nil
+					_, err := holder.Exec(t.Context(), `select from policy_head where singleton for update`)
+					locked <- err
 				}
 				newA.release <- nil
-				testwait.Until(t, "a's commit to wait for the head's lock", func() (int, bool) {
-					var waiting int
-					if err := r.st.Pool.QueryRow(t.Context(), `select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`).Scan(&waiting); err != nil {
-						t.Fatal(err)
-					}
-					return waiting, waiting > 0
-				})
-				lists = switched.lists.Load()
+				if err := testwait.Receive(t, "the head to be held while a's replacement lists", locked); err != nil {
+					t.Fatal(err)
+				}
+				storetest.AwaitLockWaiters(t, r.st.Pool, holder, 1)
+				lists = r.switched.lists.Load()
 				r.clock.Advance(policy.PrepareEvery)
 				testwait.Until(t, "a's expired commit to give up the head's lock", func() (int, bool) {
 					var waiting int
@@ -2276,29 +2352,30 @@ func TestAStagedProcessOffersAndCommitsOnlyWhatItCanStandBehind(t *testing.T) {
 				if err := holder.Rollback(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				awaitWait("a's replacement to load again and offer anew", newA, doneA)
-				if head := r.head(); head.Revision != booted.Revision || head.ProfileGeneration != 1 {
-					t.Fatalf("a's commit of a load PrepareEvery old landed: the head is revision %d at generation %d; want revision %d at generation 1", head.Revision, head.ProfileGeneration, booted.Revision)
+				if err := testwait.Receive(t, "a's replacement's Activate", doneA); err != nil {
+					t.Fatalf("a's replacement's Activate once the head was let go = %v; want its next load committed", err)
 				}
-				if listed := switched.lists.Load() - lists; listed != 1 {
-					t.Fatalf("a's replacement listed %d times after its expired commit; want one load before it offers again", listed)
+				if listed := r.switched.lists.Load() - lists; listed != 1 {
+					t.Fatalf("a's replacement listed %d times after its expired commit; want one load before it commits again", listed)
 				}
-				signal()
-				testwait.Receive(t, "a's replacement's Activate", doneA)
+				if head := r.head(); head.Revision != moved.Revision+1 || !head.ValidatedAt.Equal(r.clock.Now()) || currentA.Get().Head.Revision != head.Revision {
+					t.Fatalf("the head is revision %d validated at %s and a's replacement publishes %d; want revision %d, validated by the listing that began at %s, published",
+						head.Revision, head.ValidatedAt, currentA.Get().Head.Revision, moved.Revision+1, r.clock.Now())
+				}
 				return
 			}
 
-			newB := at("b-new", "https://b")
-			currentB, err := r.start(replacement(newB))
+			newB := r.at("b-new", "https://b")
+			currentB, err := r.start(r.replacement(newB))
 			if err != nil {
 				t.Fatal(err)
 			}
 			doneB := make(chan error, 1)
 			go func() { doneB <- currentB.Activate(t.Context(), t.Context()) }()
-			awaitWait("b's replacement's Activate to wait", newB, doneB)
+			awaitWait(t, "b's replacement's Activate to wait", newB, doneB)
 			newA.withdrawFails.Store(1)
-			switched.held.Store(true)
-			newA.release <- policy.ErrPrepareAgain
+			r.switched.held.Store(true)
+			newA.release <- context.DeadlineExceeded
 			pause := testwait.Until(t, "a's replacement to pause after its failed withdrawal", func() (time.Time, bool) {
 				var at time.Time
 				found := false
@@ -2313,15 +2390,18 @@ func TestAStagedProcessOffersAndCommitsOnlyWhatItCanStandBehind(t *testing.T) {
 				})
 				return at, found
 			})
+			if _, err := r.activate(currentB); err != nil {
+				t.Fatalf("the activation while a's replacement has not taken its offer back = %v; want it to count that offer", err)
+			}
 			newB.release <- nil
 			if err := testwait.Receive(t, "b's replacement's Activate", doneB); err != nil {
-				t.Fatalf("b's replacement's Activate = %v; want the snapshot a still offered committed", err)
+				t.Fatalf("b's replacement's Activate = %v; want the head adopted", err)
 			}
 			r.clock.Set(pause)
 			if err := testwait.Receive(t, "a's replacement's Activate", doneA); err != nil {
 				t.Fatalf("a's replacement's Activate after its failed withdrawal = %v; want the snapshot it holds adopted", err)
 			}
-			if len(switched.listing) != 0 {
+			if len(r.switched.listing) != 0 {
 				t.Fatalf("a's replacement listed the store after its withdrawal failed; want it to keep its candidate")
 			}
 			if head := r.head(); head.SnapshotDigest != offered || currentA.Get().Head.Revision != head.Revision || currentA.Staged() {
@@ -2330,34 +2410,4 @@ func TestAStagedProcessOffersAndCommitsOnlyWhatItCanStandBehind(t *testing.T) {
 			}
 		})
 	}
-}
-
-// replicaRows is how many policy_replicas rows process has.
-func (r *revisionRig) replicaRows(t *testing.T, process string) int {
-	t.Helper()
-	var rows int
-	if err := r.st.Pool.QueryRow(t.Context(), `select count(*) from policy_replicas where process = $1`, process).Scan(&rows); err != nil {
-		t.Fatal(err)
-	}
-	return rows
-}
-
-// replicaSnapshot is the snapshot digest process's row offers.
-func (r *revisionRig) replicaSnapshot(t *testing.T, process string) string {
-	t.Helper()
-	var snapshot string
-	if err := r.st.Pool.QueryRow(t.Context(), `select snapshot_digest from policy_replicas where process = $1`, process).Scan(&snapshot); err != nil {
-		t.Fatalf("read %s's row: %v", process, err)
-	}
-	return snapshot
-}
-
-// configurationDigest is the digest of the rig's policy configuration.
-func (r *revisionRig) configurationDigest(t *testing.T) string {
-	t.Helper()
-	_, digest, err := r.loader.Configuration.Descriptor()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return digest
 }

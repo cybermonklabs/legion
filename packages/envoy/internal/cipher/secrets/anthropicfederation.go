@@ -23,7 +23,6 @@ const anthropicJWTBearer = "urn:ietf:params:oauth:grant-type:jwt-bearer"
 const anthropicTokenPrefix = "sk-ant-oat01-"
 
 type AnthropicFederation struct {
-	Accounts      map[string]string
 	IdentityToken func(account string) (string, error)
 	TokenURL      string
 	HTTP          *http.Client
@@ -120,7 +119,7 @@ func (m *AnthropicFederation) federation(req MintRequest) (AnthropicFederationVa
 	if err != nil {
 		return AnthropicFederationValue{}, "", err
 	}
-	bound, err := boundAccount(m.Accounts, req, parsed.AnthropicFederation.ServiceAccount)
+	bound, err := boundAccount(req, parsed.AnthropicFederation.ServiceAccount)
 	if err != nil {
 		return AnthropicFederationValue{}, "", err
 	}

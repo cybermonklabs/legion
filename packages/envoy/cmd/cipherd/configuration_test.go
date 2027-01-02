@@ -153,7 +153,7 @@ func bootConfiguration(t *testing.T, cfg config.Config) (configurationBoot, stri
 		t.Fatalf("the head's configuration digest is %s, want %s, the digest of the configuration the boot was built from", got, digest)
 	}
 	fresh := func(context.Context, string, time.Time) (bool, error) { return true, nil }
-	return configurationBoot{cfg: cfg, st: st, current: current, machine: newRequestMachine(cfg, st, current, secretStore, fresh, nil, nil, nil, nil, nil)}, digest
+	return configurationBoot{cfg: cfg, st: st, current: current, machine: newRequestMachine(cfg, st, current, fresh, nil, nil, nil, nil, nil)}, digest
 }
 
 func servedOutcome(name, id string) func(*testing.T, configurationBoot) string {
@@ -169,10 +169,13 @@ func servedOutcome(name, id string) func(*testing.T, configurationBoot) string {
 	}
 }
 
+// mintOutcome gives each minter the binding a release would: the one the published policy's own
+// configuration makes (requests.mintRequest).
 func mintOutcome(t *testing.T, b configurationBoot) string {
+	bound := b.current.Get().Configuration().ServiceAccounts[devBoundSecret]
 	var answers []string
 	for _, secretType := range []string{policy.TypeGoogleServiceAccount, policy.TypeAnthropicFederation} {
-		_, err := b.machine.Minters[secretType].Mint(t.Context(), secrets.MintRequest{Name: devBoundSecret, Source: devBoundSecret, Type: secretType, HumanTier: true, Value: policytest.TypeValue(secretType)})
+		_, err := b.machine.Minters[secretType].Mint(t.Context(), secrets.MintRequest{Name: devBoundSecret, Source: devBoundSecret, Type: secretType, HumanTier: true, Value: policytest.TypeValue(secretType), BoundAccount: bound, NameAccount: bound})
 		switch {
 		case errors.Is(err, secrets.ErrMintNotBound) && strings.Contains(err.Error(), "binds no Google service account"):
 			answers = append(answers, secretType+" unbound")
@@ -186,7 +189,8 @@ func mintOutcome(t *testing.T, b configurationBoot) string {
 }
 
 func azureLoginOutcome(t *testing.T, b configurationBoot) string {
-	_, err := b.machine.Minters[policy.TypeAzureLogin].Mint(t.Context(), secrets.MintRequest{Name: azureSecret, Source: azureSecret, Type: policy.TypeAzureLogin, Value: policytest.TypeValue(policy.TypeAzureLogin)})
+	_, err := b.machine.Minters[policy.TypeAzureLogin].Mint(t.Context(), secrets.MintRequest{Name: azureSecret, Source: azureSecret, Type: policy.TypeAzureLogin, Value: policytest.TypeValue(policy.TypeAzureLogin),
+		AzureLoginSecret: b.current.Get().Configuration().AzureLoginSecret})
 	switch {
 	case errors.Is(err, secrets.ErrMintRefused) && strings.Contains(err.Error(), "requires the configured human-tier secret"):
 		return "the projected token's secret"

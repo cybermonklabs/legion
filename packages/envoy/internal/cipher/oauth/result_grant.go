@@ -12,17 +12,19 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
 const resultGrantMaxLifetime = 15 * time.Minute
 
 const resultValueSlot = "value"
 
+// AirlockSettings is how the broker serves the results capability. Entry is its entry under the set
+// a trade is decided under, as ApproveSettings.Entry is.
 type AirlockSettings struct {
+	Entry         func(set *policy.Set) (MintedEntry, bool)
 	ProxyURL      string
 	ProxyRoots    func() string
-	ResultHosts   []string
-	EntryDigest   string
 	GrantLifetime time.Duration
 }
 
@@ -56,7 +58,7 @@ func (p *Provider) resultGrantLifetime() time.Duration {
 	return min(resultGrantMaxLifetime, p.accessLifetime)
 }
 
-func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, claims oauthwire.Claims) (string, oauthstore.MintedGrant, error) {
+func (p *Provider) writeResultGrant(ctx context.Context, entry MintedEntry, request oauth2.Requester, session *oauthstore.ExchangeSession, claims oauthwire.Claims) (string, oauthstore.MintedGrant, error) {
 	held, err := placeholder.Mint(placeholder.MintedPrefix(oauthwire.AirlockResultsWord))
 	if err != nil {
 		return "", oauthstore.MintedGrant{}, err
@@ -67,7 +69,7 @@ func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requeste
 		ID: uuid.NewString(), PlaceholderSHA256: placeholder.Hash(held),
 		Subject: session.Subject, Session: claims.Session, Principal: session.Principal,
 		Scopes: []string(request.GetGrantedScopes()), Claims: claims,
-		EntryDigest: p.airlock.EntryDigest, ExpiresAt: expires,
+		EntryDigest: entry.Digest, ExpiresAt: expires,
 	}
 	if err := p.store.CreateResultGrant(ctx, grant); err != nil {
 		return "", oauthstore.MintedGrant{}, err
@@ -76,10 +78,19 @@ func (p *Provider) writeResultGrant(ctx context.Context, request oauth2.Requeste
 }
 
 func (p *Provider) grantResult(ctx context.Context, request oauth2.Requester, session *oauthstore.ExchangeSession, claims oauthwire.Claims) (map[string]any, error) {
-	if p.airlock == nil {
+	set, err := p.policySet(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var entry MintedEntry
+	served := p.airlock != nil
+	if served {
+		entry, served = p.airlock.Entry(set)
+	}
+	if !served {
 		return nil, oauth2.ErrServerError.WithHint("This broker's proxy binds no " + oauthwire.AirlockResultsName + ", so it grants no result entry's run a placeholder.")
 	}
-	held, grant, err := p.writeResultGrant(ctx, request, session, claims)
+	held, grant, err := p.writeResultGrant(ctx, entry, request, session, claims)
 	if err != nil {
 		return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
 	}
@@ -92,7 +103,7 @@ func (p *Provider) grantResult(ctx context.Context, request oauth2.Requester, se
 		oauthwire.ExtraProxy: oauthwire.AirlockRelease{
 			ProxyURL: p.airlock.ProxyURL, CACertificate: p.airlock.proxyRoots(), ProxyPassword: held,
 			Names: map[string]oauthwire.AirlockName{oauthwire.AirlockResultsName: {
-				Value: held, Slots: map[string]string{resultValueSlot: held}, Hosts: p.airlock.ResultHosts,
+				Value: held, Slots: map[string]string{resultValueSlot: held}, Hosts: entry.Hosts,
 			}},
 		},
 	}, nil

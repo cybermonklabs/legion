@@ -364,26 +364,38 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithDebug("The registered-session handler made no delegation decision."))
 		return
 	}
-	expectProjects(ctx, session.Decided.Projects)
-	if err := p.heldRefusal(ctx, session.Decided.Person); err != nil {
-		if refused := oauth2.ErrorToRFC6749Error(err); refused.ErrorField == oauthwire.MembershipHeld {
-			err = delegationRefusal(oauthwire.DelegationSubjectHeld, refused.GetDescription())
+	ask := func(ctx context.Context) error {
+		expectProjects(ctx, session.Decided.Projects)
+		if err := p.heldRefusal(ctx, session.Decided.Person); err != nil {
+			if refused := oauth2.ErrorToRFC6749Error(err); refused.ErrorField == oauthwire.MembershipHeld {
+				err = delegationRefusal(oauthwire.DelegationSubjectHeld, refused.GetDescription())
+			}
+			return err
 		}
-		p.writeDelegationError(w, r, request, actor, true, err)
-		return
-	}
-	if err := p.projectAccess(ctx, oauthwire.SubjectTokenTypeRegisteredSession, session.Principal, session.Decided); err != nil {
+		err := p.projectAccess(ctx, oauthwire.SubjectTokenTypeRegisteredSession, session.Principal, session.Decided)
 		if errors.Is(err, projectaccess.ErrNotVisible) || errors.Is(err, projectaccess.ErrListRequired) {
 			err = delegationRefusal(oauthwire.DelegationSubjectProjectUnseen,
 				fmt.Sprintf("The subject's person %s cannot see %s, the project of its current entry.", session.Decided.Person, strings.Join(session.Decided.Projects, " ")))
 		}
+		return err
+	}
+	if err := ask(ctx); err != nil {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
 	session.StartAccessLifetime(p.exchange.lifetimeClock().Now())
-	txCtx, err := p.store.BeginTX(ctx)
+	actorSignature := p.strategy.AccessTokenSignature(ctx, r.PostForm.Get("actor_token"))
+	var lockActor func() error
+	txCtx, err := p.beginUnder(ctx, "", func(tx context.Context) error {
+		var err error
+		lockActor, err = p.store.HoldDelegationActor(tx, actorSignature)
+		if err != nil {
+			return oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
+		}
+		return nil
+	}, ask)
 	if err != nil {
-		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
 	committed := false
@@ -392,16 +404,11 @@ func (p *Provider) delegationGrant(w http.ResponseWriter, r *http.Request) {
 			_ = p.store.Rollback(txCtx)
 		}
 	}()
-	actorSignature := p.strategy.AccessTokenSignature(ctx, r.PostForm.Get("actor_token"))
-	if err := p.store.HoldDelegationActor(txCtx, actorSignature); err != nil {
-		p.writeDelegationError(w, r, request, actor, true, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
-		return
-	}
 	if err := p.holdAccess(txCtx, session.Decided); err != nil {
 		p.writeDelegationError(w, r, request, actor, true, err)
 		return
 	}
-	if err := p.store.LockDelegationActor(txCtx, actorSignature); err != nil {
+	if err := lockActor(); err != nil {
 		if errors.Is(err, oauth2.ErrNotFound) {
 			err = delegationRefusal(oauthwire.DelegationActorNotADaemon, "The actor's own Legion daemon token is no longer live.")
 			actor = nil

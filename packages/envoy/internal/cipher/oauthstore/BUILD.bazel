@@ -61,6 +61,7 @@ go_test(
         "service_end_test.go",
         "session_actor_test.go",
         "session_held_kind_test.go",
+        "session_name_lock_test.go",
         "session_pane_test.go",
         "session_signin_take_test.go",
         "store_test.go",

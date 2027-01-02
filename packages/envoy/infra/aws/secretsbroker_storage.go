@@ -193,7 +193,8 @@ func (b *brokerBuild) newAurora() error {
 	if err != nil {
 		return err
 	}
-	monitoring, err := b.newBrokerRole("aurora-monitoring-role", brokerAuroraMonitoringRole, "", "monitoring.rds.amazonaws.com", "-db", b.args.PermissionsBoundaryArn, false)
+	monitoring, err := b.newBrokerRole("aurora-monitoring-role", brokerAuroraMonitoringRole, b.args.AuroraMonitoringRolePath,
+		"monitoring.rds.amazonaws.com", "-db", b.args.PermissionsBoundaryArn, false)
 	if err != nil {
 		return err
 	}

@@ -43,7 +43,7 @@ var nameConstraintsOID = []int{2, 5, 29, 30}
 type CAOptions struct {
 	// Names are the policy's permitted names, which every certificate carries as its name
 	// constraints whatever the request asked for, as a pool's baseline values overwrite a
-	// request's. None issues the names the request asked for.
+	// request's. None issues the names the request asked for. SetPoolNames gives one pool others.
 	Names []string
 	// Now is the clock the certificates are dated by, and nil is time.Now. The local stack
 	// moves it with the broker's own (BROKER_PROXY_TEST_CLOCK_OFFSET_FILE).
@@ -59,10 +59,12 @@ type CAStand struct {
 	// maxLifetime is CAOptions.MaxLifetime, caMaxLifetime where that is zero.
 	maxLifetime time.Duration
 
-	mu      sync.Mutex
-	names   []string
-	failing bool
-	issued  []*x509.Certificate
+	mu    sync.Mutex
+	names []string
+	// poolNames is the names of each pool with a policy of its own, by its resource name.
+	poolNames map[string][]string
+	failing   bool
+	issued    []*x509.Certificate
 }
 
 // NewCAStand builds one, with a test root of its own, which Root answers.
@@ -79,7 +81,7 @@ func NewCAStand(o CAOptions) (*CAStand, error) {
 	if maxLifetime <= 0 {
 		maxLifetime = caMaxLifetime
 	}
-	return &CAStand{root: root, now: now, maxLifetime: maxLifetime, names: slices.Clone(o.Names)}, nil
+	return &CAStand{root: root, now: now, maxLifetime: maxLifetime, names: slices.Clone(o.Names), poolNames: map[string][]string{}}, nil
 }
 
 // Root is the root every certificate the stand issues chains to, the one a client trusts the
@@ -94,12 +96,20 @@ func (c *CAStand) Fail(failing bool) {
 	c.failing = failing
 }
 
-// SetNames replaces the policy's names, which is how a change of the profiles file applies the
-// pool's issuance policy before it rolls the brokers.
+// SetNames replaces the names of the policy of each pool that has none of its own (SetPoolNames).
 func (c *CAStand) SetNames(names []string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.names = slices.Clone(names)
+}
+
+// SetPoolNames gives pool, a pool's resource name, a policy of its own with names, and no names
+// takes it away again. Every pool of the stand signs under its one root, so two of them are the
+// pools of two policy generations that bind different hosts.
+func (c *CAStand) SetPoolNames(pool string, names []string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.poolNames[pool] = slices.Clone(names)
 }
 
 // Issued is every certificate the stand has issued, in order.
@@ -109,8 +119,9 @@ func (c *CAStand) Issued() []*x509.Certificate {
 	return slices.Clone(c.issued)
 }
 
-// Answer is the stand's answer: POST /fail, POST /answer and POST /policy ({"names": [...]})
-// set what it answers, and the certificate request is answered under that.
+// Answer is the stand's answer: POST /fail, POST /answer and POST /policy ({"names": [...]}, with
+// "pool" for the policy of one pool alone) set what it answers, and the certificate request is
+// answered under that.
 func (c *CAStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) bool {
 	if seen.Method != http.MethodPost {
 		return false
@@ -122,14 +133,19 @@ func (c *CAStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) b
 		return true
 	case "/policy":
 		var body struct {
+			Pool  string   `json:"pool,omitempty"`
 			Names []string `json:"names"`
 		}
 		if err := json.Unmarshal([]byte(seen.Body), &body); err != nil {
 			writeCAError(w, http.StatusBadRequest, "INVALID_ARGUMENT", "the policy is no JSON object of names: "+err.Error())
 			return true
 		}
-		c.SetNames(body.Names)
-		writeCAJSON(w, http.StatusOK, map[string][]string{"names": body.Names})
+		if body.Pool == "" {
+			c.SetNames(body.Names)
+		} else {
+			c.SetPoolNames(body.Pool, body.Names)
+		}
+		writeCAJSON(w, http.StatusOK, body)
 		return true
 	}
 	match := caCertificatesPath.FindStringSubmatch(seen.Path)
@@ -144,6 +160,9 @@ func (c *CAStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) b
 func (c *CAStand) answerCertificate(w http.ResponseWriter, seen Request, pool string) {
 	c.mu.Lock()
 	failing, names := c.failing, slices.Clone(c.names)
+	if own := c.poolNames[pool]; len(own) > 0 {
+		names = slices.Clone(own)
+	}
 	c.mu.Unlock()
 	if failing {
 		writeCAError(w, http.StatusServiceUnavailable, "UNAVAILABLE", "the stand-in Certificate Authority Service fails every request until POST /answer")

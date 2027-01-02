@@ -1,0 +1,15 @@
+# proxy-upgrade-untracked: an upgraded connection leaves the drain's registry as net/http hands it
+# over, as before, so nothing of the drain ends it.
+# must fail: TestShutdownEndsAnUpgradedCallAndWaitsForItsCompletionLine
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/proxy.go
++++ b/packages/envoy/internal/cipher/proxy/proxy.go
+@@ -539,6 +539,7 @@
+ 				// An upgrade: net/http neither closes the connection at a drain nor waits for
+ 				// it, so it stays in open until its handler returns (record).
+ 				s.conns.Delete(c)
++				s.forget(c)
+ 			case http.StateClosed:
+ 				s.conns.Delete(c)
+ 				s.forget(c)

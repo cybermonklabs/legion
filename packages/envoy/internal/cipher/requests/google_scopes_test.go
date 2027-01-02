@@ -70,7 +70,10 @@ func TestAScopesTagChangeEndsTheGrantsDecidedUnderTheOldScopes(t *testing.T) {
 			source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 			source.Tags[policy.TagScopes] = c.sourceScopes
 			fixtureStore(machine).Put(source)
-			machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store, policytest.ProfilesFile(c.profiles), fixtureService)
+			configure(t, machine, policytest.ProfilesFile(c.profiles),
+				func(settings *policy.Configuration) {
+					settings.ServiceAccounts = map[string]string{"GCP_FLEET": account}
+				})
 			var mu sync.Mutex
 			var asked [][]string
 			iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -87,7 +90,6 @@ func TestAScopesTagChangeEndsTheGrantsDecidedUnderTheOldScopes(t *testing.T) {
 			t.Cleanup(iam.Close)
 			minter := &secrets.GoogleServiceAccount{
 				BaseURL: iam.URL, HTTP: iam.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "broker-own-not-a-secret"}),
-				Accounts: map[string]string{"GCP_FLEET": account},
 			}
 			machine.Minters = map[string]TypeMinter{policy.TypeGoogleServiceAccount: {Mint: minter.Mint, Metadata: minter.Metadata}}
 			hour := 3600
@@ -172,7 +174,7 @@ func newSingleTokenFixture(t *testing.T, tag, profiles bool, beforeAnswer func(i
 	}))
 	t.Cleanup(iam.Close)
 	f.minter = &secrets.GoogleServiceAccount{
-		BaseURL: iam.URL, HTTP: iam.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "broker-own-not-a-secret"}), Accounts: accounts,
+		BaseURL: iam.URL, HTTP: iam.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "broker-own-not-a-secret"}),
 	}
 	return f
 }
@@ -429,8 +431,8 @@ func TestOneLiveTokenStillBlocksAnAliasAfterRemovingTheTags(t *testing.T) {
 // GCP_SOURCE, each bound to mintSourceTarget; its profiles file serves GCP_PROFILE over
 // GCP_SOURCE. BROKER_SERVICE_ACCOUNT_MINT_SOURCES names singleTokenAccount as the minting source
 // of GCP_READER, a stored name, and of GCP_PROFILE, a profile, each by the name a session asks
-// for. The machine and the minter read one map of minting sources, as cipherd wires them. asked
-// returns each IAM call so far as the account and the lifetime asked.
+// for. The machine reads the captured policy's minting sources and passes them to the minter.
+// asked returns each IAM call so far as the account and the lifetime asked.
 type mintSourceBroker struct {
 	m      *Machine
 	cur    *policy.Current
@@ -472,8 +474,9 @@ func newMintSourceBroker(t *testing.T, tagged bool) mintSourceBroker {
 		_ = json.NewEncoder(w).Encode(secrets.GenerateAccessTokenAnswer{AccessToken: "minted-" + strconv.Itoa(n), ExpireTime: expiry.Format(time.RFC3339)})
 	}))
 	t.Cleanup(iam.Close)
-	minter := &secrets.GoogleServiceAccount{BaseURL: iam.URL, HTTP: iam.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "broker-own-not-a-secret"}),
-		Accounts: accounts, MintSources: mintSources}
+	minter := &secrets.GoogleServiceAccount{
+		BaseURL: iam.URL, HTTP: iam.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "broker-own-not-a-secret"}),
+	}
 	st, err := store.Open(t.Context(), storetest.URL(t))
 	if err != nil {
 		t.Fatal(err)
@@ -483,9 +486,8 @@ func newMintSourceBroker(t *testing.T, tagged bool) mintSourceBroker {
 	m := &Machine{
 		Store: st, Policy: cur, Secrets: secretStore, PendingTTL: time.Hour, Audience: testAudience,
 		Skew: time.Minute, Replay: replayer(st), Subjects: identities(t),
-		Chain:             NewChainVerifier(st, testAudience, time.Minute, cur),
-		Minters:           map[string]TypeMinter{policy.TypeGoogleServiceAccount: {Mint: minter.Mint, Metadata: minter.Metadata}},
-		GoogleMintSources: mintSources,
+		Chain:   NewChainVerifier(st, testAudience, time.Minute, cur),
+		Minters: map[string]TypeMinter{policy.TypeGoogleServiceAccount: {Mint: minter.Mint, Metadata: minter.Metadata}},
 	}
 	return mintSourceBroker{m: m, cur: cur, store: secretStore, first: first, expiry: expiry, asked: func() []string {
 		mu.Lock()
@@ -657,6 +659,9 @@ func TestOneLiveTokenDiscardsMintsAfterAFenceOrRevoke(t *testing.T) {
 				next := f.loader
 				next.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, second.Policy, policytest.ProfilesFile()))
 				change = func() error {
+					if err := policytest.ActivateGeneration(t.Context(), next, second.Store, nil); err != nil {
+						return err
+					}
 					cur, err := policy.NewCurrentOn(t.Context(), policytest.Bind(next, second.Store), time.Hour, nil)
 					if err == nil {
 						second.Policy = cur
@@ -764,7 +769,7 @@ func TestOneLiveTokenKeepsOnlyTheReservationAfterAnUnansweredMint(t *testing.T) 
 		_ = conn.Close()
 	}))
 	t.Cleanup(iam.Close)
-	minter := &secrets.GoogleServiceAccount{BaseURL: iam.URL, HTTP: iam.Client(), Source: f.minter.Source, Accounts: f.minter.Accounts}
+	minter := &secrets.GoogleServiceAccount{BaseURL: iam.URL, HTTP: iam.Client(), Source: f.minter.Source}
 	first.Minters[policy.TypeGoogleServiceAccount] = TypeMinter{Mint: minter.Mint}
 	enrollment, key := newEnrollment(t, first.Store, "session", "first", new(fixtureOperator), nil)
 	grant := approvedSingleTokenGrant(t, first, "GCP_FIRST", enrollment, fixtureOperator, key)
@@ -813,8 +818,10 @@ func TestOneLiveTokenKeepsOnlyTheReservationAfterAnUnansweredMint(t *testing.T) 
 // rather than being refused ACCOUNT_TOKEN_PENDING for the reservation's minute.
 func TestOneLiveTokenClearsTheFirstReservationWhenALaterNameFails(t *testing.T) {
 	t.Parallel()
+	const otherAccount = "other-robot@example-project.iam.gserviceaccount.com"
 	f := newSingleTokenFixture(t, true, false, nil)
-	f.loader.Store.(*memory.Store).Put(policytest.TypeSecret("GCP_OTHER", fixtureOperator, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"other-robot@example-project.iam.gserviceaccount.com"}`))
+	f.loader.Store.(*memory.Store).Put(policytest.TypeSecret("GCP_OTHER", fixtureOperator, policy.TierHuman, policy.TypeGoogleServiceAccount, `{"service_account":"`+otherAccount+`"}`))
+	f.loader.Configuration.ServiceAccounts["GCP_OTHER"] = otherAccount
 	m := f.broker(t)
 	var mu sync.Mutex
 	var minted []string

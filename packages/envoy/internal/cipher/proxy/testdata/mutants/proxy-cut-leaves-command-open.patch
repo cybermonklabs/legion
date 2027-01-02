@@ -7,14 +7,15 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -1239,9 +1239,7 @@
+@@ -1386,9 +1386,10 @@
  	}
  	controller := http.NewResponseController(c.w)
  	_ = controller.SetReadDeadline(pastDeadline)
--	if c.started {
--		_ = controller.SetWriteDeadline(pastDeadline)
--	}
-+	// MUTANT: no write deadline, so a write of the answer waiting on the command waits on.
+-	if c.started || c.writingInformational {
++	// MUTANT: no write deadline for the final answer, so a write waiting on the command waits on.
++	if c.writingInformational {
+ 		_ = controller.SetWriteDeadline(pastDeadline)
+ 	}
  }
  
  // finish marks the call's handler as returned, after which stop leaves the writer alone.

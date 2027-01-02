@@ -92,6 +92,14 @@ type WebhookListenerArgs struct {
 	SenderMessagesPerMinute  *int     `pulumi:"senderMessagesPerMinute,optional"`
 	SenderMessageBurst       *int     `pulumi:"senderMessageBurst,optional"`
 
+	OidcIssuer        string                  `pulumi:"oidcIssuer,optional"`
+	OidcAudience      string                  `pulumi:"oidcAudience,optional"`
+	OidcAccounts      []string                `pulumi:"oidcAccounts,optional"`
+	AwsOidcIssuer     pulumi.StringInput      `pulumi:"awsOidcIssuer,optional"`
+	AwsOidcAudience   string                  `pulumi:"awsOidcAudience,optional"`
+	AwsOidcRoles      pulumi.StringArrayInput `pulumi:"awsOidcRoles,optional"`
+	DispatchPrincipal pulumi.StringInput      `pulumi:"dispatchPrincipal,optional"`
+
 	AlarmTopicArn        pulumi.StringInput `pulumi:"alarmTopicArn,optional"`
 	AlarmTopicEncryption string             `pulumi:"alarmTopicEncryption,optional"`
 	Administrators       []string           `pulumi:"administrators,optional"`
@@ -308,12 +316,18 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		webhookArns.ToStringMapOutput(),
 		seedArn,
 		region,
+		cmp.Or[pulumi.StringInput](args.AwsOidcIssuer, pulumi.String("")).ToStringOutput(),
+		cmp.Or[pulumi.StringArrayInput](args.AwsOidcRoles, pulumi.StringArray{}).ToStringArrayOutput(),
+		cmp.Or[pulumi.StringInput](args.DispatchPrincipal, pulumi.String("")).ToStringOutput(),
 	).ApplyT(func(v []any) (string, error) {
 		natsUrls, logGroupName, tokenArn, webhookSecretArns, seed, region := v[0].([]string), v[1].(string), v[2].(string),
 			v[3].(map[string]string), v[4].(string), v[5].(string)
+		env := args.environment(natsUrls)
+		env.AwsOidcIssuer, env.AwsOidcAudience = v[6].(string), args.AwsOidcAudience
+		env.AwsOidcRoles, env.DispatchPrincipal = v[7].([]string), v[8].(string)
 		c := rendering.ListenerContainer{
 			Image:             args.Image,
-			Env:               args.environment(natsUrls),
+			Env:               env,
 			WebhookSecretArns: webhookSecretArns,
 			ApiTokenSecretArn: tokenArn,
 			LogGroup:          logGroupName,
@@ -556,6 +570,15 @@ func (args *WebhookListenerArgs) validate() (bool, error) {
 	if err := args.environment(nil).Check(); err != nil {
 		return false, err
 	}
+	awsAudience := strings.TrimSpace(args.AwsOidcAudience)
+	switch {
+	case args.AwsOidcIssuer == nil && (args.AwsOidcAudience != "" || args.AwsOidcRoles != nil):
+		return false, core.InputErrorf("awsOidcIssuer", "awsOidcIssuer is required for AWS role authentication")
+	case args.AwsOidcIssuer != nil && awsAudience == "":
+		return false, core.InputErrorf("awsOidcAudience", "awsOidcAudience is required with awsOidcIssuer")
+	case args.AwsOidcIssuer != nil && args.AwsOidcRoles == nil:
+		return false, core.InputErrorf("awsOidcRoles", "awsOidcRoles must list at least one IAM role with awsOidcIssuer")
+	}
 	if err := rendering.CheckListenerLogGroup(args.LogGroupName); err != nil {
 		return false, core.InputErrorf("logGroupName", "logGroupName: %w", err)
 	}
@@ -622,6 +645,9 @@ func (args *WebhookListenerArgs) environment(natsUrls []string) rendering.Listen
 		MentionTrigger:          args.MentionTrigger,
 		SenderMessagesPerMinute: args.SenderMessagesPerMinute,
 		SenderMessageBurst:      args.SenderMessageBurst,
+		OidcIssuer:              args.OidcIssuer,
+		OidcAudience:            args.OidcAudience,
+		OidcAccounts:            args.OidcAccounts,
 		Settings: core.ListenerConfig{
 			SOCKS5Proxy:    args.Socks5Proxy,
 			StreamMaxBytes: orInt(args.StreamMaxBytes, 0), NotificationsRetention: args.NotificationsRetention,

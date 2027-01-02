@@ -121,7 +121,7 @@ func (s *Service) AtEdge() *Service {
 }
 
 func (s *Service) verifyLauncherRequest(ctx context.Context, compact string, now time.Time, check func(record.RequestObject) error) (record.RequestObject, error) {
-	obj, err := s.checkLauncherRequest(compact, now, check)
+	obj, err := s.checkLauncherRequest(ctx, compact, now, check)
 	if err != nil {
 		return record.RequestObject{}, err
 	}
@@ -135,7 +135,7 @@ func (s *Service) verifyLauncherRequest(ctx context.Context, compact string, now
 	return obj, nil
 }
 
-func (s *Service) checkLauncherRequest(compact string, now time.Time, check func(record.RequestObject) error) (record.RequestObject, error) {
+func (s *Service) checkLauncherRequest(ctx context.Context, compact string, now time.Time, check func(record.RequestObject) error) (record.RequestObject, error) {
 	obj, err := record.VerifyRequestObject(compact, s.Audience, s.Skew, now)
 	if err != nil {
 		return record.RequestObject{}, err
@@ -143,10 +143,10 @@ func (s *Service) checkLauncherRequest(compact string, now time.Time, check func
 	if len(obj.Details) != 1 || obj.Details[0].Type != record.KindLauncherCredential {
 		return record.RequestObject{}, fmt.Errorf("%w: exactly one launcher_credential detail is required", record.ErrRequestInvalid)
 	}
-	if s.Enroll.Projects != nil {
-		if err := record.CheckReasonProjects(obj.Reason); err != nil {
-			return record.RequestObject{}, err
-		}
+	// The cap on the projects a reason names is that of a policy that checks projects. Only a reason
+	// over it asks which policy is committed, since that answer is a read of the database.
+	if err := record.CheckReasonProjects(obj.Reason); err != nil && s.Enroll.ProjectAccess(s.Enroll.ShownPolicy(ctx)) != nil {
+		return record.RequestObject{}, err
 	}
 	if err := check(obj); err != nil {
 		return record.RequestObject{}, err
@@ -154,12 +154,12 @@ func (s *Service) checkLauncherRequest(compact string, now time.Time, check func
 	return obj, nil
 }
 
-func (s *Service) CheckPersonLogin(compact, dpopJKT, scope string, now time.Time) error {
+func (s *Service) CheckPersonLogin(ctx context.Context, compact, dpopJKT, scope string, now time.Time) error {
 	served, err := s.servedScope(scope)
 	if err != nil {
 		return err
 	}
-	_, err = s.checkLauncherRequest(compact, now, personLoginCheck(dpopJKT, served))
+	_, err = s.checkLauncherRequest(ctx, compact, now, personLoginCheck(dpopJKT, served))
 	return err
 }
 
@@ -395,12 +395,20 @@ type serviceDenier struct {
 }
 
 func (s *Service) readServiceDenier(ctx context.Context, recordID, login string) serviceDenier {
-	if s.Enroll == nil || s.Enroll.Projects == nil {
+	if s.Enroll == nil {
+		return serviceDenier{}
+	}
+	set, err := s.Enroll.CapturedPolicy(ctx)
+	if err != nil {
+		return serviceDenier{err: err}
+	}
+	access := s.Enroll.ProjectAccess(set)
+	if access == nil {
 		return serviceDenier{}
 	}
 	var canonical string
 	var createdAt time.Time
-	err := s.Store.Pool.QueryRow(ctx, `select body, created_at from credential_requests where id=$1 and kind='launcher_credential'`, recordID).
+	err = s.Store.Pool.QueryRow(ctx, `select body, created_at from credential_requests where id=$1 and kind='launcher_credential'`, recordID).
 		Scan(&canonical, &createdAt)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -418,7 +426,7 @@ func (s *Service) readServiceDenier(ctx context.Context, recordID, login string)
 	}
 	ctx, cancel := s.clock().WithTimeout(ctx, projectaccess.RelayedReadBound)
 	defer cancel()
-	restricted, err := projectaccess.Restricted(ctx, s.Enroll.Projects, record.CanonicalLogin(login))
+	restricted, err := projectaccess.Restricted(ctx, access, record.CanonicalLogin(login))
 	return serviceDenier{restricted: restricted, err: err}
 }
 

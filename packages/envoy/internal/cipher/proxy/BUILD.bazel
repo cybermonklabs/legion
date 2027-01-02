@@ -1,9 +1,56 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test", "go_test_part")
+load("//bazel:controls.bzl", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+_PROXY_HTTP1_ENV = {"AIRLOCK_PROXY_TEST_PROTOCOL": "http/1.1"}
+
+# The tests of the last check before a send, in a target of their own that the controls below run.
+_SEND_TESTS = [
+    "TestAHeadThatCannotBeReadSendsNothing",
+    "TestARequestItsTransportWouldSendAgainIsDecidedAgain",
+    "TestARequestWaitingForItsConnectionFinishesAsItWasAuthorized",
+]
+
+# Each fault of that check, by its patch in testdata/mutants: the test it must fail, and what that
+# test must print.
+_SEND_FAULTS = {
+    "proxy-broken-request-sent-again": (
+        "TestARequestItsTransportWouldSendAgainIsDecidedAgain",
+        ["TestARequestItsTransportWouldSendAgainIsDecidedAgain/a_POST,_and_no_activation\tthe request whose connection broke = 200 , forwarded true (the service answered the copy); want 502, forwarded unknown"],
+    ),
+    "proxy-copy-under-another-credential": (
+        "TestARequestItsTransportWouldSendAgainIsDecidedAgain",
+        [
+            "TestARequestItsTransportWouldSendAgainIsDecidedAgain/a_GET_the_next_policy_gives_another_credential,_the_notification_lost\tthe request whose connection broke = 200 , forwarded true (the service answered the copy); want 502, forwarded unknown",
+            "TestARequestItsTransportWouldSendAgainIsDecidedAgain/a_GET_the_next_policy_gives_another_credential,_the_notification_lost\tthe-real-value-of-the-next-policy",
+        ],
+    ),
+    "proxy-lost-answer-refused": (
+        "TestARequestItsTransportWouldSendAgainIsDecidedAgain",
+        ["TestARequestItsTransportWouldSendAgainIsDecidedAgain/a_GET_the_next_policy_refuses,_the_notification_lost\tthe request whose connection broke = 403 NO_NAME_BOUND, forwarded unknown"],
+    ),
+    "proxy-lost-request-refused-at-the-switch": (
+        "TestARequestItsTransportWouldSendAgainIsDecidedAgain",
+        ["TestARequestItsTransportWouldSendAgainIsDecidedAgain/a_GET_the_next_policy_admits_as_it_was,_the_notification_lost\tthe request whose connection broke = 503 POLICY_STALE, forwarded unknown"],
+    ),
+    "proxy-send-unchecked": (
+        "TestAHeadThatCannotBeReadSendsNothing",
+        ["TestAHeadThatCannotBeReadSendsNothing/the_database_does_not_answer\ta request whose last check failed = 200 , forwarded true"],
+    ),
+    "proxy-switch-ends-open-calls": (
+        "TestARequestWaitingForItsConnectionFinishesAsItWasAuthorized/the_next_policy_refuses_it",
+        [
+            "the waiting request = ",
+            "could not decide it under the new one in time",
+            "; want 403",
+        ],
+    ),
+}
 
 go_library(
     name = "proxy",
     srcs = [
         "address.go",
+        "authorities.go",
         "aws.go",
         "azure.go",
         "bound.go",
@@ -15,6 +62,7 @@ go_library(
         "destination.go",
         "dpop.go",
         "enrollment.go",
+        "follow.go",
         "github_account.go",
         "github_calls.go",
         "github_conditional.go",
@@ -31,6 +79,7 @@ go_library(
         "proxy_caller.go",
         "record.go",
         "refuse.go",
+        "send.go",
         "slack.go",
         "upstream.go",
         "value_cache.go",
@@ -46,6 +95,7 @@ go_library(
         "//packages/envoy/internal/cipher/answer",
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/hold",
+        "//packages/envoy/internal/cipher/lastcheck",
         "//packages/envoy/internal/cipher/logmask",
         "//packages/envoy/internal/cipher/netaddr",
         "//packages/envoy/internal/cipher/placeholder",
@@ -74,6 +124,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "anthropic_kind_test.go",
+        "authorities_test.go",
         "aws_test.go",
         "azure_bound_test.go",
         "azure_echo_test.go",
@@ -92,6 +143,7 @@ go_test(
         "enrollment_test.go",
         "field_cut_test.go",
         "first_call_mint_test.go",
+        "follow_test.go",
         "github_account_test.go",
         "github_call_line_test.go",
         "github_conditional_test.go",
@@ -116,6 +168,7 @@ go_test(
         "meter_repeat_test.go",
         "minted_installations_test.go",
         "no_placeholder_call_test.go",
+        "policy_completed_test.go",
         "prefix_alone_test.go",
         "private_upstream_test.go",
         "profile_test.go",
@@ -124,6 +177,7 @@ go_test(
         "rig_test.go",
         "roster_unavailable_test.go",
         "scope_token_test.go",
+        "send_test.go",
         "service_end_open_calls_test.go",
         "slack_test.go",
         "slow_reading_test.go",
@@ -132,10 +186,14 @@ go_test(
         "value_cache_test.go",
         "zone_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_SEND_TESTS),
+    ],  # keep
     check = "//packages/envoy/scripts:database_skips_check",  # keep
     data = [],  # keep
     embed = [":proxy"],
-    env = {"AIRLOCK_PROXY_TEST_PROTOCOL": "http/1.1"},  # keep
+    env = _PROXY_HTTP1_ENV,  # keep
     services = ["postgres"],
     shards = 3,  # keep
     deps = [
@@ -158,6 +216,7 @@ go_test(
         "//packages/envoy/internal/cipher/podperson",
         "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
         "//packages/envoy/internal/cipher/proof",
@@ -208,3 +267,39 @@ go_test_part(
     env = {"AIRLOCK_PROXY_TEST_PROTOCOL": "h2"},
     shards = 3,
 )
+
+# keep
+go_test_part(
+    name = "proxy_send_test",
+    size = "small",
+    of = "proxy_test",
+    args = [
+        "-test.run",
+        anchored(_SEND_TESTS),
+    ],
+    deadline = 60,
+    services = [],
+    shared = True,
+    tags = ["no-test-services"],
+)
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_") + "_run",
+        size = "small",
+        deadline = 60,
+        env = _PROXY_HTTP1_ENV,
+        filter = test,
+        library = ":proxy",
+        message = printed,
+        patch = "testdata/mutants/%s.patch" % fault,
+        services = [],
+        tags = [
+            "nightly-harness-control",
+            "no-test-services",
+        ],
+        test = ":proxy_send_test",
+    )
+    for fault, (test, printed) in _SEND_FAULTS.items()
+]

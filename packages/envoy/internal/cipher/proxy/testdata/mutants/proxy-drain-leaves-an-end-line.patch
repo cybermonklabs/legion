@@ -1,0 +1,24 @@
+# proxy-drain-leaves-an-end-line: a drain does not wait for the line that a policy ended a tunnel, so the
+# process can write that line after the one that names its last number.
+# must fail: TestShutdownWaitsForTheLineOfATunnelThePolicyEnded
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/follow.go
++++ b/packages/envoy/internal/cipher/proxy/follow.go
+@@ -480,7 +480,7 @@
+ 	u.over = true
+ 	u.why = why
+ 	u.rec.endedBy(why.code)
+-	s.answering.begin()
++	// MUTANT: nothing waits for the line.
+ 	return true
+ }
+ 
+@@ -489,7 +489,6 @@
+ 	go func() {
+ 		fields := append(dialFields(u.grant, u.host, "", ""), "code", why.code, "reason", why.why)
+ 		s.log.Info(unreadEndedMessage, append(answer.ClipFields(fields), s.completions.EndFields()...)...)
+-		s.answering.end()
+ 		u.end(why)
+ 	}()
+ }

@@ -7,8 +7,11 @@
 package proxy
 
 import (
+	"context"
+	"encoding/json"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +21,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -56,12 +61,19 @@ func TestAReleaseMintsNothingAndTheFirstCallMintsOnce(t *testing.T) {
 		for _, wait := range []time.Duration{0, 2 * time.Minute} {
 			t.Run(form.name+", first call after "+wait.String(), func(t *testing.T) {
 				fake := clocktest.New(time.Now())
-				pr := newProfileRig(t, form.file, readWorld(), Options{Clock: fake})
-				_, released := pr.grant(t, profileName, form.target)
+				registry := metrics.New()
+				pr := newProfileRig(t, form.file, readWorld(), Options{Clock: fake, ValueEntries: NewValueEntries(registry)})
+				grantID, released := pr.grant(t, profileName, form.target)
+				if n := valueEntriesOf(t, registry); n != 0 || heldEntry(pr.proxy, grantID) != nil {
+					t.Fatalf("the session's release left a proxy cache entry or a gauge of %d; want no entry and gauge 0", n)
+				}
 				if minted := pr.mintsAsked(t); len(minted) != 0 {
 					t.Fatalf("the release asked GitHub for %d tokens: %+v; want none", len(minted), minted)
 				}
 				fake.Set(fake.Now().Add(wait))
+				if n := valueEntriesOf(t, registry); n != 0 || heldEntry(pr.proxy, grantID) != nil {
+					t.Fatalf("waiting %s before the first call left a proxy cache entry or a gauge of %d; want no entry and gauge 0", wait, n)
+				}
 				if minted := pr.mintsAsked(t); len(minted) != 0 {
 					t.Fatalf("GitHub was asked for %d tokens before the first call; want none", len(minted))
 				}
@@ -74,6 +86,9 @@ func TestAReleaseMintsNothingAndTheFirstCallMintsOnce(t *testing.T) {
 					}
 					if minted := pr.mintsAsked(t); len(minted) != form.mints {
 						t.Fatalf("after the %s call GitHub was asked for %d tokens: %+v; want %d", call, len(minted), minted, form.mints)
+					}
+					if n := valueEntriesOf(t, registry); n != 1 || heldEntry(pr.proxy, grantID) == nil {
+						t.Fatalf("the %s call left a gauge of %d; want one held proxy cache entry and gauge 1", call, n)
 					}
 				}
 				if status := pr.reaches(t, carriedToken(t, pr.upstream(0)[0]), profileRepository); status != http.StatusOK {
@@ -104,8 +119,8 @@ func TestARepositoryOutOfReachIsRefusedAtTheGrantsCalls(t *testing.T) {
 	client := pr.client(released.ProxyPassword)
 	for asked := 1; asked <= 2; asked++ {
 		answer, body := pr.get(client, "https://"+boundHost+"/repos/ada/"+missing, "Authorization", "Bearer "+placeholder)
-		if answer.StatusCode != http.StatusForbidden || !strings.Contains(body, "("+missing+")") {
-			t.Fatalf("call %d = %d %s; want 403 naming the repository %s", asked, answer.StatusCode, body, missing)
+		if code := answer.Header.Get(codeHeader); answer.StatusCode != http.StatusForbidden || code != codeProfileMintRefused || !strings.Contains(body, "("+missing+")") {
+			t.Fatalf("call %d = %d %s %s; want 403 %s naming the repository %s", asked, answer.StatusCode, code, body, codeProfileMintRefused, missing)
 		}
 		if refusals := pr.logs.refusals(); len(refusals) != asked || refusals[asked-1].fields["code"] != codeProfileMintRefused {
 			t.Fatalf("call %d recorded the refusals %+v; want one for each call, coded %s", asked, refusals, codeProfileMintRefused)
@@ -113,6 +128,9 @@ func TestARepositoryOutOfReachIsRefusedAtTheGrantsCalls(t *testing.T) {
 		if minted := pr.mintsAsked(t); len(minted) != asked {
 			t.Fatalf("after call %d GitHub was asked for %d tokens; want one for each call", asked, len(minted))
 		}
+	}
+	if revokes := pr.revokesAsked(); revokes != 0 {
+		t.Errorf("GitHub was asked to revoke %d tokens; want none from two refused mints", revokes)
 	}
 	if sent, uses := pr.upstream(0), grantUsed(t, pr.st, grantID); len(sent) != 0 || uses != 1 {
 		t.Fatalf("the service was sent %d calls and the grant has %d grant.used rows; want none and the release's one", len(sent), uses)
@@ -165,4 +183,74 @@ func TestOneNameOrAccountOutOfReachRefusesTheWholeGrant(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAFirstAcquisitionGivesBackItsMintWhenTheGrantEnds(t *testing.T) {
+	registry := metrics.New()
+	fake := clocktest.New(time.Now())
+	pr := newProfileRig(t, readProfile(githubname.ValueInstallations, readOnly, scopeAllow), readWorld(), Options{
+		Clock: fake, ValueEntries: NewValueEntries(registry),
+	})
+	grantID, released := pr.grant(t, profileName, profileTarget)
+	m := pr.grants.machine.Load()
+	mintedToken := make(chan string, 1)
+	resumeMint := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(resumeMint) })
+	defer resume()
+	minter := m.Minters[policy.TypeGitHubApp]
+	mint := minter.Mint
+	minter.Mint = func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+		minted, err := mint(ctx, req)
+		if err != nil {
+			return minted, err
+		}
+		var installations secrets.GitHubInstallationsRelease
+		if err := json.Unmarshal([]byte(minted.Value), &installations); err != nil {
+			return minted, err
+		}
+		mintedToken <- installations.Installations["ada"].Token
+		<-resumeMint
+		return minted, nil
+	}
+	m.Minters[policy.TypeGitHubApp] = minter
+
+	held := placeholderOf(t, released, profileName, requests.GitHubSlot("ada"))
+	call := startHeld(pr.rig, pr.client(released.ProxyPassword), profileRepository, "Authorization", "Bearer "+held)
+	defer call.cancel()
+	token := testwait.Receive(t, "GitHub to mint before the grant ends", mintedToken)
+	if status := pr.reaches(t, token, profileRepository); status != http.StatusOK {
+		t.Fatalf("the token before the grant ended read its repository with %d; want 200", status)
+	}
+	if err := m.RevokeGrant(t.Context(), grantID, pr.enrollmentID, nil); err != nil {
+		t.Fatalf("RevokeGrant: %v", err)
+	}
+	resume()
+
+	got := testwait.Receive(t, "the first proxy call after the grant ends", call.done)
+	if got.err != nil {
+		t.Fatalf("the first call failed before reading a refusal: %v", got.err)
+	}
+	refusedEnded(t, "the first call whose grant ended after minting", got.answer, got.body, "")
+	deleteStatus := testwait.Until(t, "GitHub to answer DELETE /installation/token for the abandoned mint", func() (int, bool) {
+		for _, call := range pr.stand.Calls() {
+			if call.Method == http.MethodDelete && call.Path == "/installation/token" {
+				return call.Status, true
+			}
+		}
+		return 0, false
+	})
+	if deleteStatus != http.StatusNoContent {
+		t.Errorf("GitHub answered the give-back with %d; want 204", deleteStatus)
+	}
+	if mints, revokes := len(pr.mintsAsked(t)), pr.revokesAsked(); mints != 1 || revokes != 1 {
+		t.Errorf("the abandoned acquisition sent %d token requests and %d DELETE /installation/token requests; want one each", mints, revokes)
+	}
+	if status := pr.reaches(t, token, profileRepository); status != http.StatusUnauthorized {
+		t.Errorf("the abandoned acquisition's token read its repository with %d after give-back; want 401", status)
+	}
+	if uses, sent, entries := grantUsed(t, pr.st, grantID), len(pr.upstream(0)), valueEntriesOf(t, registry); uses != 1 || sent != 0 || entries != 0 {
+		t.Errorf("the abandoned acquisition left %d grant.used rows, %d upstream calls and %d counted cache entries; want the metadata release's one row and zeros", uses, sent, entries)
+	}
+	answer, body := connectWith(t, pr.rig, released.ProxyPassword)
+	refusedEnded(t, "a CONNECT after the abandoned acquisition", answer, body, "")
 }

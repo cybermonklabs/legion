@@ -17,8 +17,11 @@ type MintRequest struct {
 	GitHub       *GitHubScope
 	Person       string
 
-	// The release's enrollment supplies Session and the verified Service.
-	// Runtime is the account slug the verified runtime may assert.
+	BoundAccount     string
+	NameAccount      string
+	GoogleMintSource string
+	AzureLoginSecret string
+
 	Session, Runtime, Service string
 	GrantEnd                  time.Time
 

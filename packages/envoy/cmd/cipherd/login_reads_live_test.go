@@ -263,12 +263,27 @@ func TestAnOutageOfTheLoginsDatabaseShowsInTheCountOfItsReads(t *testing.T) {
 	}
 }
 
+func (s *pathStand) requireCalloutRefusal(t *testing.T, reasons map[string]string) string {
+	t.Helper()
+	record := s.brokers[0].AwaitRecord(t, "natscallout: refused NATS connections", nil)
+	for label, reason := range reasons {
+		detail, _ := record[label+"_first"].(string)
+		if record["count"] == float64(1) && record[label] == float64(1) &&
+			strings.HasPrefix(detail, reason+" (session from ") {
+			return detail
+		}
+	}
+	t.Fatalf("the broker reported %v, want one session refusal for one of %v", record, reasons)
+	return ""
+}
+
 func TestAnOutageOfTheOneDatabaseShowsInTheCountOfTheTokensReads(t *testing.T) {
 	t.Parallel()
 	for name, stalls := range map[string]bool{"refuses": false, "hangs": true} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			through, address, database := awayFrom(t, storetest.DatabaseURL(t))
+			databaseURL := storetest.DatabaseURL(t)
+			through, address, database := awayFrom(t, databaseURL)
 			capped, err := url.Parse(address)
 			if err != nil {
 				t.Fatal(err)
@@ -289,22 +304,74 @@ func TestAnOutageOfTheOneDatabaseShowsInTheCountOfTheTokensReads(t *testing.T) {
 			token, _, _ := p.token(t, s.brokers[0])
 			p.admitted(t, token, "native").Close()
 			s.requireNoFailedRead(t, "before the outage")
+			direct := connectTo(t, databaseURL)
+			tokenRows := func() []string {
+				var versions []string
+				if err := direct.QueryRow(t.Context(), `select array(
+					select 'access:' || xmin::text || ':' || ctid::text from oauth_access_tokens
+					union all
+					select 'narrowed:' || xmin::text || ':' || ctid::text from oauth_narrowed_access_tokens
+					order by 1
+				)`).Scan(&versions); err != nil {
+					t.Fatalf("read access token row versions: %v", err)
+				}
+				return versions
+			}
+			before := tokenRows()
+			if len(before) == 0 {
+				t.Fatal("the issued token left no rows to check during the outage")
+			}
 
 			through.takeAway(stalls)
 			counted := s.reads(t)
 			p.refused(t, token, "during the outage")
-			s.requireCounted(t, "the refused sign-in", counted, map[string]float64{"token no_answer": 1})
+			s.requireCounted(t, "the sign-in refused at the policy head", counted, nil)
 			if stalls {
 				testwait.Until(t, "the broker to open a connection into the silent database", func() (int, bool) {
 					held := through.stalled()
 					return held, held > 0
 				})
 			}
+			reasons := map[string]string{"broker_unreachable": "broker unreachable: the committed policy could not be checked"}
+			if stalls {
+				reasons["budget"] = "decision exceeded its budget at the committed policy generation"
+			}
+			s.requireCalloutRefusal(t, reasons)
+			if after := tokenRows(); !slices.Equal(after, before) {
+				t.Errorf("the refused sign-in left access token row versions %v, want %v", after, before)
+			}
 			through.route(database)
 			p.awaitAdmitted(t, token)
 			p.requireCountOfAnsweredReads(t, token, map[string]float64{"token ok": 1, "path ok": 2, "project_list ok": 2})
 		})
 	}
+	t.Run("token_read", func(t *testing.T) {
+		t.Parallel()
+		s := newPathStandOn(t, storetest.URL(t, "lock_timeout=100ms"), pathBuild("7s"))
+		s.start(t, []string{offersNative, startsOnNative})
+		p := s.session(t, "ses_on_native")
+		token, _, _ := p.token(t, s.brokers[0])
+		p.admitted(t, token, "native").Close()
+		s.requireNoFailedRead(t, "before the token table is locked")
+
+		locked := connectTo(t, s.databaseURL)
+		if _, err := locked.Exec(t.Context(), `begin; lock table oauth_access_tokens in access exclusive mode`); err != nil {
+			t.Fatal(err)
+		}
+		counted := s.reads(t)
+		p.refused(t, token, "while the access token table is locked")
+		detail := s.requireCalloutRefusal(t, map[string]string{
+			"broker_unreachable": "broker unreachable: the token's introspection failed",
+		})
+		if !strings.Contains(detail, "read token session:") || !strings.Contains(detail, "SQLSTATE 55P03") {
+			t.Errorf("the broker refused the sign-in with %q, want a lock timeout reading the token session", detail)
+		}
+		s.requireCounted(t, "the sign-in refused at the token read", counted, map[string]float64{"token no_answer": 1})
+		if _, err := locked.Exec(t.Context(), `rollback`); err != nil {
+			t.Fatal(err)
+		}
+		p.awaitAdmitted(t, token)
+	})
 }
 
 func TestTheCountOfReadsTellsAMissingStopRowFromOneThatDoesNotVerify(t *testing.T) {

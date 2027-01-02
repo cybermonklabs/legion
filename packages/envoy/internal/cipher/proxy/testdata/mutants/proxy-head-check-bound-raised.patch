@@ -1,0 +1,16 @@
+# proxy-head-check-bound-raised: one check of the head may take 4 seconds, past the interval between
+# two, so failed checks skip moments of the grid and the check that finds the move comes later.
+# must fail: TestAnOpenCallEndsWithinFifteenSecondsOfTheCommitWhateverIsSlow
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/follow.go
++++ b/packages/envoy/internal/cipher/proxy/follow.go
+@@ -33,7 +33,7 @@
+ 	// such read may take. What the two leave of decideWithin, 8 seconds, is what the slowest
+ 	// decision has.
+ 	policyCheckInterval = 3 * time.Second
+-	policyCheckBound    = 2 * time.Second
++	policyCheckBound    = 4 * time.Second
+ 	// decideWithin is how long after the last answer that admitted a policy each call held under it
+ 	// is decided again or ended.
+ 	decideWithin = 13 * time.Second

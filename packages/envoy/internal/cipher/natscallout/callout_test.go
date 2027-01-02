@@ -526,6 +526,114 @@ func TestReadyNeedsNoDeadline(t *testing.T) {
 	require.NoError(t, service.Ready(context.Background()))
 }
 
+// A broker prepares the service before it knows whether it may serve. A connection that the hub asks
+// about meanwhile is for the replicas that answer, and finds none here.
+func TestAPreparedServiceIsAskedNothingUntilItAnswers(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	url := testnats.StartWithCallout(t, keys)
+	caller := newSession(t, "ses_a", 15*time.Minute)
+	var introspected atomic.Int64
+	lookup := introspector(caller)
+	prepared, err := Prepare(serviceSettings(t, url, keys), Deps{
+		Introspect: func(ctx context.Context, token string) (oauthwire.Introspection, error) {
+			introspected.Add(1)
+			return lookup(ctx, token)
+		},
+	})
+	require.NoError(t, err)
+	hub := prepared.service.hub
+	var service *Service
+	t.Cleanup(func() {
+		if service == nil {
+			hub.leave(func() { <-hub.dialled })
+			hub.close()
+			return
+		}
+		service.Close()
+	})
+	awaitConnected(t, hub)
+	conn := hubConn(t, prepared.service)
+	require.Zero(t, conn.NumSubscriptions(), "the service subscribed before Answer")
+	_, err = connectSession(t, url, caller, nil)
+	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub admitted a session before Answer")
+	require.NoError(t, conn.FlushWithContext(testwait.Context(t)))
+	require.Zero(t, conn.NumSubscriptions(), "the service subscribed during the first sign-in")
+	require.Zero(t, conn.Stats().InMsgs, "the hub delivered a request before Answer")
+	require.Zero(t, introspected.Load(), "the service began a decision before Answer")
+
+	service, err = prepared.Answer()
+	require.NoError(t, err)
+	require.NoError(t, service.Ready(testwait.Context(t)))
+	_, err = connectSession(t, url, caller, nil)
+	require.NoError(t, err, "the hub refused the session after Answer")
+	require.Positive(t, conn.NumSubscriptions(), "the service did not subscribe after Answer")
+	require.EqualValues(t, 1, conn.Stats().InMsgs, "the hub did not deliver exactly one request after Answer")
+	require.EqualValues(t, 1, introspected.Load(), "the service did not decide exactly once after Answer")
+}
+
+// A process that has lost its record in the database may not serve until it is registered again. The
+// hub gets no answer of it meanwhile, so it refuses the connection, or asks another replica's.
+func TestTheHubGetsNoAnswerUntilTheProcessMayServe(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	url := testnats.StartWithCallout(t, keys)
+	caller := newSession(t, "ses_a", 15*time.Minute)
+	entered, allowed := make(chan struct{}, 1), make(chan struct{})
+	allow := sync.OnceFunc(func() { close(allowed) })
+	startService(t, url, keys, Deps{
+		Introspect: introspector(caller),
+		MayServe: func() bool {
+			signal(entered)
+			<-allowed
+			return false
+		},
+	}, Decide)
+	t.Cleanup(allow)
+	first := connectSessionInBackground(t, url, caller)
+	testwait.Receive(t, "the first connection to reach MayServe while held", entered)
+	require.ErrorIs(t, testwait.Receive(t, "the first connection to end while held", first), nats.ErrAuthorization,
+		"the hub did not refuse the session while the process was held")
+	allow()
+	_, err := connectSession(t, url, caller, nil)
+	require.NoError(t, err, "the hub refused the session after the process could serve")
+}
+
+// TestADecisionTheProcessWaitedAfterIsMadeAgain: a process loses its right to serve as it decides about a
+// connection, and has it back once a policy that refuses the caller has been activated. The answer is the
+// new policy's. The first decision alone would admit the caller.
+//
+// Control: testdata/mutants/natscallout-decision-kept-over-a-wait.patch.
+func TestADecisionTheProcessWaitedAfterIsMadeAgain(t *testing.T) {
+	t.Parallel()
+	keys := testnats.NewCalloutKeys(t)
+	server, url := startDebugCalloutServer(t, keys)
+	const reason = "the policy activated meanwhile refuses the caller"
+	caller := newSession(t, "ses_a", 15*time.Minute)
+	var decided, asked atomic.Int64
+	startService(t, url, keys, Deps{
+		Introspect: introspector(caller),
+		// The second question is the one between the first decision and its answer.
+		MayServe: func() bool { return asked.Add(1) == 2 },
+	}, func(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
+		if decided.Add(1) > 1 {
+			return Decision{}, refuse(labelMembershipHeld, reason)
+		}
+		return Decide(ctx, deps, services, req)
+	})
+	before := len(server.Log())
+	_, err := connectSession(t, url, caller, nil)
+	require.ErrorIs(t, err, nats.ErrAuthorization, "the hub did not refuse the session after the policy changed")
+	refusalLog := testwait.Until(t, "the hub to read the refusal or give up", func() (string, bool) {
+		since := server.Log()[before:]
+		return since, hubReadRefusalsIn(since, "") > 0 || hubGaveUpsIn(since) > 0
+	})
+	require.Equal(t, 1, hubReadRefusalsIn(refusalLog, reason),
+		"the hub did not read exactly one refusal with reason %q; it read %q", reason, hubReadLinesIn(refusalLog))
+	require.Zero(t, hubGaveUpsIn(refusalLog), "the hub gave up on the second decision")
+	require.EqualValues(t, 2, decided.Load(), "the service did not decide again after policy activation")
+}
+
 // If this test fails because it is brittle, delete it.
 func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 	t.Parallel()

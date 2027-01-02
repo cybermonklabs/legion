@@ -186,17 +186,17 @@ const ReleasedMessage = "broker: released a grant"
 // names it holds a live grant of gets that grant back (reuseLiveGrant) and its new reason goes
 // into no request row. A client from before either field sends neither.
 //
-// Checked is the check that the route made of its caller before the release, nil for none.
+// Checked records when the route began checking its caller and supplies any session hold check.
 type ReleaseCall struct {
 	Command []string
 	Reason  string
 	Checked *CallerCheck
 }
 
-// CallerCheck is a check that a route made of its caller before a release, which a release that
-// waited makes again with its own (auditGrantUsed). Began is no later than the check's start, by
-// Machine.Clock's time. Again makes it for operator, the person the session's enrollment names, ""
-// for none.
+// CallerCheck records when a route began checking its caller, by Machine.Clock's time.
+// Again checks the hold for the operator named by the enrollment, or "" for none. Each
+// attempt runs it if the captured policy checks projects. A release that waited runs it
+// again with a fresh project access context. Again is nil when there is no hold check.
 type CallerCheck struct {
 	Began time.Time
 	Again func(ctx context.Context, operator string) error
@@ -359,7 +359,7 @@ func (m *Machine) readRelease(ctx context.Context, grantID string, checked grant
 		if want.narrowing != nil {
 			served = narrowedServed(served, *want.narrowing)
 		}
-		reservation, err := m.reserveGoogleToken(ctx, g.name, served, grantID)
+		reservation, err := m.reserveGoogleToken(ctx, checked.set, g.name, served, grantID)
 		if err != nil {
 			err = m.readFailed(grantID, checked.enrollmentID, g.name, err)
 			if errors.Is(err, ErrAccountTokenLive) {
@@ -442,7 +442,7 @@ func googleTokenHold(row pgx.Row) error {
 // (ErrAccountTokenLive) or a mint of it is reserved (ErrAccountTokenPending); and a one-minute
 // reservation for a one-live-token one, which the release makes the live record once it hands the
 // token over. Before either, a google-service-account name whose minting source
-// (Machine.GoogleMintSources) names an account reads that account's record the same way, since
+// (policy.Configuration.GoogleMintSources) names an account reads that account's record the same way, since
 // its mint calls IAM with a token of that account: a live token or a reserved mint of the source
 // account refuses the release, tagged or not.
 //
@@ -450,12 +450,12 @@ func googleTokenHold(row pgx.Row) error {
 // the account, so it takes boundGoogleTokenHold's limits. The minute runs from the start of the
 // insert, and the insert and the wait for the COMMIT each last at most 15 seconds, so a transaction
 // whose COMMIT never arrives ends within that minute.
-func (m *Machine) reserveGoogleToken(ctx context.Context, name string, served policy.Secret, grantID string) (googleTokenReservation, error) {
+func (m *Machine) reserveGoogleToken(ctx context.Context, set *policy.Set, name string, served policy.Secret, grantID string) (googleTokenReservation, error) {
 	account := served.GoogleAccount
 	if account == "" {
 		return googleTokenReservation{}, nil
 	}
-	if source := m.GoogleMintSources[name]; source != "" && served.Type() == policy.TypeGoogleServiceAccount {
+	if source := set.Configuration().GoogleMintSources[name]; source != "" && served.Type() == policy.TypeGoogleServiceAccount {
 		if err := googleTokenHold(m.Store.Pool.QueryRow(ctx, readGoogleTokenHold, source)); err != nil {
 			return googleTokenReservation{}, err
 		}
@@ -813,15 +813,20 @@ func (m *Machine) lockHeldGrant(ctx context.Context, tx pgx.Tx, grantID, enrollm
 	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
 		return err
 	}
-	var live bool
-	err := tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
+	var moved, live bool
+	err := tx.QueryRow(ctx, `select g.enrollment_id<>e.id, g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
 			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
-		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, enrollmentID).Scan(&live)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, enrollmentID).Scan(&moved, &live)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		return ErrGrantNotLive
-	}
-	if err != nil {
+	case err != nil:
 		return err
+	case moved:
+		// Before live, since what moves a grant also ends the enrollment it leaves.
+		return errGrantMoved
+	case !live:
+		return ErrGrantNotLive
 	}
 	if ended, err := enroll.EndTakes(ctx, tx, m.Subjects, enrollmentID); err != nil || ended {
 		return cmp.Or(err, ErrGrantNotLive)

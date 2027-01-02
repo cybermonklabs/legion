@@ -184,7 +184,7 @@ mkdir -p packages/envoy/{cmd/cipherd/testdata/released-scalar-client,scripts/lib
   packages/dispatch/e2e/tools scripts/e2e/lib
 cp "$root/packages/envoy/scripts/"{build-dispatch-build,build-released-scalar-client,newest-public-release,proxy-chain-check}.sh \
   packages/envoy/scripts/
-cp "$root/packages/envoy/scripts/lib/"{await,check-stack,exec-env,rig-banner}.sh \
+cp "$root/packages/envoy/scripts/lib/"{await,check-stack,exec-env,pg-url,policy-activation,rig-banner}.sh \
   packages/envoy/scripts/lib/
 cp "$root/packages/dispatch/e2e/"{harness-processes,two-builds-pair}.ts packages/dispatch/e2e/
 cp "$root/packages/dispatch/e2e/tools/retention-pair.ts" packages/dispatch/e2e/tools/

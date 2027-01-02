@@ -609,6 +609,24 @@ func (r *linesRun) settle(t *testing.T) {
 	t.Helper()
 	r.listener.WaitForOutput(t, `"msg":"checks settlement published"`)
 	durable := bus.ListenerDurable(linesMachine)
+	checksSubject := contracts.GithubSubject("acme", "lines", "pr.42.checks")
+	ctx := testwait.ReadingContext(t)
+	var checksSeq uint64
+	testwait.Until(t, "the GitHub checks settlement to be stored on "+checksSubject, func() (string, bool) {
+		msg, err := r.publisher.JS().GetLastMsg(bus.Stream, checksSubject, natsgo.Context(ctx))
+		if err != nil {
+			return err.Error(), false
+		}
+		checksSeq = msg.Sequence
+		return fmt.Sprintf("stored at stream sequence %d", checksSeq), true
+	})
+	ack := map[string]any{"durable": durable, "stream_seq": float64(checksSeq), "subject_family": "github", "outcome": "ack"}
+	testwait.Until(t, fmt.Sprintf("the acknowledgment of GitHub checks settlement at stream sequence %d", checksSeq), func() (int, bool) {
+		output := r.listener.Output.String()
+		lines := listenerEventLines(t, output[:strings.LastIndexByte(output, '\n')+1])
+		n := len(linesOf(lines, "envoy.durable_ack", ack))
+		return n, n > 0
+	})
 	testwait.Until(t, "the listener's durable to acknowledge every message", func() (string, bool) {
 		info, err := r.publisher.JS().ConsumerInfo(bus.Stream, durable, natsgo.Context(testwait.Context(t)))
 		if err != nil {

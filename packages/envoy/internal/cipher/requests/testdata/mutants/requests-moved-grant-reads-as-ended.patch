@@ -1,0 +1,22 @@
+# requests-moved-grant-reads-as-ended: a release whose grant moved asks first whether the enrollment it left is
+# live. That one ended with the move, so a live grant is answered as one that ended, and the proxy cuts its
+# calls.
+# must fail: TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/requests/release.go
++++ b/packages/envoy/internal/cipher/requests/release.go
+@@ -822,11 +822,10 @@
+ 		return ErrGrantNotLive
+ 	case err != nil:
+ 		return err
+-	case moved:
+-		// Before live, since what moves a grant also ends the enrollment it leaves.
+-		return errGrantMoved
+ 	case !live:
+ 		return ErrGrantNotLive
++	case moved:
++		return errGrantMoved
+ 	}
+ 	if ended, err := enroll.EndTakes(ctx, tx, m.Subjects, enrollmentID); err != nil || ended {
+ 		return cmp.Or(err, ErrGrantNotLive)

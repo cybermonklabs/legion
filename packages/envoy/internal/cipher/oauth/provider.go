@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/store/serviceends"
 )
 
@@ -48,7 +49,16 @@ type Config struct {
 	Approve         *ApproveSettings
 	DispatchSignIn  bool
 
+	// AgentTokenSessions has IssueSessionToken give tokens (BROKER_AGENT_TOKEN_SESSIONS). Off, it refuses
+	// every request with ErrNoNativePath and spends no proof.
+	AgentTokenSessions bool
+
 	Paths PathSettings
+
+	// Policy is the broker's policy, which says whether an exchange asks Dispatch about projects
+	// and which entry each minted capability is granted under (policySet). nil decides as one
+	// policy that never changes, which is a test's.
+	Policy *policy.Current
 }
 
 type Provider struct {
@@ -62,6 +72,7 @@ type Provider struct {
 	approve        *ApproveSettings
 	accessLifetime time.Duration
 	proofSkew      time.Duration
+	policy         *policy.Current
 
 	introspectionNow func() time.Time
 
@@ -70,6 +81,8 @@ type Provider struct {
 	dispatchSignIn bool
 
 	paths PathSettings
+
+	agentTokenSessions bool
 
 	grantTypes        []string
 	subjectTokenTypes []string
@@ -208,7 +221,7 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 	}
 	p := &Provider{
 		oauth: provider, store: store, strategy: strategy, exchange: c.Exchange,
-		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime, proofSkew: c.ProofSkew,
+		airlock: c.Airlock, approve: c.Approve, accessLifetime: c.AccessLifetime, proofSkew: c.ProofSkew, policy: c.Policy,
 		introspectionNow: c.IntrospectionNow,
 		verificationURL:  c.VerificationURL, dispatchSignIn: c.DispatchSignIn, grantTypes: grantTypes,
 		subjectTokenTypes: subjectTokenTypes(cfg.RFC8693TokenTypes, c.Exchange.Registry),
@@ -217,6 +230,8 @@ func New(c Config, store *oauthstore.Store) (*Provider, error) {
 		holderProofs:      rfc9449.NewDefaultStrategy(cfg, store),
 		holderNonce:       cfg.GetDPoPNonceRequired(context.Background()),
 		paths:             c.Paths,
+
+		agentTokenSessions: c.AgentTokenSessions,
 	}
 	if store != nil {
 		store.ExchangeSubject = func(ctx context.Context, request oauth2.Requester, subjectToken map[string]any) (string, error) {
@@ -412,6 +427,7 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 		extra = session.Extra
 	}
 	var held error
+	var txCtx context.Context
 	if grant == oauth2.GrantTypeDeviceCode {
 		login, err := oauthwire.ReadClaims(extra)
 		var malformed *oauthwire.ClaimsError
@@ -419,10 +435,16 @@ func (p *Provider) Token(w http.ResponseWriter, r *http.Request, hooks TokenHook
 			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 			return
 		}
-		held = p.heldRefusal(ctx, login.Operator)
-	}
-	txCtx, err := p.store.BeginTX(ctx)
-	if err != nil {
+		ask := func(ctx context.Context) error {
+			held = p.heldRefusal(ctx, login.Operator)
+			return nil
+		}
+		_ = ask(ctx)
+		if txCtx, err = p.beginUnder(ctx, "", nil, ask); err != nil {
+			p.writeError(ctx, w, request, err)
+			return
+		}
+	} else if txCtx, err = p.store.BeginTX(ctx); err != nil {
 		p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
 		return
 	}
@@ -525,10 +547,9 @@ func (p *Provider) Instances() []identity.InstanceVerifier {
 	return p.exchange.Registry.Instances()
 }
 
-// RegisterPodSession runs the registration rule of the pod provider whose issuer signed the
-// verified token (podsOf, by the issuer URL the evidence records), the first pod provider's, the
-// Kubernetes one, for a URL no pod provider names, and then writes the registration.
-func (p *Provider) RegisterPodSession(ctx context.Context, registrar string, from serviceends.Origin, verified oauthstore.PodEvidence, podUID, session, jkt string, generation int64) (oauthstore.PodSessionRegistration, error) {
+// RegisterPodSession runs the verified issuer's registration rule, falling back to the Kubernetes
+// provider for an issuer no provider names. It writes under the policy that admitted the registrar.
+func (p *Provider) RegisterPodSession(ctx context.Context, under *policy.Set, registrar string, from serviceends.Origin, verified oauthstore.PodEvidence, podUID, session, jkt string, generation int64) (oauthstore.PodSessionRegistration, error) {
 	pods := podsOf(p.exchange.Registry, verified.Issuer)
 	if pods == nil {
 		return oauthstore.PodSessionRegistration{}, fmt.Errorf("%w: this broker serves no pod provider, so it registers no pod", exchange.ErrNoEntry)
@@ -536,7 +557,18 @@ func (p *Provider) RegisterPodSession(ctx context.Context, registrar string, fro
 	if err := pods.Registration(verified.Account, podUID, session); err != nil {
 		return oauthstore.PodSessionRegistration{}, err
 	}
-	return p.store.RegisterPodSession(ctx, registrar, from, verified, podUID, session, jkt, generation)
+	tx, err := p.store.BeginTX(ctx)
+	if err != nil {
+		return oauthstore.PodSessionRegistration{}, err
+	}
+	defer func() { _ = p.store.Rollback(tx) }()
+	stored, err := p.store.RegisterPodSessionWithFence(tx, registrar, from, verified, podUID, session, jkt, generation, func(joined context.Context) error {
+		return holdRegistrationPolicy(joined, under)
+	})
+	if err != nil {
+		return oauthstore.PodSessionRegistration{}, err
+	}
+	return stored, p.store.Commit(tx)
 }
 
 func (p *Provider) ReleasePodSessions(ctx context.Context, registrar string, sessions []string) (int, error) {
@@ -571,6 +603,11 @@ func (p *Provider) writeError(ctx context.Context, w http.ResponseWriter, reques
 		answer.FromContext(ctx).NoteHint(strings.ReplaceAll(refusal.HintField, `"`, "'"))
 	case errors.Is(ctx.Err(), context.Canceled):
 		answer.FromContext(ctx).NoteCallerEnded()
+	case errors.Is(err, policy.ErrPolicyStale):
+		// The answer names no cause (temporarily_unavailable), so the two lines that a count of refusals
+		// around an activation reads do: this one, as the API's routes write it, and the completion line.
+		answer.PolicyAnswerOf(w).NoteUndecided()
+		slog.Warn("broker: OAuth request: the policy is behind the committed revision", "error", oauth2.ErrorToDebugRFC6749Error(err))
 	default:
 		slog.Error("broker: OAuth request failed", "error", oauth2.ErrorToDebugRFC6749Error(err))
 	}

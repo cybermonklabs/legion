@@ -2,11 +2,15 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "answer",
-    srcs = ["answer.go"],
+    srcs = [
+        "answer.go",
+        "policy_completed.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/answer",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/metrics",
     ],
 )
@@ -17,11 +21,14 @@ go_test(
     srcs = [
         "answer_test.go",
         "export_test.go",
+        "policy_completed_test.go",
     ],
+    data = ["//scripts:actions_refusal_collector_sources"],
     embed = [":answer"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/clock/clocktest",
+        "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",

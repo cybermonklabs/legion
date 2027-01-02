@@ -1,12 +1,9 @@
 // Package brokertokens obtains GitHub tokens for Dispatch from the secrets broker.
 //
-// The broker serves the profiles Dispatch writes to GitHub with to one requester, dispatch-writer,
-// which it maps from the identity token of the Google service account that Config.Account names:
-// the deployment's own, never one written here. Dispatch's own Kubernetes ServiceAccount may mint
-// that token at IAM Credentials and nothing else, so the token is the whole of what makes a
-// session Dispatch's. Each profile is held behind the broker's airlock proxy: a release hands over
-// a placeholder, never the token, and a GitHub call or a git push reaches GitHub only through the
-// proxy, which swaps the placeholder for the token it holds.
+// The broker serves Dispatch's GitHub profiles as dispatch-writer. Dispatch proves its identity
+// with the Google service account named in Config.Account or the AWS role token in Config.AWSTokenFile.
+// A profile grant gives Dispatch a placeholder. The airlock proxy swaps it for the token on the
+// GitHub call or Git command.
 package brokertokens
 
 import (
@@ -94,12 +91,17 @@ const requestReason = "Dispatch's merge bot writes to GitHub with this profile"
 
 const grantReuse = time.Minute
 
+// AWSTokenFileSetting names the file from which Dispatch trades its AWS role's identity token.
+const AWSTokenFileSetting = "DISPATCH_BROKER_AWS_TOKEN_FILE"
+
 // Config is one Client.
 type Config struct {
-	BrokerURL         string
-	ProxyURL          string
+	BrokerURL string
+	ProxyURL  string
+	// CAFile is the trust bundle for the HTTPS proxy and the certificates it presents inside tunnels.
 	CAFile            string
 	Account           string
+	AWSTokenFile      string
 	IAMCredentialsURL string
 	HTTP              *http.Client
 	Log               *slog.Logger
@@ -139,10 +141,16 @@ func New(cfg Config) (*Client, error) {
 		return nil, err
 	}
 	broker := cipheraddr.New(cipherclient.WithoutTrailingSlashes(strings.TrimSpace(cfg.BrokerURL)))
-	session, err := cipherclient.NewAccountSession(cipherclient.AccountSessionConfig{
-		Broker: broker, Account: strings.TrimSpace(cfg.Account), Session: SessionName, Reason: requestReason,
-		IAMCredentialsURL: cfg.IAMCredentialsURL, HTTP: overHTTP1(cfg.HTTP), Log: cfg.Log,
-	})
+	sessionConfig := cipherclient.AccountSessionConfig{
+		Broker: broker, Session: SessionName, Reason: requestReason, HTTP: overHTTP1(cfg.HTTP), Log: cfg.Log,
+	}
+	if cfg.AWSTokenFile != "" {
+		sessionConfig.AWSToken = cipherclient.AWSTokenFile{Path: cfg.AWSTokenFile, Setting: AWSTokenFileSetting}
+	} else {
+		sessionConfig.Account = strings.TrimSpace(cfg.Account)
+		sessionConfig.IAMCredentialsURL = cfg.IAMCredentialsURL
+	}
+	session, err := cipherclient.NewAccountSession(sessionConfig)
 	if err != nil {
 		return nil, err
 	}

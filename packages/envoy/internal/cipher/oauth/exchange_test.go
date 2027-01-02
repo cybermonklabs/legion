@@ -298,7 +298,7 @@ func (f *exchangeFixture) podTokenOf(t *testing.T, of, uid string) string {
 
 func (f *exchangeFixture) registers(t *testing.T, of, uid, session string) {
 	t.Helper()
-	if _, err := f.provider.RegisterPodSession(context.Background(), registrar, serviceends.Origin{}, oauthstore.PodEvidence{Account: of}, uid, session, "", 0); err != nil {
+	if _, err := f.provider.RegisterPodSession(context.Background(), nil, registrar, serviceends.Origin{}, oauthstore.PodEvidence{Account: of}, uid, session, "", 0); err != nil {
 		t.Fatalf("register %s's pod %s for %s: %v", of, uid, session, err)
 	}
 }

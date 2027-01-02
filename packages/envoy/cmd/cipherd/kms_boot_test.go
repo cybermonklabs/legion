@@ -119,7 +119,7 @@ func TestBootRefusesAKMSSourceOfAnotherApp(t *testing.T) {
 				}
 				return
 			}
-			machine := newRequestMachine(cfg, nil, current, nil, nil, nil, nil, signer, nil, reader)
+			machine := newRequestMachine(cfg, nil, current, nil, nil, nil, signer, nil, reader)
 			release := func(name string) (secrets.Minted, error) {
 				return machine.Minters[policy.TypeGitHubAppKMS].Mint(t.Context(), secrets.MintRequest{
 					Name: name, Source: name, Type: policy.TypeGitHubAppKMS, Value: value,
@@ -213,7 +213,7 @@ func TestGoogleSessionMinterUsesTheSharedClientAndItsOwnBindings(t *testing.T) {
 		Secrets:       awsSecretsConfig(t, policytest.Prefix),
 		KMSAppSecrets: map[string]string{name: version},
 	}
-	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, kms, nil, nil)
+	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, kms, nil, nil)
 	req := secrets.MintRequest{
 		Name: name, Source: name, Type: policy.TypeGoogleSession, Value: policytest.TypeValue(policy.TypeGoogleSession),
 		Session: "Enrolled-42", Runtime: "dev-box-acme-dev", Service: "fleet", GrantEnd: time.Now().Add(time.Minute),
@@ -223,7 +223,7 @@ func TestGoogleSessionMinterUsesTheSharedClientAndItsOwnBindings(t *testing.T) {
 		t.Fatalf("GitHub-only binding returned token %t, class %s and calls %v", result.Value != "", secrets.MintErrorClass(err), stub.Asked())
 	}
 	cfg.GoogleSessionSecrets = map[string]string{name: version}
-	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, kms, nil, nil)
+	m = newRequestMachine(cfg, nil, nil, nil, nil, nil, kms, nil, nil)
 	result, err = m.Minters[policy.TypeGoogleSession].Mint(t.Context(), req)
 	if calls := stub.Asked(); err != nil || result.Value == "" || len(calls) != 1 || calls[0] != version {
 		t.Fatalf("Google binding returned token %t, calls %v and error %v", result.Value != "", calls, err)
@@ -255,7 +255,7 @@ func TestGoogleSessionMinterTakesItsSignInDomainFromTheConfiguration(t *testing.
 				GoogleSessionSecrets: map[string]string{name: version},
 				SignIn:               approval.SignIn{Domain: row.domain},
 			}
-			m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, &secrets.KMS{Signers: stub.Client()}, nil, nil)
+			m := newRequestMachine(cfg, nil, nil, nil, nil, nil, &secrets.KMS{Signers: stub.Client()}, nil, nil)
 			req := secrets.MintRequest{
 				Name: name, Source: name, Type: policy.TypeGoogleSession, Value: policytest.TypeValue(policy.TypeGoogleSession),
 				Session: "Enrolled-42", Runtime: "dev-box-acme-dev", Service: "fleet", GrantEnd: time.Now().Add(time.Minute),

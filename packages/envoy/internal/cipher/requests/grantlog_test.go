@@ -170,8 +170,8 @@ func TestGrantLogLineAndTheRoutesEventSayTheSameThing(t *testing.T) {
 	retag(t, m, policytest.Secret(personPodShared, policy.OwnerShared, policy.TierAgent, personPodSharedValue))
 	unmapped, unmappedKey := samisPod.enroll(t, m.Store, "pod-unmapped-drift")
 	nameSession(t, m, unmapped, "sess-unmapped")
-	if row, err := m.enrollment(ctx, unmapped); err != nil || m.operatorOf(row) != nil || deref(row.Operator) != samisPod.person {
-		t.Fatalf("enrollment %s = %+v, %v, acting for %q; want it acting for no person and recording %s", unmapped, row, err, deref(m.operatorOf(row)), samisPod.person)
+	if row, err := m.enrollment(ctx, m.live(), unmapped); err != nil || m.operatorOf(m.live(), row) != nil || deref(row.Operator) != samisPod.person {
+		t.Fatalf("enrollment %s = %+v, %v, acting for %q; want it acting for no person and recording %s", unmapped, row, err, deref(m.operatorOf(m.live(), row)), samisPod.person)
 	}
 
 	automatic, err := m.Create(ctx, fixturePrincipal(t, m, enr), signRequest(t, m, key, "read the ledger", "AUTO_TOKEN"), "")

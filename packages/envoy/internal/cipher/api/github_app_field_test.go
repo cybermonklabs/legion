@@ -84,6 +84,17 @@ type gitHubAppFieldServer struct {
 	minted, read []secrets.MintRequest
 }
 
+// rollPolicy gives d a policy of the next profile generation: file over the server's own secrets,
+// services registered, with change made to its configuration.
+func rollPolicy(t *testing.T, d *api.Deps, file string, change func(*policy.Configuration), services ...string) {
+	t.Helper()
+	loader := policytest.Loader(d.Machine.Secrets.(*memory.Store), services...)
+	loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, d.Machine.Policy, file), services...)
+	change(&loader.Configuration)
+	cur := policytest.Bound(t, loader, d.Machine.Store, nil)
+	d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
+}
+
 func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 	t.Helper()
 	s := &gitHubAppFieldServer{}
@@ -93,25 +104,36 @@ func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 		shared.Tags[policy.TagGitHubOwners] = policytest.FixtureGitHubOwners + " cybermonklabs"
 		local.Put(shared)
 		local.Put(policytest.TypeSecret("GITHUB_APP_ADA", boxPerson, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-		cur := policytest.Roll(t, d.Machine.Policy, local, d.Machine.Store, oldClientProfiles, oldClientService, otherService)
-		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
+		rollPolicy(t, d, oldClientProfiles, func(c *policy.Configuration) {
+			c.GitHubAppFieldOff = off
+			// BROKER_GITHUB_APP_FIELD_REQUESTERS: the deployment's own list, the service whose pods
+			// run a released client and the person whose box runs one. A caller it does not name is
+			// answered no field but for their own App, which
+			// TestTheOldBodyIsAnsweredForNoRequesterTheDeploymentDoesNotName holds; with no list at
+			// all the broker answers no service.
+			c.GitHubAppFieldRequesters = []string{oldClientService, boxPerson}
+			// BROKER_GITHUB_APP_FIELD_SECRETS: the stored Apps this deployment's earlier broker
+			// handed over raw. An App outside it is refused, which
+			// TestAnAppTheDeploymentDoesNotNameIsRefused holds.
+			c.GitHubAppFieldSecrets = []string{"LEGION_IMPLEMENT_APP", "GITHUB_APP_ADA"}
+		}, oldClientService, otherService)
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: oldClientService, otherAccount: otherService}
 		d.Machine.AirlockProxyURL = "http://airlock.example:3128"
 		d.Machine.ProxyRoots = func() string { return "the airlock's authority" }
-		d.Machine.GitHubAppFieldOff = off
-		// BROKER_GITHUB_APP_FIELD_REQUESTERS: the deployment's own list, the service whose pods
-		// run a released client and the person whose box runs one. A caller it does not name is
-		// answered no field but for their own App, which
-		// TestTheOldBodyIsAnsweredForNoRequesterTheDeploymentDoesNotName holds; with no list at
-		// all the broker answers no service.
-		d.Machine.GitHubAppFieldRequesters = []string{oldClientService, boxPerson}
-		// BROKER_GITHUB_APP_FIELD_SECRETS: the stored Apps this deployment's earlier broker
-		// handed over raw. An App outside it is refused, which
-		// TestAnAppTheDeploymentDoesNotNameIsRefused holds.
-		d.Machine.GitHubAppFieldSecrets = []string{"LEGION_IMPLEMENT_APP", "GITHUB_APP_ADA"}
 		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
 	})
 	return s
+}
+
+// handOver moves the server's Machine to the next profile generation, whose
+// BROKER_GITHUB_APP_FIELD_SECRETS is names and nothing else of whose policy changes.
+func (s *gitHubAppFieldServer) handOver(t *testing.T, names ...string) {
+	t.Helper()
+	loader := policytest.Loader(s.Secrets)
+	loader.Configuration = *s.machine.Policy.Get().Configuration()
+	loader.Configuration.GitHubAppFieldSecrets = names
+	loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, s.machine.Policy, oldClientProfiles), loader.Configuration.RegisteredServices...)
+	s.machine.Policy = policytest.Bound(t, loader, s.Store, nil)
 }
 
 func (s *gitHubAppFieldServer) mint(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
@@ -591,7 +613,7 @@ func TestATargetRequestIsTheSameWithTheFieldOnAndOff(t *testing.T) {
 func TestTheOldBodyKeepsTheProfilesRefusals(t *testing.T) {
 	t.Parallel()
 	s := newGitHubAppFieldServer(t, false)
-	s.machine.GitHubAppFieldSecrets = append(s.machine.GitHubAppFieldSecrets, "WORKER_TOKEN")
+	s.handOver(t, "LEGION_IMPLEMENT_APP", "GITHUB_APP_ADA", "WORKER_TOKEN")
 	pod := s.legionPod(t, "claim-refused", "")
 	box := s.box(t, boxPerson)
 	ada := bodyOf(t, "box write")
@@ -688,7 +710,7 @@ func TestTheApprovalShadowPodsCallIsAnswered(t *testing.T) {
 func TestAnAppTheDeploymentDoesNotNameIsRefused(t *testing.T) {
 	t.Parallel()
 	s := newGitHubAppFieldServer(t, false)
-	s.machine.GitHubAppFieldSecrets = []string{"GITHUB_APP_ADA"}
+	s.handOver(t, "GITHUB_APP_ADA")
 	pod := s.legionPod(t, "claim-unnamed-app", "")
 	status, raw := s.create(t, pod, shadowSessionBody.name, shadowSessionBody.request)
 	reply := decode[wireError](t, raw)
@@ -719,19 +741,12 @@ func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
 		app := policytest.TypeSecret("TAGGED_APP", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
 		app.Tags[policy.TagProject] = "PUB"
 		local.Put(app)
-		loader := policytest.Loader(local, oldClientService)
-		loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, d.Machine.Policy, profiles), oldClientService)
-		loader.Configuration.ProjectChecks = true
-		loader = policytest.Bind(loader, d.Machine.Store)
-		current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
-		if err != nil {
-			t.Fatalf("policy.NewCurrent: %v", err)
-		}
-		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = current, current, current
+		rollPolicy(t, d, profiles, func(c *policy.Configuration) {
+			c.ProjectChecks = true
+			c.GitHubAppFieldRequesters, c.GitHubAppFieldSecrets = []string{oldClientService}, []string{"TAGGED_APP"}
+		}, oldClientService)
 		d.Machine.Projects = access
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: oldClientService}
-		d.Machine.GitHubAppFieldRequesters = []string{oldClientService}
-		d.Machine.GitHubAppFieldSecrets = []string{"TAGGED_APP"}
 		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
 	})
 	pod := s.legionPod(t, "claim-tagged", "")
@@ -770,7 +785,7 @@ func TestTakingAnAppOutOfTheListRefusesItsReleases(t *testing.T) {
 	}
 	s.take()
 
-	s.machine.GitHubAppFieldSecrets = []string{"GITHUB_APP_ADA"}
+	s.handOver(t, "GITHUB_APP_ADA")
 	status, raw = s.release(t, pod, *created.GrantID, body.release)
 	reply := decode[wireError](t, raw)
 	if status != http.StatusBadRequest || reply.Code != "GITHUB_APP_FIELD_REMOVED" ||
@@ -781,7 +796,7 @@ func TestTakingAnAppOutOfTheListRefusesItsReleases(t *testing.T) {
 		t.Fatalf("the refused release minted %d times, want none", len(minted))
 	}
 
-	s.machine.GitHubAppFieldSecrets = []string{"LEGION_IMPLEMENT_APP", "GITHUB_APP_ADA"}
+	s.handOver(t, "LEGION_IMPLEMENT_APP", "GITHUB_APP_ADA")
 	if status, raw = s.release(t, pod, *created.GrantID, body.release); status != http.StatusOK {
 		t.Fatalf("the release once the App is listed again = %d %s, want 200", status, raw)
 	}

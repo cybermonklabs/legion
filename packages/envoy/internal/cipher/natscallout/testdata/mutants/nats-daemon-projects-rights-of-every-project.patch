@@ -3,8 +3,8 @@
 # must fail: TestADaemonIsHeldToItsProjectsAtTheHub
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -620,7 +620,7 @@
- 	if !ok || len(projects) == 0 {
+@@ -908,7 +908,7 @@
+ 	if !listed || len(projects) == 0 {
  		return natsgrant.Permissions{}, refuse(labelHeldToProjects, "daemon account has no exchange projects").because(fmt.Errorf("no exchange entry of %s under the issuer %q names a project", account, issuer))
  	}
 -	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), projects, account)

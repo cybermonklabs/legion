@@ -7,6 +7,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 )
 
 // MintedGrants reads one minted kind's grants from the table the kind keeps them in: by the
@@ -36,14 +37,25 @@ type MintedKind struct {
 	Word string
 	// Grants is the table the kind keeps its grants in.
 	Grants MintedGrants
-	// EntryDigest is this broker's digest of the kind's dpop entry and the private destination
-	// (MintedEntryDigest). A grant made under another digest, by a broker with another entry or
-	// destination on the same database, is no grant of this broker's, and "" serves no grant.
-	EntryDigest string
+	// Entry is the digest of the kind's dpop entry under set and of the private destination
+	// (config.MintedEntryDigest), and whether set serves the kind at all. It is read off the set
+	// each connection and each read of values captured, never kept, since a profile generation this
+	// process switches to can change or drop the entry. A grant made under another digest, by a
+	// broker with another entry or destination on the same database, is no grant of this broker's,
+	// and "" serves no grant; a kind set does not serve is one this broker does not have.
+	Entry func(set *policy.Set) (digest string, served bool)
+}
+
+// entry is Entry, serving nothing for a kind this broker has no word, no grants or no entry of.
+func (kind *MintedKind) entry(set *policy.Set) (digest string, served bool) {
+	if kind == nil || kind.Grants == nil || kind.Entry == nil {
+		return "", false
+	}
+	return kind.Entry(set)
 }
 
 // grantOfAnotherEntry is the refusal of a minted grant made under another entry digest than its
-// kind's on this broker (oauthstore.MintedGrant.EntryDigest against MintedKind.EntryDigest):
+// kind's on this broker (oauthstore.MintedGrant.EntryDigest against MintedKind.Entry):
 // another dpop block or another private destination, which would send the grant's token somewhere
 // the broker that granted it would not; and of every grant of a kind this broker serves under no
 // digest. It is ErrGrantNotLive to errors.Is, so the proxy answers it 407 GRANT_NOT_LIVE, with
@@ -109,31 +121,32 @@ func (m *Machine) mintedKind(word string) *MintedKind {
 
 // liveMinted is the grant read answered as AirlockConnection and AirlockValues answer it: a grant
 // no row holds, or one whose end has passed, is ErrGrantNotLive; and one made under another entry
-// digest than the kind's on this broker, or any grant of a kind this broker serves under no digest,
-// is grantOfAnotherEntry, before anything is minted for it.
-func (kind *MintedKind) liveMinted(grant oauthstore.MintedGrant, err error) (oauthstore.MintedGrant, error) {
+// digest than digest, the kind's (MintedKind.Entry), or any grant of a kind this broker serves
+// under no digest, is grantOfAnotherEntry, before anything is minted for it.
+func liveMinted(digest string, grant oauthstore.MintedGrant, err error) (oauthstore.MintedGrant, error) {
 	if errors.Is(err, oauthstore.ErrMintedGrantNotLive) {
 		return oauthstore.MintedGrant{}, ErrGrantNotLive
 	}
 	if err != nil {
 		return oauthstore.MintedGrant{}, err
 	}
-	if kind.EntryDigest == "" || grant.EntryDigest != kind.EntryDigest {
+	if digest == "" || grant.EntryDigest != digest {
 		return oauthstore.MintedGrant{}, grantOfAnotherEntry{}
 	}
 	return grant, nil
 }
 
-// mintedConnection authenticates by the hash of the presented password, without
+// mintedConnection authenticates under set by the hash of the presented password, without
 // looking in the stored-secret table. A compact password carries the same
 // random tail as the application placeholder, so the proxy restores the
 // application prefix only after finding the live grant.
-func (m *Machine) mintedConnection(ctx context.Context, kind *MintedKind, presented, tail string) (AirlockConnection, error) {
-	if kind == nil || kind.Grants == nil {
+func (m *Machine) mintedConnection(ctx context.Context, set *policy.Set, kind *MintedKind, presented, tail string) (AirlockConnection, error) {
+	digest, served := kind.entry(set)
+	if !served {
 		return AirlockConnection{}, ErrGrantNotLive
 	}
-	grant, err := kind.liveMinted(kind.Grants.MintedByPlaceholder(ctx, placeholder.Hash(presented)))
-	if err != nil {
+	grant, err := kind.Grants.MintedByPlaceholder(ctx, placeholder.Hash(presented))
+	if grant, err = liveMinted(digest, grant, err); err != nil {
 		return AirlockConnection{}, err
 	}
 	held := presented
@@ -143,7 +156,8 @@ func (m *Machine) mintedConnection(ctx context.Context, kind *MintedKind, presen
 	expires := grant.ExpiresAt
 	return AirlockConnection{
 		GrantID: kind.Word + ":" + grant.ID, SessionID: grant.Session, CheckRunID: checkRunOf(grant), Minted: true, Expires: &expires,
-		Names: map[string]AirlockGrantName{kind.Name: {Slots: map[string]string{SlotValue: held}}},
+		Names:  map[string]AirlockGrantName{kind.Name: {Slots: map[string]string{SlotValue: held}}},
+		Policy: m.airlockPolicyOf(set),
 	}, nil
 }
 
@@ -158,19 +172,20 @@ func checkRunOf(grant oauthstore.MintedGrant) string {
 	return grant.Claims.CI.CheckRunID
 }
 
-// mintedValues is AirlockValues for a minted grant, id its uuid: the grant's token, which this pod
-// mints for the grant now (MintedTokens), bound to the pod's own key (MintedKey), and which no
-// table and no other pod holds. Its Expires is zero: the token ends with the grant, and the grant's
-// end is what the proxy's read of the connection checks on every request, so a value the proxy
-// holds needs no clock of its own. It answers beside it the policy version the proxy holds values
-// against, which a minted grant does not read: a policy change makes the pod mint again, which
-// costs one token and changes nothing of the grant.
-func (m *Machine) mintedValues(ctx context.Context, kind *MintedKind, id string) (map[string]AirlockSecret, string, error) {
-	if kind == nil || kind.Grants == nil || m.MintedTokens == nil || m.MintedKey == "" {
+// mintedValues is AirlockValues for a minted grant, id its uuid, under set: the grant's token, which
+// this pod mints for the grant now (MintedTokens), bound to the pod's own key (MintedKey), and which
+// no table and no other pod holds. Its Expires is zero: the token ends with the grant, and the
+// grant's end is what the proxy's read of the connection checks on every request, so a value the
+// proxy holds needs no clock of its own. It answers beside it the policy version the proxy holds
+// values against, which a minted grant does not read: a policy change makes the pod mint again,
+// which costs one token and changes nothing of the grant.
+func (m *Machine) mintedValues(ctx context.Context, set *policy.Set, kind *MintedKind, id string) (map[string]AirlockSecret, string, error) {
+	digest, served := kind.entry(set)
+	if !served || m.MintedTokens == nil || m.MintedKey == "" {
 		return nil, "", ErrGrantNotLive
 	}
-	grant, err := kind.liveMinted(kind.Grants.MintedByID(ctx, id))
-	if err != nil {
+	grant, err := kind.Grants.MintedByID(ctx, id)
+	if grant, err = liveMinted(digest, grant, err); err != nil {
 		return nil, "", err
 	}
 	token, err := m.MintedTokens.MintGrantToken(ctx, grant, m.MintedKey)
@@ -180,5 +195,9 @@ func (m *Machine) mintedValues(ctx context.Context, kind *MintedKind, id string)
 	if err != nil {
 		return nil, "", err
 	}
-	return map[string]AirlockSecret{kind.Name: {Slots: map[string]string{SlotValue: token}}}, m.PolicyVersion(), nil
+	version := ""
+	if set != nil {
+		version = set.ValuesVersion()
+	}
+	return map[string]AirlockSecret{kind.Name: {Slots: map[string]string{SlotValue: token}}}, version, nil
 }

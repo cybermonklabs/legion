@@ -1,67 +1,138 @@
 package aws
 
 import (
+	"context"
+	"crypto"
 	"errors"
-	"regexp"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/awsoidc"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
-// Kind is the kind of an account that is an AWS IAM role.
-const Kind identity.Kind = "aws"
+const SubjectTokenType = oauthwire.SubjectTokenTypeAWS
 
-// AccountForm is how a setting writes an AWS account: the role's whole ARN.
-const AccountForm = "arn:aws:iam::<account number>:role/<role name with its path>"
+const principalPrefix = "aws:"
 
-var rolePattern = regexp.MustCompile(`^arn:aws(?:-[a-z]+)*:iam::([0-9]{12}):role/(?:[!-<>-~]+/)?[A-Za-z0-9_+,.@-]{1,64}$`)
+const (
+	noRole      = "the AWS token names no role of the account that issued it, so it names no caller (ask sts:GetWebIdentityToken for it with the SubjectMode AWSIdentity, as the role itself)"
+	noRoleBrief = "the AWS token names no role of its account"
+)
 
-// Config is the AWS account whose roles sign in to the hub.
-type Config struct {
-	// BROKER_AWS_OIDC_ISSUER: the issuer URL of the AWS account whose roles sign in to the hub with a
-	// token of sts:GetWebIdentityToken, such as
-	// https://00000000-0000-0000-0000-000000000000.tokens.sts.global.api.aws. AWS gives each account
-	// one of its own, which aws iam get-outbound-web-identity-federation-info prints once the account
-	// has outbound web identity federation on. Only a token of this issuer is taken. Needs
-	// BROKER_NATS_AWS_AUDIENCE. Unset, the broker takes no AWS role.
-	Issuer string
-	Keys   *oidc.Keys
-	// BROKER_NATS_AWS_AUDIENCE: the audience an AWS role's token must carry at the NATS auth service,
-	// for an entry of BROKER_NATS_SERVICES whose account is a role's ARN. The entry names the whole
-	// role, its AWS account number included, and every task that runs as the role is that one
-	// service. No other setting takes a role, and an edge-listener entry takes none, because an edge
-	// listener also calls the broker's API. Needs BROKER_AWS_OIDC_ISSUER and BROKER_NATS_URLS. Unset,
-	// an entry that names a role refuses the start.
-	NATSAudience string
+type Provider struct {
+	config Config
+	keys   *exchangeKeys
 }
 
-// Provider verifies the tokens of AWS roles for the NATS auth service. It trades none.
-type Provider struct{ config Config }
-
-var _ identity.Provider = (*Provider)(nil)
-
-// New is the provider of c.
-func New(c Config) *Provider { return &Provider{config: c} }
-
-// Kind is the provider's kind.
 func (p *Provider) Kind() identity.Kind { return Kind }
 
-// TokenTypes is empty, because the token exchange takes no AWS token.
-func (p *Provider) TokenTypes() []identity.TokenType { return nil }
-
-// Listings is empty, because no AWS role is an identity of the token exchange.
-func (p *Provider) Listings() []exchange.Listing { return nil }
-
-// Decide refuses every trade.
-func (p *Provider) Decide(identity.Trade) (exchange.Claims, error) {
-	return exchange.Claims{}, errors.New("aws: an AWS role's token is traded for nothing")
+func (p *Provider) TokenTypes() []identity.TokenType {
+	if !p.config.Exchanges() {
+		return nil
+	}
+	return []identity.TokenType{{
+		Name: SubjectTokenType, Issuer: p.config.Issuer, Audience: p.config.Audience, Keys: p.keys,
+		Tolerance: time.Hour, Launcher: identity.LauncherMachine,
+	}}
 }
 
-// Principal is the name of a role, its ARN.
+func (c Config) listings() []exchange.Listing {
+	var listings []exchange.Listing
+	for _, role := range slices.Sorted(maps.Keys(c.byRole)) {
+		listings = append(listings, exchange.Listing{
+			Where: MachineRolesVariable, Principal: principalPrefix + role, Service: c.byRole[role],
+		})
+	}
+	return listings
+}
+
+func (p *Provider) Listings() []exchange.Listing { return p.config.listings() }
+
 func (p *Provider) Principal(address string) string {
-	if !rolePattern.MatchString(address) {
+	if !awsoidc.ValidRoleARN(address) {
 		return ""
 	}
-	return address
+	return principalPrefix + address
+}
+
+func (p *Provider) Decide(trade identity.Trade) (exchange.Claims, error) {
+	role, err := awsoidc.RoleFromVerifiedClaims(trade.Subject)
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	if role.Issuer != p.config.Issuer {
+		return exchange.Claims{}, oidc.ErrIssuer
+	}
+	service, listed := p.config.byRole[role.ARN]
+	if !listed {
+		return exchange.Claims{}, fmt.Errorf("%w: %s lists no entry for the IAM role", exchange.ErrNoEntry, MachineRolesVariable)
+	}
+	if len(trade.Projects) != 0 {
+		return exchange.Claims{}, fmt.Errorf("%w: the IAM role trades as the service %s", exchange.ErrProjectsNoPerson, service)
+	}
+	session, err := exchange.ResolveSession("", trade.Session, role.ARN)
+	if err != nil {
+		return exchange.Claims{}, err
+	}
+	return exchange.Claims{
+		Session: session, Principal: p.Principal(role.ARN), Service: service, Fleet: service, Scope: exchange.ProjectScopePerson,
+	}, nil
+}
+
+func (p *Provider) LauncherSubject(trade identity.Trade, _ exchange.Claims, thumbprint string) (subject, host string) {
+	role, _ := trade.Subject["sub"].(string)
+	return p.Principal(role) + "#" + thumbprint, role
+}
+
+func (p *Provider) ReadSubject(subject string) (identity.Subject, bool) {
+	arn, tagged := strings.CutPrefix(subject, principalPrefix)
+	separator := strings.LastIndexByte(arn, '#')
+	if !tagged || separator < 0 || separator == len(arn)-1 || !awsoidc.ValidRoleARN(arn[:separator]) {
+		return identity.Subject{}, false
+	}
+	role := arn[:separator]
+	return identity.Subject{
+		Kind: identity.SubjectMachine, Account: identity.Account{Kind: Kind, Address: role}, Principal: p.Principal(role),
+	}, true
+}
+
+type callerVerifier struct {
+	issuer         string
+	verifier       *awsoidc.Verifier
+	requireAccount bool
+}
+
+func (v callerVerifier) Kind() identity.Kind         { return Kind }
+func (v callerVerifier) TakesIssuer(iss string) bool { return iss == v.issuer }
+
+func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.Caller, error) {
+	role, err := v.verifier.Verify(ctx, raw)
+	if errors.Is(err, awsoidc.ErrNoRole) || (err == nil && v.requireAccount && role.AWSAccount == "") {
+		return identity.Caller{}, &identity.NoAccountError{Reason: noRole, Brief: noRoleBrief}
+	}
+	if err != nil {
+		return identity.Caller{}, err
+	}
+	return identity.Caller{
+		Account: identity.Account{Kind: Kind, Address: role.ARN}, Subject: role.ARN, IssuedAt: role.IssuedAt, Expiry: role.Expiry,
+	}, nil
+}
+
+type exchangeKeys struct {
+	issuer string
+	set    *oidc.IssuerSet
+}
+
+func (k exchangeKeys) Key(ctx context.Context, kid, alg string) (crypto.PublicKey, error) {
+	if alg != "RS256" {
+		return nil, oidc.ErrSignature
+	}
+	return k.set.Key(ctx, k.issuer, kid, alg)
 }

@@ -34,6 +34,7 @@ func New() (p.Provider, error) {
 			infer.ComponentF(gcp.NewEventStore),
 			infer.ComponentF(gcp.NewWebhookIntake),
 			infer.ComponentF(gcp.NewFanout),
+			infer.ComponentF(gcp.NewSecretsBroker),
 		).
 		WithFunctions(
 			infer.Function(&DeclaredGraphDigest{}),

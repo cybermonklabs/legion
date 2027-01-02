@@ -70,8 +70,9 @@ func (s *server) appOperation(w http.ResponseWriter, r *http.Request, account Ac
 // 503 KMS_UNAVAILABLE, with no other key signing in its place; no JSON Web Token for another cause,
 // 502 APP_JWT_UNSIGNED: the key signed none, or GitHub's GET /app did not answer the check of a new
 // binding; in either the operation itself was not sent; a request GitHub gave no answer to, 502
-// UPSTREAM_UNAVAILABLE, which GitHub may or may not have acted on; and an answer not read whole, 502
-// GITHUB_ANSWER_INCOMPLETE.
+// UPSTREAM_UNAVAILABLE, which GitHub may or may not have acted on; an answer not read whole, 502
+// GITHUB_ANSWER_INCOMPLETE; and a process that cannot use the committed policy, 500 INTERNAL, with
+// nothing sent to GitHub.
 func writeAppOperationRefusal(w http.ResponseWriter, r *http.Request, callerName, operation string, err error) {
 	attrs := []any{"caller", callerName, "operation", operation}
 	const op = "GitHub App operation"
@@ -103,6 +104,7 @@ func writeAppOperationRefusal(w http.ResponseWriter, r *http.Request, callerName
 	case errors.Is(err, appops.ErrIncomplete):
 		logUnavailable(op, err, attrs...)
 		writeError(w, http.StatusBadGateway, "GITHUB_ANSWER_INCOMPLETE", "GitHub's answer to the App operation did not arrive whole")
+	case writePolicyUnusable(w, op, err):
 	default:
 		writeInternal(w, op, err)
 	}

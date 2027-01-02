@@ -50,7 +50,7 @@ func (s *server) deviceAuthorization(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	spent := false
-	if s.launcherLimiter.overall != nil && s.deviceLoginCanOpen(r.PostForm) {
+	if s.launcherLimiter.overall != nil && s.deviceLoginCanOpen(r.Context(), r.PostForm) {
 		if !s.launcherLimiter.overallAllows() {
 			oauth.WriteRefusal(w, rateLimitedRefusal(s.launcherLimiter.overall.Every()))
 			return
@@ -70,11 +70,12 @@ func (s *server) deviceAuthorization(w http.ResponseWriter, r *http.Request) {
 
 // deviceLoginCanOpen reports whether form is a device authorization the provider can open a login
 // for: the device login's own client, and a person's machine login that passes
-// machine.Service.CheckPersonLogin, the device login's own checks short of the jti, none of which
-// reads the database. What its answer spends is deviceAuthorization's.
+// machine.Service.CheckPersonLogin, the device login's own checks short of the jti, of which only a
+// reason naming too many projects reads the database. What its answer spends is
+// deviceAuthorization's.
 // A Dispatch sign-in takes the same preflight with its dispatch scope, read by the device route's
 // own rule (machine.DeviceScope).
-func (s *server) deviceLoginCanOpen(form url.Values) bool {
+func (s *server) deviceLoginCanOpen(ctx context.Context, form url.Values) bool {
 	if form.Get("client_id") != oauthwire.ClientID {
 		return false
 	}
@@ -82,7 +83,7 @@ func (s *server) deviceLoginCanOpen(form url.Values) bool {
 	if err != nil {
 		return false
 	}
-	return s.deps.MachineLogin.CheckPersonLogin(form.Get("request"), form.Get("dpop_jkt"), scope, time.Now()) == nil
+	return s.deps.MachineLogin.CheckPersonLogin(ctx, form.Get("request"), form.Get("dpop_jkt"), scope, time.Now()) == nil
 }
 
 // spendDeviceLoginBucket spends one request of the bucket of the person form's request object

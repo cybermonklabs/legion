@@ -4,8 +4,8 @@
 # must fail: TestAListsReadsOfKeptAnswersEndWhenItsCallerGoes/the_grant_list
 --- a/packages/envoy/internal/cipher/requests/machine_read.go
 +++ b/packages/envoy/internal/cipher/requests/machine_read.go
-@@ -3081,7 +3081,7 @@
- func (m *Machine) ownRowsClock(ctx context.Context) (context.Context, context.CancelFunc) {
+@@ -3164,7 +3164,7 @@
+ 	}
  	whole, cancelWhole := m.clock().WithTimeout(ctx, listOwnRowsBound+listStoredBound)
  	own, cancel := m.clock().WithTimeout(whole, listOwnRowsBound)
 -	return withAccessMemo(projectaccess.KeptWithin(m.clock(), own, whole)), func() { cancel(); cancelWhole() }

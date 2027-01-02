@@ -1,0 +1,21 @@
+# proxy-lost-request-refused-at-the-switch: a request whose kept connection broke, which the transport
+# would send again, is refused with 503 where a policy activated in between.
+# must fail: TestARequestItsTransportWouldSendAgainIsDecidedAgain
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/send.go
++++ b/packages/envoy/internal/cipher/proxy/send.go
+@@ -182,9 +182,12 @@
+ // sent again that may have arrived, where the next policy refuses it or gives it another credential: it
+ // fails with that same error (answerLost).
+ func (s *Server) refusedSend(ctx context.Context, check *lastcheck.Check) (again bool, status int, code, why string) {
+-	err, _ := check.Refusal()
++	err, sent := check.Refusal()
+ 	if err == nil {
+ 		return false, 0, "", ""
+ 	}
++	if sent { // MUTANT: refused for the activation alone.
++		return false, http.StatusServiceUnavailable, codePolicyStale, err.Error()
++	}
+ 	return s.unsentAnswer(ctx, err)
+ }

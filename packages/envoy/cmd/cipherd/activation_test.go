@@ -2,10 +2,10 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,6 +24,13 @@ type heldReplicaStore struct {
 	entered chan struct{}
 }
 
+func (s *heldReplicaStore) RegisterPolicyReplica(_ context.Context, r store.PolicyReplica) (policyrev.Head, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.landed = append(s.landed, r)
+	return policyrev.Head{}, nil
+}
+
 func (s *heldReplicaStore) BeatPolicyReplica(_ context.Context, r store.PolicyReplica) error {
 	s.mu.Lock()
 	hold := s.hold
@@ -39,15 +46,33 @@ func (s *heldReplicaStore) BeatPolicyReplica(_ context.Context, r store.PolicyRe
 	return nil
 }
 
-func (s *heldReplicaStore) WithdrawPolicyCandidacy(context.Context, string) error { return nil }
-
-func (s *heldReplicaStore) offered() string {
+func (s *heldReplicaStore) WithdrawPolicyCandidacy(_ context.Context, process string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if len(s.landed) == 0 {
-		return ""
+	last := s.landed[len(s.landed)-1]
+	if last.Process != process {
+		return store.ErrReplicaMissing
 	}
-	return s.landed[len(s.landed)-1].SnapshotDigest
+	writePrepared(&last, policyrev.Candidate{}, time.Time{})
+	s.landed = append(s.landed, last)
+	return nil
+}
+
+func (s *heldReplicaStore) last() store.PolicyReplica {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.landed[len(s.landed)-1]
+}
+
+type pendingPolicy struct {
+	servedPolicy
+	preparedAt time.Time
+}
+
+func (p pendingPolicy) Activated() <-chan struct{} { return nil }
+
+func (p pendingPolicy) PreparedCandidate() (policyrev.Candidate, time.Time, bool) {
+	return policyrev.Candidate{}, p.preparedAt, true
 }
 
 func (s *heldReplicaStore) EndPolicyReplica(context.Context, string) error { return nil }
@@ -99,54 +124,47 @@ func TestAReplicaBeatNeverLandsAfterALaterOffer(t *testing.T) {
 	}
 }
 
-// TestAReplicaThatIsHeldOffersNoSnapshot holds a replica whose offer stands, as the hub's refusal does. An
-// Announce that waited beside that offer would keep it alive with each beat.
-func TestAReplicaThatIsHeldOffersNoSnapshot(t *testing.T) {
+func TestAPendingReplicaWithdrawsItsCandidateWithoutOfferingAServedSnapshot(t *testing.T) {
 	t.Parallel()
 	st := &heldReplicaStore{}
 	serving, end := context.WithCancel(t.Context())
 	r := newPolicyReplica(st, "https://a.example")
-	r.serving = serving
+	at := time.Now().UTC()
+	r.serving, r.policy = serving, pendingPolicy{preparedAt: at}
 	t.Cleanup(func() { end(); r.Ended() })
-	var held atomic.Bool
-	r.held = held.Load
 	offer := func(snapshot string) policy.Candidacy {
 		return policy.Candidacy{Generation: 2, ProfileFile: "two", Configuration: "sha256:c", Snapshot: snapshot}
 	}
-	requireBeatOffers := func(want, when string) {
+	requireBeatOffers := func(want string, preparedAt time.Time) {
 		t.Helper()
 		if _, err := r.write(t.Context(), false, func(*store.PolicyReplica) {}); err != nil {
 			t.Fatal(err)
 		}
-		if got := st.offered(); got != want {
-			t.Fatalf("a beat %s offers snapshot %q; want %q", when, got, want)
+		got := st.last()
+		if got.SnapshotDigest != "" || got.Serving || got.PreparedSnapshotDigest != want || !got.PreparedAt.Equal(preparedAt) {
+			t.Fatalf("the pending replica beat with row %+v; want only candidate snapshot %q prepared at %v", got, want, preparedAt)
 		}
 	}
 	if err := r.Announce(t.Context(), offer("one")); err != nil {
 		t.Fatal(err)
 	}
-	requireBeatOffers("one", "of a replica that is not held")
-
-	held.Store(true)
-	if err := r.Announce(testwait.Context(t), offer("one")); !errors.Is(err, policy.ErrPrepareAgain) {
-		t.Fatalf("Announce of a held replica whose offer stands = %v; want %v at once", err, policy.ErrPrepareAgain)
-	}
+	requireBeatOffers("one", at)
 	if err := r.Withdraw(t.Context()); err != nil {
 		t.Fatal(err)
+	}
+	if got := st.last(); got.PreparedSnapshotDigest != "" || !got.PreparedAt.IsZero() {
+		t.Fatalf("withdraw left prepared evidence in %+v", got)
 	}
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 	if err := r.Announce(ended, offer("two")); !errors.Is(err, context.Canceled) {
-		t.Fatalf("Announce of a held replica whose load turned too old = %v; want its context's end", err)
+		t.Fatalf("Announce with an ended context = %v; want context.Canceled", err)
 	}
-	announced := make(chan error, 1)
-	go func() { announced <- r.Announce(t.Context(), offer("three")) }()
-	requireBeatOffers("", "of a held replica whose Announce waits")
-	held.Store(false)
-	if err := testwait.Receive(t, "the announcement once the replica is held no more", announced); err != nil {
+	requireBeatOffers("", time.Time{})
+	if err := r.Announce(t.Context(), offer("three")); err != nil {
 		t.Fatal(err)
 	}
-	requireBeatOffers("three", "of a replica that is held no more")
+	requireBeatOffers("three", at)
 }
 
 func TestServingAddressKeepsTheOriginAlone(t *testing.T) {
@@ -183,7 +201,7 @@ func TestPolicyAddressesListsAndRetiresAnAddress(t *testing.T) {
 		{Process: "a-1", Serves: "https://a.example", ProfileGeneration: 1, ProfileFileDigest: "one", ConfigurationDigest: "sha256:c", SnapshotDigest: "s1", Serving: true, LiveFor: time.Minute},
 		{Process: "b-2", Serves: "https://b.example", ProfileGeneration: 2, ProfileFileDigest: "two", ConfigurationDigest: "sha256:c", SnapshotDigest: "s2", LiveFor: time.Minute},
 	} {
-		if err := st.BeatPolicyReplica(t.Context(), r); err != nil {
+		if _, err := st.RegisterPolicyReplica(t.Context(), r); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -196,19 +214,34 @@ func TestPolicyAddressesListsAndRetiresAnAddress(t *testing.T) {
 		t.Fatalf("policy-addresses = exit %d, stdout %q, stderr %q; want exit 0 and both addresses", code, stdout, stderr)
 	}
 	retire := "--" + policyAddressesRetireFlag
-	if code, stdout, stderr := run(retire, "https://b.example"); code != 1 || stdout != "" || !strings.Contains(stderr, "1 live processes") || !strings.Contains(stderr, "--"+policyAddressesForceFlag) {
-		t.Fatalf("policy-addresses --retire https://b.example with b-2 live = exit %d, stdout %q, stderr %q; want exit 1 naming the live process and --force", code, stdout, stderr)
+	if code, stdout, stderr := run(retire, "https://b.example"); code != 1 || stdout != "" || !strings.Contains(stderr, "1 registered processes") {
+		t.Fatalf("policy-addresses --retire https://b.example with b-2 registered = exit %d, stdout %q, stderr %q; want exit 1 counting the registered process", code, stdout, stderr)
 	}
-	if code, stdout, stderr := run(retire, "https://b.example", "--"+policyAddressesForceFlag); code != 0 || stdout != "retired https://b.example\n" || stderr != "" {
-		t.Fatalf("policy-addresses --retire https://b.example --force = exit %d, stdout %q, stderr %q; want exit 0 and its retirement", code, stdout, stderr)
+	if err := st.EndPolicyReplica(t.Context(), "b-2"); err != nil {
+		t.Fatal(err)
+	}
+	if code, stdout, stderr := run(retire, "https://b.example"); code != 0 || stdout != "retired https://b.example\n" || stderr != "" {
+		t.Fatalf("policy-addresses --retire https://b.example with no process there = exit %d, stdout %q, stderr %q; want exit 0 and its retirement", code, stdout, stderr)
 	}
 	if code, stdout, _ := run(); code != 0 || stdout != a {
 		t.Fatalf("policy-addresses after b's retirement = exit %d, stdout %q; want a alone", code, stdout)
 	}
+	code, stdout, stderr := run("--" + policyAddressesJSONFlag)
+	var document policyInventory
+	if err := json.Unmarshal([]byte(stdout), &document); err != nil || code != 0 || stderr != "" {
+		t.Fatalf("policy-addresses --json = exit %d, stdout %q, stderr %q, %v; want exit 0 and one document", code, stdout, stderr, err)
+	}
+	if len(document.Ended) != 1 || document.Ended[0].Process != "b-2" || document.Ended[0].Serves != "https://b.example" || !document.Ended[0].Proved ||
+		document.Ended[0].RegisteredAt == "" || document.Ended[0].EndedAt == "" || document.Covered.From == "" || document.Covered.To == "" {
+		t.Fatalf("policy-addresses --json covers %+v and names the ends %+v; want both bounds and the proved end of b-2, whose address is gone", document.Covered, document.Ended)
+	}
+	if len(document.Addresses) != 1 || len(document.Addresses[0].Processes) != 1 || document.Addresses[0].Processes[0].RegisteredAt == "" {
+		t.Fatalf("policy-addresses --json names %+v; want a-1 alone, with the time it registered", document.Addresses)
+	}
 	if code, _, stderr := run(retire, "https://b.example"); code != 1 || !strings.Contains(stderr, "no address https://b.example") {
 		t.Fatalf("a second retirement of https://b.example = exit %d, stderr %q; want exit 1 saying there is no such address", code, stderr)
 	}
-	for _, args := range [][]string{{"extra"}, {retire, " "}, {"--" + policyAddressesForceFlag}} {
+	for _, args := range [][]string{{"extra"}, {retire, " "}, {retire, "https://a.example", "--force"}} {
 		if code, _, stderr := run(args...); code != 2 || !strings.Contains(stderr, policyAddressesUsage) {
 			t.Errorf("policy-addresses %q = exit %d, stderr %q; want exit 2 with the usage line", args, code, stderr)
 		}

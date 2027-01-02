@@ -34,6 +34,10 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_OIDC_AUDIENCE", Required: "when `DISPATCH_OIDC_ISSUER` is set",
 			Description: "Audience those service-account tokens must carry, from every issuer." +
 				" Set the audience your tokens carry, for example `dispatch`."},
+		{Name: dispatchAWSIssuer, Required: "when `DISPATCH_OIDC_AWS_AUDIENCE` is set",
+			Description: "Account issuer URL for AWS Security Token Service role tokens. List the exact IAM role ARNs on the service-account routes they may call, such as `DISPATCH_ACCESS_ACCOUNTS` for the broker's project-access reads. Configure Kubernetes or other workload issuers separately in `DISPATCH_OIDC_ISSUER`."},
+		{Name: dispatchAWSAudience, Required: "when `DISPATCH_OIDC_AWS_ISSUER` is set",
+			Description: "Audience that an AWS Security Token Service role token must name to reach Dispatch."},
 	},
 })
 
@@ -43,7 +47,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_AGENT_SECRETS_URL", Required: "no",
 			Description: "Base URL of the secrets broker's API, an absolute http(s) URL with no path; set, the credential-request pages are on. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone."},
 		{Name: "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", Required: "when `DISPATCH_AGENT_SECRETS_URL` is set",
-			Description: "File holding Dispatch's own projected Kubernetes service-account token, which every call to the secrets broker presents; the broker verifies it and reads the caller from `BROKER_API_ACCOUNTS`. In the cluster it is the projected-token volume's path (`/var/run/secrets/…/token`), which the kubelet rewrites in place; the file is read again once what was last read is thirty seconds old or ten seconds from its own expiry, so a rotation needs no restart; a token that near its expiry is not presented, and a local run writes a token into a file of its own and names that."},
+			Description: "File holding Dispatch's own projected Kubernetes service-account token or AWS role token. The broker verifies the caller against `BROKER_API_ACCOUNTS`. Dispatch rereads the file when the cached token is thirty seconds old or within ten seconds of expiration, and refuses to present a token that close to expiry. Rotate the file before the current token expires."},
 		{Name: "DISPATCH_PROOF_ORIGINS", Default: "`DISPATCH_SERVER_URL`'s origin alone", Required: "no",
 			Description: "Comma-separated origins Dispatch is reached at beside `DISPATCH_SERVER_URL`, such as the in-cluster address pods and daemons call: a secrets-broker access token's DPoP proof may name any of them, or `DISPATCH_SERVER_URL`'s origin, in its `htu`, and is spent once whichever it names. Each entry is an absolute http(s) URL with no path, query, fragment or user; any other entry refuses startup, naming it, and an entry equal to `DISPATCH_SERVER_URL`'s origin or to another entry is taken once." +
 				" A broker token's DPoP proof can also name a served origin in `htu`, regardless of the request's " +

@@ -35,6 +35,18 @@ func brokerSource() oauth2.TokenSource {
 	return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: brokerOwnToken, TokenType: "Bearer"})
 }
 
+// underAccounts is req as the broker makes it under a policy whose BROKER_SERVICE_ACCOUNT_SECRETS
+// is accounts, by stored secret: the account bound to the secret it reads and to its own name.
+func underAccounts(accounts map[string]string, req secrets.MintRequest) secrets.MintRequest {
+	req.BoundAccount, req.NameAccount = accounts[req.Source], accounts[req.Name]
+	return req
+}
+
+// fleetRequest is a request for GCP_FLEET, which the policy binds to serviceAccountEmail.
+func fleetRequest() secrets.MintRequest {
+	return underAccounts(map[string]string{"GCP_FLEET": serviceAccountEmail}, secrets.MintRequest{Name: "GCP_FLEET", Source: "GCP_FLEET", Value: serviceAccountValue})
+}
+
 func iamServer(t *testing.T, handle http.HandlerFunc) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
 	var calls atomic.Int64
@@ -57,9 +69,8 @@ func TestGoogleServiceAccountMintImpersonatesTheStoredAccount(t *testing.T) {
 
 	minter := &secrets.GoogleServiceAccount{
 		BaseURL: server.URL, HTTP: server.Client(), Source: brokerSource(),
-		Accounts: map[string]string{"GCP_FLEET": serviceAccountEmail},
 	}
-	got, err := minter.Mint(t.Context(), secrets.MintRequest{Name: "GCP_FLEET", Source: "GCP_FLEET", Value: serviceAccountValue})
+	got, err := minter.Mint(t.Context(), fleetRequest())
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -142,12 +153,11 @@ func TestGoogleServiceAccountMintUsesOnlyTheProfilesSource(t *testing.T) {
 			})
 			minter := &secrets.GoogleServiceAccount{
 				BaseURL: server.URL, HTTP: server.Client(), Source: brokerSource(),
-				Accounts:    map[string]string{"DELEGATED": serviceAccountEmail},
 				MintSources: map[string]string{"DELEGATED": source},
 			}
-			got, err := minter.Mint(t.Context(), secrets.MintRequest{
+			got, err := minter.Mint(t.Context(), underAccounts(map[string]string{"DELEGATED": serviceAccountEmail}, secrets.MintRequest{
 				Name: tc.profile, Source: "DELEGATED", Value: serviceAccountValue, GoogleScopes: []string{emailScope},
-			})
+			}))
 			if tc.sourceAllowed {
 				if err != nil || got.Value != targetToken {
 					t.Fatalf("Mint did not release exactly the target token: %v", err)
@@ -171,13 +181,12 @@ func TestGoogleServiceAccountMintSourceCannotMintAnotherTarget(t *testing.T) {
 	})
 	minter := &secrets.GoogleServiceAccount{
 		BaseURL: server.URL, HTTP: server.Client(), Source: brokerSource(),
-		Accounts: map[string]string{
-			"PROFILE": "other-target@example-project.iam.gserviceaccount.com",
-			"STORED":  serviceAccountEmail,
-		},
 		MintSources: map[string]string{"PROFILE": "broker-source@example-project.iam.gserviceaccount.com"},
 	}
-	req := secrets.MintRequest{Name: "PROFILE", Source: "STORED", Value: serviceAccountValue}
+	req := underAccounts(map[string]string{
+		"PROFILE": "other-target@example-project.iam.gserviceaccount.com",
+		"STORED":  serviceAccountEmail,
+	}, secrets.MintRequest{Name: "PROFILE", Source: "STORED", Value: serviceAccountValue})
 	if _, err := minter.Mint(t.Context(), req); !errors.Is(err, secrets.ErrMintNotBound) || calls.Load() != 0 {
 		t.Fatalf("Mint for a mismatched target = %v with %d IAM requests, want binding refusal without a request", err, calls.Load())
 	}
@@ -203,10 +212,9 @@ func TestGoogleServiceAccountMintNamesGooglesVerdict(t *testing.T) {
 
 			retry, _, _ := testRetry(atTheTop)
 			minter := &secrets.GoogleServiceAccount{
-				BaseURL: server.URL, HTTP: server.Client(), Source: brokerSource(),
-				Accounts: map[string]string{"GCP_FLEET": serviceAccountEmail}, Retry: retry,
+				BaseURL: server.URL, HTTP: server.Client(), Source: brokerSource(), Retry: retry,
 			}
-			_, err := minter.Mint(t.Context(), secrets.MintRequest{Name: "GCP_FLEET", Source: "GCP_FLEET", Value: serviceAccountValue})
+			_, err := minter.Mint(t.Context(), fleetRequest())
 			if err == nil || secrets.MintErrorClass(err) != tc.class {
 				t.Fatalf("Mint error = %v (class %s), want class %s", err, secrets.MintErrorClass(err), tc.class)
 			}
@@ -241,9 +249,8 @@ func TestGoogleServiceAccountMintErrorsQuoteNoToken(t *testing.T) {
 
 			minter := &secrets.GoogleServiceAccount{
 				BaseURL: server.URL, HTTP: server.Client(), Source: brokerSource(),
-				Accounts: map[string]string{"GCP_FLEET": serviceAccountEmail},
 			}
-			_, err := minter.Mint(t.Context(), secrets.MintRequest{Name: "GCP_FLEET", Source: "GCP_FLEET", Value: serviceAccountValue})
+			_, err := minter.Mint(t.Context(), fleetRequest())
 			if err == nil {
 				t.Fatal("Mint: want an error")
 			}
@@ -329,10 +336,9 @@ func TestGoogleServiceAccountResolvesItsOwnCredentialsOnce(t *testing.T) {
 
 	minter := &secrets.GoogleServiceAccount{
 		BaseURL: server.URL, HTTP: server.Client(),
-		Accounts: map[string]string{"GCP_FLEET": serviceAccountEmail},
 	}
 	for mint := 1; mint <= 2; mint++ {
-		got, err := minter.Mint(t.Context(), secrets.MintRequest{Name: "GCP_FLEET", Source: "GCP_FLEET", Value: serviceAccountValue})
+		got, err := minter.Mint(t.Context(), fleetRequest())
 		if err != nil || got.Value != "impersonated-access-token" {
 			t.Fatalf("mint %d = %q, %v; want the bare access token", mint, got.Value, err)
 		}
@@ -379,11 +385,10 @@ func TestGoogleServiceAccountScopes(t *testing.T) {
 
 			minter := &secrets.GoogleServiceAccount{
 				BaseURL: server.URL, HTTP: server.Client(), Source: brokerSource(),
-				Accounts: map[string]string{"GCP_FLEET": serviceAccountEmail},
 			}
-			if _, err := minter.Mint(t.Context(), secrets.MintRequest{
-				Name: "GCP_FLEET", Source: "GCP_FLEET", Value: serviceAccountValue, GoogleScopes: secret.ScopeURLs(),
-			}); err != nil {
+			request := fleetRequest()
+			request.GoogleScopes = secret.ScopeURLs()
+			if _, err := minter.Mint(t.Context(), request); err != nil {
 				t.Fatalf("Mint: %v", err)
 			}
 			if !slices.Equal(sent.Scope, tc.want) {
@@ -416,9 +421,10 @@ func TestAGoogleProfileAsksForItsOwnScopes(t *testing.T) {
 	})
 	minter := &secrets.GoogleServiceAccount{
 		BaseURL: server.URL, HTTP: server.Client(), Source: brokerSource(),
-		Accounts: map[string]string{"GCP_FLEET": serviceAccountEmail},
 	}
-	if _, err := minter.Mint(t.Context(), secrets.MintRequest{Name: "GCP_FLEET_BIGQUERY", Source: served.Profile.Source, Value: serviceAccountValue, GoogleScopes: served.ScopeURLs()}); err != nil {
+	request := fleetRequest()
+	request.Name, request.Source, request.GoogleScopes = "GCP_FLEET_BIGQUERY", served.Profile.Source, served.ScopeURLs()
+	if _, err := minter.Mint(t.Context(), request); err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
 	if want := []string{"https://www.googleapis.com/auth/bigquery"}; !slices.Equal(sent.Scope, want) {
@@ -434,14 +440,14 @@ func TestGoogleServiceAccountBindingRefusesAnUnboundSecret(t *testing.T) {
 	})
 	accounts := map[string]string{"DEV_PERSON": serviceAccountEmail}
 	bound := &secrets.GoogleServiceAccount{
-		BaseURL: server.URL, HTTP: server.Client(), Source: brokerSource(), Accounts: accounts,
+		BaseURL: server.URL, HTTP: server.Client(), Source: brokerSource(),
 	}
 
 	for _, req := range []secrets.MintRequest{
 		{Name: "DEV_PERSON", Source: "DEV_PERSON", Value: serviceAccountValue},
 		{Name: "DEV_PERSON_READER", Source: "DEV_PERSON", Value: serviceAccountValue},
 	} {
-		got, err := bound.Mint(t.Context(), req)
+		got, err := bound.Mint(t.Context(), underAccounts(accounts, req))
 		if err != nil || got.Value != "impersonated-access-token" {
 			t.Fatalf("Mint of %s, of the bound secret %s = %q, %v; want the bare access token", req.Name, req.Source, got.Value, err)
 		}
@@ -470,9 +476,9 @@ func TestGoogleServiceAccountBindingRefusesAnUnboundSecret(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("GOOGLE_APPLICATION_CREDENTIALS", filepath.Join(t.TempDir(), "absent.json"))
 			minter := &secrets.GoogleServiceAccount{
-				BaseURL: server.URL, HTTP: server.Client(), Accounts: accounts,
+				BaseURL: server.URL, HTTP: server.Client(),
 			}
-			_, err := minter.Mint(t.Context(), tc.req)
+			_, err := minter.Mint(t.Context(), underAccounts(accounts, tc.req))
 			if !errors.Is(err, secrets.ErrMintNotBound) || secrets.MintErrorClass(err) != "binding" {
 				t.Fatalf("Mint = %v (class %s), want ErrMintNotBound of class binding: the binding is weighed before the broker's own credential, which is absent here and refuses as ErrMintUpstream", err, secrets.MintErrorClass(err))
 			}

@@ -433,7 +433,8 @@ func newGitHubSessionStand(t *testing.T, observe func(*http.Request)) *githubSes
 		if err != nil {
 			t.Fatal(err)
 		}
-		ca, err := proxy.NewAuthority(cert, key, proxy.AuthorityOptions{})
+		generation := machine.Policy.Get().Head.ProfileGeneration
+		ca, err := proxy.NewAuthorities(map[int64]proxy.MountedPair{generation: {CertFile: cert, KeyFile: key}}, proxy.AuthorityOptions{}, map[int64][]string{generation: {"api.github.com"}})
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -3,12 +3,12 @@
 # must fail: TestACarriedCallCutsAHeldPersonBeforeSlowGrantReads
 --- a/packages/envoy/internal/cipher/proxy/carried.go
 +++ b/packages/envoy/internal/cipher/proxy/carried.go
-@@ -351,8 +351,8 @@
- func (s *Server) readWatched(ctx, watch context.Context, g *grantWatch, read reading, operator string) {
+@@ -429,8 +429,8 @@
+ func (s *Server) readWatched(ctx, watch context.Context, g *grantWatch, read reading, subject holdSubject) {
  	var hold sync.WaitGroup
  	defer hold.Wait()
 +	grant, refused := s.readGrant(ctx, g, read, nil)
- 	hold.Go(func() { s.readHold(ctx, g, read, operator) })
+ 	hold.Go(func() { s.readHold(ctx, g, read, subject) })
 -	grant, refused := s.readGrant(ctx, g, read, nil)
  	if refused != nil && !pausedRead(grant, refused.err) {
  		return
