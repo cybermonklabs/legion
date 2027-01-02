@@ -1714,6 +1714,49 @@ A search with quotes, an OR or an excluded word keeps the rows that meet its con
 Where it ranks by every word that the condition asks for, a row that meets the condition holds such a word, and PostgreSQL drops the second test while it plans.
 That test opens the stored word list of each row. A condition without an order of words is answered by the index by words alone, and a phrase has opened the list once already.
 
+### The index of common word pairs
+
+The index by words, `search_items_search`, knows which words a row holds and not their order, so a phrase opens the word list of every row that holds all its words.
+`search_items_word_pairs` is an index of the pairs of common words that stand side by side, as numbers from the function `search_word_pairs`, and a phrase of common words opens only the rows with its pairs.
+
+A search reads it where pairs hold every word of its condition, or every word of one side of an OR (`searchConditionReader`).
+Each other side of that OR names its rows by its words without their order.
+The index has a condition, `(kind || '') is not null`, which is true for every row, and only the statement that asks for pairs names it (`SearchWordPairsAskedSQL`).
+Without it PostgreSQL would also read this index for a statement that asks for a kind or a project and for no pair, in place of an index that fits better.
+
+PostgreSQL tests each row again that the index by words finds for an order of words, and for that it would compute the pairs of the row's whole text.
+For the same reason no search reads both indexes for one condition.
+PostgreSQL also computes the pairs again where the list of the table's pages that it found does not fit `work_mem`: one phrase on 22,465 pages then took 18 s and more in place of 21 ms.
+So this statement needs the 64 MB that the search sets for it (`searchConditionScan`), which hold a list of about a million pages.
+
+The number of a pair is the hash of its first word and the hash of its second word, 32 bits each, and no two words of the list have the same hash.
+So a row with the number of two words holds them as a phrase.
+For phrases of two common words, alone or joined by AND or OR, the index is the whole answer, and the search opens no text.
+Every other condition is tested again on the rows that the pairs find: the pairs of a longer phrase can stand apart in a text, and an OR can have a side without pairs.
+The function expects one word at each place below 16383, which holds for the `english` configuration: a dictionary that gives several forms of one word would put them at one place, and a search would miss rows.
+PostgreSQL gives each word after place 16382 the place 16383, and for a phrase the word at 16382 stands before each of them.
+The function gives the word at 16382 a number with each common word behind it for the same reason.
+
+The list of common words stands in the function alone.
+A search asks the function for the numbers of its pairs, and no number means that a word is not common.
+In the same statement it asks whether the index can be read (`SearchWordPairsReadableSQL`).
+Where the index is missing or not valid, the search sends the statement without pairs and finds the same rows.
+The way back is the release before the one that brought the index, which neither reads nor builds it.
+Dropping the index is no way back: a `worker` of a release that has it builds it again.
+Keep the function until no process runs a build that holds its migration.
+The migration and a `worker` take each valid index of this name on `search_items` as built, and do not compare its definition.
+So drop an index of an earlier trial before the migration runs.
+
+The index has no statistics, because with them each `analyze` of `search_items` computes the pairs of thousands of texts.
+On a table of 1.5 million rows an `analyze` took 10.5 s with the statistics, and 1.3 to 1.4 s with the index and no statistics, as without the index.
+`create index` has no clause for that, so each round of the [background index builds](background-index-builds.md) ends with a look at the index and sets the statistics target of its third column to 0 where it is not.
+
+Never change the function under its name: the index would keep the numbers of the old list, and a search would miss rows.
+For another list, write a migration with a function and an index of new names, let the search read those, and retire the old index once the new one is valid (`RetiredIndexes`).
+The numbers come from PostgreSQL's `hashtext`, whose result can change with a major version.
+For such an upgrade, stop the `worker` processes, run `drop index concurrently search_items_word_pairs`, and upgrade: a `worker` then builds the index again.
+`TestEachPairOfCommonWordsHasANumberOfItsOwn` shows whether the words of the list still have different hashes in the version that the tests run on.
+
 ### The pages of a phrase after a restart
 
 A search with quotes tests the words of every row that holds them all, and long texts lie apart from the table, so it can read hundreds of thousands of pages.

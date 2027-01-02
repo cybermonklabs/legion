@@ -51,9 +51,17 @@ func searchReadsConditionRows(parts SearchQueryParts, path searchBM25Path, missi
 	return parts.Words && parts.Conditions && path != searchBM25Wide && !missing.Has(searchBM25CountIndex)
 }
 
-func searchConditionOf(projects searchProjectScope, p searchBM25Params) string {
+func searchConditionOf(projects searchProjectScope, p searchBM25Params, pairs searchPairsTest) string {
 	must := searchParam(p.must) + `::tsquery`
-	return searchBM25CountLabel(projects, SearchOneKeywordList) + ` and s.search @@ ` + must + `
+	condition := `s.search @@ ` + must
+	switch {
+	case pairs.exact:
+		condition = pairs.sql
+	case pairs.sql != "":
+		condition = pairs.sql + `
+   and (` + condition + `) is true`
+	}
+	return searchBM25CountLabel(projects, SearchOneKeywordList) + ` and ` + condition + `
    and (` + searchConditionRanksEveryWord(must) + ` or s.search @@ ` + searchBM25AnyWord("$1") + `) is true`
 }
 
@@ -61,14 +69,14 @@ func searchConditionRanksEveryWord(must string) string {
 	return `plainto_tsquery('english', $1) @> querytree(` + must + `)::tsquery`
 }
 
-func searchConditionMetSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds) string {
+func searchConditionMetSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, pairs searchPairsTest) string {
 	p := searchBM25Params{must: 3, author: 4, since: 5, seen: 6}
 	if window == searchUntil {
 		p.until, p.seen = 6, 7
 	}
 	met := `select s.ctid::text
   from search_items s
- where ` + searchConditionOf(projects, p) + searchBM25KindFilter(kinds) + `
+ where ` + searchConditionOf(projects, p, pairs) + searchBM25KindFilter(kinds) + `
    and ` + searchBM25AuthorFilter(p) + `
    and (` + searchParam(p.since) + `::timestamptz is null or s.kind = 'issue' or s.written_at >= ` + searchParam(p.since) + `)`
 	if p.until > 0 {
@@ -78,12 +86,13 @@ func searchConditionMetSQL(projects searchProjectScope, window searchWindow, kin
 	return met + "\n limit " + searchParam(p.seen)
 }
 
-func (p SearchParameters) conditionMet(engine searchEngine, asked SearchKinds, most int) (statement string, arguments []any) {
+func (p SearchParameters) conditionMet(engine searchEngine, asked SearchKinds, most int, keys [][]int64) (statement string, arguments []any) {
 	arguments = []any{engine.ranked, p.projectArgument(), engine.conditions, p.Author, p.Since}
 	if p.Until != nil {
 		arguments = append(arguments, p.Until)
 	}
-	return searchConditionMetSQL(p.projectScope(), p.conditionWindow(), asked), append(arguments, most)
+	pairs, arguments := searchPairsTestOf(engine.conditions, keys, append(arguments, most))
+	return searchConditionMetSQL(p.projectScope(), p.conditionWindow(), asked, pairs), arguments
 }
 
 func searchConditionReadableSQL(projects searchProjectScope, p searchBM25Params, kinds SearchKinds) string {
@@ -104,7 +113,7 @@ select kind, item, 0 from readable
 union all
 select '', '', %[4]s + case when %[3]s is null or (select count(*) from readable) > %[5]d then 0
   else (select count(*) from (select 1 from search_items s where %[6]s%[2]s
-   limit %[7]d) matched) end`, met, filters, most, projected, searchTotalCap, searchConditionOf(projects, p), searchTotalCap+1)
+   limit %[7]d) matched) end`, met, filters, most, projected, searchTotalCap, searchConditionOf(projects, p, searchPairsTest{}), searchTotalCap+1)
 }
 
 func (p SearchParameters) conditionRows(ctx context.Context, tx pgx.Tx, engine searchEngine, path searchBM25Path, authored *int64, deadline time.Time) (searchConditionRows, error) {
@@ -136,11 +145,15 @@ func (p SearchParameters) conditionWindow() searchWindow {
 }
 
 func (p SearchParameters) rowsThatMeetTheCondition(ctx context.Context, tx pgx.Tx, engine searchEngine, asked SearchKinds, most int) (items []string, err error) {
+	keys, err := readSearchPairKeys(ctx, tx, engine.conditions)
+	if err != nil {
+		return nil, err
+	}
 	batch := &pgx.Batch{}
 	for _, setting := range searchConditionScan {
 		store.QueueExec(batch, "set the settings of the scan", setting)
 	}
-	statement, arguments := p.conditionMet(engine, asked, most)
+	statement, arguments := p.conditionMet(engine, asked, most, keys)
 	batch.Queue(statement, arguments...).Query(func(rows pgx.Rows) (err error) {
 		items, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		return err

@@ -457,7 +457,12 @@ type owedOutcome struct {
 // *IndexBuildFailure and *OwedIndexRetry come back unjoined, ahead of a deferral of an earlier index
 // in the same call, which the next round reads again; where only deferrals came, the call answers
 // ErrIndexBuildDeferred joined to each one's reason.
+//
+// Each call ends with a look at the index of word pairs, whoever built it: where its third column
+// still has statistics, the call turns them off, because they make each analyze of search_items
+// several times as long. A failure there is a line at WARN and no error of the call.
 func (s *Store) BuildOwedIndexes(ctx context.Context, leftAlone func(IndexName) bool, last []IndexName) (built []IndexName, err error) {
+	defer s.leaveOutSearchWordPairsStatistics(ctx)
 	owed, err := s.OwedIndexes(ctx)
 	if err != nil || len(owed) == 0 {
 		return nil, err

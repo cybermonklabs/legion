@@ -27,9 +27,6 @@ import (
 	apistore "github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// What the tests of search alone borrow of this package's private parts. Each goes when the code it
-// names has a package of its own.
-
 const AskBlockNodeSQLForTest = askBlockNodeSQL
 
 const CrossProjectGraceForTest = crossProjectGrace
@@ -123,8 +120,31 @@ const SearchConditionMetShareForTest = searchConditionMetShare
 var SearchConditionRanksEveryWordForTest = searchConditionRanksEveryWord
 
 func SearchConditionMetForTest(p SearchParameters, engine searchEngine, most int) (settings []string, statement string, arguments []any) {
-	statement, arguments = p.conditionMet(engine, p.Kinds.candidateKinds(), most)
+	statement, arguments = p.conditionMet(engine, p.Kinds.candidateKinds(), most, nil)
 	return searchConditionScan, statement, arguments
+}
+
+// SearchConditionMetWithPairsForTest is the statement that a search sends where the index of word pairs can be read.
+func SearchConditionMetWithPairsForTest(ctx context.Context, tx pgx.Tx, p SearchParameters, engine searchEngine, most int) (settings []string, statement string, arguments []any, err error) {
+	keys, err := readSearchPairKeys(ctx, tx, engine.conditions)
+	if err != nil {
+		return nil, "", nil, err
+	}
+	statement, arguments = p.conditionMet(engine, p.Kinds.candidateKinds(), most, keys)
+	return searchConditionScan, statement, arguments, nil
+}
+
+// SearchPairsTestForTest is the test that a condition's pairs make, where pair and words answer each
+// part: its SQL, whether it answers the condition without the words, and whether all of it was read.
+func SearchPairsTestForTest(conditions string, pair func(first, second string) string, words func(condition string) string) (test string, exact, whole bool) {
+	reader := searchConditionReader{
+		pair: func(first, second string) searchPairsTest {
+			return searchPairsTest{sql: pair(first, second), exact: true}
+		},
+		words: func(condition string) searchPairsTest { return searchPairsTest{sql: words(condition)} },
+	}
+	made, whole := reader.test(conditions)
+	return made.sql, made.exact, whole
 }
 
 func SearchParametersLookedRowsForTest(v *SearchParameters) *int { return &v.lookedRows }

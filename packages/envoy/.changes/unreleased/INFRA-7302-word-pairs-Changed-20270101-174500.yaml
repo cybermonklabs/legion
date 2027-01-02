@@ -1,0 +1,17 @@
+kind: Changed
+body: |-
+  With `DISPATCH_SEARCH_KEYWORD_LIST=one`, a search for a phrase of common words in quotes finds its
+  rows by a new index, `search_items_word_pairs`, which holds the pairs of common words that stand
+  side by side. Before, it tested the phrase on every row that held all its words. For phrases of two
+  common words the index is the whole answer, and the search opens no text. A search uses the index
+  where such pairs hold every word that it asks for, or every word of one side of an OR. The hits
+  stay the same. The migration `20270101200501_search_items_word_pairs` makes the index without
+  blocking writes. On a table over 64 MiB a `worker` builds it after the release, with one process,
+  and other builds of search indexes wait until it is done. Searches read as before until the index
+  is valid. To go back, deploy the release before this one: a `worker` of this release builds the
+  index again where it was dropped. The index depends on a function of PostgreSQL whose result can
+  change with a major version. For such an upgrade, stop the `worker` processes, drop the index and
+  upgrade; a `worker` then builds it again.
+time: 2027-01-01T17:45:00Z
+custom:
+  Issue: INFRA-7302

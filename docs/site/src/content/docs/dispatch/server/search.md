@@ -185,8 +185,13 @@ The first finds the rows that meet the condition and asks nothing about the read
 PostgreSQL gives no worker process to a statement that names a function not marked as safe for them, as three functions of the access rules are not, or that looks up a row of another table for each row.
 The first asks for up to four worker processes (`searchConditionScan`).
 PostgreSQL chooses how many from its own statistics of how often a word stands in the whole table, so rows that the reader may not read count in that choice, which changes no statement, no row and not how far a scan goes.
+For a phrase of common words the first statement reads the index of word pairs, `search_items_word_pairs`, in place of the index by words.
+The index by words names every row that holds all the words in any order, and PostgreSQL then tests the phrase on each of them; the index of word pairs names the rows in which common words stand side by side.
+For phrases of two common words that is the whole answer, and PostgreSQL opens no text.
+A search uses it where such pairs hold every word of its condition, or every word of one side of an OR, and where the index is valid ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#the-index-of-common-word-pairs)).
+Every other search sends the statement without pairs, and so does every search while the index is missing: the rows are the same, and only the time differs.
 The second tests every filter, keeps the rows that the reader may read and counts them, so the read gives the total and the search sends no count.
-Without free workers and with its pages on the disk, a phrase whose words stand in very many rows can take longer than a search may: so can a second large phrase beside the build of a meaning graph, and with uploaded files the slowest phrase that was measured.
+Without free workers and with its pages on the disk, a phrase that reads the index by words, and whose words stand in very many rows, can take longer than a search may: so can a second large phrase beside the build of a meaning graph, and with uploaded files the slowest phrase that was measured.
 So after each start of the database one `worker` process reads the pages that a phrase needs into the memory of the database's machine ([the pass](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#the-pages-of-a-phrase-after-a-restart)).
 A kind with at most 1,000 of them (`searchConditionListed`) takes its best 100 from those and is not scanned.
 For documents that number is 250, because the exact score of a long text costs as much as many steps of a scan.
