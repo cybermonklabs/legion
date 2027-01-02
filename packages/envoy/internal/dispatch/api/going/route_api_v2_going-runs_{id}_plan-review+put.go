@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/going-runs/{id}/plan-review", Caller: routing.Caller{Kind: routing.CallerSignInApprove}, Versions: routing.OnlyV2,
 		Sight:       routing.SightOwn,
-		OwnerRules:  []ownerrule.Rule{store.OwnerReadsGoingRunGrant},
+		OwnerRules:  []ownerrule.Rule{store.OwnerReadsGoingRunGrant, store.OwnerWalksIssueTree},
 		Description: "Approve or reject the displayed version of your run's plan with your current sign-in. Approval runs only rows sent with tick: true and skips rows that need an omitted change. If a value changed, the same run waits for review again without its previous lease.",
 		Handler:     (&Server{Server: s}).reviewGoingPlan, Resource: "plan-review", Kind: routing.KindSingleton,
 		Body:                   routing.RequestBody{Kind: routing.BodyJSON, Type: GoingReviewInput{}},

@@ -12,12 +12,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/issues/{key}/status-writes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath, FullMembersOnly: true,
+		OwnerRules: []store.OwnerRule{store.OwnerWalksIssueTree},
 		Description: "Write an issue's status as PATCH /api/v2/issues/{key} writes it, marked with a UUID of the " +
 			"caller's own that the write stores on its own issue event, so the caller can tell that event from " +
 			"any other write's. The body is {status, expected_sequence, write_id, actor}, a bearer naming its " +

@@ -243,14 +243,8 @@ func ValidateIssueParent(ctx context.Context, q core.Queryer, key string, caller
 	if err != nil {
 		return err
 	}
-	chain := append([]string{parent}, above...)
-	for index, ancestor := range chain {
-		if ancestor == key {
-			seen := core.IssueKeySeen(ctx)
-			pathKeys := slices.DeleteFunc(slices.Clone(chain[:index+1]), func(ancestor string) bool { return !seen(ancestor) })
-			path := key + " → " + strings.Join(pathKeys, " → ")
-			return core.Errorf(apicode.ParentCycle, "would create a cycle: %s", path)
-		}
+	if path, cycle := refs.AncestorsFrom(parent, above).PathTo(key, core.IssueKeySeen(ctx)); cycle {
+		return core.Errorf(apicode.ParentCycle, "would create a cycle: %s → %s", key, strings.Join(path, " → "))
 	}
 	return RefuseParentTooDeep(ctx, q, key, parent)
 }
@@ -258,7 +252,8 @@ func ValidateIssueParent(ctx context.Context, q core.Queryer, key string, caller
 // RefuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
 func RefuseParentTooDeep(ctx context.Context, q core.Queryer, child, parent string) error {
 	var above, below int
-	if err := q.QueryRow(ctx, `
+	if err := store.AsOwnerIn(ctx, q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 		with recursive up as (
 			select parent_key, 1 as depth from issues where key = $1
 			union all
@@ -273,7 +268,8 @@ func RefuseParentTooDeep(ctx context.Context, q core.Queryer, child, parent stri
 			where d.depth <= $3
 		)
 		select coalesce((select max(depth) from up), 0), coalesce((select max(depth) from down), 0)
-	`, parent, child, core.ParentDepthCap).Scan(&above, &below); err != nil {
+	`, parent, child, core.ParentDepthCap).Scan(&above, &below)
+	}); err != nil {
 		return err
 	}
 	if above+below <= core.ParentDepthCap {
@@ -346,18 +342,21 @@ func waitsOfParent(child, parent string) [2]waitPath {
 	}
 }
 
-func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project string, caller core.ProjectTie, waits core.IssueWaitsInput, removed []string) error {
-	targets := waits.Targets
+func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project string, caller core.ProjectTie, waits core.IssueWaitsInput, added, removed []string) error {
 	if err := RefuseBlockedByTargets(ctx, tx, issue, project, caller, waits); err != nil {
 		return err
 	}
-	if err := AssertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, targets); err != nil {
+	if err := AssertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, added); err != nil {
 		return err
 	}
-	if err := core.RemoveBlockers(ctx, tx, issue, removed); err != nil {
-		return err
+	if len(removed) > 0 {
+		if _, err := tx.Exec(ctx, `
+			delete from issue_links where issue_key = $1 and kind = 'blocked_by' and target_key = any($2::text[])
+		`, issue, removed); err != nil {
+			return err
+		}
 	}
-	if len(targets) == 0 {
+	if len(added) == 0 {
 		return nil
 	}
 	_, err := tx.Exec(ctx, `
@@ -366,7 +365,7 @@ func writeBlockedBy(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, iss
 		where not exists (
 			select 1 from issue_links held
 			where held.issue_key = $1 and held.kind = 'blocked_by' and held.target_key = wanted.target_key)
-	`, issue, targets)
+	`, issue, added)
 	return err
 }
 
@@ -440,24 +439,4 @@ func mergeNeeds(seen, adds, removes []string) (core.IssueNeedsChange, error) {
 		return core.IssueNeedsChange{}, apiform.CountExceeded(apicode.BlockedByInput, "blocked_by", count, contracts.MaxIssueBlockers)
 	}
 	return change, nil
-}
-
-func writeNeedsChange(ctx context.Context, tx pgx.Tx, holder treelocks.Holder, issue, project string, caller core.ProjectTie, adds core.IssueWaitsInput, change core.IssueNeedsChange) error {
-	if err := RefuseBlockedByTargets(ctx, tx, issue, project, caller, adds); err != nil {
-		return err
-	}
-	if err := AssertBlockersLeaveNoWaitPath(ctx, tx, holder, issue, change.Added); err != nil {
-		return err
-	}
-	if err := core.RemoveBlockers(ctx, tx, issue, change.Removed); err != nil {
-		return err
-	}
-	if len(change.Added) == 0 {
-		return nil
-	}
-	_, err := tx.Exec(ctx, `
-		insert into issue_links (issue_key, kind, target_key)
-		select $1, 'blocked_by', target_key from unnest($2::text[]) as target_key
-	`, issue, change.Added)
-	return err
 }

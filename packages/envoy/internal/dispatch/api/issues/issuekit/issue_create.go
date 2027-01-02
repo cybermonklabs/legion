@@ -182,7 +182,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				s.WriteHandlerError(w, r, err)
 				return
 			}
-			ancestors = append([]string{parentKey}, chain...)
+			ancestors = append([]string{parentKey}, chain.ForMembership()...)
 		}
 		if plan := core.GoingMutation(r.Context()); plan != nil {
 			ancestors = append(ancestors, plan.Made...)
@@ -452,7 +452,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if trees != nil {
 		trees.Created(key)
 	}
-	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, nil); err != nil {
+	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, waits.Targets, nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}

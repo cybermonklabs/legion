@@ -455,10 +455,11 @@ func issueStateLockKeys(ctx context.Context, tx pgx.Tx, steps []core.StatusChang
 	chains := make(map[string][]string, len(steps))
 	var blockers []string
 	for _, step := range steps {
-		chain, err := refs.IssueAncestors(ctx, tx, step.Key)
+		above, err := refs.IssueAncestors(ctx, tx, step.Key)
 		if err != nil {
 			return nil, nil, err
 		}
+		chain := above.ForLocks()
 		chains[step.Key] = chain
 		keys = append(keys, chain...)
 		if step.Reparent {
@@ -601,7 +602,7 @@ func (run *issueStateRun) apply(
 		}
 	}
 	if err := ledger.AfterWrites(func(b *store.WriteBatch) error {
-		return run.queueFinalIssueState(ctx, b, &planned.answer)
+		return run.queueFinalIssueState(ctx, tx, b, &planned.answer)
 	}); err != nil {
 		return core.StatusChangeAnswer{}, err
 	}
@@ -618,7 +619,7 @@ func (run *issueStateRun) apply(
 	return planned.answer, nil
 }
 
-func (run *issueStateRun) queueFinalIssueState(ctx context.Context, b *store.WriteBatch, answer *core.StatusChangeAnswer) error {
+func (run *issueStateRun) queueFinalIssueState(ctx context.Context, tx pgx.Tx, b *store.WriteBatch, answer *core.StatusChangeAnswer) error {
 	issues := make(map[string][]*model.Issue)
 	issues[answer.Issue.Key] = append(issues[answer.Issue.Key], &answer.Issue)
 	for index := range answer.Changed {
@@ -628,7 +629,7 @@ func (run *issueStateRun) queueFinalIssueState(ctx context.Context, b *store.Wri
 		}
 	}
 	keys := slices.Sorted(maps.Keys(issues))
-	form := issuekit.IssueRowFormAt(ctx, true)
+	form, apart := issuekit.IssueRowFormAt(ctx, true).EligibilityApart(tx)
 	for _, key := range keys {
 		targets := issues[key]
 		b.Queue("read final atomic issue state", issuekit.IssueRowStatements[form], key).QueryRow(func(row pgx.Row) error {
@@ -642,6 +643,14 @@ func (run *issueStateRun) queueFinalIssueState(ctx context.Context, b *store.Wri
 			}
 			return nil
 		})
+		if apart {
+			store.QueueUnmetBlockersAfterWrites(b, key, func(unmet store.UnmetBlockers) error {
+				for _, issue := range targets {
+					issue.IssueEligibility = issuekit.EligibilityOf(unmet)
+				}
+				return nil
+			})
+		}
 	}
 	return nil
 }

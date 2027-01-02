@@ -1,5 +1,12 @@
 package store
 
+import (
+	"context"
+	"errors"
+
+	"github.com/jackc/pgx/v5"
+)
+
 // IssueBlockerFact is the fact issue_unmet_blockers (migration 20261225132501) judges for one
 // blocker: target is the alias of the blocker's issues row, delivery the alias of its delivery and
 // close evidence, and dependent the SQL of the key of the issue it blocks. Beside the blocker's
@@ -116,3 +123,73 @@ func IssueUnmetBlockersOf(key string) string {
 			where unmet_among.issue_key = `+key+` and unmet_among.kind = 'blocked_by')`) + `
 		where unmet_link.issue_key = ` + key + ` and unmet_link.kind = 'blocked_by'))`
 }
+
+// UnmetBlockers is what holds an issue: the keys of its unmet blockers that the reader sees, and whether one that the
+// reader does not see holds it too. It tells neither which one that is nor how many there are.
+type UnmetBlockers struct {
+	Seen   []string
+	Unseen bool
+}
+
+// Hold reports whether a blocker holds the issue, one that the reader does not see too.
+func (u UnmetBlockers) Hold() bool { return u.Unseen || len(u.Seen) > 0 }
+
+const viewerSeesProjectOf = `.project_key in (select unnest((select public.dispatch_viewer_projects())))`
+
+var requestUnmetBlockers = `
+	select coalesce(array_agg(judged.key order by judged.place) filter (where judged.seen), '{}'), coalesce(bool_or(not judged.seen), false)
+	from issues held
+	left join lateral (
+		select unmet.key, unmet.place, blocker` + viewerSeesProjectOf + ` as seen
+		from unnest(` + IssueUnmetBlockersOf("held.key") + `) with ordinality unmet(key, place)
+		join issues blocker on blocker.key = unmet.key
+	) judged on true
+	where held.key = $1 and held` + viewerSeesProjectOf + `
+	group by held.key`
+
+// ReadUnmetBlockers reads what holds the issue key for a reader whose statements on q may run in a database role of
+// requests (MayRunAsRequest). The row policies hide the link to a hidden blocker with the blocker, so there the decision
+// runs as the tables' owner, and no key that the reader does not see leaves the database. An issue that the reader does not
+// see answers pgx.ErrNoRows. Where the statements of q run as the owner, it answers each unmet blocker in Seen, whoever
+// asks, and the caller withholds what its reader may not see.
+func ReadUnmetBlockers(ctx context.Context, q Queryer, key string) (UnmetBlockers, error) {
+	var unmet UnmetBlockers
+	if !MayRunAsRequest(q) {
+		err := q.QueryRow(ctx, `select `+IssueUnmetBlockersOf("$1"), key).Scan(&unmet.Seen)
+		return unmet, err
+	}
+	err := AsOwnerIn(ctx, q, OwnerReadsIssueEligibility, func(owner Queryer) error {
+		return unmet.scan(owner.QueryRow(ctx, requestUnmetBlockers, key))
+	})
+	return unmet, err
+}
+
+// QueueUnmetBlockers queues on b, a batch that its caller sends on q, what ReadUnmetBlockers reads where the statements of q
+// may run in a database role of requests. It is for no other q. An issue that the reader does not see calls no take.
+func QueueUnmetBlockers(ctx context.Context, q Queryer, b *pgx.Batch, key string, take func(UnmetBlockers) error) error {
+	return QueueReadAsOwner(ctx, q, b, OwnerReadsIssueEligibility, func(b *pgx.Batch) {
+		b.Queue(requestUnmetBlockers, key).QueryRow(takeUnmetBlockers(take))
+	})
+}
+
+// QueueUnmetBlockersAfterWrites is QueueUnmetBlockers on the write batch of a transaction of a request.
+func QueueUnmetBlockersAfterWrites(b *WriteBatch, key string, take func(UnmetBlockers) error) {
+	QueueAsOwner(b, OwnerReadsIssueEligibility, func(b *WriteBatch) {
+		b.Queue("read what holds the issue", requestUnmetBlockers, key).QueryRow(takeUnmetBlockers(take))
+	})
+}
+
+func takeUnmetBlockers(take func(UnmetBlockers) error) func(pgx.Row) error {
+	return func(row pgx.Row) error {
+		var unmet UnmetBlockers
+		switch err := unmet.scan(row); {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil
+		case err != nil:
+			return err
+		}
+		return take(unmet)
+	}
+}
+
+func (u *UnmetBlockers) scan(row pgx.Row) error { return row.Scan(&u.Seen, &u.Unseen) }

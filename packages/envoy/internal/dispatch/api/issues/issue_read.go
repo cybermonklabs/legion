@@ -165,6 +165,7 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 	first := &pgx.Batch{}
 	boundIssueReadAtCut(ctx, first)
 	form, arguments := issueRowReadForm(ctx, key, parts.Progress)
+	form, apart := form.EligibilityApart(s.Deps.Store.Pool)
 	first.Queue(issuekit.IssueRowStatements[form], arguments...).QueryRow(func(row pgx.Row) error {
 		issue, progress, err := form.Scan(row)
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -174,6 +175,14 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 		read.Issue, read.Progress = issue, progress
 		return err
 	})
+	if apart {
+		if err := store.QueueUnmetBlockers(ctx, s.Deps.Store.Pool, first, key, func(unmet store.UnmetBlockers) error {
+			read.Issue.IssueEligibility = issuekit.EligibilityOf(unmet)
+			return nil
+		}); err != nil {
+			return IssueRead{}, err
+		}
+	}
 	first.Queue(issuekit.IssueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
 		scanned, err := issuekit.ScanExternalLinks(rows)
 		links = scanned

@@ -69,7 +69,7 @@ var RoutePostV1Issues = core.DeclareRoute(core.RouteDecl{
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).createIssue(arg0, arg1)
 	},
-	OwnerRules:             []store.OwnerRule{store.OwnerWeighsRelatedTerms},
+	OwnerRules:             []store.OwnerRule{store.OwnerWeighsRelatedTerms, store.OwnerWalksIssueTree},
 	AuthorizeStoredSuccess: (*core.Server).AuthorizeStoredIssue,
 	Successor:              core.SuccessorIs(http.MethodPost, "/issues"),
 	WriteClass:             routing.ScopeProjectInBody,

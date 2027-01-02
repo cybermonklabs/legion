@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
@@ -173,7 +174,7 @@ func (s *Server) claimWrite(
 		after.Claim = claim
 		after.LastSeq++
 		appended := new(model.Event)
-		event := issuekit.ClaimEvent(change.kind, key, actor, after, change.previous, change.reason, ancestors)
+		event := issuekit.ClaimEvent(change.kind, key, actor, after, change.previous, change.reason, ancestors.ForEvent())
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			if err := queueIssueClaim(b, key, change.holder, now, &after.UpdatedAt); err != nil {
 				return err
@@ -213,7 +214,7 @@ func (s *Server) moveCheckInsOnTakeover(ctx context.Context, tx pgx.Tx, key stri
 	if previous == "" || next == "" || previous == next {
 		return nil, nil
 	}
-	changes, err := checkins.Reassign(ctx, tx, key, previous, next, s.CheckInClock().Now())
+	changes, err := checkins.Reassign(ctx, tx, access.PersonReachesSessionSQL, key, previous, next, s.CheckInClock().Now())
 	if err != nil {
 		return nil, err
 	}

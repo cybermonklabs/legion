@@ -25,13 +25,13 @@ func DependentTaskPlans(ctx context.Context, q store.Queryer, source string) ([]
 }
 
 // DependentTaskPlansOfSources reads selected plans for all sources with one candidate and one plan query.
+// Offset 0 keeps the candidate search of each source a step of its own: in one join with the tuples,
+// Postgres expects few plans behind those of issues, starts there and reads every plan.
 func DependentTaskPlansOfSources(ctx context.Context, q store.Queryer, sources []string) (map[string][]Plan, error) {
 	found := map[string][]Plan{}
 	if len(sources) == 0 {
 		return found, nil
 	}
-	// Offset 0 keeps the search for the plans of each source a step of its own. In one join with the
-	// tuples, Postgres expects few plans behind those of issues, starts there and reads every plan.
 	rows, err := q.Query(ctx, `
 		select distinct source.key collate "C", membership.to_id collate "C"
 		from unnest($1::text[]) source(key)
@@ -153,7 +153,9 @@ type DependencyNode struct {
 
 // DependencyGraph reads plans and issue links, the issues of one level of a walk together. A need
 // for a task of another issue is resolved in the level that loads that issue, so that the holder
-// is asked for the issue before its plan is read.
+// is asked for the issue before its plan is read. It reads as the tables' owner, since an issue that
+// the caller does not see can close a cycle too, so a path that it answers can name such an issue: a
+// refusal names none of them.
 type DependencyGraph struct {
 	q      store.Queryer
 	holder treelocks.Holder
@@ -188,29 +190,35 @@ func (g *DependencyGraph) load(ctx context.Context, keys []string) error {
 	if err := g.hold(ctx, unread); err != nil {
 		return err
 	}
-	rows, err := g.q.Query(ctx, `
-		select i.key, coalesce(i.parent_key, ''),
-		       array(select child.key from issues child where child.parent_key = i.key order by child.key),
-		       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key)
-		from issues i where i.key = any($1)`, unread)
-	if err != nil {
+	var found []string
+	if err := store.AsOwnerIn(ctx, g.q, store.OwnerWalksIssueTree, func(q store.Queryer) error {
+		rows, err := q.Query(ctx, `
+			select i.key, coalesce(i.parent_key, ''),
+			       array(select child.key from issues child where child.parent_key = i.key order by child.key),
+			       array(select l.target_key from issue_links l where l.issue_key = i.key and l.kind = 'blocked_by' order by l.target_key)
+			from issues i where i.key = any($1)`, unread)
+		if err != nil {
+			return err
+		}
+		found, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+			var key string
+			var issue dependencyIssue
+			err := row.Scan(&key, &issue.parent, &issue.children, &issue.blockers)
+			loaded[key] = &issue
+			return key, err
+		})
 		return err
-	}
-	found, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
-		var key string
-		var issue dependencyIssue
-		err := row.Scan(&key, &issue.parent, &issue.children, &issue.blockers)
-		loaded[key] = &issue
-		return key, err
-	})
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	if err := g.hold(ctx, found); err != nil {
 		return err
 	}
-	plans, err := NewestPlans(ctx, g.q, found)
-	if err != nil {
+	var plans map[string]*Plan
+	if err := store.AsOwnerIn(ctx, g.q, store.OwnerWalksIssueTree, func(q store.Queryer) (err error) {
+		plans, err = NewestPlans(ctx, q, found)
+		return err
+	}); err != nil {
 		return err
 	}
 	for key, plan := range plans {
