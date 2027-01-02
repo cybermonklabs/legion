@@ -127,7 +127,7 @@ func (t Task) judgedForm(form reportForm) reportForm {
 
 func workForm() reportForm {
 	return reportForm{
-		before: "Push first. Then report the commit that `origin` holds. `git ls-remote origin <branch>` shows it.\n\n",
+		before: "Report the commit that `origin` holds. `git ls-remote origin <branch>` shows it.\n\n",
 		fields: []reportField{
 			{"summary", "The worker's retry loop now stops after five tries. A sixth try is an error.", "what the next worker needs to know."},
 			{"commit", shownCommit, "the full ID of the commit that `origin` holds. If the task needed no change, give the commit that you checked and say in `summary` why it needs none."},

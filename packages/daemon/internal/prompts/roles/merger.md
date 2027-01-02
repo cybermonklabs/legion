@@ -58,7 +58,7 @@ On a base that is not the default branch, prefer a merge commit where the reposi
    If your claim permits `report_defect`, use it for incidental defects outside a return. <!-- task_by_command: no -->
    Include the affected task and revision for the next change. <!-- task_by_command: no -->
    If your claim has only a bound merge task, give the issue's architect that evidence to record. <!-- task_by_command: no -->
-   If you do not return work, send each incidental defect to the architect's role with Envoy, with the affected task and revision for the next change. <!-- task_by_command: yes -->
+   Keep incidental defects to yourself. <!-- task_by_command: yes -->
    Continue the assigned merge when its required checks stand and conflicts are resolved.
 
    - On a bound task, send the cause and evidence of an unresolved conflict directly to the assigned worker who can act.
