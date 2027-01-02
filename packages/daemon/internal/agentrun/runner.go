@@ -410,13 +410,15 @@ func (r *runner) failure(err error) error {
 }
 
 func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan error, error) {
-	kind, directory := r.program.Skills()
-	if err := r.host.Run(ctx, Command{
-		Argv:        []string{r.settings.SkillInstaller, "--role", r.settings.RoleType, "--host", kind, "--target", directory},
-		Environment: r.settings.Environment,
-		Directory:   r.settings.Directory,
-	}); err != nil {
-		return nil, nil, nil, fmt.Errorf("install the skills of the role: %w", err)
+	if r.settings.SkillInstaller != "" {
+		kind, directory := r.program.Skills()
+		if err := r.host.Run(ctx, Command{
+			Argv:        []string{r.settings.SkillInstaller, "--role", r.settings.RoleType, "--host", kind, "--target", directory},
+			Environment: r.settings.Environment,
+			Directory:   r.settings.Directory,
+		}); err != nil {
+			return nil, nil, nil, fmt.Errorf("install the skills of the role: %w", err)
+		}
 	}
 	process, err := r.host.Start(ctx, r.program.Command())
 	if err != nil {
