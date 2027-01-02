@@ -34,10 +34,24 @@ _PROJECTION_TESTS = ["server/sources/session-batches-projection.clickhouse.test.
 
 # The Pulls store test that checks that the newest-receipt and listed workflow reads keep only the
 # workflow attempts, recorded heads and jobs of the pull requests they read. It runs on both
-# releases too.
+# releases too, since the store moves between them.
 _PULLS_STORE_TESTS = ["server/surfaces/pulls/bounded-reads.clickhouse.test.ts"]
 
-_CLICKHOUSE_SERVERS = [
+# The store tests that run on both releases.
+_RELEASE_TESTS = _PROJECTION_TESTS + _PULLS_STORE_TESTS
+
+# The other store tests, which send SQL to the ClickHouse server that bun_test_clickhouse starts. A
+# test file that reads a test ClickHouse URL or uses storeTest carries this name;
+# scripts/source-names fails a file that does not.
+_CLICKHOUSE_TESTS = glob(
+    ["**/*.clickhouse.test.ts"],
+    exclude = _RELEASE_TESTS,
+)
+
+# The HTTP URL of that server, which the target gives its tests.
+_CLICKHOUSE_URL = "http://127.0.0.1:" + named_port("//bazel/clickhouse:server", "http") + "/"
+
+_RELEASE_SERVERS = [
     ("26.8.34.13", "clickhouse", "//bazel/clickhouse:server"),
     ("26.12.7.8", "clickhouse_26_12", "//bazel/clickhouse:server_26_12"),
 ]
@@ -68,7 +82,7 @@ _SURFACE_TESTS = {
             for pattern in _TEST_PATTERNS
         ],
         allow_empty = True,
-        exclude = _PULLS_STORE_TESTS,
+        exclude = _CLICKHOUSE_TESTS + _PULLS_STORE_TESTS,
     )
     for name in _SURFACE_NAMES
 }
@@ -98,7 +112,7 @@ _COLLIDING_SURFACE_LANES = [
 _TESTS = glob(
     _TEST_PATTERNS,
     allow_empty = True,
-    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS + _PROJECTION_TESTS + _PULLS_STORE_TESTS,
+    exclude = _POOL_TESTS + _STORE_TESTS + _SERVICE_TESTS + _WARMING_TESTS + _SURFACE_TEST_FILES + _SOURCE_NAMES_TESTS + _CLICKHOUSE_TESTS + _RELEASE_TESTS,
 )
 
 _UNASSIGNED_SURFACE_TESTS = [
@@ -149,7 +163,10 @@ bun_test(
         "Surface tests need a matching server/surfaces/<name>/index.ts. Files without one include " +
         ", ".join(_UNASSIGNED_SURFACE_TESTS),
     ),
-    data = _TEST_DATA + ["scripts/prepare-comparison-calibration.ts"],
+    data = _TEST_DATA + [
+        "scripts/clickhouse-cases-check.py",
+        "scripts/prepare-comparison-calibration.ts",
+    ],
 )
 
 bun_test(
@@ -180,6 +197,22 @@ bun_test(
     data = _TEST_DATA,
 )
 
+# Its check fails the run when a case skips, when a store test file runs no case, or when a case
+# asserts nothing: each store test skips without a ClickHouse URL.
+bun_test(
+    name = "bun_test_clickhouse",
+    size = "small",
+    srcs = _CLICKHOUSE_TESTS,
+    check = "scripts/clickhouse-cases-check.py",
+    data = _TEST_DATA,
+    env = {
+        "ACTIVITY_TEST_CLICKHOUSE_URL": _CLICKHOUSE_URL,
+        "ACTIVITY_TEST_STORE_URL": _CLICKHOUSE_URL,
+    },
+    services = ["clickhouse"],
+    tags = ["resources:memory:1500"],
+)
+
 # The test fails when the server's release is not the one its target names.
 [
     bun_test(
@@ -193,7 +226,7 @@ bun_test(
         },
         services = [service],
     )
-    for release, service, server in _CLICKHOUSE_SERVERS
+    for release, service, server in _RELEASE_SERVERS
 ]
 
 [
@@ -208,7 +241,7 @@ bun_test(
         },
         services = [service],
     )
-    for release, service, server in _CLICKHOUSE_SERVERS
+    for release, service, server in _RELEASE_SERVERS
 ]
 
 bun_test(

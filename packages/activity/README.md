@@ -19,9 +19,14 @@ bun run build:server -- ./dist/server
 
 To run the package's tests (`bun test` in `packages/activity`), install the whole workspace with `bun install --frozen-lockfile --ignore-scripts` instead: the design tests read Dispatch's styles, which need Dispatch's own packages.
 
-The store-fixture cases (`storeTest` in `server/sources/store-fixture.test-helper.ts`) send SQL to a ClickHouse kept for tests.
-They skip unless `ACTIVITY_TEST_STORE_URL` names one, such as `http://127.0.0.1:8123/`, and they never read `TRANSCRIPT_STORE_URL` or `ACTIVITY_TRANSCRIPT_STORE_URL`, which name the production store.
-The test store needs a `transcripts` database (`CREATE DATABASE transcripts`) and no credential.
+The store tests send SQL to a ClickHouse server kept for tests, and they skip without its HTTP URL.
+There are two kinds: cases that read `ACTIVITY_TEST_CLICKHOUSE_URL`, and the store-fixture cases (`storeTest` in `server/sources/store-fixture.test-helper.ts`), which read `ACTIVITY_TEST_STORE_URL`, such as `http://127.0.0.1:8123/`.
+A test file that holds either kind is named `*.clickhouse.test.ts`; `scripts/source-names.test.ts` fails a test file that reads either variable or uses `storeTest` under another name.
+`bazel test //packages/activity:bun_test_clickhouse` runs every `*.clickhouse.test.ts` file, starts the repository's test server (`//bazel/clickhouse:server`) and gives both variables its URL; CI runs that target.
+Its check (`scripts/clickhouse-cases-check.py`) fails the target when a case skips, when no case runs, when a `*.clickhouse.test.ts` file runs no case, or when a case asserts nothing.
+
+The store-fixture cases never read `TRANSCRIPT_STORE_URL` or `ACTIVITY_TRANSCRIPT_STORE_URL`, which name the production store, and they need no credential.
+The first of them creates the empty `transcripts` database that the store's reader names, when the test store does not have it.
 A URL whose host is not a loopback address is refused unless `ACTIVITY_TEST_STORE_ALLOW_REMOTE=1` is also set.
 
 The server build writes `activity-server.js` and `surface-launcher.js`. Keep them in the same directory: the service runs the second in a worker thread to start each surface child, and it refuses to start without it.
