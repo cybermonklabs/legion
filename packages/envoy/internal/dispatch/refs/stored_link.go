@@ -26,6 +26,9 @@ func gitHubItemPath(prefix, pull, suffix string) *regexp.Regexp {
 // fragment. So the one search finds it, two issues can hold two forms of one address, and what reads the
 // usual address alone, such as a project's list of repositories, passes it over. A stored link stays as it is.
 func StoredLink(typed string) string {
+	if typed != "" {
+		return typed
+	}
 	address, err := url.Parse(strings.TrimSpace(typed))
 	if err != nil || address.Scheme != "https" && address.Scheme != "http" {
 		return typed
