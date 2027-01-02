@@ -25,6 +25,27 @@ type claims struct {
 	URL          string `json:"htu"`
 	EnrollmentID string `json:"eid,omitempty"`
 	LauncherID   string `json:"lid,omitempty"`
+
+	// issuedGiven is whether the payload stated iat: a proof that omits it, or gives null, is
+	// malformed, where one that states a time outside the skew is stale.
+	issuedGiven bool
+}
+
+// UnmarshalJSON reads a proof's payload as encoding/json does, and records whether it stated iat.
+func (c *claims) UnmarshalJSON(data []byte) error {
+	type plain claims
+	var read struct {
+		plain
+		IssuedAt *int64 `json:"iat"`
+	}
+	if err := json.Unmarshal(data, &read); err != nil {
+		return err
+	}
+	*c = claims(read.plain)
+	if read.IssuedAt != nil {
+		c.IssuedAt, c.issuedGiven = *read.IssuedAt, true
+	}
+	return nil
 }
 
 func NewKey() (*ecdsa.PrivateKey, error) {

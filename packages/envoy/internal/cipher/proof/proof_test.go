@@ -134,11 +134,22 @@ func TestAProofWithoutAnIssueTimeIsInvalidNotStale(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// A missing or null iat decodes as 0, the value this proof states.
-	compact := signRawClaims(t, key, claims{JTI: "jti-no-iat", Method: "POST", URL: "https://secrets.test/v1/requests", EnrollmentID: "enr-1"})
-	if _, err := v.Verify(context.Background(), compact, "POST", "https://secrets.test/v1/requests", time.Now()); !errors.Is(err, ErrInvalid) ||
-		errors.Is(err, ErrStale) || err.Error() != "proof invalid: iat missing" {
-		t.Fatalf("a proof with no iat = %v, want ErrInvalid that is not ErrStale", err)
+	const url = "https://secrets.test/v1/requests"
+	for _, c := range []struct {
+		name, payload string
+		stale         bool
+	}{
+		{"no iat", `{"jti":"jti-omitted","htm":"POST","htu":"` + url + `","eid":"enr-1"}`, false},
+		{"a null iat", `{"jti":"jti-null","iat":null,"htm":"POST","htu":"` + url + `","eid":"enr-1"}`, false},
+		{"an iat of 0", `{"jti":"jti-zero","iat":0,"htm":"POST","htu":"` + url + `","eid":"enr-1"}`, true},
+	} {
+		_, err := v.Verify(context.Background(), signRawPayload(t, key, []byte(c.payload)), "POST", url, time.Now())
+		switch {
+		case c.stale && (!errors.Is(err, ErrStale) || !errors.Is(err, ErrInvalid)):
+			t.Errorf("a proof with %s = %v, want ErrStale: it states a time outside the skew", c.name, err)
+		case !c.stale && (!errors.Is(err, ErrInvalid) || errors.Is(err, ErrStale) || err.Error() != "proof invalid: iat missing"):
+			t.Errorf("a proof with %s = %v, want ErrInvalid \"iat missing\" that is not ErrStale", c.name, err)
+		}
 	}
 }
 
@@ -296,14 +307,19 @@ func TestJtiRetainedForTheWholeAcceptanceWindow(t *testing.T) {
 
 func signRawClaims(t *testing.T, key *ecdsa.PrivateKey, c claims) string {
 	t.Helper()
+	payload, err := json.Marshal(c)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return signRawPayload(t, key, payload)
+}
+
+func signRawPayload(t *testing.T, key *ecdsa.PrivateKey, payload []byte) string {
+	t.Helper()
 	signer, err := jose.NewSigner(jose.SigningKey{Algorithm: jose.ES256, Key: key}, &jose.SignerOptions{
 		EmbedJWK:     true,
 		ExtraHeaders: map[jose.HeaderKey]any{jose.HeaderType: typeHeader},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	payload, err := json.Marshal(c)
 	if err != nil {
 		t.Fatal(err)
 	}

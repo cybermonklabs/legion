@@ -1225,9 +1225,10 @@ issuer URL its token proved, the key thumbprint, and the epoch, the enrollment's
 Unix microseconds, which a later enrollment of the same pod exceeds and a renewal keeps. The proof
 is used once. A listed caller learns only that identity: the route grants no secret, token or
 write. The broker refuses to start, naming the setting and the entry, on an account of any other
-form, a namespace's `default` account, or an account given twice. Unset, the route refuses every
-caller that passes its `BROKER_SERVICE_LOGINS` check `403 HARNESS_VERIFIER_NOT_LISTED`; a caller
-with no login there is still refused `401` or `403 ACCOUNT_NOT_LISTED` first. The broker reads the setting at start, so a change takes
+form, a namespace's `default` account, or an account given twice. The route first
+authenticates the caller as every service route does, with its own refusals (`401` for a token that
+does not verify, `403 ACCOUNT_NOT_LISTED`, `403 PERSON_ACCOUNT`). Unset, the setting then lists no
+authenticated service, and the route refuses each one `403 HARNESS_VERIFIER_NOT_LISTED`. The broker reads the setting at start, so a change takes
 effect when the broker restarts.
 
 `BROKER_PANE_REGISTRARS` (optional) lists the machine identities whose box's daemon may register
