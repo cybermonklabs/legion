@@ -203,7 +203,7 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 	r.baseFiles = nil
 	r.tester.Settings.Parts = 1
 	run := func(job string) jobRun {
-		return jobRun{upload: func(pod BuildPod, workerUID string) []byte {
+		return jobRun{upload: func() []byte {
 			ref, script := BuildPlanCheckoutForTest(t, r.tester, r.jobName(job))
 			if ref != r.s.SHA || script == "" {
 				t.Fatalf("submitted Job %s has ref %q and a command present %t", job, ref, script != "")
@@ -213,7 +213,6 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 			cmd := exec.CommandContext(t.Context(), "bash", "-c", strings.ReplaceAll(script, "$$", "$"))
 			cmd.Dir = checkout
 			cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+temp, "FAKE_UPLOADS="+uploads)
-			cmd.Env = append(cmd.Env, rigPodProofEnv(pod, workerUID)...)
 			if out, err := cmd.CombinedOutput(); err != nil {
 				t.Fatalf("Job %s in a repository without the base hook: %v\n%s", job, err, out)
 			}
@@ -229,7 +228,6 @@ func TestBuildServiceGivesVerdictWithoutBaseHook(t *testing.T) {
 			if err := json.Unmarshal(data, &manifest); err != nil {
 				t.Fatal(err)
 			}
-			checkCommandManifest(t, temp, data)
 			for _, obj := range manifest.Objects {
 				r.bkt.writeGeneration(r.tester.Settings.object(job, obj.Name), obj.Generation, read(obj.Name))
 			}
@@ -333,7 +331,6 @@ type planCommandCase struct {
 	wantArmPart       bool
 	wantDroppedTest   buildDropped
 	wantCoverageError string
-	missingPodUID     bool
 }
 
 func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
@@ -356,7 +353,6 @@ func TestBuildPlanSelectsTheTargetsFullSuiteRuns(t *testing.T) {
 			wantCoverageError: "test //r:arm_only_test has no compatible runner",
 		},
 		{name: "dirty checkout", fixture: "arm", dirty: true},
-		{name: "missing pod UID", fixture: "native", missingPodUID: true},
 		{
 			name:              "manual test makes coverage incomplete",
 			fixture:           "manual_test",
@@ -688,9 +684,6 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		cmd.Dir = checkout
 		cmd.Env = append(partcommandtest.GitEnv(), "PATH="+bin+":"+os.Getenv("PATH"), "RUNNER_TEMP="+r.temp, "FAKE_UPLOADS="+r.uploads,
 			"FAKE_PLAN_CASE="+tc.fixture, "FAKE_LOG="+r.log)
-		if tc.missingPodUID {
-			cmd.Env = append(cmd.Env, "PROOF_POD_UID=")
-		}
 		r.output, r.err = cmd.CombinedOutput()
 		return r
 	}
@@ -703,21 +696,6 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 			}
 			if files, err := os.ReadDir(r.uploads); err != nil || len(files) != 0 {
 				t.Fatalf("the %s Job published evidence from a dirty tree: %v, %v", role, files, err)
-			}
-		}
-		return
-	}
-	if tc.missingPodUID {
-		for _, role := range roles {
-			r := run(role)
-			exit, ok := r.err.(*exec.ExitError)
-			if !ok || exit.ExitCode() != 2 || !strings.Contains(string(r.output), "pod identity") {
-				t.Fatalf("the %s command without a pod UID = %v\n%s; want exit 2", role, r.err, r.output)
-			}
-			for _, file := range []string{filepath.Join(r.uploads, BuildManifestObject), filepath.Join(r.temp, "legion-remote-test-manifest.sha256")} {
-				if _, err := os.Stat(file); !os.IsNotExist(err) {
-					t.Fatalf("%s exists or could not be checked: %v", file, err)
-				}
 			}
 		}
 		return
@@ -761,11 +739,9 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 		manifest := readUpload(c.run, BuildManifestObject)
 		var m buildManifest
 		if err := json.Unmarshal(manifest, &m); err != nil || m.Commit != commit ||
-			m.TargetsSHA256 != c.targets || !slices.Equal(m.Objects, c.objects) ||
-			m.Pod != "fixture-pod" || m.PodUID != "fixture-pod-uid" || m.JobUID != "fixture-job-uid" {
+			m.TargetsSHA256 != c.targets || !slices.Equal(m.Objects, c.objects) {
 			t.Fatalf("manifest %s (%v), want objects %+v and list digest %s", manifest, err, c.objects, c.targets)
 		}
-		checkCommandManifest(t, c.run.temp, manifest)
 	}
 	planLog, err := os.ReadFile(planRun.log)
 	if err != nil {
@@ -871,13 +847,5 @@ func planCommandOnCheckout(t *testing.T, tc planCommandCase) {
 	}
 	if got != tc.wantCoverageError {
 		t.Fatalf("checkPlan() = %q, want %q", got, tc.wantCoverageError)
-	}
-}
-
-func checkCommandManifest(t *testing.T, temp string, manifest []byte) {
-	t.Helper()
-	digest, err := os.ReadFile(filepath.Join(temp, "legion-remote-test-manifest.sha256"))
-	if err != nil || string(digest) != sha256Hex(manifest)+"\n" {
-		t.Fatalf("termination digest = %q (%v), want SHA-256 of the uploaded manifest and a newline", digest, err)
 	}
 }

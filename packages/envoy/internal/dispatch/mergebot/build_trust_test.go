@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -25,46 +24,11 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			}
 			return read
 		}},
-		{name: "other_job", want: "the manifest names worker Job", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) { m.JobUID = "uid-worker-of-another-job" }}})
-		}},
-		{name: "replacement_pod", want: "Dispatch recorded no end of pod first-pod", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {pods: []runPod{{name: "first-pod"}, {publishes: true}}, claim: "first-pod"}})
-		}},
-		{name: "pod_owner_mismatch", want: "whose owner uid-another-job is not the worker copy", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {pods: []runPod{{publishes: true, owner: "uid-another-job"}}}})
-		}},
-		{name: "pod_unwitnessed", want: "which Dispatch did not see on the worker", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {pods: []runPod{{publishes: true, hidden: true}}}})
-		}},
 		{name: "arm_part_succeeded_pod", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{r.armPart(): {}})
 		}},
-		{name: "arm_part_other_pod", want: "the manifest names pod", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{r.armPart(): {manifest: func(m *buildManifest) {
-				m.Pod, m.PodUID = "another-pod", "uid-another-pod"
-			}}})
-		}},
 		{name: "arm_part_replacement_pod", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{r.armPart(): {pods: []runPod{{fails: true}, {publishes: true}}}})
-		}},
-		{name: "arm_part_end_not_recorded", want: "Dispatch recorded no end of a pod of the arm64 part", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{r.armPart(): {pods: []runPod{{publishes: true, endHidden: true}}}})
-		}},
-		{name: "other_worker_copy", want: "Dispatch saw no copy of the Job on worker dispatch", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {workerToken: "token-of-another-job"}})
-		}},
-		{name: "foreign_publication_matching_fields", want: "is not the termination message's", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {foreign: func(m buildManifest) []byte {
-				data := mustJSON(m)
-				return append(data[:len(data)-1], []byte(`,"by":"another writer"}`)...)
-			}}})
-		}},
-		{name: "digest_from_other_container", want: "gives no manifest digest", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {otherContainer: true, message: func(string) string { return "LEGION_REMOTE_TEST_EXIT=0\n" }}})
-		}},
-		{name: "termination_message_missing", want: "gives no manifest digest", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {message: func(string) string { return "" }}})
 		}},
 		{name: "previous_attempt_manifest", want: "stored no manifest", run: func(t *testing.T, r *buildRig) BuildRead {
 			r.read()
@@ -210,12 +174,6 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		{name: "other_commit", want: "not the staging commit", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) { m.Commit = strings.Repeat("e", 40) }}})
 		}},
-		{name: "object_changed", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {afterPublish: func(r *buildRig, job string, _ buildManifest) {
-				objects := r.partObjects(1, 0, nil)
-				r.bkt.replace(r.tester.Settings.object(job, BuildBEPObject), append(objects[BuildBEPObject], '\n'))
-			}}})
-		}},
 		{name: "object_not_in_manifest", want: "is not in the manifest", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) {
 				m.Objects = slices.DeleteFunc(m.Objects, func(o buildManifestObject) bool { return o.Name == BuildPartObject })
@@ -252,31 +210,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		{name: "service_manifest_with_historical_fields", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifestBytes: func(m buildManifest) []byte {
 				data := mustJSON(map[string]any{"commit": m.Commit, "objects": m.Objects, "targets_sha256": m.TargetsSHA256})
-				return append(data[:len(data)-1], fmt.Sprintf(`,"pod":%q,"pod_uid":%q,"job_uid":%q}`, m.Pod, m.PodUID, m.JobUID)...)
-			}}})
-		}},
-		{name: "foreign_plan_output", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
-			r.read()
-			r.runPlanJob(jobRun{objects: r.planObjects(), afterPublish: func(r *buildRig, job string, m buildManifest) {
-				foreign := r.plan()
-				foreign.Parts[0].Targets, foreign.Parts[1].Targets = foreign.Parts[1].Targets, foreign.Parts[0].Targets
-				data := mustJSON(foreign)
-				r.bkt.replace(r.tester.Settings.object(job, BuildPlanObject), data)
-			}})
-			return r.read()
-		}},
-		{name: "manifest_digest_mismatch", want: "is not the termination message's", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {afterPublish: func(r *buildRig, job string, m buildManifest) {
-				r.bkt.write(r.tester.Settings.object(job, BuildManifestObject), append(mustJSON(m), '\n'))
-			}}})
-		}},
-		{name: "manifest_object_digest_mismatch", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) {
-				for i := range m.Objects {
-					if m.Objects[i].Name == BuildBEPObject {
-						m.Objects[i].SHA256 = strings.Repeat("0", 64)
-					}
-				}
+				return append(data[:len(data)-1], `,"pod":"historical-pod","pod_uid":"uid-historical-pod","job_uid":"uid-historical-job"}`...)
 			}}})
 		}},
 		{name: "malformed_manifest", want: "manifest does not decode", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -312,18 +246,13 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			objects[BuildBEPObject] = []byte(strings.Replace(string(objects[BuildBEPObject]), bepSummary(label, "k8", "PASSED"), "", 1))
 			return r.partsRun(map[int]jobRun{1: {objects: objects}})
 		}},
-		{name: "manifest_extra_object_missing", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
+		{name: "manifest_extra_object_missing", want: "object failed-targets.json at generation 999 is missing", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) {
 				m.Objects = append(m.Objects, buildManifestObject{Name: BuildFailedObject, Generation: 999, Size: 1, SHA256: strings.Repeat("0", 64)})
 			}}})
 		}},
 		{name: "manifest_duplicate_name", want: "more than once", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) { m.Objects = append(m.Objects, m.Objects[0]) }}})
-		}},
-		{name: "object_rewritten_same_bytes", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
-			return r.partsRun(map[int]jobRun{1: {afterPublish: func(r *buildRig, job string, _ buildManifest) {
-				r.bkt.replace(r.tester.Settings.object(job, BuildBEPObject), r.partObjects(1, 0, nil)[BuildBEPObject])
-			}}})
 		}},
 		{name: "object_over_limit", want: "the limit is", run: func(t *testing.T, r *buildRig) BuildRead {
 			r.tester.Settings.MaxObjectBytes = 64

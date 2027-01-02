@@ -73,7 +73,7 @@ type BuildRead struct {
 
 func replayResult(events []BuildEvent) (BuildRead, bool) {
 	for i, e := range events {
-		if !e.ReplayableResult() {
+		if e.Kind != BuildResult {
 			continue
 		}
 		read := BuildRead{Reason: e.Reason, Cause: e.Cause, MissingTestOutput: e.MissingTestOutput, Replayed: true,
@@ -127,7 +127,7 @@ func (t *BuildTester) evidenceOf(j *buildJobState, result buildJobResult) BuildE
 // Read moves the run of the staging's push one step and gives its state.
 func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now time.Time) (result BuildRead, err error) {
 	if len(t.Workers) == 0 {
-		return BuildRead{}, errors.New("build service: no worker reader; a result needs the worker pod's termination message")
+		return BuildRead{}, errors.New("build service: no worker reader; the tester watches each worker for the copies and pods of its Jobs")
 	}
 	key := buildRunKey(s.Repo, s.ID, push.N)
 	events, err := t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
@@ -155,7 +155,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		return BuildRead{Moved: true}, nil
 	}
 	plan, inventory := run.plan(), run.inventory()
-	due, again, observed, workersListed := t.due(key, run, now)
+	due, again, observed := t.due(key, run, now)
 	if due {
 		defer func() {
 			if err != nil {
@@ -188,8 +188,8 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 		managerMoved = managerMoved || m
 	}
 	moved = moved || managerMoved
-	pending := func(unbound *buildJobState) (BuildRead, error) {
-		again := t.jobLimit(jobs, seen, unbound)
+	pending := func() (BuildRead, error) {
+		again := t.jobLimit(jobs, seen)
 		t.setReadAgainAt(key, again)
 		return BuildRead{Moved: moved, ReadAgainAt: again}, nil
 	}
@@ -221,48 +221,16 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 				t.readAgain(key)
 				return BuildRead{Moved: true}, nil
 			}
-			read, err := pending(nil)
+			read, err := pending()
 			if hold.waiting > 0 {
 				t.hold(key)
 			}
 			return read, err
 		}
 	}
-	events, err = t.Journal.BuildEvents(ctx, s.Repo, s.ID, push.N)
-	if err != nil {
-		return BuildRead{}, err
-	}
-	run = foldBuildEvents(events)
-	if run.lost != "" {
-		return t.cleanupLost(ctx, s, push.N, run, now)
-	}
-	plan, inventory = run.plan(), run.inventory()
 	parts := run.parts()
-	jobs = run.planned()
-	bindings := make(map[string]buildResultBinding, len(jobs))
-	for _, j := range jobs {
-		managerJob := seen[j.name]
-		if !t.ended(seen, j) {
-			return pending(nil)
-		}
-		binding, why, err := t.bindJobResult(ctx, j)
-		if err != nil {
-			return BuildRead{}, err
-		}
-		if why != "" {
-			if !managerJob.CompletedAt.IsZero() && now.Before(managerJob.CompletedAt.Add(t.Settings.EndGrace)) || t.changedSinceDue(run) {
-				return pending(j)
-			}
-			if limit := j.admittedAt.Add(t.Settings.Deadline + t.Settings.EndGrace); now.Before(limit) && !workersListed {
-				t.setReadAgainAt(key, limit)
-				return BuildRead{Moved: moved, ReadAgainAt: limit}, nil
-			}
-			return t.lose(ctx, s, push.N, jobs, j, why, now)
-		}
-		bindings[j.name] = binding
-	}
 	budget := t.Settings.MaxRunBytes
-	planRead, err := t.readPlan(ctx, s, plan, inventory, bindings, &budget)
+	planRead, err := t.readPlan(ctx, s, plan, inventory, &budget)
 	if err != nil {
 		return BuildRead{}, err
 	}
@@ -293,7 +261,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 			return BuildRead{}, err
 		}
 		if hold.waiting > 0 && !sent {
-			read, err := pending(nil)
+			read, err := pending()
 			t.hold(key)
 			return read, err
 		}
@@ -305,7 +273,7 @@ func (t *BuildTester) Read(ctx context.Context, s Staging, push StagingPush, now
 	}
 	evidence := make([]buildJobResult, len(parts))
 	for i, j := range parts {
-		result, why, err := t.readJobResult(ctx, s, j, bindings[j.name], []string{BuildPartObject, BuildBEPObject, BuildExitObject, buildTargetTags}, &budget)
+		result, why, err := t.readJobResult(ctx, s, j, []string{BuildPartObject, BuildBEPObject, BuildExitObject, buildTargetTags}, &budget)
 		if err != nil {
 			return BuildRead{}, err
 		}
@@ -397,7 +365,7 @@ func (t *BuildTester) sendParts(ctx context.Context, s Staging, push StagingPush
 		if err := t.Settings.bindJobRequest(s, push.N, &job.req); err != nil {
 			return false, buildHold{}, "", err
 		}
-		if job.body, job.oneShot, err = t.Settings.renderJob(job.req); err != nil {
+		if job.body, err = t.Settings.renderJob(job.req); err != nil {
 			return false, buildHold{}, fmt.Sprintf("part %d (%s) cannot be rendered; affected tests %q: %v",
 				part.Part, part.Arch, buildPartTests(part, pr.inventory), err), nil
 		}
@@ -440,6 +408,11 @@ func (t *BuildTester) recordHold(ctx context.Context, s Staging, push int, run b
 	return nil
 }
 
+// runningParts counts the tester's part Jobs that run on the manager, of every run and staging:
+// each Job in the namespace that carries the run-token label, has not completed or failed, and is
+// not being deleted, less the plan and inventory Jobs of the runs that have no result. A Job of the
+// label that the journal does not place, such as one of a staging that ended, counts as a part
+// until it ends.
 func (t *BuildTester) runningParts(ctx context.Context) (int, error) {
 	intents, err := t.Journal.UnfinishedBuildIntents(ctx)
 	if err != nil {
@@ -464,6 +437,13 @@ func (t *BuildTester) runningParts(ctx context.Context) (int, error) {
 	return running, nil
 }
 
+// sendHeldParts sends the plan's next parts while the run waits for its Jobs, where
+// MaxRunningParts held them back. It counts from the journal and the manager's Jobs alone, so a
+// new process holds the same parts back. Where the run's journal holds a Job of each of the plan's
+// parts, it reads nothing. Otherwise it reads the results of the plan and inventory Jobs, which
+// ended before any part was sent, again; where a result or the plan is not accepted, it sends
+// nothing, and the read after the run's Jobs end judges the plan. hold gives the parts left unsent
+// because the tester's part Jobs fill MaxRunningParts.
 func (t *BuildTester) sendHeldParts(ctx context.Context, s Staging, push StagingPush, plan, inventory *buildJobState, parts []*buildJobState, seen map[string]BuildJob, now time.Time) (sent bool, hold buildHold, err error) {
 	limit := t.Settings.MaxRunningParts
 	if limit == 0 || len(parts) == 0 || len(parts) > t.Settings.Parts || !buildPartsLeft(parts) || !t.ended(seen, plan) || !t.ended(seen, inventory) {
@@ -478,16 +458,8 @@ func (t *BuildTester) sendHeldParts(ctx context.Context, s Staging, push Staging
 	if running >= limit {
 		return false, buildHold{}, nil
 	}
-	bindings := make(map[string]buildResultBinding, 2)
-	for _, j := range []*buildJobState{plan, inventory} {
-		binding, why, err := t.bindJobResult(ctx, j)
-		if err != nil || why != "" {
-			return false, buildHold{}, err
-		}
-		bindings[j.name] = binding
-	}
 	budget := t.Settings.MaxRunBytes
-	pr, err := t.readPlan(ctx, s, plan, inventory, bindings, &budget)
+	pr, err := t.readPlan(ctx, s, plan, inventory, &budget)
 	if err != nil || pr.lost != "" || pr.rejected != "" {
 		return false, buildHold{}, err
 	}
@@ -510,13 +482,11 @@ func buildPartTests(part buildPlanPart, inventory []buildTarget) []string {
 	return tests
 }
 
-func (t *BuildTester) jobLimit(jobs []*buildJobState, seen map[string]BuildJob, unbound *buildJobState) time.Time {
+func (t *BuildTester) jobLimit(jobs []*buildJobState, seen map[string]BuildJob) time.Time {
 	var at time.Time
 	for _, j := range jobs {
 		var limit time.Time
 		switch {
-		case j == unbound:
-			limit = seen[j.name].CompletedAt.Add(t.Settings.EndGrace)
 		case t.ended(seen, j) || !j.created:
 			continue
 		case j.admitted:
@@ -548,7 +518,7 @@ func (t *BuildTester) launch(ctx context.Context, s Staging, push int, job *prep
 	name, uid, err := t.Manager.CreateJob(ctx, job.body)
 	switch {
 	case err == nil && uid != "" && strings.HasPrefix(name, req.Name+"-"):
-		return t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, Name: name, UID: uid, OneShot: &job.oneShot, At: now})
+		return t.append(ctx, s, push, BuildEvent{Kind: BuildJobCreated, Job: req.Name, Name: name, UID: uid, At: now})
 	case err == nil || errors.Is(err, ErrBuildNoAnswer):
 		reason := "the create got no answer"
 		if err == nil {
@@ -758,7 +728,6 @@ func (t *BuildTester) recordBuildResult(ctx context.Context, s Staging, push int
 		return nil
 	}
 	e := BuildEvent{Kind: BuildResult, Result: result, Reason: read.Reason, At: dbNow, MissingTestOutput: read.MissingTestOutput}
-	e.Bound = read.State == BuildPassed || read.State == BuildFailed
 	if main {
 		e.MainCommit, e.MainBase, e.MainTree = s.SHA, s.BaseSHA, s.Tree
 		if read.State == BuildFailed {

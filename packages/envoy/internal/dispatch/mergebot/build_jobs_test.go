@@ -61,7 +61,7 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	s := withRemoteExecution(t, BuildSettings{Namespace: "builds", TokenLabel: "example.invalid/run-token", Bucket: "bucket", Prefix: "out/legion/",
 		NativeJob: json.RawMessage(template), Deadline: time.Hour}, 2)
 	commit := strings.Repeat("c", 40)
-	raw, _, err := s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
+	raw, err := s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,7 +139,7 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 	}
 	kata := strings.Replace(string(rigNativeJob), `{"name":"RT_CMD","value":"x"}`, `{"name":"RT_CMD","value":"from-template"},{"name":"RT_STORE_KEY","value":"store-key"}`, 1)
 	s.KataJob = json.RawMessage(kata)
-	kataRaw, _, err := s.renderJob(buildJobRequest{Name: "mbb-kata-1a2b3c4d-2-k9x0qa-p5", Token: "token", Role: BuildRolePart, Part: 5, Arch: BuildArchKata,
+	kataRaw, err := s.renderJob(buildJobRequest{Name: "mbb-kata-1a2b3c4d-2-k9x0qa-p5", Token: "token", Role: BuildRolePart, Part: 5, Arch: BuildArchKata,
 		Commit: commit, Base: strings.Repeat("b", 40), Ref: "automation/merge-bot-build/x/2", TargetsSHA256: strings.Repeat("e", 64),
 		Labels: []string{"//p:userns_test", "//q:userns_test"}})
 	if err != nil {
@@ -191,7 +191,7 @@ func TestBuildJobRenderMakesEveryRunNameTheJobs(t *testing.T) {
 		t.Fatalf("the Kata Job's generateName is %q", kataJob.Metadata.GenerateName)
 	}
 	s.Deadline = 4 * time.Hour
-	raw, _, err = s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
+	raw, err = s.renderJob(buildJobRequest{Name: "mbb-1-plan", Token: "token", Role: BuildRolePlan, Arch: "amd64", Parts: 2, Commit: commit, Base: strings.Repeat("b", 40)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestBuildJobWithoutRemoteExecutionCarriesNone(t *testing.T) {
 			{Name: "mbb-kata-1a2b3c4d-2-k9x0qa-p5", Token: "token", Role: BuildRolePart, Part: 5, Arch: BuildArchKata, Commit: commit,
 				Base: strings.Repeat("b", 40), Ref: "automation/merge-bot-build/x/2", TargetsSHA256: strings.Repeat("e", 64), Labels: []string{"//p:userns_test"}},
 		} {
-			raw, _, err := settings.renderJob(req)
+			raw, err := settings.renderJob(req)
 			if err != nil {
 				t.Fatal(err)
 			}

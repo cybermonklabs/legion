@@ -28,6 +28,7 @@ type series struct {
 	silent     *metrics.FixedCounter
 	refused    *metrics.FixedCounter
 	hubRefused *metrics.FixedGauge
+	unlisted   *metrics.FixedGauge
 	quiet      *atomic.Int64
 }
 
@@ -52,7 +53,9 @@ func newSeries(registry *metrics.Registry, quietSetting int) series {
 		refused: registry.NewFixedCounter("envoy_fanout_openings_refused_total", "Tries to open the connections of a login that failed or that a check refused, by reason.",
 			login, metrics.Label{Name: "reason", Values: []string{refusedHub, refusedNoEnd, refusedOther}}),
 		hubRefused: registry.NewFixedGauge("envoy_fanout_hub_refused", "1 while the last try to open the connections of a login met a build of the NATS server that is not permitted.", login),
-		quiet:      quiet,
+		unlisted: registry.NewFixedGauge("envoy_fanout_hub_unlisted", "1 while the newest connections to a set of servers met a build of the NATS server that is not listed with "+OldBlockGetFix+".",
+			metrics.Label{Name: "servers", Values: []string{serversOfLog, serversOfMailboxes}}),
+		quiet: quiet,
 	}
 }
 

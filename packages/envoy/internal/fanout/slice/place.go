@@ -330,7 +330,8 @@ func (c *core) tellMarked(s *session) {
 	if c.startWaits(s) {
 		return
 	}
-	s.behind.turn++
+	s.turn++
+	s.behind.turn = s.turn
 	s.behind.told = true
 	if c.d.Marked != nil {
 		mark := s.behind.mark
