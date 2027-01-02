@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"testing"
 
@@ -129,19 +130,41 @@ func TestAQueuedRootCannotJoinItsMovedParentsFormerTree(t *testing.T) {
 	line.client.issues[moved] = observedUnder(moved, "in_progress", currentParent, 6, false)
 	line.client.issues[root] = observedUnder(root, "todo", moved, 2, true)
 	line.client.issues[currentParent] = observedUnder(currentParent, "in_progress", "", 4, true)
+	w := line.w
+	w.engine, w.admission, w.dispatchProject = line.engine, line.admit, queued.Project
+	w.handlers = admit.Handlers(line.records, queued.Project, w.engine, w.admission)
+	line.admit.UseTaskAdmission(func(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+		return dispatch.WorkflowSnapshot{}, &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE"}
+	}, nil)
+	ctx := line.admit.ReadTaskAdmission(t.Context(), []string{root, formerTree, moved, currentParent})
 
 	fact := workflow.RecordedFact(member)
 	fact.Seq, fact.Type, fact.Parent, fact.ParentKnown = 6, "issue.updated", currentParent, true
-	line.deliver(fact)
+	prepared, err := w.prepareRepository(ctx, fact)
+	if err != nil {
+		t.Fatalf("prepare the parent's move: %v", err)
+	}
+	if result, err := intake.ApplyFact(ctx, line.pool, "dispatch", "move-the-queued-roots-parent", prepared, w.handlers...); err != nil || result.Refusal != nil {
+		t.Fatalf("apply the parent's move: %+v, %v", result, err)
+	}
 	standing := readIssue(t, line.pool, moved)
 	if standing == nil || standing.Tree != formerTree || intake.ParentKey(standing.Parent) != currentParent {
 		t.Fatalf("the moved parent must retain its original running tree and its current Dispatch parent: %+v", standing)
 	}
-	if slotted, got := line.slotted(root); slotted || got == nil || got.Tree != root || got.Generation != queued.Generation ||
-		intake.ParentKey(got.Parent) != moved || !slices.Equal(got.Ancestry, []string{moved, currentParent}) ||
-		startIntentsFor(t, line, root) != 0 {
-		t.Fatalf("the moved parent's former tree adopted or started its queued child: slot=%t, issue=%+v", slotted, got)
+	requireWaiting := func(stage string) {
+		t.Helper()
+		slotted, got := line.slotted(root)
+		starts := startIntentsFor(t, line, root)
+		if slotted || got == nil || got.Tree != root || got.Generation != queued.Generation || starts != 0 {
+			t.Fatalf("after %s, the moved parent's former tree adopted or started its queued child: slot=%t, starts=%d, issue=%+v", stage, slotted, starts, got)
+		}
+		if intake.ParentKey(got.Parent) != moved || !slices.Equal(got.Ancestry, []string{moved, currentParent}) {
+			t.Fatalf("after %s, the waiting root still has old Dispatch ancestry: parent=%q, chain=%v", stage, intake.ParentKey(got.Parent), got.Ancestry)
+		}
 	}
+	requireWaiting("the parent's move")
+	applyOwed(t, w, "adoption after the parent's move")
+	requireWaiting("the owed pass")
 }
 
 func TestALateSameRevisionEventCannotUseParentageReadFromItsReplacement(t *testing.T) {

@@ -589,7 +589,7 @@ func TestAMemberLeaveWaitsForANewerReadOfAnUnchangedAncestor(t *testing.T) {
 	const tree, member, parent = "LEGION-720", "LEGION-721", "LEGION-730"
 	running := recordedOn(member, tree, "in_progress")
 	running.Parent, running.Phase, running.DispatchStatus, running.LastDispatchSeq = new(tree), phase.Implementing, "in_progress", 1
-	line := newAncestryLine(t, tree, running)
+	line := newAncestryLine(t, tree, running, recordedOn(parent, parent, "backlog"))
 	line.w.engine = line.engine
 	line.client.issues[member] = observedUnder(member, "in_progress", parent, 2, true)
 	line.client.issues[parent] = observedUnder(parent, "backlog", "", 3, false)
@@ -599,6 +599,10 @@ func TestAMemberLeaveWaitsForANewerReadOfAnUnchangedAncestor(t *testing.T) {
 	prepared, err := line.w.withCurrentAncestors(ctx, running, event)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !prepared.AncestryComplete || len(prepared.AncestryReads) != 2 || prepared.AncestryReads[1].Key != parent ||
+		prepared.AncestryReads[1].Seq != 3 {
+		t.Fatalf("the prepared leave did not read its new parent's revision 3: %+v", prepared.AncestryReads)
 	}
 	seedCatchUp(t, line.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		return records.PutDispatchIssues(ctx, tx, []record.DispatchReading{
