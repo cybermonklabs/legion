@@ -194,7 +194,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   A Go row of a changed test fails when no tracked `*_test.go` declares its case.
   The error names each such row and the command that removes the rows and their cap fragment lines, `python3 bazel/casecap/prune_stale.py`.
   A Go row of a changed test whose case no longer runs in it, but which another tracked test file still declares, warns instead.
-  A new Bazel target or Go case cannot inherit a budget from a stale row of the same name.
+  A new Bazel target or Go case cannot inherit a budget from a stale row of the same name, except in a custom rig: no census says which cases a target that builds its own Go binary runs, so the check does not hold its rows to the cases at the comparison base.
   When moving an exception, name the removed base row in the fifth column, `from`.
   Only one replacement may use that row.
   The replacement stays within the row's limits and the budget its runnable test had at the base.

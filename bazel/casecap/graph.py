@@ -452,8 +452,7 @@ def transitive_readers(graph, file):
     return reached
 
 
-def check(graph, root, ceilings, base, files, problems, warnings, *, changes=None, base_tests=None,
-          base_graph=None):
+def check(graph, root, ceilings, base, files, problems, warnings, *, changes=None, base_tests=None):
     try:
         adopted = bool(base and (files / CHECK_PATH).is_file())
         if adopted and not (root / EXCEPTIONS).is_file():
@@ -481,7 +480,7 @@ def check(graph, root, ceilings, base, files, problems, warnings, *, changes=Non
             touched = {key[0] for key in head if head[key] != before.get(key)} if central_changed else set()
             check_go(
                 graph, root, head, changes, touched | go_actions, case_owners(graph),
-                problems, warnings, base=base, before=before, base_graph=base_graph,
+                problems, warnings, base=base, before=before,
             )
         print(f"test case ratchet: compared {len(head)} exceptions with {source}")
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

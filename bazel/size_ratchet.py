@@ -877,7 +877,6 @@ def check(graph, scratch, *, check_cases=None, base_rules: Path | None = None):
             case_problems,
             case_warnings,
             base_tests=earlier.budgets.keys() if earlier is not None else None,
-            base_graph=previous_graph,
         )
     return CheckResult(
         base if files is not None else None,

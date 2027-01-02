@@ -69,7 +69,7 @@ def native_cases(root, package, *flags):
     """The cases that the pinned go test lists in a package of the fixture, or None where it cannot
     build the package's test binary: the toolchain's own answer, which the census must agree with."""
     result = subprocess.run(
-        ["go", "test", "-list", ".", *flags], cwd=root / package, capture_output=True, text=True,
+        ["go", "test", "-vet=off", "-list", ".", *flags], cwd=root / package, capture_output=True, text=True,
         check=False, env={**os.environ, "GOWORK": "off", "CGO_ENABLED": "0"},
     )
     if result.returncode != 0:
@@ -499,16 +499,16 @@ class PruneStaleTests(unittest.TestCase):
             self.assert_refused(root, snapshot(root), "UNKNOWN", "outside the sparse checkout", "b/b_test.go")
 
     def test_the_census_runs_by_an_absolute_path_from_any_directory(self):
-        # The check at the change base runs the census in a directory of copies, so a root or a
+        # The census runs in the checkout's root, which need not be this directory, so a root or a
         # census binary named relative to this directory must still find the census there.
         from casecap import prune_stale
 
         for binary, position in (("", 2), ("relative/census", 0)):
-            with self.subTest(binary=binary), TemporaryDirectory() as temp, \
+            with self.subTest(binary=binary), \
                     mock.patch.dict(os.environ, {"LEGION_CASECAP_CENSUS": binary}), \
                     mock.patch.object(prune_stale.subprocess, "run") as run:
                 run.return_value = subprocess.CompletedProcess([], 0, b"", b"")
-                prune_stale.run_census(Path("."), ["-declared"], b"", cwd=temp)
+                prune_stale.run_census(Path("."), ["-declared"], b"")
                 command = run.call_args.args[0]
                 self.assertTrue(os.path.isabs(command[position]), command)
 

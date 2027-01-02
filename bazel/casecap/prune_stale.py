@@ -6,15 +6,17 @@ command. It removes each such row and its line in the target's cap fragment.
 
 The Go census (bazel/casecap/census/main.go -declared) parses each tracked *_test.go of the working
 tree, whatever its build constraint, and takes a case as the pinned rules_go test main or go test
-does. A deletion that is not committed yet counts, and text in a string or a comment is no case. The
-command reads the table with the inventory's parser, and checks all it will write before it writes
-anything. It refuses, and changes nothing, when it cannot read the declared cases or reads none
-(a tracked *_test.go outside a sparse checkout among them); when the inventory's parser rejects the
-table; when a path to the table or a fragment passes through a symbolic link; when a fragment of a
-target with a stale row is not exactly the lines of that target's rows in the table, as the
-inventory requires; when removing the rows would leave a fragment empty (the target's BUILD file
-then declares a fragment that must go); and when a file it must write is not writable or its new
-text cannot be written beside it. It replaces the files only when every new text is written, the
+does. A deletion that is not committed yet counts, and text in a string or a comment is no case. A
+case whose parameter is testing's type only through the types of its package counts where go/build
+and go/types make it testing's in some build configuration. The command reads the table with the
+inventory's parser, and checks all it will write before it writes anything. It refuses, and changes
+nothing, when it cannot read the declared cases or reads none (a tracked *_test.go outside a sparse
+checkout, or a Go file outside it that those types need, among them); when the inventory's parser
+rejects the table; when a path to the table or a fragment passes through a symbolic link; when a
+fragment of a target with a stale row is not exactly the lines of that target's rows in the table,
+as the inventory requires; when removing the rows would leave a fragment empty (the target's BUILD
+file then declares a fragment that must go); and when a file it must write is not writable or its
+new text cannot be written beside it. It replaces the files only when every new text is written, the
 table last. If a replacement fails, it puts each old text back; an old text that cannot go back
 stays beside its file, and the error names it. A fragment that already holds only the rows to
 keep, as a run that stopped before the table leaves it, counts as the target's rows.
@@ -55,10 +57,10 @@ class Refused(Exception):
     pass
 
 
-def run_census(root, args, data, cwd=None):
-    """The standard output of the Go census of root, run with args on data in cwd (root by default).
+def run_census(root, args, data):
+    """The standard output of the Go census, run in root with args on data.
 
-    The census runs by an absolute path, since cwd may be a directory of copies outside root."""
+    A census binary named by a relative path is found from the caller's directory, not root's."""
     binary = os.environ.get("LEGION_CASECAP_CENSUS")
     if binary and os.sep in binary:
         binary = os.path.abspath(binary)
@@ -66,7 +68,7 @@ def run_census(root, args, data, cwd=None):
     try:
         census = subprocess.run(
             command, input=data, env={**os.environ, "GOWORK": "off", "GO111MODULE": "off"},
-            cwd=cwd or root, capture_output=True, check=False,
+            cwd=root, capture_output=True, check=False,
         )
     except OSError as error:
         raise Refused(f"the census did not run: {error}") from error
@@ -77,28 +79,11 @@ def run_census(root, args, data, cwd=None):
     return census.stdout
 
 
-def census_cases(root, files):
-    """The cases that each of files declares, by the Go census's parser: {file: {case}}. A case is one
-    that the pinned rules_go test main or go test runs."""
-    try:
-        output = run_census(root, ["-declared"], b"".join(os.fsencode(file) + b"\0" for file in files))
-    except Refused as error:
-        raise Refused(f"declared Go cases UNKNOWN: {error}") from error
-    lines = output.split(b"\n")
-    if lines.pop():
-        raise Refused("declared Go cases UNKNOWN: the census output does not end with a line break")
-    cases = defaultdict(set)
-    for line in lines:
-        file, _, case = line.rpartition(b"\t")
-        cases[os.fsdecode(file)].add(case.decode())
-    return cases
-
-
 def declared_go_cases(root):
     """Each Go case that a tracked *_test.go of root's working tree declares."""
     try:
         listed = subprocess.run(
-            ["git", "ls-files", "-z", "-t", "--", "*_test.go"], cwd=root, capture_output=True, check=False,
+            ["git", "ls-files", "-z", "-t", "--", "*.go"], cwd=root, capture_output=True, check=False,
         )
     except OSError as error:
         raise Refused(f"declared Go cases UNKNOWN: git did not run: {error}") from error
@@ -113,16 +98,29 @@ def declared_go_cases(root):
         os.fsdecode(name) for tag, _, name in entries
         if tag == b"S" and not (root / os.fsdecode(name)).is_file()
     ]
-    if outside:
+    tests_outside = [name for name in outside if name.endswith("_test.go")]
+    if tests_outside:
         raise Refused(
-            f"declared Go cases UNKNOWN: {len(outside)} tracked *_test.go files are outside the "
-            f"sparse checkout, such as {outside[0]}"
+            f"declared Go cases UNKNOWN: {len(tests_outside)} tracked *_test.go files are outside the "
+            f"sparse checkout, such as {tests_outside[0]}"
         )
     # A tracked file that the working tree deletes declares nothing.
     files = [
-        os.fsdecode(name) for _, _, name in entries if (root / os.fsdecode(name)).is_file()
+        os.fsdecode(name) for _, _, name in entries
+        if name.endswith(b"_test.go") and (root / os.fsdecode(name)).is_file()
     ]
-    names = set().union(*census_cases(root, files).values())
+    # The census refuses where the types of a test file's package need a Go file left outside.
+    data = b"".join(os.fsencode(file) + b"\0" for file in files)
+    if outside:
+        data += b"\0" + b"".join(os.fsencode(file) + b"\0" for file in outside)
+    try:
+        output = run_census(root, ["-declared"], data)
+    except Refused as error:
+        raise Refused(f"declared Go cases UNKNOWN: {error}") from error
+    lines = output.split(b"\n")
+    if lines.pop():
+        raise Refused("declared Go cases UNKNOWN: the census output does not end with a line break")
+    names = {line.rpartition(b"\t")[2].decode() for line in lines}
     if not names:
         raise Refused(
             f"declared Go cases UNKNOWN: the census read {len(files)} tracked *_test.go files "
