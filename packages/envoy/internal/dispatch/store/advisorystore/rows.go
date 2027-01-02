@@ -388,7 +388,7 @@ var (
 	DependencyTree = Row{
 		Name: "dependency-tree", Key: pair(literal(int64(DependencyTreeLockNamespace)), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One issue tree, named by its root: the parents, blockers, plan needs, own priorities, open or closed state, advances, repository and components of its issues. A write that changes one of them holds it exclusive. A write that only reads them, to check for a cycle, a parent's depth or an open child or to decide an inherited priority, holds it shared.",
+		Guards:        "One issue tree, named by its root: the parents, blockers, plan needs, own priorities, open or closed state, advances, repository and components of its issues. A write that changes one of them holds it exclusive. A write that only reads them, to check for a cycle, a parent's depth or an open child or to decide an inherited priority, holds it shared. The commit of such a write tries the lock of each tree whose issues' rows of priority_members and issue_resolved it computes, in the mode that the write's mark promises (dependency_trees_hold), and never waits for it there.",
 		Why:           "Locks on the trees a write reads or changes keep the graph checks valid without serializing writes on unrelated trees.",
 		ChanceMeeting: chance32,
 		KeyCapturedAt: "4a975a39f108",
@@ -677,14 +677,15 @@ var (
 		KeyCapturedAt: "288e6a65",
 		Statements:    []Statement{{Tried, Transaction, eventIDsRaiseTry}},
 	}
-	// PriorityMembers' statement takes it exclusive, through priority_members_lock, and only the SQL
-	// function priority_members_lock_shared (migration 20261206010100) takes it shared, so the row
-	// names that mode and its function apart (SQLModes), and the registry times only the exclusive
-	// take.
+	// PriorityMembers' statement takes it exclusive, through priority_members_lock, in a transaction
+	// that does not mark its issue trees (dispatch.dependency_locks). Only SQL takes it shared:
+	// priority_members_lock_shared, and in a marked transaction priority_members_lock and
+	// dependency_trees_hold too. So the row names that mode and its function apart (SQLModes), and the
+	// registry times only the exclusive take.
 	PriorityMembers = Row{
 		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
-		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) takes it exclusive before it reads a source row. The deferred triggers on issues of migrations 20261206010101 and 20261206095643 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair, issues_priority_members_delete and issues_priority_members_rank, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",
-		Why:           "A recompute reads its issue's chain or subtree (the parents and advances facts for priority_members; the parents, repositories, priorities and component rows for issue_resolved), which any issue's reparent or any such fact can change, so every recompute must read after every writer committed before it. The two projections share this one lock because their triggers fire on the same writes in an order that differs between transactions, and two locks taken in two orders would deadlock (migration 20261205103100).",
+		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) takes it before it reads a source row: shared in a transaction that marks that it holds its issue trees, and exclusive in any other. The deferred triggers on issues of migrations 20261206010101 and 20261206095643 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair, issues_priority_members_delete and issues_priority_members_rank, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",
+		Why:           "A recompute reads its issue's chain or subtree (the parents and advances facts for priority_members; the parents, repositories, priorities and component rows for issue_resolved), which any issue's reparent or any such fact can change, so every recompute must read after every writer committed before it. The locks of the issue trees order the marked writers of one tree among themselves, and this lock orders every other writer with all. The two projections share this one lock because their triggers fire on the same writes in an order that differs between transactions, and two locks taken in two orders would deadlock (migration 20261205103100).",
 		KeyCapturedAt: "3dbd603c",
 		Statements:    []Statement{{Exclusive, Transaction, priorityMembersSQL}},
 		SQLModes:      []SQLMode{{Mode: Shared, Function: "priority_members_lock_shared", KeyCapturedAt: "dd5508d2"}},
@@ -852,6 +853,7 @@ var Rows = []*Row{
 var SQLFunctions = map[string][]*Row{
 	"delivery_change_log":                   {&DeliveryChangeLog},
 	"delivery_changes_drain":                {&DeliveryChangeLog},
+	"dependency_trees_hold":                 {&DependencyTree, &PriorityMembers},
 	"going_copies_lock":                     {&CommandBarItem},
 	"meaning_vectors_embedding_clear_stmt":  {&MeaningVectorsOwner},
 	"meaning_vectors_embedding_delete_stmt": {&MeaningVectorsOwner},

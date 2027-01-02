@@ -13,7 +13,7 @@ import (
 )
 
 func createTrees(parent string, blockers []string) treelocks.Write {
-	trees := treelocks.Write{Named: treelocks.Named{Shared: blockers}, Walk: walkBlockers(blockers)}
+	trees := treelocks.Write{Named: treelocks.Named{Shared: blockers}, Creates: true, Walk: walkBlockers(blockers)}
 	switch {
 	case parent == "":
 	case len(blockers) != 0:

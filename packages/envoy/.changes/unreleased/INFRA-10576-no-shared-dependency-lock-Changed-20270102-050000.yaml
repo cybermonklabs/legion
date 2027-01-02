@@ -2,6 +2,8 @@ kind: Changed
 body: |-
   Writes that change what issues wait for (parents, blockers, plan needs, creates, closes, reopens, priorities) no longer take the deployment's dependency lock, which each of them held shared until its commit. They lock the issue trees that they read and change, and nothing that all of them share. The metrics `envoy_dispatch_advisory_lock_wait_seconds` and `envoy_dispatch_advisory_lock_hold_seconds` have no series for `deployment-issue-dependencies` any more.
 
+  Such writes on unrelated issue trees also commit beside each other: each one computes the priorities, the repository and the components that its issues inherit without a turn at a lock that all of them share. Before, one commit at a time did that, so a move of a large tree held up each create. One whose tree meets another write at that moment runs again, up to three times, and then answers `503 WRITE_CONFLICT` with `Retry-After: 1`.
+
   The database refuses the registration of each process below block schema 25, also while no plan needs work of another issue. Before, it refused one only once such a plan was stored.
 time: 2027-01-02T05:00:00Z
 custom:

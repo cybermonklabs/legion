@@ -350,6 +350,7 @@ var lockingSQLFunctions = map[string]struct{}{
 	"decision_keeps_row_security_stamp":             {},
 	"definitions_row_security_stamp":                {},
 	"delivery_intents_row_security_stamp":           {},
+	"dependency_trees_hold":                         {},
 	"dispatch_lock_going_inputs":                    {},
 	"dispatch_stamp_search_opened_hit":              {},
 	"dispatch_stamp_search_record":                  {},

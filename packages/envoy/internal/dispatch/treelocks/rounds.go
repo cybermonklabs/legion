@@ -31,11 +31,13 @@ type Named struct {
 // Write is a write's trees. Walk reads all that the write's checks will read. It runs once without
 // locks and once in each round. The locks of its last run stay, so only what that run read may decide
 // the write. Again is for a write that takes the issues it names from the graph and not from its
-// request: it reads them once more, in each round before the walk.
+// request: it reads them once more, in each round before the walk. Creates is a write that adds an issue
+// to a tree and changes nothing else of it, so it can hold that tree shared.
 type Write struct {
 	Named
-	Again func(ctx context.Context, tx pgx.Tx) (Named, error)
-	Walk  func(ctx context.Context, tx pgx.Tx, holder Holder) error
+	Creates bool
+	Again   func(ctx context.Context, tx pgx.Tx) (Named, error)
+	Walk    func(ctx context.Context, tx pgx.Tx, holder Holder) error
 }
 
 // Cost is what the locks of a write took: the rounds that it ran, the one that ended it included, and
@@ -138,6 +140,8 @@ func changedMode(ctx context.Context, issue string) advisorystore.Mode {
 // others: a tree that the write no longer reads must not count towards the limit. So a write never
 // waits for a tree while it holds a later one. The third miss is a ConflictError.
 //
+// It marks tx as Mark does once a round held all.
+//
 // The count of a round can mix two states of the graph, so a round over the limit reads all again
 // without the locks of trees. The same trees are ErrTooManyTrees, and other trees are a miss.
 func Lock(ctx context.Context, tx pgx.Tx, write Write) (*Trees, Cost, error) {
@@ -169,6 +173,9 @@ func Lock(ctx context.Context, tx pgx.Tx, write Write) (*Trees, Cost, error) {
 			return nil, cost, err
 		}
 		if len(missed.roots) == 0 {
+			if err := Mark(ctx, tx, write.Creates); err != nil {
+				return nil, cost, err
+			}
 			trees.tx, trees.rounds = tx, round
 			return trees, cost, nil
 		}
@@ -181,6 +188,17 @@ func Lock(ctx context.Context, tx pgx.Tx, write Write) (*Trees, Cost, error) {
 			return nil, cost, &ConflictError{Rounds: round, Trees: missed.trees()}
 		}
 	}
+}
+
+// Mark tells the database that the write of tx holds the issue trees that it changes: shared for one
+// that only creates an issue, which can need no tree at all, and exclusive for any other. Its commit then
+// stores what it changes for priority_members and issue_resolved beside the writes of other trees. The
+// database tries those locks itself (dependency_trees_hold), and ends a write that lacks one with
+// SQLSTATE 40001. A transaction that did both keeps the stronger mark.
+func Mark(ctx context.Context, tx pgx.Tx, creates bool) error {
+	_, err := tx.Exec(ctx, `select pg_catalog.set_config('dispatch.dependency_locks',
+		case when $1 and pg_catalog.current_setting('dispatch.dependency_locks', true) is distinct from 'tree' then 'created' else 'tree' end, true)`, creates)
+	return err
 }
 
 func runRound(
