@@ -663,6 +663,13 @@ A question whose answer turns round when a row is hidden stays with the owner to
 An issue's priority is such a question, because it can come from a hidden issue above: on the request pool the board reads it once more as the owner (`resolvePriorities`), and leaves out whose it is.
 Where row security is on or a person is limited, the pool's statements run in the database role of requests, which the policies hold.
 In every other state they run as the tables' owner, since this build is of step 1 (`buildStep`).
+A read at a past time runs as the tables' owner in every state, because the past form of a table reads rows that its reader may not see, such as the events that hold the earlier values of an issue.
+So `asof.Bind` puts the condition of each table's policy for requests (`store.RequestRule`) into the statement, for each table that the statement names, with its schema or without.
+The condition asks the settings of the transaction for its reader, as the policy does.
+`Bind` refuses a statement that names a table, a view or a function which has no such condition and stands on no list of [`asof/request_rules.go`](../asof/request_rules.go), where each line has its reason.
+So write a past read with its tables in its own text, not behind a view or a function.
+`public.events` and `public.post_body_history` are read past their conditions, because they give a row its past values: take from them only what belongs to a row that the statement reads under its own condition.
+A migration that makes a function without the prefix `dispatch_` adds its name to `schemaFunctions` in [`asof/schema_functions.go`](../asof/schema_functions.go).
 Every other statement runs on the system pool as the login that owns the tables, and the server's own access checks decide what an answer shows.
 The document socket (`/ws/doc/{room}`) reads nothing on the request pool.
 Its text is loaded once for all sockets of the document, and each of its other reads decides who may open or write the document, or gives a fact that is the same for every socket.

@@ -121,7 +121,9 @@ type Pool struct {
 // record. BeginRead opens a read-only transaction of the same type on the pgx pool the Pool wraps, never
 // the delivery relay's, that marks no hold and takes no BeforeCommit step. On a request pool a
 // transaction carries the reader and the role that its context names, and the server's own work opens it
-// on the system pool. PlanTxStatement takes a transaction of this pool, so a decorator that binds the
+// on the system pool. A transaction that BeginRead opens there, or BeginTx with Past, works as the tables' owner, so the
+// decorator puts the reader's rules (RequestRule) into its statements while RunsAsRequest holds for it.
+// PlanTxStatement takes a transaction of this pool, so a decorator that binds the
 // text of a transaction's statements binds its text too. CheckContext refuses method, by which the pool
 // is about to hand out a connection that sends what its holder writes, under a context the decorator
 // does not let such a connection serve.
@@ -143,13 +145,15 @@ type Conn interface {
 // one message behind the begin, and may end in a comment. AcquireWait, where it is not 0, is the longest
 // wait for the connection, which the begin does not share. Snapshot asks for a transaction with the
 // refusals of a Snapshot. Import, where it is not empty, is the id of an exported snapshot, which the
-// transaction takes as its own in the message of its begin.
+// transaction takes as its own in the message of its begin. Past asks for the transaction of a request at a past time
+// (Conn).
 type BeginOptions struct {
 	pgx.TxOptions
 	Settings    string
 	AcquireWait time.Duration
 	Snapshot    bool
 	Import      string
+	Past        bool
 }
 
 func (o BeginOptions) begins(viewer *viewerSettings) pgx.TxOptions {
@@ -324,7 +328,7 @@ func (c baseConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, er
 	if err := refuseBeginOptions(options.TxOptions); err != nil {
 		return nil, err
 	}
-	target, viewer, source, err := c.p.routeTransaction(ctx, options.TxOptions)
+	target, viewer, source, err := c.p.routeTransaction(ctx, options)
 	if err != nil {
 		return nil, err
 	}
@@ -402,7 +406,7 @@ func (c baseConn) BeginRead(ctx context.Context) (pgx.Tx, error) {
 	if err != nil {
 		return nil, err
 	}
-	return target.beginStatement(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}, viewer, "begin read only")
+	return target.beginStatement(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly}, viewer.at(true), "begin read only")
 }
 
 func beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOptions, state *transactionState) (pgx.Tx, error) {

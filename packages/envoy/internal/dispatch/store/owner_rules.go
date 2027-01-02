@@ -58,8 +58,14 @@ func requireBatchRules(ctx context.Context, batch *pgx.Batch) error {
 const (
 	switchToOwnerSQL = `select set_config('role', 'none', true)`
 	switchBackSQL    = `select ` + keptRoleSQL
+	judgedAgainSQL   = switchToOwnerSQL + ` /* and hold each statement to its reader's rules */`
 	lockAsOwnerSQL   = `set local role none`
 )
+
+// OwnerSwitch says whether sql is a statement that begins or ends the owner's part of a batch (QueueReadAsOwner), and which.
+func OwnerSwitch(sql string) (begins, found bool) {
+	return sql == switchToOwnerSQL, sql == switchToOwnerSQL || sql == switchBackSQL || sql == judgedAgainSQL
+}
 
 // BeginLocked opens a transaction as BeginSet does, with lock, one LOCK statement, behind settings in the message of
 // the begin, where the tables' owner takes it under rule. On a request pool it comes before the statement that gives the
@@ -94,6 +100,10 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule ownerrule.Rule, fn func(pgx.Tx
 	}
 	role := requestRoleOf(tx)
 	if role == nil {
+		return fn(tx)
+	}
+	if role.past {
+		defer role.exempt()()
 		return fn(tx)
 	}
 	if _, err := tx.Exec(ctx, switchToOwnerSQL); err != nil {
@@ -133,7 +143,13 @@ func AsOwner(ctx context.Context, tx pgx.Tx, rule ownerrule.Rule, fn func(pgx.Tx
 	return failed
 }
 
-type txRole struct{ asOwner bool }
+type txRole struct{ asOwner, past bool }
+
+func (r *txRole) exempt() (restore func()) {
+	was := r.asOwner
+	r.asOwner = true
+	return func() { r.asOwner = was }
+}
 
 // WrappedTx is a transaction that a Decorator wrapped. The store looks through it for the reader and the
 // role of a request's transaction. A caller sends its statements through the wrapper, never past it.
@@ -167,8 +183,8 @@ func requestRoleOf(tx pgx.Tx) *txRole {
 	return role
 }
 
-// RunsAsRequest reports whether the statements of tx run in a database role of requests, and not as the tables' owner. It is false for no
-// transaction.
+// RunsAsRequest reports whether the statements of tx run in a database role of requests, and not as the tables' owner, or at
+// a past time, where the owner's role reads and each statement holds its reader's rules. It is false for no transaction.
 func RunsAsRequest(tx pgx.Tx) bool { return requestRoleOf(tx) != nil }
 
 // OwnerReadProvider preserves a Queryer decorator's accounting and bounds during an owner-authorized read.
@@ -207,13 +223,18 @@ func QueueReadAsOwner(ctx context.Context, tx pgx.Tx, b *pgx.Batch, rule ownerru
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
 	}
-	if requestRoleOf(tx) == nil {
+	role := requestRoleOf(tx)
+	if role == nil {
 		queue(b)
 		return nil
 	}
 	b.Queue(switchToOwnerSQL)
 	queue(b)
-	b.Queue(switchBackSQL)
+	if role.past {
+		b.Queue(judgedAgainSQL)
+	} else {
+		b.Queue(switchBackSQL)
+	}
 	return nil
 }
 
@@ -222,6 +243,10 @@ type ownerReads struct{ tx pgx.Tx }
 func (o ownerReads) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
 	if !queues(args) {
 		return nil, errors.New("store: a read as the owner in a transaction takes no execution mode or result format")
+	}
+	if role := stateOf(o.tx).role; role.past {
+		defer role.exempt()()
+		return o.tx.Query(ctx, sql, args...)
 	}
 	batch := &pgx.Batch{}
 	batch.Queue(switchToOwnerSQL)

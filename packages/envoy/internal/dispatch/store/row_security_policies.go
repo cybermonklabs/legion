@@ -3,83 +3,12 @@
 package store
 
 import (
-	"cmp"
 	"fmt"
 	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
-
-// RowSecurityPolicyName is the policy that judges the rows of a request.
-const RowSecurityPolicyName = "dispatch_row_security"
-
-const notARequest = "not (select public.dispatch_request_role())"
-
-// openRolePolicy stands on each table that requests use. PostgreSQL drops a condition that is always true before it
-// plans, so OpenRole keeps every index that the tables' owner has, as long as no restrictive policy reaches it.
-var openRolePolicy = RowSecurityPolicy{Name: "dispatch_open_role", Command: "ALL", Permissive: true,
-	Roles: []string{OpenRole}, Using: "true", WithCheck: "true"}
-
-// rowSecurityPolicies lists every policy of a table whose rows hold their keys in the ordinary columns.
-func rowSecurityPolicies(classes RowSecurityList, name string) ([]RowSecurityPolicy, error) {
-	predicate, err := RowSecurityPredicate(classes, name, "", requestRowViewer)
-	if err != nil {
-		return nil, err
-	}
-	requests := RowSecurityPolicy{Name: RowSecurityPolicyName, Command: "ALL", Permissive: true,
-		Roles: []string{RequestRole}, Using: predicate, WithCheck: predicate}
-	if predicate == "false" {
-		return []RowSecurityPolicy{requests, closedToRequestsPolicy}, nil
-	}
-	others := RowSecurityPolicy{Name: "dispatch_other_roles", Command: "ALL", Permissive: true,
-		Roles: []string{"public"}, Using: notARequest}
-	complete, limited, evidence := goingEvidenceConditions(name)
-	if evidence {
-		requests.Using = "(" + predicate + ") and (" + complete + ")"
-	}
-	policies := []RowSecurityPolicy{requests, others, openRolePolicy}
-	if evidence {
-		policies = append(policies, RowSecurityPolicy{Name: "dispatch_read_logins_evidence", Command: "SELECT",
-			Roles: []string{readRole, LimitedReaderRole}, Using: limited})
-	}
-	if name == "events" {
-		policies = append(policies, RowSecurityPolicy{Name: "dispatch_own_agent_mark_read", Command: "SELECT", Permissive: true,
-			Roles: []string{RequestRole}, Using: `"type" = 'user_agent_state.updated'
-		and ("payload" ->> 'login') = (select public.dispatch_viewer_person())`})
-	}
-	return policies, nil
-}
-
-const fullMemberOfEveryProject = `((select public.dispatch_viewer_open()) and (select public.dispatch_search_sees_every_project()))`
-
-// goingEvidenceConditions are what a row of a run's evidence needs beside its keys, since it copies words of other rows:
-// a request reads it once its targets are known, or as a full member of every project. While a project is private, a
-// login with one of the two read roles reads it only to dump the database. A post needs its run as well, which the reader
-// sees by the rule of going_requests. The rule for the read roles asks the tables of dispatch_privacy_active() itself,
-// because the deployment's scripts refuse a read login that may run a function of the tables' owner. Those scripts find
-// the tables that a read login reads in part by the roles that a policy names.
-func goingEvidenceConditions(name string) (complete, limited string, found bool) {
-	switch name {
-	case "going_request_sources", "going_request_posts", "going_events":
-	default:
-		return "", "", false
-	}
-	complete = `("target_project_keys" is not null and array_position("target_project_keys", null) is null
-		and "target_owner_required" is not null and "target_parties" is not null) or ` + fullMemberOfEveryProject
-	limited = `(select coalesce(pg_has_role(current_user, to_regrole('dispatch_dump_reader')::oid, 'USAGE'), false)
-		or not (exists (select from public.projects where visibility is distinct from 'public')
-			or exists (select from (select distinct on (project_key) state from public.project_privacy_preparations
-				order by project_key, revision desc) newest where newest.state is distinct from 'cancelled')))`
-	switch name {
-	case "going_events":
-		complete = `"name" <> 'item' or (` + complete + `)`
-		limited = `"name" <> 'item' or ` + limited
-	case "going_request_posts":
-		complete = `(` + complete + `) and exists (select from public.going_requests r where r.id = "request_id")`
-	}
-	return complete, limited, true
-}
 
 var contentPolicies = tableStage{
 	Step: "content_policy", First: "20261229080408", Other: "20261229080407", Wait: "3s",
@@ -180,8 +109,6 @@ func RowSecuritySearchPoliciesSQL() string {
 	}
 	return sql.String()
 }
-
-func (v RowSecurityViewer) readsUnfinished() string { return cmp.Or(v.Unfinished, v.Open) }
 
 // ReadsUnfinished is RowSecurityViewer.Unfinished for a reader of a request: a full member, as the SQL in open says,
 // while nothing is private, and otherwise one whose projects, the array in projects, are all there are.

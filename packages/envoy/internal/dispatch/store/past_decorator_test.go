@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -14,6 +15,15 @@ func pastDecorator(inner Conn) Conn { return pastConn{inner} }
 
 type pastConn struct{ Conn }
 
+const heldToItsReader = ", held to its reader"
+
+func holdToItsReader(tx pgx.Tx, sql string) string {
+	if !RunsAsRequest(tx) {
+		return sql
+	}
+	return strings.Replace(sql, "current_user::text", "current_user::text || '"+heldToItsReader+"'", 1)
+}
+
 func (c pastConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if ctx.Value(pastKey{}) == nil {
 		return c.Conn.QueryRow(ctx, sql, args...)
@@ -22,7 +32,7 @@ func (c pastConn) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 	if err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
-	return pastRow{Row: tx.QueryRow(ctx, sql, args...), ctx: ctx, tx: tx}
+	return pastRow{Row: tx.QueryRow(ctx, holdToItsReader(tx, sql), args...), ctx: ctx, tx: tx}
 }
 
 func (c pastConn) BeginTx(ctx context.Context, options BeginOptions) (pgx.Tx, error) {

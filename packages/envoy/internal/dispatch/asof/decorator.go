@@ -17,6 +17,8 @@ import (
 // each statement of a transaction that BeginTx opens and of its savepoints (cutTx). Each of them
 // runs in a read-only transaction, so the database refuses a write that Bind cannot see, such as a
 // read that calls nextval. A statement that Bind refuses is not sent, and the call returns the refusal. The
+// statement is bound before its transaction begins, so a refused text sends nothing, and once more with its
+// reader's rules in the transaction of a request, unless it runs for an owner's rule (store.OwnerSwitch). The
 // decorator refuses each connection the pool would hand out and a copy (CheckContext).
 func Decorate(inner store.Conn) store.Conn { return decorator{inner: inner} }
 
@@ -36,11 +38,7 @@ func (d decorator) Query(ctx context.Context, sql string, args ...any) (pgx.Rows
 	if !ok {
 		return d.inner.Query(ctx, sql, args...)
 	}
-	bound, err := Bind(sql, cut)
-	if err != nil {
-		return nil, err
-	}
-	tx, err := d.inner.BeginRead(ctx)
+	tx, bound, err := beginBound(ctx, d.inner, func(tx pgx.Tx) (string, error) { return bindOn(tx, sql, cut) })
 	if err != nil {
 		return nil, err
 	}
@@ -57,11 +55,7 @@ func (d decorator) QueryRow(ctx context.Context, sql string, args ...any) pgx.Ro
 	if !ok {
 		return d.inner.QueryRow(ctx, sql, args...)
 	}
-	bound, err := Bind(sql, cut)
-	if err != nil {
-		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
-	}
-	tx, err := d.inner.BeginRead(ctx)
+	tx, bound, err := beginBound(ctx, d.inner, func(tx pgx.Tx) (string, error) { return bindOn(tx, sql, cut) })
 	if err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
@@ -73,11 +67,7 @@ func (d decorator) Exec(ctx context.Context, sql string, args ...any) (pgconn.Co
 	if !ok {
 		return d.inner.Exec(ctx, sql, args...)
 	}
-	bound, err := Bind(sql, cut)
-	if err != nil {
-		return pgconn.CommandTag{}, err
-	}
-	tx, err := d.inner.BeginRead(ctx)
+	tx, bound, err := beginBound(ctx, d.inner, func(tx pgx.Tx) (string, error) { return bindOn(tx, sql, cut) })
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -90,15 +80,31 @@ func (d decorator) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchRes
 	if !ok || batch.Len() == 0 {
 		return d.inner.SendBatch(ctx, batch)
 	}
-	statements, err := bindBatch(batch, cut)
-	if err != nil {
-		return pgx.FailedBatchResults(batch, err)
-	}
-	tx, err := d.inner.BeginRead(ctx)
+	tx, statements, err := beginBound(ctx, d.inner, func(tx pgx.Tx) ([]cutStatement, error) { return bindBatch(tx, batch, cut) })
 	if err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
 	return &cutBatchResults{ctx: ctx, tx: tx, statements: statements, own: true}
+}
+
+func beginBound[T any](ctx context.Context, inner store.Conn, bindFor func(tx pgx.Tx) (T, error)) (pgx.Tx, T, error) {
+	bound, err := bindFor(nil)
+	if err != nil {
+		return nil, bound, err
+	}
+	tx, err := inner.BeginRead(ctx)
+	if err != nil || !store.RunsAsRequest(tx) {
+		return tx, bound, err
+	}
+	if bound, err = bindFor(tx); err != nil {
+		store.RollbackDetached(ctx, tx)
+		return nil, bound, err
+	}
+	return tx, bound, nil
+}
+
+func bindOn(tx pgx.Tx, sql string, cut Cut) (string, error) {
+	return bind(sql, cut, store.RunsAsRequest(tx))
 }
 
 func (d decorator) BeginTx(ctx context.Context, options store.BeginOptions) (pgx.Tx, error) {
@@ -115,7 +121,7 @@ func (d decorator) BeginTx(ctx context.Context, options store.BeginOptions) (pgx
 	if options.Settings != "" {
 		return nil, &RefusedAtCutError{Method: "BeginSet", Cut: cut}
 	}
-	options.AccessMode = pgx.ReadOnly
+	options.AccessMode, options.Past = pgx.ReadOnly, true
 	tx, err := d.inner.BeginTx(ctx, options)
 	if err != nil {
 		return nil, err
@@ -205,7 +211,7 @@ func (t *cutTx) RollbackAndRelease(ctx context.Context) error {
 }
 
 func (t *cutTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	bound, err := Bind(sql, t.cut)
+	bound, err := bindOn(t.Tx, sql, t.cut)
 	if err != nil {
 		return nil, err
 	}
@@ -213,7 +219,7 @@ func (t *cutTx) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, e
 }
 
 func (t *cutTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	bound, err := Bind(sql, t.cut)
+	bound, err := bindOn(t.Tx, sql, t.cut)
 	if err != nil {
 		return pgx.FailedBatchResults(&pgx.Batch{}, err).QueryRow()
 	}
@@ -221,7 +227,7 @@ func (t *cutTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 }
 
 func (t *cutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
-	bound, err := Bind(sql, t.cut)
+	bound, err := bindOn(t.Tx, sql, t.cut)
 	if err != nil {
 		return pgconn.CommandTag{}, err
 	}
@@ -229,7 +235,7 @@ func (t *cutTx) Exec(ctx context.Context, sql string, args ...any) (pgconn.Comma
 }
 
 func (t *cutTx) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	statements, err := bindBatch(batch, t.cut)
+	statements, err := bindBatch(t.Tx, batch, t.cut)
 	if err != nil {
 		return pgx.FailedBatchResults(batch, err)
 	}
@@ -258,16 +264,27 @@ type cutStatement struct {
 	fn   func(pgx.BatchResults) error
 }
 
-func bindBatch(batch *pgx.Batch, cut Cut) ([]cutStatement, error) {
-	statements := make([]cutStatement, len(batch.QueuedQueries))
-	for index, queued := range batch.QueuedQueries {
-		bound, err := Bind(queued.SQL, cut)
-		if err != nil {
-			return nil, err
+func bindBatch(tx pgx.Tx, batch *pgx.Batch, cut Cut) ([]cutStatement, error) {
+	statements := make([]cutStatement, 0, len(batch.QueuedQueries))
+	err := bindEach(tx, batch, cut, func(queued *pgx.QueuedQuery, bound string) {
+		statements = append(statements, cutStatement{sql: bound, args: boundArgs(queued.SQL, bound, queued.Arguments), fn: queued.Fn})
+	})
+	return statements, err
+}
+
+func bindEach(tx pgx.Tx, batch *pgx.Batch, cut Cut, take func(queued *pgx.QueuedQuery, bound string)) error {
+	asRequest, asOwner := store.RunsAsRequest(tx), false
+	for _, queued := range batch.QueuedQueries {
+		if begins, found := store.OwnerSwitch(queued.SQL); found {
+			asOwner = begins
 		}
-		statements[index] = cutStatement{sql: bound, args: boundArgs(queued.SQL, bound, queued.Arguments), fn: queued.Fn}
+		bound, err := bind(queued.SQL, cut, asRequest && !asOwner)
+		if err != nil {
+			return err
+		}
+		take(queued, bound)
 	}
-	return statements, nil
+	return nil
 }
 
 type cutBatchResults struct {

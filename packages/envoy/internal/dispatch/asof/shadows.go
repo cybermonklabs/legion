@@ -74,12 +74,32 @@ type shadowTemplate struct {
 	length int
 }
 
-var shadowTemplates = func() (templates [len(shadows)]shadowTemplate) {
+type templates struct{ shadows, workflowRecords [len(shadows)]shadowTemplate }
+
+var ownerTemplates, requestTemplates = templatesOf(func(s shadow) shadow { return s }), templatesOf(shadow.underItsRule)
+
+func templatesOf(form func(shadow) shadow) templates {
+	var made templates
 	for index := range shadows {
-		templates[index] = templateOf(shadows[index])
+		made.shadows[index] = templateOf(form(shadows[index]))
 	}
-	return templates
-}()
+	made.workflowRecords = made.shadows
+	for _, recorded := range workflowRecordShadows {
+		made.workflowRecords[shadowNamed(recorded.Table, true)] = templateOf(form(recorded))
+	}
+	return made
+}
+
+func (c Cut) templates(asRequest bool) *[len(shadows)]shadowTemplate {
+	made := &ownerTemplates
+	if asRequest {
+		made = &requestTemplates
+	}
+	if c.workflowRecords {
+		return &made.workflowRecords
+	}
+	return &made.shadows
+}
 
 func templateOf(s shadow) shadowTemplate {
 	parts := strings.Split(s.Definition(cutSentinel), cutSentinel)
@@ -282,8 +302,9 @@ func postBodyAtCut(post, column, newest, later, events, rewrites, cut string) st
 }
 
 // shadowList is the body of a WITH list that holds the shadow of each table that named marks, by
-// its place in shadows.
-func shadowList(cut Cut, named *[len(shadows)]bool) string {
+// its place in shadows, and for a request under the rule of the table.
+func shadowList(cut Cut, named *[len(shadows)]bool, asRequest bool) string {
+	templates := cut.templates(asRequest)
 	literal := cut.Literal()
 	length := 0
 	for index := range shadows {
@@ -293,7 +314,7 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		if length > 0 {
 			length += len(",\n")
 		}
-		template := cut.template(index)
+		template := &templates[index]
 		length += template.length + (len(template.parts)-1)*len(literal)
 	}
 	var list strings.Builder
@@ -305,7 +326,7 @@ func shadowList(cut Cut, named *[len(shadows)]bool) string {
 		if list.Len() > 0 {
 			list.WriteString(",\n")
 		}
-		parts := cut.template(index).parts
+		parts := templates[index].parts
 		list.WriteString(parts[0])
 		for _, part := range parts[1:] {
 			list.WriteString(literal)

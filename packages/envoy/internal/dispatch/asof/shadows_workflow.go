@@ -14,21 +14,6 @@ var workflowRecordShadows = [...]shadow{
 	{Table: "workflow_nodes", Definition: workflowNodesShadow},
 }
 
-var workflowRecordTemplates = func() (templates [len(shadows)]*shadowTemplate) {
-	for _, recorded := range workflowRecordShadows {
-		template := templateOf(recorded)
-		templates[shadowNamed(recorded.Table, true)] = &template
-	}
-	return templates
-}()
-
-func (c Cut) template(index int) *shadowTemplate {
-	if recorded := workflowRecordTemplates[index]; c.workflowRecords && recorded != nil {
-		return recorded
-	}
-	return &shadowTemplates[index]
-}
-
 func workflowTuplesShadow(cut string) string {
 	return "select * from public.workflow_tuples where at <= " + cut
 }

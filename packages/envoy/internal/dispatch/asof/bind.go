@@ -63,9 +63,20 @@ func (e *RefusedError) Error() string {
 // none, so a word inside any of them is not SQL to Bind and names no table. Bind refuses a text
 // that scan.l refuses, such as a literal or a comment it does not close, $1events or e'\uD800',
 // rather than send it unbound, and the refusal names the byte of sql where scan.l refuses it.
-func Bind(sql string, cut Cut) (string, error) {
+//
+// The decorator binds the statement of a request with the rules of its reader (store.RequestRule), because the statement
+// runs as the tables' owner, whom no row policy holds. Each shadow then holds the rows alone that the rule of its table lets
+// through. So does a table with a rule and no shadow, which reads as it is now, and a table that the statement names with its
+// schema, for its rows of today. Every other relation that the statement names is refused, unless readWithoutARule names it,
+// its class says that it holds nothing of an item, or it is a member of the statement's own WITH list. Where readWithoutARule
+// names a table that has a rule, only its name with the schema reads past the rule. A function of the schema that
+// callableFunctions does not name is refused, and so is one of PostgreSQL or of an extension that reads a table or a file
+// which the text does not name (refusedFunctions).
+func Bind(sql string, cut Cut) (string, error) { return bind(sql, cut, false) }
+
+func bind(sql string, cut Cut, asRequest bool) (string, error) {
 	sql = strings.ReplaceAll(sql, store.CutArgument, cut.Literal())
-	r := reader{sql: sql, tokens: pgmigrate.Tokens(sql)}
+	r := reader{sql: sql, tokens: pgmigrate.Tokens(sql), asRequest: asRequest, judge: judge{sql: sql}}
 	first := r.next()
 	head := r.head(first)
 	if reason := r.single(); reason != "" {
@@ -92,14 +103,21 @@ func Bind(sql string, cut Cut) (string, error) {
 	if !head.reads(sql) {
 		return "", refuse(sql, first, head.notARead(sql))
 	}
-	if r.named == ([len(shadows)]bool{}) {
+	if r.judge.refusal != "" {
+		return "", refuse(sql, first, r.judge.refusal)
+	}
+	members := r.judge.members
+	if r.named != ([len(shadows)]bool{}) {
+		members = append([]string{shadowList(cut, &r.named, asRequest)}, members...)
+	}
+	if len(members) == 0 {
 		return sql, nil
 	}
-	list := shadowList(cut, &r.named)
+	list := strings.Join(members, ",\n")
 	if head.with {
-		return sql[:head.headerEnd] + " " + list + "," + sql[head.headerEnd:], nil
+		return sql[:head.headerEnd] + " " + list + "," + r.judge.rewritten(head.headerEnd), nil
 	}
-	return sql[:first.Start] + "with " + list + "\n" + sql[first.Start:], nil
+	return sql[:first.Start] + "with " + list + "\n" + r.judge.rewritten(first.Start), nil
 }
 
 func refuse(sql string, first pgmigrate.Token, reason string) *RefusedError {
@@ -138,9 +156,11 @@ func (h statementHead) notARead(sql string) string {
 }
 
 type reader struct {
-	sql    string
-	tokens pgmigrate.TokenReader
-	named  [len(shadows)]bool
+	sql       string
+	tokens    pgmigrate.TokenReader
+	named     [len(shadows)]bool
+	asRequest bool
+	judge     judge
 }
 
 func (r *reader) next() pgmigrate.Token {
@@ -154,6 +174,9 @@ func (r *reader) next() pgmigrate.Token {
 	}
 	if index >= 0 {
 		r.named[index] = true
+	}
+	if r.asRequest {
+		r.judge.see(t)
 	}
 	return t
 }
