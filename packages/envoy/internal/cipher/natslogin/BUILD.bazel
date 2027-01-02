@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "database.go",
         "paths.go",
+        "sets.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/natslogin",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -28,11 +29,15 @@ go_library(
 go_test(
     name = "natslogin_test",
     size = "small",
-    srcs = ["paths_test.go"],
+    srcs = [
+        "paths_test.go",
+        "sets_test.go",
+    ],
     embed = [":natslogin"],
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/natscallout",
         "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/cipher/store/storetest",
