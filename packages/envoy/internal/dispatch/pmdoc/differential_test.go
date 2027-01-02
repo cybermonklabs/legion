@@ -29,7 +29,7 @@ type diffDump struct {
 }
 
 func (dump *diffDump) print(name string, doc *Node) json.RawMessage {
-	raw, err := diffJSON(doc)
+	raw, err := doc.JSON()
 	if err != nil {
 		dump.Unprinted = append(dump.Unprinted, name+": "+err.Error())
 		return nil
@@ -220,9 +220,8 @@ func TestDifferentialDump(t *testing.T) {
 			t.Fatalf("the engine's readings do not follow the corpus at %q", source.ID)
 		}
 		dump := diffDump{ID: source.ID}
-		SetBlockIDGenerator(counterBlockIDs())
-		var parsed *Node
-		if err := diffStep(&dump, "parse", func() (err error) { parsed, err = Parse(source.MD); return err }); err != nil {
+		parsed, err := diffParse(&dump, "parse", Parse, source.MD)
+		if err != nil {
 			dump.Parse = err.Error()
 		} else {
 			dump.Parsed = dump.print("parsed", parsed)
@@ -257,13 +256,22 @@ func TestDifferentialDump(t *testing.T) {
 	}
 }
 
-func diffStore(dump *diffDump, name, markdown string) (stored *Node, err error) {
+func diffStore(dump *diffDump, name, markdown string) (*Node, error) {
+	return diffParse(dump, name, func(markdown string) (*Node, error) { return ParseForWrite(markdown, nil) }, markdown)
+}
+
+func diffParse(dump *diffDump, name string, parse func(string) (*Node, error), markdown string) (doc *Node, err error) {
 	SetBlockIDGenerator(counterBlockIDs())
-	err = diffStep(dump, name, func() (err error) { stored, err = ParseForWrite(markdown, nil); return err })
+	err = diffStep(dump, name, func() (err error) {
+		if doc, err = parse(markdown); err != nil {
+			return err
+		}
+		return AskWrittenContentError(doc)
+	})
 	if err != nil {
 		return nil, err
 	}
-	return stored, nil
+	return doc, nil
 }
 
 func diffRender(dump *diffDump, tree *Node) {
