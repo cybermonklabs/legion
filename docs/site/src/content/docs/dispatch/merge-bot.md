@@ -782,8 +782,8 @@ staging's row too, and the store refuses both, writing nothing, where the push's
 stored, a newer push replaced it, or the staging ended, as the third run with no result or a
 stalled end ends it: a bot that read the push before starts no Job of it, and deletes a Job whose
 create it made before its refused write. A main build, whose push comes after the staging's last,
-is not refused. A Job whose refused create's delete fails has no record in the journal, and stops
-at its own deadline once it runs. After the loss commits, the bot
+is not refused. A Job whose refused create's delete fails has its intent in the journal but no
+record of its creation, so no cleanup deletes it: it stops at its own deadline once it runs. After the loss commits, the bot
 reads the push's journal again and deletes each Job of it that the manager still runs, so a Job
 created between its first read and the loss's commit is deleted with the others. A bot with no
 build tester deletes no Job, and neither does a bot whose reads of the journal both failed, though
