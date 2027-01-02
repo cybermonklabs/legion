@@ -625,14 +625,14 @@ func readEditCandidates(ctx context.Context, conn *pgx.Conn, form versions.Form,
 			select i.project_key as key, sum(`+form.DocumentSizeOf("v")+`) as size from public.artifact_versions v
 			join public.artifacts a on a.id = v.artifact_id join public.issues i on i.key = a.issue_key
 			where $3::boolean and a.kind = 'doc' and a.session_id is null and `+within+` and `+form.IsDocument("v")+` group by 1
-		), ranked as (select key, least(row_number() over (order by size desc, key), $4::int) as rank from written)
-		select d.id::text, d.owner, d.spec, d.project, d.recent, s.texts, case when $3::boolean then coalesce((
+		), ranked as (select key, least(row_number() over (order by size desc, key), $4::int) as rank from written
+		), texts as (select q.id, count(*) as texts from (`+editScopeTexts("editable")+`) q where q.created_at < coalesce($2::timestamptz, 'infinity') group by 1)
+		select d.id::text, d.owner, d.spec, d.project, d.recent, coalesce(s.texts, 0), case when $3::boolean then coalesce((
 				select length(`+form.TextOf("v")+`) from public.artifact_versions v
 				where v.artifact_id = d.id and v.created_at < coalesce($2::timestamptz, 'infinity') and `+form.IsDocument("v")+` order by v.number desc limit 1), 0) else 0 end,
 			case when d.project or not $3::boolean then 0 else coalesce(r.rank, $4::int) end
 		from editable d
-		left join public.issues i on i.key = d.owner and not d.project left join ranked r on r.key = i.project_key
-		cross join lateral (select count(*) as texts from (`+editScopeTexts+`) q where q.created_at < coalesce($2::timestamptz, 'infinity')) s
+		left join public.issues i on i.key = d.owner and not d.project left join ranked r on r.key = i.project_key left join texts s on s.id = d.id
 		order by md5(d.id::text)`, in.closing, in.standing, in.lengths, editOtherProjects)
 	if err != nil {
 		return nil, err
