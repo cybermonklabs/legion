@@ -1,0 +1,19 @@
+#!/bin/bash
+# The short round: compiles, runs the unit tests, and a few random uploads and stretches with the editor's code.
+cd "$(dirname "$0")/../../../.." || exit 1
+bash internal/dispatch/docupload/scratch_engine/bundle.sh || exit 1
+export ENGINE_DIR="$PWD/internal/dispatch/docupload/scratch_engine"
+echo "== q vet"; go vet ./internal/dispatch/{blockcut,docupload,textparts} 2>&1 | head -30; go vet -tags limits,editorengine ./internal/dispatch/docupload 2>&1 | head; go vet -tags testhooks ./internal/dispatch/docs 2>&1 | head -30
+echo "== q blockcut"; go test ./internal/dispatch/blockcut 2>&1 | cut -c1-1200 | head -c 20000
+go test -c -o /tmp/docupload.quick ./internal/dispatch/docupload || exit 1
+cd internal/dispatch/docupload || exit 1
+echo "== q docupload"; /tmp/docupload.quick -test.timeout 2m -test.run 'TestAn|TestReach|TestAChange|TestChanged|TestHeld|TestAPart|TestWhat|TestBlocks|TestTwo' 2>&1 | cut -c1-1200 | head -c 20000
+for test in TestGeneratedLargeBlocks TestGeneratedLists TestGeneratedSpellings TestGeneratedUploads; do
+  echo "== q $test"; /tmp/docupload.quick -test.timeout 3m -test.v -test.run $test -engine -pairs "${QUICK_PAIRS:-150}" > /tmp/quick 2>&1; grep '^refused' /tmp/quick | cut -c1-500 | head -8; grep -v '^refused\|written alone\|^ *\[{ID' /tmp/quick | cut -c1-1500 | head -c 9000
+done
+cd "$(git rev-parse --show-toplevel)/packages/proof-editor" || exit 1
+echo "== q stretch"; bun run typecheck 2>&1 | tail -20
+bunx biome check --diagnostic-level=warn --max-diagnostics=none src/stretch.ts src/upload-stretches.ts tests/stretch.test.ts 2>&1 | tail -30
+sed -i 's/^const ROUNDS = .*/const ROUNDS = Number(process.env.STRETCH_ROUNDS ?? 60);/; s/generator(20270102)/generator(Number(process.env.STRETCH_SEED ?? 1))/' tests/stretch.test.ts
+for seed in 11 12 13; do STRETCH_SEED=$seed STRETCH_ROUNDS=800 bun test --timeout 300000 tests/stretch.test.ts > /tmp/quick.$seed 2>&1 & done; wait
+for seed in 11 12 13; do cut -c1-900 /tmp/quick.$seed | grep -v '^$\|^(pass) a stretch\|^} \[\|^  [a-z]*: ' | head -60; done
