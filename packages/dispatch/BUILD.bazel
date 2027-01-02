@@ -928,7 +928,7 @@ bun_script_test(
             "--shard",
             "%d/%d" % (index, _LINT_ESLINT_SHARES),
         ],
-        data = _TYPECHECK_DATA + ["//packages/proof-editor:all_files"],
+        data = _TYPECHECK_DATA,
         overlay = API_GENERATED,
         tags = ["resources:memory:5600"],
         tools = ["node"],

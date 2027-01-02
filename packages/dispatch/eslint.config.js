@@ -23,6 +23,8 @@ export default [
       "react-hooks/incompatible-library": "off",
       "react-hooks/unsupported-syntax": "error",
       "@typescript-eslint/switch-exhaustiveness-check": "error",
+      "@typescript-eslint/consistent-type-assertions": ["error", { assertionStyle: "as" }],
+      "no-warning-comments": ["error", { terms: ["$flowfixme"], location: "anywhere" }],
     },
   },
 ];
