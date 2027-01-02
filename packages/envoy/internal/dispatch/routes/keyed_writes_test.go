@@ -6,10 +6,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -98,7 +100,22 @@ func servedRoutePatterns(t *testing.T, mux *routing.RecordingMux) map[string]boo
 	for call := range internalRows(t, mux) {
 		table[call] = true
 	}
+	for route := range endedRows() {
+		table[route] = true
+	}
 	return table
+}
+
+// endedRows is what the rule of each ended route names as its auth. No index names such a route, and
+// the build for tests mounts it.
+func endedRows() map[string]string {
+	ended := map[string]string{}
+	for _, declared := range slices.Concat(api.Bindings(core.Deps{}), api.V1LegacyBindings(core.Deps{})) {
+		if route := declared.Route; route.HasEnded() {
+			ended[route.Method+" "+route.Pattern] = requestkit.CallerRuleAuth(route.Caller)
+		}
+	}
+	return ended
 }
 
 func internalRows(t *testing.T, mux http.Handler) map[string]string {

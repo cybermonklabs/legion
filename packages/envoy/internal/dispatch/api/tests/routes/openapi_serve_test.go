@@ -189,7 +189,7 @@ func TestServedOpenAPIDocument(t *testing.T) {
 				response := testserver.ReadServedOpenAPI(t, mounted.mux, "", "")
 				// two-servers compares the mount with hooks with a second render of its rows.
 				if !mounted.hooks {
-					want, err := api.RenderV2OpenAPIDocumentForTest(mounted.rows, false)
+					want, err := api.RenderV2OpenAPIDocumentForTest(requestkit.Announced(mounted.rows), false)
 					if err != nil {
 						t.Fatal(err)
 					}

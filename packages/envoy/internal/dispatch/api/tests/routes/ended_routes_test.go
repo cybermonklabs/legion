@@ -158,9 +158,30 @@ func ending(names ...string) core.RouteRegistriesForTest {
 	return registries
 }
 
-// TestTheAPINamesNoEndedRoute holds each list that the API gives of its own routes to the routes that
+// TestTheDocumentsNameEachServedRouteAndNoEndedOne holds the documents that
+// packages/contracts/schemas keeps to the routes of the package: an ended route is in none of them, and
+// its address under /api/internal stays.
+func TestTheDocumentsNameEachServedRouteAndNoEndedOne(t *testing.T) {
+	t.Parallel()
+	files, err := testserver.RenderedOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	named := map[string][]string{}
+	for _, file := range files {
+		named[file.Path] = documentedRoutes(t, file.Bytes)
+	}
+	for _, composed := range app.Build(app.Modules(), core.Deps{}).Routes {
+		route := composed.Route.Route
+		if document := testserver.OpenAPIPathOf(route); slices.Contains(named[document], composed.Key()) == route.HasEnded() {
+			t.Errorf("%s names %s: %t, and the route has ended: %t", document, composed.Key(), route.HasEnded(), route.HasEnded())
+		}
+	}
+}
+
+// TestTheAPINamesNoEndedRoute holds each list that a server gives of its own routes to the routes that
 // have not ended. It reads each list two times: as it is today, where it names routes of the package, and
-// with every route of the package ended, where it names none of them. The document of /api/internal stays.
+// with every route of the package ended, where it names none of them.
 func TestTheAPINamesNoEndedRoute(t *testing.T) {
 	t.Parallel()
 	ended := map[string]bool{}
@@ -172,19 +193,10 @@ func TestTheAPINamesNoEndedRoute(t *testing.T) {
 	left := func(name string) bool { return !ended[name] }
 	today := routesNamed(t, core.PackageRegistriesForTest())
 	for list, names := range routesNamed(t, ending()) {
-		before := today[list]
-		if list == api.OpenAPIInternalDocumentPath {
-			slices.Sort(before)
-			slices.Sort(names)
-			if len(before) == 0 || !slices.Equal(names, before) {
-				t.Errorf("%s names %d routes once each route of the two versions has ended, want the %d that it names today", list, len(names), len(before))
-			}
-			continue
-		}
 		if names = slices.DeleteFunc(names, left); len(names) > 0 {
 			t.Errorf("%s names %d ended routes, %q among them", list, len(names), names[0])
 		}
-		if len(slices.DeleteFunc(before, left)) == 0 {
+		if len(slices.DeleteFunc(today[list], left)) == 0 {
 			t.Errorf("%s names no route of the package today, so it cannot show that an ended one leaves it", list)
 		}
 	}
@@ -195,18 +207,9 @@ var namedRoute = regexp.MustCompile(`\b(GET|POST|PUT|PATCH|DELETE) (/api/v[12]/[
 func routesNamed(t *testing.T, registries core.RouteRegistriesForTest) map[string][]string {
 	t.Helper()
 	lists := map[string][]string{}
-	composition := app.Build(app.ModulesForTest(registries), core.Deps{})
-	documents, err := composition.RenderOpenAPI()
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, document := range documents {
-		if document.Path != api.OpenAPITestHooksDocumentPath {
-			lists[document.Path] = documentedRoutes(t, document.Bytes)
-		}
-	}
-	routes := make([]core.Route, len(composition.Routes))
-	for index, route := range composition.Routes {
+	composed := app.Build(app.ModulesForTest(registries), core.Deps{}).Routes
+	routes := make([]core.Route, len(composed))
+	for index, route := range composed {
 		routes[index] = route.Route
 	}
 	for _, version := range []int{1, 2} {
@@ -276,10 +279,14 @@ func documentedRoutes(t *testing.T, document []byte) []string {
 func TestAnEndedRouteStillAnswersInsideTheServer(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewOperationRig(t)
-	mux := http.NewServeMux()
-	registries := ending("GET /api/v1/issues/{key}/summary", "GET /api/v2/issues/{key}", "PATCH /api/v2/issues/{key}")
-	background := api.ServerBackgroundForTest(app.MountTableForTest(registries)(mux, t.Context(), rig.Deps()))
-	testcleanup.Add(t, background.Wait)
+	serve := func(registries core.RouteRegistriesForTest) (*http.ServeMux, testserver.GoingRun) {
+		mux := http.NewServeMux()
+		background := api.ServerBackgroundForTest(app.MountTableForTest(registries)(mux, t.Context(), rig.Deps()))
+		testcleanup.Add(t, background.Wait)
+		return mux, testserver.NewGoingRun(t, background)
+	}
+	_, before := serve(core.PackageRegistriesForTest())
+	mux, after := serve(ending("GET /api/v1/issues/{key}/summary", "GET /api/v2/issues/{key}", "PATCH /api/v2/issues/{key}"))
 	server := httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	get := func(address string) (int, []byte) {
@@ -305,10 +312,10 @@ func TestAnEndedRouteStillAnswersInsideTheServer(t *testing.T) {
 			t.Errorf("the read of %s through GET /api/v2/reference-reads answered %d %s (%v), want the issue SEEN-1", address, status, body, err)
 		}
 	}
-	run := testserver.NewGoingRun(t, background)
 	for method, body := range map[string]string{http.MethodGet: "", http.MethodPatch: `{"title":"Renamed"}`} {
-		if answer := run.Call(t.Context(), method, "/api/v2/issues/SEEN-1", body); answer.Status != http.StatusOK || !strings.Contains(string(answer.Body), `"SEEN-1"`) {
-			t.Errorf("the command bar's %s of the issue answered %d %s, want the issue", method, answer.Status, answer.Body)
+		answer, want := after.Call(t.Context(), method, "/api/v2/issues/SEEN-1", body), before.Call(t.Context(), method, "/api/v2/issues/SEEN-1", body)
+		if answer.Status == http.StatusNotFound || answer.Status != want.Status || string(answer.Body) != string(want.Body) {
+			t.Errorf("the command bar's %s of the issue answered %d %s, want %d %s, as before the route ended", method, answer.Status, answer.Body, want.Status, want.Body)
 		}
 	}
 }

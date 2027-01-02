@@ -111,7 +111,8 @@ func WalkEveryChainWith(t *testing.T, token LimitedToken, register RegisterServe
 	if mounted := api.ServerMountedRoutesForTest(rig.Served); walked == 0 || walked != mounted+moreCases {
 		t.Fatalf("walked %d rows, want every one of the %d the server mounts and the %d further cases of them", walked, mounted, moreCases)
 	}
-	if v2 := api.ServerMountedRoutesForTest(rig.Served) + moreCases - len(api.ServerRouteIndexForTest(rig.Served)); refusedV2 != v2-listedV2 {
+	v1 := len(api.ServerRouteIndexForTest(rig.Served)) + api.ServerEndedRoutesForTest(rig.Served, core.ApiV1ForTest)
+	if v2 := api.ServerMountedRoutesForTest(rig.Served) + moreCases - v1; refusedV2 != v2-listedV2 {
 		t.Fatalf("%d rows of version 2 refused %s, want %d mounted rows less the %d it may call (its list and the caller-introspection rows)", refusedV2, token.Kind, v2, listedV2)
 	}
 	if len(listed) != len(token.ListAnswers) {

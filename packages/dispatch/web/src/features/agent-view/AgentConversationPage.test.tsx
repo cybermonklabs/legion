@@ -13,7 +13,6 @@ import { readFileSync } from "node:fs";
 import type {
   Agent,
   AgentConversationRead,
-  AgentInterruptResponse,
   AgentStreamAuthor,
   AgentStreamCommand,
   AgentStreamFrame,
@@ -37,6 +36,7 @@ import {
   IDEMPOTENCY_KEY_TTL_MS,
   LIVE_SOCKET_MAX_AGE_CLOSE,
 } from "@legion/contracts/dispatch-api-constants";
+import type { AgentInterruptResponse } from "@legion/contracts/dispatch-api-v2";
 import {
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,

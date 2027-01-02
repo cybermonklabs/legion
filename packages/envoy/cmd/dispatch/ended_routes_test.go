@@ -21,7 +21,7 @@ import (
 const pageUserAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/141.0.0.0 Safari/537.36"
 
 var (
-	byATest = http.Header{testcall.Header: {testcall.Value}}
+	byATest    = http.Header{testcall.Header: {testcall.Value}}
 	byNoName   = http.Header{}
 	byPrograms = map[string]http.Header{
 		"a program without a name": byNoName,
@@ -65,6 +65,7 @@ func endedAnswerOf(t *testing.T, process *dispatchProcess, method, path string, 
 // addresses of its row still answer a program in both.
 func TestAnEndedRouteAnswersAProgramAsADeletedOne(t *testing.T) {
 	t.Parallel()
+	dispatchSlots.reserve(t, 2)
 	production := startProductionServer(t, nil)
 	hooks := startDispatchProcess(t, storetest.Open(t).Pool.Config().ConnString())
 	hooks.waitHealthy(t)

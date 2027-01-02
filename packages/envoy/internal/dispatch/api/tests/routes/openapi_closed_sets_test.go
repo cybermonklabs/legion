@@ -47,7 +47,6 @@ var openAPIMembersOfOtherSets = map[string]string{
 	"IssuePullRequestV2.state":        "a pull request's state",
 	"IssueReachV2.holder_state":       "a claim holder's liveness",
 	"IssueReachV2.route_status":       "how far a route reaches",
-	"KeepDecisionStateInput.state":    "the state that a write asks for a decision",
 	"LegionRoleClaim.state":           "a role claim's state",
 	"MergeBotRunV2.status":            "a workflow run's status",
 	"MergeBotShadowRunV2.status":      "a workflow run's status",
