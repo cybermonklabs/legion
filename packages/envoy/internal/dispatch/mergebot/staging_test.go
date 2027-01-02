@@ -215,6 +215,7 @@ type stagingBuilder struct {
 	memberCommits bool             // each member gets a commit of its own, the last the staging's; else every commit is "sha"
 	runs          *stagingPushRuns // GitHub's push trigger: each push sent starts a run
 	refused       map[string]bool
+	onRefuse      func()
 }
 
 func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (conflicts.StageAnswer, error) {
@@ -238,6 +239,9 @@ func (g *stagingBuilder) Stage(_ context.Context, req conflicts.StageRequest) (c
 			return out, errors.New("pushing another SHA")
 		}
 		if g.refused[req.Token] {
+			if g.onRefuse != nil {
+				g.onRefuse()
+			}
 			return conflicts.StageAnswer{}, &conflicts.WorkflowsRefusedError{Ref: req.Ref, Detail: stagingWorkflowsRefusal}
 		}
 		if g.changed {
@@ -266,11 +270,15 @@ type stagingTokens struct {
 	onAccess       func()
 	err            error
 	workflowsToken string
+	workflowsErr   error
 }
 
 func (g *stagingTokens) StagingAccess(_ context.Context, _ string, workflows bool) (mergebot.StagingAccess, error) {
 	if g.onAccess != nil {
 		g.onAccess()
+	}
+	if workflows && g.workflowsErr != nil {
+		return mergebot.StagingAccess{}, g.workflowsErr
 	}
 	if workflows && g.workflowsToken != "" {
 		return mergebot.StagingAccess{Token: g.workflowsToken}, g.err
