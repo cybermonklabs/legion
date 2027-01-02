@@ -1353,7 +1353,7 @@ func TestNothingIsSaidOfAKeptMessageWhileTheConversationCannotBeRead(t *testing.
 	})
 }
 
-func TestNoTurnStartsByItselfAfterAFullContextOrARefusal(t *testing.T) {
+func TestNoTurnStartsByItselfAfterAFullContext(t *testing.T) {
 	overflow := agentruntest.Overloaded()
 	overflow.Status, overflow.Terminal = 400, "prompt_too_long"
 	for name, tc := range map[string]struct {
@@ -1362,7 +1362,7 @@ func TestNoTurnStartsByItselfAfterAFullContextOrARefusal(t *testing.T) {
 		starts  bool
 	}{
 		"a full context": {overflow, "_failed", false},
-		"a refusal":      {agentruntest.Outcome{Stop: acp.StopReasonRefusal}, "refusal", false},
+		"a refusal":      {agentruntest.Outcome{Stop: acp.StopReasonRefusal}, "refusal", true},
 		"another error":  {agentruntest.Overloaded(), "_failed", true},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -1478,7 +1478,7 @@ func TestAStopHoldsAMessageUntilATurnEndsWell(t *testing.T) {
 	}
 }
 
-func TestNoNewTryStartsAfterTheModelRefusedATurnOfTheProgram(t *testing.T) {
+func TestTheNewTryStartsAlsoAfterTheModelRefusedATurnOfTheProgram(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := steered(t)
 		r.agent.Refuse = refusesOnce()
@@ -1488,8 +1488,8 @@ func TestNoNewTryStartsAfterTheModelRefusedATurnOfTheProgram(t *testing.T) {
 			return agentruntest.Outcome{Stop: acp.StopReasonRefusal}
 		})
 		pass(time.Hour)
-		v.steer("m-81", "Do it.", held)
-		wantPrompts(t, r, "Do it.")
+		wantPrompts(t, r, "Do it.", "Do it.")
+		v.steer("m-81", "Do it.", legionacp.OutcomeInjected)
 	})
 }
 

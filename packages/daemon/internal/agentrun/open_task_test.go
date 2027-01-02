@@ -123,7 +123,6 @@ func TestAWorkerIsAskedOnceAboutATaskThatItLeavesOpen(t *testing.T) {
 		"it did the most requests of a turn": {func(r *rig) agentruntest.Outcome {
 			return agentruntest.Outcome{Stop: acp.StopReasonMaxTurnRequests}
 		}, true},
-		"the model refused": {func(r *rig) agentruntest.Outcome { return agentruntest.Outcome{Stop: acp.StopReasonRefusal} }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -1264,10 +1263,11 @@ func TestATurnThatShowsNoSilenceIsNotJudged(t *testing.T) {
 		during  func(r *rig)
 		ends    agentruntest.Outcome
 	}{
-		"the agent is an architect": {prepare: func(r *rig) { r.settings.Agent.Role = "architect" }},
-		"the agent is a controller": {prepare: func(r *rig) { r.settings.Agent.Issue = "" }},
-		"a person stopped the turn": {during: func(r *rig) { r.stopTurn(r.running()) }},
-		"the turn failed":           {prepare: func(r *rig) { r.settings.NewTries = 0 }, ends: agentruntest.Overloaded()},
+		"the agent is an architect":  {prepare: func(r *rig) { r.settings.Agent.Role = "architect" }},
+		"the agent is a controller":  {prepare: func(r *rig) { r.settings.Agent.Issue = "" }},
+		"a person stopped the turn":  {during: func(r *rig) { r.stopTurn(r.running()) }},
+		"the turn failed":            {prepare: func(r *rig) { r.settings.NewTries = 0 }, ends: agentruntest.Overloaded()},
+		"the model refused the turn": {prepare: func(r *rig) { r.settings.NewTries = 0 }, ends: agentruntest.Outcome{Stop: acp.StopReasonRefusal}},
 		"a message receives busy": {during: func(r *rig) {
 			answer := r.turn("m2", "Do m2.").next()
 			busy, ok := answer.(launcherwire.TurnBusy)

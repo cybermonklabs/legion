@@ -75,6 +75,7 @@ func TestTheHostHearsOnlyAKnownReasonForTheEndOfATurn(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t)
+				r.settings.NewTries = 0
 				wantWork := hearWork(t, r)
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 					turn.Show()
