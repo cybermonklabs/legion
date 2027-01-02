@@ -33,6 +33,7 @@ go_test(
     srcs = [
         "color_linux_test.go",
         "completion_test.go",
+        "grouping_noun_test.go",
         "output_test.go",
         "program_test.go",
         "removedcheck_test.go",

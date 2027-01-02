@@ -159,11 +159,18 @@ func validatePath(cmd *cobra.Command) error {
 		return fmt.Errorf("%s: want an entity and a verb, with an optional namespace", cmd.CommandPath())
 	}
 	for parent := cmd.Parent(); parent.HasParent(); parent = parent.Parent() {
-		if parent.Use != parent.Name() || slices.Contains(verbs, parent.Name()) {
+		if parent.Use != parent.Name() || !groupingNoun(cmd, parent, path) {
 			return fmt.Errorf("%s: %s must be a fixed grouping noun", cmd.CommandPath(), parent.Name())
 		}
 	}
 	return nil
+}
+
+func groupingNoun(cmd, parent *cobra.Command, path []string) bool {
+	if !slices.Contains(verbs, parent.Name()) {
+		return true
+	}
+	return len(path) == 2 && !slices.Contains(rootVerbs[cmd.Root().Name()], parent.Name())
 }
 
 func (d Declaration) validate(cmd *cobra.Command) error {
