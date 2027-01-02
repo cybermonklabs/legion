@@ -212,7 +212,7 @@ func (sight keptIssueSight) project(body []byte, refused bool) ([]byte, error) {
 }
 
 func (sight keptIssueSight) issue(issue []byte) ([]byte, error) {
-	issue, err := replaceMember(issue, "parent", sight.key)
+	issue, err := replaceMember(issue, "no_parent", sight.key)
 	if err != nil {
 		return nil, err
 	}
