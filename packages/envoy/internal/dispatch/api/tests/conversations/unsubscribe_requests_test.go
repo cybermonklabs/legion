@@ -16,6 +16,8 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/dispatchops/unsubscriberequests"
+	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 
@@ -140,6 +142,19 @@ func TestUnsubscribeRequestsListsOpenFormsOldestFirstAndExcludesClosed(t *testin
 	gotPaged := apitest.DecodeBody[core.PageForTest[access.UnsubscribeRequestForTest]](t, paged)
 	if gotPaged.Total != len(wantIDs) || gotPaged.Limit != 1 || gotPaged.Offset != 1 || len(gotPaged.Items) != 1 || gotPaged.Items[0].EventID != wantIDs[1] {
 		t.Fatalf("paged = %+v, want total=%d limit=1 offset=1 item=%q", gotPaged, len(wantIDs), wantIDs[1])
+	}
+
+	internal := internalUnsubscribeRequests(t, apitest.BrokerTestSession, "?limit=2", func(address string) *httptest.ResponseRecorder {
+		return rig.Serve(caller.Presenting(t, http.MethodGet, address, token, nil))
+	})
+	for index, request := range internal {
+		public := got.Items[index]
+		if request.EventID != public.EventID || !slices.Equal(request.Topics, public.Topics) || !request.RequestedAt.Equal(public.RequestedAt) {
+			t.Errorf("request %d is %+v at the internal address, want %+v", index, request, public)
+		}
+	}
+	if len(internal) != len(wantIDs) {
+		t.Errorf("the internal address lists %d requests, want %d", len(internal), len(wantIDs))
 	}
 
 	shared := apitest.AgentRequest(t, rig.Handler, http.MethodGet,
@@ -546,6 +561,28 @@ func TestUnsubscribeRequestsAndReportRefuseAnotherSessionAndCookie(t *testing.T)
 		})
 	}
 
+	internalPath := internalUnsubscribePath(apitest.BrokerTestSession)
+	asOwner := func(path string) *httptest.ResponseRecorder {
+		return rig.Serve(ownerCaller.Presenting(t, http.MethodGet, path, ownerToken, nil))
+	}
+	for name, refused := range map[string]struct {
+		answer *httptest.ResponseRecorder
+		status int
+		want   string
+	}{
+		"another proven session":     {rig.Serve(otherCaller.Presenting(t, http.MethodGet, internalPath, otherToken, nil)), http.StatusForbidden, `"code":"ACTOR_SESSION_MISMATCH"`},
+		"a person's cookie":          {apitest.DispatchRequest(t, rig.Handler, http.MethodGet, internalPath, nil, "alice"), http.StatusForbidden, `"code":"ACTOR_SESSION_MISMATCH"`},
+		"a caller without a token":   {apitest.DispatchRequest(t, rig.Handler, http.MethodGet, internalPath, nil, ""), http.StatusUnauthorized, `"code":"NO_IDENTITY"`},
+		"a path that is no session":  {asOwner(internalUnsubscribePath("a%20b")), http.StatusBadRequest, `"code":"INVALID_INPUT"`},
+		"a key that the list lacks":  {asOwner(internalPath + "?offset=1"), http.StatusBadRequest, `"code":"QUERY_KEY_UNKNOWN"`},
+		"a page above the most rows": {asOwner(internalPath + "?limit=201"), http.StatusBadRequest, `"detail":"query.limit:`},
+		"a token of no page":         {asOwner(internalPath + "?page_token=bad"), http.StatusBadRequest, `"code":"PAGE_TOKEN_INVALID"`},
+	} {
+		if refused.answer.Code != refused.status || !strings.Contains(refused.answer.Body.String(), refused.want) {
+			t.Errorf("%s: %d %s, want %d with %s", name, refused.answer.Code, refused.answer.Body, refused.status, refused.want)
+		}
+	}
+
 	stillOpen := rig.Serve(ownerCaller.Presenting(t, http.MethodGet, listPath, ownerToken, nil))
 	if stillOpen.Code != http.StatusOK {
 		t.Fatalf("owner GET after refusals: status=%d body=%s", stillOpen.Code, stillOpen.Body.String())
@@ -604,6 +641,13 @@ func TestUnsubscribeRequestsAndReportIgnoreProjectScopeAndPrivateVisibility(t *t
 		if got.Items[i].EventID != wantID {
 			t.Fatalf("item %d = %q, want %q", i, got.Items[i].EventID, wantID)
 		}
+	}
+
+	internal := eventIDsOf(internalUnsubscribeRequests(t, apitest.BrokerTestSession, "", func(address string) *httptest.ResponseRecorder {
+		return rig.Serve(caller.Presenting(t, http.MethodGet, address, token, nil))
+	}))
+	if !slices.Equal(internal, wantIDs) {
+		t.Errorf("the internal address lists %v, want all 3 requests %v", internal, wantIDs)
 	}
 
 	reportPrivate := rig.Serve(caller.Presenting(t, http.MethodPut,
@@ -753,6 +797,52 @@ func openUnsubscribeRequests(t *testing.T, rig *testserver.BrokerTokenRig, sessi
 	for index, request := range page.Items {
 		ids[index] = request.EventID
 	}
+	internal := eventIDsOf(internalUnsubscribeRequests(t, session, "?limit=1", func(address string) *httptest.ResponseRecorder {
+		return apitest.AgentRequest(t, rig.Handler, http.MethodGet, address, nil, token)
+	}))
+	if !slices.Equal(internal, ids) {
+		t.Errorf("the internal address lists %v of %s, want what the public one lists, %v", internal, session, ids)
+	}
+	return ids
+}
+
+func internalUnsubscribePath(session string) string {
+	return core.InternalPrefix + "/agents/" + session + "/unsubscribe-requests"
+}
+
+func internalUnsubscribeRequests(t *testing.T, session, query string, send func(address string) *httptest.ResponseRecorder) []unsubscriberequests.UnsubscribeRequest {
+	t.Helper()
+	var read []unsubscriberequests.UnsubscribeRequest
+	for address := internalUnsubscribePath(session) + query; ; {
+		page := internalUnsubscribePage(t, send(address))
+		read = append(read, page.Items...)
+		if page.Next == nil {
+			if page.Total != len(read) {
+				t.Errorf("the last page of %s counts %d requests, want the %d that the pages hold", session, page.Total, len(read))
+			}
+			return read
+		}
+		if len(page.Items) == 0 {
+			t.Fatalf("a page of %s holds no request and names the next page %s", session, *page.Next)
+		}
+		address = *page.Next
+	}
+}
+
+func internalUnsubscribePage(t *testing.T, response *httptest.ResponseRecorder) dispatchwire.List[unsubscriberequests.UnsubscribeRequest] {
+	t.Helper()
+	page := apitest.DecodeStrict[dispatchwire.List[unsubscriberequests.UnsubscribeRequest]](t, apitest.WantStatus(t, "a page of unsubscribe requests", response, http.StatusOK))
+	if page.Items == nil {
+		t.Errorf("a page without a request answers no array: %s", response.Body)
+	}
+	return page
+}
+
+func eventIDsOf(requests []unsubscriberequests.UnsubscribeRequest) []string {
+	ids := make([]string, len(requests))
+	for index, request := range requests {
+		ids[index] = request.EventID
+	}
 	return ids
 }
 
@@ -813,11 +903,13 @@ func TestTheUnsubscribeRequestsOfAHiddenAgentReadAsThoseOfAnUnknownOne(t *testin
 			if listed := openUnsubscribeRequests(t, rig, agentWithNoRecord, caller.token); len(listed) != 0 {
 				t.Fatalf("an unknown agent lists %v, want nothing", listed)
 			}
-			list := func(session string) *httptest.ResponseRecorder {
-				return apitest.AgentRequest(t, rig.Handler, http.MethodGet, "/api/v2/agents/"+session+"/unsubscribe-requests", nil, caller.token)
-			}
-			if got, want := answerWithout(list(caller.session), caller.session), answerWithout(list(agentWithNoRecord), agentWithNoRecord); got != want {
-				t.Errorf("the list answers %s, want what an unknown agent gets, %s", got, want)
+			for _, root := range []string{"/api/v2", core.InternalPrefix} {
+				list := func(session string) *httptest.ResponseRecorder {
+					return apitest.AgentRequest(t, rig.Handler, http.MethodGet, root+"/agents/"+session+"/unsubscribe-requests", nil, caller.token)
+				}
+				if got, want := answerWithout(list(caller.session), caller.session), answerWithout(list(agentWithNoRecord), agentWithNoRecord); got != want {
+					t.Errorf("the list at %s answers %s, want what an unknown agent gets, %s", root, got, want)
+				}
 			}
 			for _, request := range requests[caller.session] {
 				unknown := reportUnsubscribed(t, rig, agentWithNoRecord, request, caller.token)
