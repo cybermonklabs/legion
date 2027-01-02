@@ -541,8 +541,8 @@ func deleteABlockThroughThisBuild(t *testing.T, ctx context.Context, server *dis
 	`, artifact).Scan(&before, &block); err != nil {
 		t.Fatalf("read the blocks of the document the run deletes from: %v", err)
 	}
-	server.call(t, http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits",
-		`{"ops":[{"op":"delete","block":"`+block+`"}]}`, http.StatusOK)
+	server.call(t, http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits",
+		`{"ops":[{"op":"delete","block":"`+block+`"}],"precondition":{"document":"`+server.documentToken(t, artifact)+`"}}`, http.StatusOK)
 	waitForTheBlockIndex(t, databaseURL)
 	reading := testwait.Context(t)
 	var after, gone int

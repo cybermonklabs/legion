@@ -507,7 +507,7 @@ func (s *tupleStore) served(t *testing.T, labels tupleLabels, cut int) []string 
 		text := maps.Clone(past)
 		text.Set("blocks", "true")
 		read("the blocks of "+document.refKey, "/api/v1/issues/"+document.issue+"/artifacts/"+document.slug+"/blocks", past)
-		read("the text of "+document.refKey, "/api/v1/artifacts/"+document.id+"/text", text)
+		read("the text of "+document.refKey, "/api/v2/artifacts/"+document.id+"?include=text", text)
 	}
 	if cut < 0 {
 		for _, issue := range s.issues {
