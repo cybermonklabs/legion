@@ -23,6 +23,9 @@ ACCESSOR_READ = (
     "select (to_regprocedure('public.artifact_version_text(uuid, integer)') "
     "is not null)::text"
 )
+TEXT_STORE_READ = (
+    "select (to_regclass('public.document_block_text_store') is not null)::text"
+)
 ONE_SOURCE_READ = (
     "select t.name from unnest(array['refs_one_source_owed', "
     "'refs_one_source_seed_owed', 'refs_one_source_seed_cursor']) as t(name)\n"
@@ -71,7 +74,7 @@ PSQL = """\
 [ -e "${0%/*}/accessor" ] || exit 1
 printf '%s\\037' "$@" >>"${0%/*}/statements"
 printf '\\036' >>"${0%/*}/statements"
-case "$*" in *to_regprocedure*) echo true ;; esac
+case "$*" in *to_regprocedure* | *document_block_text_store*) echo true ;; esac
 """
 
 
@@ -291,8 +294,9 @@ class SuppliedBinaryTest(unittest.TestCase):
         )
         self.assertEqual(launched.code, 2, launched.output)
         self.assertIn("the corpus could not be loaded", launched.stdout)
-        one_source, accessor, prepared, removed = launched.statements
+        text_store, one_source, accessor, prepared, removed = launched.statements
         self.assertEqual({call[0] for call in launched.statements}, {FIXTURE_DATABASE})
+        self.assertEqual(text_store[-2:], ["-c", TEXT_STORE_READ])
         self.assertEqual(one_source[-2:], ["-c", ONE_SOURCE_READ])
         self.assertEqual(accessor[-2:], ["-c", ACCESSOR_READ])
         self.assertEqual(prepared[-2], "-f")
