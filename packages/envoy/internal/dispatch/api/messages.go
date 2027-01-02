@@ -112,13 +112,8 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 }
 
 func (s *server) authorizeAssigneeMessage(w http.ResponseWriter, r *http.Request, actor *model.Actor) bool {
-	writer, err := s.RequestWriter(r, actor)
-	if err != nil {
+	if _, err := s.RequestWriter(r, actor); err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
-	}
-	if !writer.ProvesProjectDaemon(core.LegionProjectOf(r.PathValue("key"))) {
-		core.WriteError(w, r, apicode.MessageInput, "only the issue project's daemon can notify its assignee")
 		return false
 	}
 	return true
