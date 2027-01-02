@@ -4,7 +4,7 @@ import { baseKeymap } from "@milkdown/kit/prose/commands";
 import { keymap } from "@milkdown/kit/prose/keymap";
 import { EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 import { EditorView } from "@milkdown/kit/prose/view";
-import { caretBeforeEnterPlugin } from "../src/caret-before-enter";
+import { caretBeforeInputPlugin } from "../src/caret-before-input";
 import { createHeadlessProof } from "../src/lib-headless.js";
 import { withDomWindow } from "./dom-window";
 
@@ -27,26 +27,26 @@ const enterBeforeTheKeydownRead = new Plugin({
   },
 });
 
-async function caretBeforeEnter(): Promise<Plugin> {
+async function caretBeforeInput(): Promise<Plugin> {
   const proseContext = {
     update: (_slice: unknown, updater: (plugins: unknown[]) => unknown[]) => void updater([]),
     wait: async () => undefined,
   } as unknown as Ctx;
-  await caretBeforeEnterPlugin(proseContext)();
-  return caretBeforeEnterPlugin.plugin();
+  await caretBeforeInputPlugin(proseContext)();
+  return caretBeforeInputPlugin.plugin();
 }
 
 interface EnterRow {
   readonly view: EditorView;
   readonly acts: readonly Act[];
   moveThePagesCaret(pos: number): void;
-  pressEnter(): void;
+  pressEnter(keyCode?: number): void;
 }
 
 async function withAnEnterRow(row: (enter: EnterRow) => void): Promise<void> {
   const { schema } = await createHeadlessProof();
   const abcdef = () => schema.node("paragraph", null, schema.text("abcdef"));
-  const plugin = await caretBeforeEnter();
+  const plugin = await caretBeforeInput();
   await withDomWindow((window) => {
     const mount = window.document.body.appendChild(window.document.createElement("div"));
     const acts: Act[] = [];
@@ -79,14 +79,14 @@ async function withAnEnterRow(row: (enter: EnterRow) => void): Promise<void> {
           const { node, offset } = view.domAtPos(pos);
           view.dom.ownerDocument.getSelection()?.collapse(node, offset);
         },
-        pressEnter: () => {
+        pressEnter: (keyCode = 13) => {
           recording = true;
           view.dom.dispatchEvent(
             new window.KeyboardEvent("keydown", {
               bubbles: true,
               cancelable: true,
               key: "Enter",
-              keyCode: 13,
+              keyCode,
             }) as unknown as Event
           );
         },
@@ -155,5 +155,18 @@ test("Enter reads nothing while ProseMirror suppresses its reads of the page's s
     expect(acts, "nothing is read before the key's own edit while suppression holds").toEqual([
       "edit",
     ]);
+  });
+});
+
+test("Enter from an input method keeps the blocks that were selected before a click ProseMirror has not read", async () => {
+  await withAnEnterRow(({ acts, moveThePagesCaret, pressEnter, view }) => {
+    view.dispatch(
+      view.state.tr.setSelection(TextSelection.create(view.state.doc, 3, SECOND_START + 3))
+    );
+    moveThePagesCaret(SECOND_START + 5);
+    pressEnter(229);
+
+    expect(paragraphs(view)).toEqual(["abcdef", "abcde", "f", "abcdef"]);
+    expect(acts).toEqual(["read", "selection", "edit"]);
   });
 });
