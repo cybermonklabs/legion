@@ -36,5 +36,12 @@ func (d *V2Decoder) openPage(r *http.Request, decoded *core.V2Request) (*keyset.
 		order, _ = routing.OrderNamed(d.orders, query.FieldByIndex(sort.Index).Interface().(core.QuerySort))
 	}
 	limit, _ := d.query.Field("limit")
-	return core.OpenPage(r, d.ownPage, order, int(query.FieldByIndex(limit.Index).Int()))
+	page, err := core.OpenPage(r, d.ownPage, order, int(query.FieldByIndex(limit.Index).Int()))
+	if err != nil || page == nil {
+		return nil, err
+	}
+	if offset, pages := d.query.Field("offset"); pages {
+		page.Offset = int(query.FieldByIndex(offset.Index).Int())
+	}
+	return page, nil
 }

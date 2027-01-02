@@ -27,10 +27,6 @@ func IssueListIncludesOf(named []string) IssueListIncludes {
 	}
 }
 
-func (include IssueListIncludes) InSnapshot() bool {
-	return include.Steps || include.PlanFacts || include.CheckIn
-}
-
 func IssuesPlanFacts(ctx context.Context, tx pgx.Tx, keys, visibleProjects []string) (map[string]*legionkit.PlanFactsRead, error) {
 	if _, err := tx.Exec(ctx, store.LocalSettingSQL, "plan_cache_mode", "force_custom_plan"); err != nil {
 		return nil, err
