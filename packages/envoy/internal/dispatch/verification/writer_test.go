@@ -132,10 +132,11 @@ func (r *writerReader) TaskWorkflow(context.Context, string) (*workflowstore.Tas
 // recordingPublisher wraps the real publisher and keeps each batch the writer hands it. before,
 // where set, runs before the real publisher posts.
 type recordingPublisher struct {
-	mu      sync.Mutex
-	real    *mergewindow.CheckPublisher
-	batches [][]mergewindow.HeadPost
-	before  func(ctx context.Context, lease *pgxpool.Conn)
+	mu                     sync.Mutex
+	real                   *mergewindow.CheckPublisher
+	batches                [][]mergewindow.HeadPost
+	before                 func(ctx context.Context, lease *pgxpool.Conn)
+	completeWithoutWriting bool
 }
 
 func (p *recordingPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, repo string, posts []mergewindow.HeadPost) (mergewindow.PublishOutcome, error) {
@@ -145,6 +146,9 @@ func (p *recordingPublisher) Publish(ctx context.Context, lease *pgxpool.Conn, r
 	p.mu.Unlock()
 	if before != nil {
 		before(ctx, lease)
+	}
+	if p.completeWithoutWriting {
+		return mergewindow.PublishOutcome{Complete: true}, nil
 	}
 	return p.real.Publish(ctx, lease, repo, posts)
 }
