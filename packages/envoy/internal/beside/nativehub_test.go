@@ -45,7 +45,7 @@ const (
 	brokerVar = "BESIDE_TEST_BROKER"
 
 	rolesProject = contracts.NoProject
-	nativeScope  = `{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME","INFRA"],"binding_generation":1,"on_behalf_of":"service:beside"}`
+	nativeScope  = `{"scope":"named","read_only":false,"approve_only":false,"projects":["ACME","INFRA"],"binding_generation":1,"on_behalf_of":"service:beside","member":"full"}`
 )
 
 type keepsNothing struct{}
