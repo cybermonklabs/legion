@@ -141,9 +141,7 @@ type setupRig struct {
 	run, network, dir string
 	envoy, postgres   string
 	evidence          string
-	rootKey           *ecdsa.PrivateKey
-	root              *x509.Certificate
-	rootPEM           string
+	web, rds          authority
 	accessKeys        map[string]string
 	started           []string
 }
@@ -167,24 +165,34 @@ func newSetupRig(t *testing.T) *setupRig {
 	require.NotEmpty(t, r.postgres)
 	r.network = r.run
 	docker(t, "network", "create", "--label", "aws-setup="+r.run, r.network)
-	var err error
-	r.rootKey, err = ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	require.NoError(t, err)
-	now := time.Now()
-	template := &x509.Certificate{
-		SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "AWS setup proof"},
-		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
-		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
-	}
-	der, err := x509.CreateCertificate(rand.Reader, template, template, &r.rootKey.PublicKey, r.rootKey)
-	require.NoError(t, err)
-	r.root, err = x509.ParseCertificate(der)
-	require.NoError(t, err)
-	r.rootPEM = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	r.web, r.rds = newAuthority(t, "web"), newAuthority(t, "rds")
 	return r
 }
 
-func (r *setupRig) certificate(t *testing.T, hosts ...string) (dir string) {
+type authority struct {
+	key  *ecdsa.PrivateKey
+	root *x509.Certificate
+	pem  string
+}
+
+func newAuthority(t *testing.T, name string) authority {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	now := time.Now()
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(now.UnixNano()), Subject: pkix.Name{CommonName: "AWS setup proof, " + name},
+		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
+		IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	require.NoError(t, err)
+	root, err := x509.ParseCertificate(der)
+	require.NoError(t, err)
+	return authority{key: key, root: root, pem: string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))}
+}
+
+func (r *setupRig) certificate(t *testing.T, signer authority, hosts ...string) (dir string) {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
@@ -193,7 +201,7 @@ func (r *setupRig) certificate(t *testing.T, hosts ...string) (dir string) {
 		SerialNumber: big.NewInt(now.UnixNano()), Subject: pkix.Name{CommonName: hosts[0]}, DNSNames: hosts,
 		NotBefore: now.Add(-time.Hour), NotAfter: now.Add(24 * time.Hour),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}, r.root, &key.PublicKey, r.rootKey)
+	}, signer.root, &key.PublicKey, signer.key)
 	require.NoError(t, err)
 	private, err := x509.MarshalPKCS8PrivateKey(key)
 	require.NoError(t, err)
@@ -229,10 +237,10 @@ func (r *setupRig) name(task, container string) string { return r.run + "-" + ta
 
 func (r *setupRig) start(t *testing.T, task *setupTask) {
 	t.Helper()
-	roots := r.file(t, "roots.pem", r.rootPEM)
+	roots, rds := r.file(t, "roots.pem", r.web.pem), r.file(t, "rds.pem", r.rds.pem)
 	for i, c := range task.containers {
 		args := []string{"run", "--detach", "--name", r.name(task.name, c.Name), "--label", "aws-setup=" + r.run, "--network", r.network,
-			"--volume", roots + ":" + setupRoots + ":ro", "--volume", roots + ":" + setupRDS + ":ro"}
+			"--volume", roots + ":" + setupRoots + ":ro", "--volume", rds + ":" + setupRDS + ":ro"}
 		if i == 0 {
 			for _, host := range task.hosts {
 				args = append(args, "--network-alias", host)
@@ -431,7 +439,7 @@ func (r *setupRig) startPostgres(t *testing.T, masterPassword string, masters ma
 	start := r.file(t, "postgres.sh", postgresHost)
 	args := []string{"run", "--detach", "--name", r.name("aurora", "postgres"), "--label", "aws-setup=" + r.run, "--network", r.network,
 		"--shm-size", "512m", "--env", "POSTGRES_PASSWORD=" + randomText(t), "--volume", r.name("aurora", "data") + ":/var/lib/postgresql",
-		"--volume", r.certificate(t, hosts...) + ":/certificate:ro",
+		"--volume", r.certificate(t, r.rds, hosts...) + ":/certificate:ro",
 		"--volume", init + ":/docker-entrypoint-initdb.d/1-roles.sql:ro", "--volume", access + ":/docker-entrypoint-initdb.d/2-access.sh:ro",
 		"--volume", start + ":/start.sh:ro", "--entrypoint", "/bin/sh"}
 	for _, host := range hosts {
@@ -461,7 +469,7 @@ func (r *setupRig) startSTS(t *testing.T, name, host string, roles ...string) {
 	out, err := build.CombinedOutput()
 	require.NoError(t, err, string(out))
 	args := []string{"run", "--detach", "--name", r.name("sts", name), "--label", "aws-setup=" + r.run, "--network", r.network, "--network-alias", host,
-		"--user", "0", "--volume", r.certificate(t, host) + ":/certificate:ro", "--volume", binary + ":/fakests:ro", "--entrypoint", "/fakests", r.envoy,
+		"--user", "0", "--volume", r.certificate(t, r.web, host) + ":/certificate:ro", "--volume", binary + ":/fakests:ro", "--entrypoint", "/fakests", r.envoy,
 		"--listen", ":443", "--cert", "/certificate/cert.pem", "--key", "/certificate/key.pem", "--issuer", "https://" + host}
 	for _, role := range roles {
 		if r.accessKeys[role] == "" {

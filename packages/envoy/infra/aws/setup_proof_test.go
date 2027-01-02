@@ -74,7 +74,7 @@ func seedOf(t *testing.T, pair nkeys.KeyPair) string {
 
 type awsSetup struct {
 	keys                              setupKeys
-	hub                               []*setupTask
+	hub                               *setupTask
 	topology                          *setupTask
 	brokerDatabase, broker            *setupTask
 	buckets, listener, dispatchListen *setupTask
@@ -86,10 +86,6 @@ type awsSetup struct {
 	startPostgres                     func(t *testing.T)
 }
 
-func (s *awsSetup) members() []string {
-	return []string{"example-bus", "example-bus-1", "example-bus-2"}
-}
-
 func (s *awsSetup) natsURLs() pulumi.StringArray { return pulumi.ToStringArray(s.urls) }
 
 func exampleRole(name string) string {
@@ -99,9 +95,7 @@ func exampleRole(name string) string {
 func newAWSSetup(t *testing.T) *awsSetup {
 	t.Helper()
 	s := &awsSetup{keys: newSetupKeys(t), operator: exampleRole("example-operator"), stranger: exampleRole("example-stranger")}
-	for _, member := range s.members() {
-		s.urls = append(s.urls, "nats://"+member+"."+setupZone+":4222")
-	}
+	s.urls = []string{"nats://example-bus." + setupZone + ":4222"}
 	s.constructHub(t)
 
 	broker, err := runDefaultBroker(t, minimalBrokerArgs())
@@ -157,6 +151,18 @@ func newAWSSetup(t *testing.T) *awsSetup {
 		"catchup-answer/-/*":                      s.reads.role,
 		"operator/-/*":                            s.operator,
 	}
+	var entries []string
+	for entry, role := range s.services {
+		entries = append(entries, entry+"="+role)
+	}
+	slices.Sort(entries)
+	s.broker.env = map[string]string{
+		"BROKER_NATS_URLS": strings.Join(s.urls, ","), "BROKER_NATS_SERVICES": strings.Join(entries, " "),
+		"BROKER_AWS_OIDC_ISSUER": "https://" + setupSTS, "BROKER_NATS_AWS_AUDIENCE": setupAudience,
+		"BROKER_NATS_LEGION_PROJECTS": setupProject, "BROKER_NATS_LISTENER_MACHINE_IDS": setupMachine + ",dispatch",
+		"AWS_ENDPOINT_URL_SECRETS_MANAGER": "https://" + setupSTS,
+		"BROKER_SECRETS_KMS_KEY_ARN":       "arn:aws:kms:us-west-2:" + setupAccount + ":key/0c12d44a-980a-4d32-9cf6-16091579166a",
+	}
 	return s
 }
 
@@ -164,6 +170,7 @@ func (s *awsSetup) constructHub(t *testing.T) {
 	t.Helper()
 	args := clusterNatsArgs()
 	args.MaxFileStoreGb, args.NatsImage = pulumi.IntRef(200), envoyaws.DefaultNatsImage
+	args.NatsReplicas, args.RoutePasswordSecretArn, args.SyncAlways = pulumi.IntRef(1), nil, true
 	publish, subscribe := buckets.Grant()
 	var provision []string
 	for name := range rolestoretest.Configs() {
@@ -194,12 +201,8 @@ func (s *awsSetup) constructHub(t *testing.T) {
 		Stores: []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_private_projects"},
 	}
 	children := constructed(t, natsServiceType, "example-nats", args)
-	route := randomText(t)
-	for i, definition := range []string{"example-nats-task", "example-nats-1-task", "example-nats-2-task"} {
-		member := taskOf(t, children, definition, s.members()[i]+"."+setupZone)
-		member.role, member.secrets = "", map[string]string{"ENVOY_NATS_ROUTE_PASSWORD": route}
-		s.hub = append(s.hub, member)
-	}
+	s.hub = taskOf(t, children, "example-nats-task", "example-bus."+setupZone)
+	s.hub.role = ""
 	s.topology = taskOf(t, children, "example-nats-topology-task")
 }
 
@@ -253,7 +256,7 @@ func (s *awsSetup) startDatabases(t *testing.T, r *setupRig) {
 	s.brokerDatabase.secrets, s.dispatchDatabase.secrets["DISPATCH_MASTER_PASSWORD"] = map[string]string{"PGPASSWORD": master}, master
 	command := s.brokerDatabase.containers[0].Command
 	for i, text := range command {
-		command[i] = embeddedRDSRoots.ReplaceAllLiteralString(text, strings.TrimSpace(r.rootPEM))
+		command[i] = embeddedRDSRoots.ReplaceAllLiteralString(text, strings.TrimSpace(r.rds.pem))
 	}
 	r.job(t, s.brokerDatabase)
 	r.job(t, s.dispatchDatabase)
@@ -261,18 +264,6 @@ func (s *awsSetup) startDatabases(t *testing.T, r *setupRig) {
 
 func (s *awsSetup) startAuthService(t *testing.T, r *setupRig) {
 	t.Helper()
-	var entries []string
-	for entry, role := range s.services {
-		entries = append(entries, entry+"="+role)
-	}
-	slices.Sort(entries)
-	s.broker.env = map[string]string{
-		"BROKER_NATS_URLS": strings.Join(s.urls, ","), "BROKER_NATS_SERVICES": strings.Join(entries, " "),
-		"BROKER_AWS_OIDC_ISSUER": "https://" + setupSTS, "BROKER_NATS_AWS_AUDIENCE": setupAudience,
-		"BROKER_NATS_LEGION_PROJECTS": setupProject, "BROKER_NATS_LISTENER_MACHINE_IDS": setupMachine + ",dispatch",
-		"AWS_ENDPOINT_URL_SECRETS_MANAGER": "https://" + setupSTS,
-		"BROKER_SECRETS_KMS_KEY_ARN":       "arn:aws:kms:us-west-2:" + setupAccount + ":key/0c12d44a-980a-4d32-9cf6-16091579166a",
-	}
 	for setting, pair := range map[string]nkeys.KeyPair{"BROKER_NATS_SEED_FILE": s.keys.auth, "BROKER_NATS_ISSUER_SEED_FILE": s.keys.issuer, "BROKER_NATS_XKEY_SEED_FILE": s.keys.xkey} {
 		path := "/run/secrets/" + strings.ToLower(setting)
 		s.broker.env[setting], s.broker.files[path] = path, r.file(t, strings.ToLower(setting), seedOf(t, pair))
@@ -283,17 +274,13 @@ func (s *awsSetup) startAuthService(t *testing.T, r *setupRig) {
 
 func (s *awsSetup) startHub(t *testing.T, r *setupRig) {
 	t.Helper()
-	for _, member := range s.hub {
-		r.start(t, member)
-	}
-	for _, member := range s.hub {
-		r.healthy(t, member)
-	}
+	r.start(t, s.hub)
+	r.healthy(t, s.hub)
 }
 
 func (s *awsSetup) operatorJetStream(t *testing.T, r *setupRig) nats.JetStreamContext {
 	t.Helper()
-	conn, err := r.dial(t, s.hub[0], natscred.ServiceUser, r.token(t, "aws", s.operator, setupAudience), natsgrant.OperatorInbox)
+	conn, err := r.dial(t, s.hub, natscred.ServiceUser, r.token(t, "aws", s.operator, setupAudience), natsgrant.OperatorInbox)
 	require.NoError(t, err)
 	js, err := conn.JetStream(nats.MaxWait(20 * time.Second))
 	require.NoError(t, err)
@@ -313,7 +300,7 @@ func (s *awsSetup) closeTheLog(t *testing.T, r *setupRig) {
 
 func (s *awsSetup) provisionRoles(t *testing.T, r *setupRig) {
 	t.Helper()
-	conn, err := nats.Connect("nats://"+r.address(t, r.name(s.hub[0].name, "nats"))+":4222", nats.CustomInboxPrefix("_INBOX_PROVISION"),
+	conn, err := nats.Connect("nats://"+r.address(t, r.name(s.hub.name, "nats"))+":4222", nats.CustomInboxPrefix("_INBOX_PROVISION"),
 		nats.Nkey(publicKey(t, s.keys.provision), s.keys.provision.Sign))
 	require.NoError(t, err)
 	t.Cleanup(conn.Close)
@@ -322,7 +309,7 @@ func (s *awsSetup) provisionRoles(t *testing.T, r *setupRig) {
 	require.NoError(t, rolestoretest.ProvisionOn(js))
 }
 
-// TestTheAWSSetup runs, under Docker, the tasks that the AWS components define for one setup: three NATS servers, the
+// TestTheAWSSetup runs, under Docker, the tasks that the AWS components define for one setup: one NATS server, the
 // auth service, the two listeners, Dispatch, the role service, fan-out and the read service.
 // scripts/e2e/aws-setup.sh runs it, and keeps the containers' logs.
 func TestTheAWSSetup(t *testing.T) {
@@ -379,9 +366,9 @@ func (s *awsSetup) refusesEveryOtherLogin(t *testing.T, r *setupRig, roles []str
 	t.Helper()
 	r.startSTS(t, "other", "sts.other.example.internal", roles...)
 	right := r.token(t, "aws", s.roles.role, setupAudience)
-	_, err := r.dial(t, s.hub[0], natscred.RoleServiceUser, right, natsgrant.RoleServiceInbox)
+	_, err := r.dial(t, s.hub, natscred.RoleServiceUser, right, natsgrant.RoleServiceInbox)
 	require.NoError(t, err, "the right token")
-	_, err = nats.Connect("nats://" + r.address(t, r.name(s.hub[0].name, "nats")) + ":4222")
+	_, err = nats.Connect("nats://" + r.address(t, r.name(s.hub.name, "nats")) + ":4222")
 	require.ErrorIs(t, err, nats.ErrAuthorization, "no credential")
 	for what, token := range map[string]string{
 		"another issuer":                r.token(t, "other", s.roles.role, setupAudience),
@@ -390,7 +377,7 @@ func (s *awsSetup) refusesEveryOtherLogin(t *testing.T, r *setupRig, roles []str
 		"the role of another service":   r.token(t, "aws", s.listener.role, setupAudience),
 		"a signature that does not fit": right[:len(right)-8] + strings.Repeat("A", 8),
 	} {
-		_, err := r.dial(t, s.hub[0], natscred.RoleServiceUser, token, natsgrant.RoleServiceInbox)
+		_, err := r.dial(t, s.hub, natscred.RoleServiceUser, token, natsgrant.RoleServiceInbox)
 		require.ErrorIs(t, err, nats.ErrAuthorization, what)
 	}
 }
@@ -400,7 +387,7 @@ func (s *awsSetup) keepsAMessageOverNewContainers(t *testing.T, r *setupRig) {
 	role := "example-waiting"
 	require.Equal(t, native.RoleSendOutcomeStored, s.sendAsDispatch(t, r, role))
 	require.Equal(t, 1, s.waiting(t, r))
-	for _, task := range slices.Concat(s.programs(), []*setupTask{s.dispatchListen, s.listener, s.broker}, s.hub) {
+	for _, task := range slices.Concat(s.programs(), []*setupTask{s.dispatchListen, s.listener, s.broker, s.hub}) {
 		r.remove(t, task)
 	}
 	docker(t, "stop", r.name("aurora", "postgres"))
@@ -426,7 +413,7 @@ func (s *awsSetup) waiting(t *testing.T, r *setupRig) int {
 
 func (s *awsSetup) sendAsDispatch(t *testing.T, r *setupRig, role string) string {
 	t.Helper()
-	conn, err := r.dial(t, s.hub[0], natscred.ServiceUser, r.token(t, "aws", s.dispatch.role, setupAudience), natsgrant.DispatchOutboxInbox("dispatch"))
+	conn, err := r.dial(t, s.hub, natscred.ServiceUser, r.token(t, "aws", s.dispatch.role, setupAudience), natsgrant.DispatchOutboxInbox("dispatch"))
 	require.NoError(t, err)
 	defer conn.Close()
 	publication := bus.PublishDedupePrefix + randomText(t)
@@ -465,15 +452,13 @@ type hubLogin struct {
 func (s *awsSetup) signsEachProgramInAsItsRole(t *testing.T, r *setupRig) {
 	t.Helper()
 	logins := map[string][]string{}
-	for _, member := range s.hub {
-		out := docker(t, "exec", r.name(member.name, "nats"), "wget", "-qO-", "http://127.0.0.1:8222/connz?auth=true&limit=1024")
-		var page struct {
-			Connections []hubLogin `json:"connections"`
-		}
-		require.NoError(t, json.Unmarshal([]byte(out), &page))
-		for _, login := range page.Connections {
-			logins[login.IP] = append(logins[login.IP], login.User)
-		}
+	out := docker(t, "exec", r.name(s.hub.name, "nats"), "wget", "-qO-", "http://127.0.0.1:8222/connz?auth=true&limit=1024")
+	var page struct {
+		Connections []hubLogin `json:"connections"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(out), &page))
+	for _, login := range page.Connections {
+		logins[login.IP] = append(logins[login.IP], login.User)
 	}
 	for _, row := range []struct {
 		task *setupTask

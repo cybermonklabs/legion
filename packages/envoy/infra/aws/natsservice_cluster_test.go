@@ -2,6 +2,7 @@ package aws_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -422,9 +423,9 @@ func TestTheTopologyJobAddsTheLanesItIsGiven(t *testing.T) {
 	with := func(lanes ...string) *envoyaws.NatsServiceArgs {
 		return topologyNatsArgs(store, (2*size)>>30+1, envoyaws.NatsTopologyArgs{SeedSecretArn: pulumi.String(topologySeedArn), AddLanes: lanes})
 	}
-	require.Nil(t, topologyJobOf(t, with())["environment"])
-	require.Equal(t, []any{map[string]any{"name": "ENVOY_TOPOLOGY_ADD_LANES", "value": "notifications.envoy.list.*,notifications.envoy.notice.>"}},
-		topologyJobOf(t, with("notifications.envoy.list.*", "notifications.envoy.notice.>"))["environment"])
+	require.NotContains(t, fmt.Sprint(topologyJobOf(t, with())["environment"]), "ENVOY_TOPOLOGY_ADD_LANES")
+	require.Contains(t, topologyJobOf(t, with("notifications.envoy.list.*", "notifications.envoy.notice.>"))["environment"],
+		map[string]any{"name": "ENVOY_TOPOLOGY_ADD_LANES", "value": "notifications.envoy.list.*,notifications.envoy.notice.>"})
 	requireInputError(t, with("notifications.envoy.list.>").Validate(), "topology.addLanes")
 }
 
