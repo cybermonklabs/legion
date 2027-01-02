@@ -990,11 +990,10 @@ func testReturnParallelCopyReplacement(t *testing.T) {
 	if changed.Commit != nextPull.head {
 		t.Fatalf("the replacement reported %s, want %s", changed.Commit, nextPull.head)
 	}
+	r.assertSingleWorkerReport("workspace-receipt-"+changed.ID, changed)
 	r.assertSingleWorkerReport("workspace-receipt-"+unchanged.ID, unchanged)
 	checker := r.startSelected("review-a", claim.RoleReviewer, false)
-	if got := r.placement(checker); got.Revision != nextPull.head || got.PullRequest != nextPull.number {
-		t.Fatalf("the replacement's reviewer has placement %+v, want pull %d at %s", got, nextPull.number, nextPull.head)
-	}
+	r.requireChecker(checker, changed, nextPull)
 	currentReview := report.Facts{Summary: "Review the replacement's reported revision", Verdict: "pass", Commit: nextPull.head, Body: `{}`}
 	staleReview, swappedReview := currentReview, currentReview
 	staleReview.Commit, swappedReview.Commit = original.Commit, unchanged.Commit

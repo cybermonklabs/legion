@@ -19,14 +19,13 @@ import (
 )
 
 type roleCommand struct {
-	Argv              []string
-	Env               []string
-	Generation        uint64
-	Directory         string
-	WorkspaceRecovery bool
-	Stdout            io.Writer
-	Stderr            io.Writer
-	Leave             <-chan struct{}
+	Argv       []string
+	Env        []string
+	Generation uint64
+	Directory  string
+	Stdout     io.Writer
+	Stderr     io.Writer
+	Leave      <-chan struct{}
 }
 
 const roleCommandDrain = 2 * time.Second
@@ -150,7 +149,7 @@ func (m *manager) runForRole(ctx context.Context, command roleCommand, beside bo
 	}
 	process, err := newRoleProcess(RoleInitConfig{
 		RoleCover: m.cfg.cover(), Role: m.role, Generation: generation, Argv: command.Argv,
-		launch: m.cfg.roleInitLaunch, MicroVM: m.cfg.MicroVM, OwnHome: true, WorkspaceRecovery: command.WorkspaceRecovery,
+		launch: m.cfg.roleInitLaunch, MicroVM: m.cfg.MicroVM, OwnHome: true,
 	}, env, stdout, stderr)
 	if err != nil {
 		return err

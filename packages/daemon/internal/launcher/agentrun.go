@@ -145,10 +145,12 @@ type agentHost struct {
 	m          *manager
 	generation uint64
 	active     *child
+	files      map[string]string
 }
 
 func (h *agentHost) start(cmd agentrun.Command) (*roleProcess, *os.File, *os.File, error) {
-	process, err := h.m.command(shimwire.LauncherStart{Generation: h.generation, Argv: cmd.Argv}, cmd.Environment, h.active.agent != "")
+	process, err := h.m.command(shimwire.LauncherStart{Generation: h.generation, Argv: cmd.Argv, Files: h.files},
+		cmd.Environment, h.active.agent != "")
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -244,18 +246,21 @@ func (h *agentHost) refusalLocked(ctx context.Context) error {
 // so it leaves the program's home as it is. Its error carries what the command wrote
 // beside Output, with the words that role-init itself writes to the error output.
 func (h *agentHost) Run(ctx context.Context, cmd agentrun.Command) error {
-	return h.run(ctx, cmd, false)
-}
-
-func (h *agentHost) run(ctx context.Context, cmd agentrun.Command, recovery bool) error {
 	said := &lastLines{}
 	var output io.Writer = said
 	if cmd.Output != nil {
 		output = cmd.Output
 	}
+	if h.m.namespaced && h.active != nil {
+		select {
+		case <-h.active.agentSpawned:
+			cmd.Environment = openedTaskEnvironment(cmd.Environment, cmd.Directory)
+		default:
+		}
+	}
 	err := h.m.Run(ctx, roleCommand{
 		Argv: cmd.Argv, Env: cmd.Environment, Generation: h.generation, Directory: roleCommandStartDir(cmd),
-		WorkspaceRecovery: recovery, Stdout: output, Stderr: said,
+		Stdout: output, Stderr: said,
 	})
 	if err == nil {
 		return nil
@@ -284,6 +289,14 @@ func roleCommandStartDir(cmd agentrun.Command) string {
 	return cmd.Directory
 }
 
+func openedTaskEnvironment(env []string, directory string) []string {
+	if shimwire.EnvValue(env, workspace.TaskWorktreeNameVariable) == "" {
+		return env
+	}
+	env = shimwire.WithoutEnv(env, workspace.TaskWorktreeNameVariable, workspace.TaskWorktreeHeadVariable)
+	return mergeEnv(env, []string{"LEGION_WORKSPACE=" + directory})
+}
+
 const volumeCommandBound = 30 * time.Second
 
 // prepareVolume has the role itself make the directories that its environment names for temporary files and
@@ -291,7 +304,7 @@ const volumeCommandBound = 30 * time.Second
 // only where a role can write. Oh My Pi keeps its state in the role's state home only where its directory
 // exists there, and else in the home directory, so its role makes that one too.
 // A launcher in a tmux pane makes none of them.
-func (h *agentHost) prepareVolume(ctx context.Context, program string, env []string, recovery bool) error {
+func (h *agentHost) prepareVolume(ctx context.Context, program string, env []string, openWorkspace bool) error {
 	if h.m.inPane() {
 		return nil
 	}
@@ -307,7 +320,7 @@ func (h *agentHost) prepareVolume(ctx context.Context, program string, env []str
 	}
 	argv := podsafety.VolumeCommand(env, cmp.Or(h.m.cfg.ghExtensions, podsafety.GhExtensionsDir), others...)
 	if argv == nil {
-		if !recovery {
+		if !openWorkspace {
 			return nil
 		}
 		argv = []string{"/bin/true"}
@@ -315,7 +328,7 @@ func (h *agentHost) prepareVolume(ctx context.Context, program string, env []str
 	bound := cmp.Or(h.m.cfg.volumeCommandBound, volumeCommandBound)
 	bounded, cancel := context.WithTimeout(ctx, bound)
 	defer cancel()
-	err := h.run(bounded, agentrun.Command{Argv: argv, Environment: env}, recovery)
+	err := h.Run(bounded, agentrun.Command{Argv: argv, Environment: env})
 	if err != nil && ctx.Err() == nil && bounded.Err() != nil {
 		err = fmt.Errorf("the role's command, mkdir -p and ln -s, did not end in %s: %w", bound, err)
 	}
@@ -686,11 +699,20 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	if err != nil {
 		return agentrun.Settings{}, nil, err
 	}
+	directory := order.Directory
+	if name := shimwire.EnvValue(env, workspace.TaskWorktreeNameVariable); m.namespaced && name != "" {
+		directory, err = workspace.TaskDir(filepath.Clean(shimwire.EnvValue(env, "LEGION_WORKSPACE")), name)
+		if err != nil {
+			return agentrun.Settings{}, nil, &workspace.TaskCheckoutUnavailable{
+				Revision: shimwire.EnvValue(env, workspace.TaskWorktreeHeadVariable), Err: err,
+			}
+		}
+	}
 	settings := agentrun.Settings{
 		Agent:          agentrun.Agent{Issue: order.Issue, Role: order.Role},
 		Run:            shimwire.GenerationDir(command.Generation),
 		Conversation:   order.Conversation,
-		Directory:      order.Directory,
+		Directory:      directory,
 		Environment:    env,
 		SkillInstaller: order.SkillInstaller,
 		RoleType:       order.RoleType,
@@ -732,7 +754,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			Adapter:     command.Argv,
 			Claude:      order.Executable,
 			Environment: env,
-			Directory:   order.Directory,
+			Directory:   directory,
 			ConfigDir:   agentConfig(command, env),
 			Temporary:   roleDir,
 			Socket:      roleSocket,
@@ -750,7 +772,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			Adapter:     command.Argv,
 			Codex:       order.Executable,
 			Environment: shimwire.WithoutEnv(env, runtime.ClaudeModelKeyCommandFileVariable),
-			Directory:   order.Directory,
+			Directory:   directory,
 			Home:        filepath.Join(state, codexHomeDir),
 			Socket:      roleSocket,
 			RoleText:    order.RoleTextFile,
@@ -763,7 +785,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		program, err = ohmypi.Prepare(ohmypi.Settings{
 			Program:     command.Argv,
 			Environment: env,
-			Directory:   order.Directory,
+			Directory:   directory,
 			Socket:      roleSocket,
 			RoleText:    order.RoleTextFile,
 			Model:       order.Model,
@@ -901,7 +923,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 			close(active.runEnded)
 		}
 	}()
-	host := &agentHost{m: m, generation: command.Generation, active: active}
+	host := &agentHost{m: m, generation: command.Generation, active: active, files: command.Files}
 	if err := host.prepareVolume(life, command.Agent.Program, env, m.deferWorkspaceRecovery(command, env)); err != nil {
 		return err
 	}
@@ -935,7 +957,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	}
 	daemon := &agentDaemon{m: m, generation: command.Generation, active: active}
 	if warm {
-		daemon.beside = func() { host.warmCodegraph(life, env, command.Agent.Directory) }
+		daemon.beside = func() { host.warmCodegraph(life, openedTaskEnvironment(env, settings.Directory), settings.Directory) }
 	}
 	started := make(chan error, 1)
 	running = true

@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -351,10 +352,11 @@ func TestASandboxTaskFindsALateWriteInItsRecoveryArchive(t *testing.T) {
 	}
 }
 
-func (p *taskCopyPod) agent() (*agentLive, shimwire.LauncherStart) {
+func (p *taskCopyPod) agent(cfg Config) (*agentLive, shimwire.LauncherStart) {
 	p.t.Helper()
-	a := newNamespacedAgentLive(p.t)
+	a := newNamespacedAgentLiveOf(p.t, cfg)
 	order := a.order("a", 1)
+	order.Agent.Issue = p.issueID
 	order.Agent.Directory = p.issue.Dir
 	order.Files = map[string]string{runtime.SystemPromptFile: "Read the assigned files."}
 	order.Agent.RoleTextFile = filepath.Join(generationDir(a.roleView, 1), runtime.SystemPromptFile)
@@ -395,7 +397,19 @@ func readTaskCopyAgentSession(t *testing.T, a *agentLive, method string) (string
 	return "", ""
 }
 
-func TestASandboxACPTaskReadsRecoveryRecordedDuringSkillInstallation(t *testing.T) {
+type publishArchiveOnStart struct {
+	agentrun.Host
+	staged, record string
+}
+
+func (h publishArchiveOnStart) Start(ctx context.Context, cmd agentrun.Command) (agentrun.Process, error) {
+	if err := os.Rename(h.staged, h.record); err != nil {
+		return nil, err
+	}
+	return h.Host.Start(ctx, cmd)
+}
+
+func TestASandboxACPTaskReadsRecoveryRecordedAtProgramStart(t *testing.T) {
 	t.Parallel()
 	p := newTaskCopyPod(t)
 	if _, err := p.start(p.nameA, p.headA, "-"); err != nil {
@@ -406,21 +420,18 @@ func TestASandboxACPTaskReadsRecoveryRecordedDuringSkillInstallation(t *testing.
 	if err != nil || len(records) != 1 {
 		t.Fatalf("archive record fixture: %v (%v)", records, err)
 	}
-	awaitingInstall := filepath.Join(filepath.Dir(records[0]), "late-archive-fixture")
-	if err := os.Rename(records[0], awaitingInstall); err != nil {
+	staged := filepath.Join(filepath.Dir(records[0]), "late-archive-fixture")
+	if err := os.Rename(records[0], staged); err != nil {
 		t.Fatal(err)
 	}
 	if notices, err := workspace.RecoveryPromptNotices(p.copyA.Dir, p.issueID); err != nil || len(notices) != 0 {
-		t.Fatalf("recovery records before skill installation = %q (%v), want none", notices, err)
+		t.Fatalf("recovery records before the agent's start = %q (%v), want none", notices, err)
 	}
 
-	a, order := p.agent()
-	installer := filepath.Join(p.layout.Root, "install-test-skills")
-	order.Agent.SkillInstaller = installer
-	order.Env = append(order.Env, "RECOVERY_RECEIPT="+records[0], "RECOVERY_FIXTURE="+awaitingInstall)
-	if err := os.WriteFile(installer, []byte("#!/bin/sh\nset -eu\nmv \"$RECOVERY_FIXTURE\" \"$RECOVERY_RECEIPT\"\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	a, order := p.agent(Config{runAgent: func(ctx context.Context, settings agentrun.Settings, program agentrun.Program,
+		host agentrun.Host, daemon agentrun.Daemon, dispatch agentrun.Dispatch) error {
+		return agentrun.Run(ctx, settings, program, publishArchiveOnStart{Host: host, staged: staged, record: records[0]}, daemon, dispatch)
+	}})
 	if result := a.conn.start(order); !result.OK {
 		t.Fatalf("start of the ACP task: %s\n%s", result.Error, a.log.String())
 	}
@@ -439,7 +450,7 @@ func TestASandboxACPTaskReadsRecoveryRecordedDuringSkillInstallation(t *testing.
 func TestASandboxACPTaskOpensAndResumesInItsOwnWorkingCopy(t *testing.T) {
 	t.Parallel()
 	p := newTaskCopyPod(t)
-	a, order := p.agent()
+	a, order := p.agent(Config{})
 	for i, method := range []string{"session/new", "session/load"} {
 		order.ID = method
 		order.Generation = uint64(i + 1)
@@ -452,6 +463,7 @@ func TestASandboxACPTaskOpensAndResumesInItsOwnWorkingCopy(t *testing.T) {
 			t.Errorf("%s working directory = %q, want %s", method, cwd, p.copyA.Dir)
 		}
 		a.conn.stop(order.Generation)
+		a.conn.awaitExit(order.Generation)
 		order.Agent.Conversation = conversation
 	}
 }
