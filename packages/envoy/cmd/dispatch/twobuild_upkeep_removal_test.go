@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"io/fs"
 	"net/http"
@@ -304,13 +303,14 @@ func rollBackRemoval(t *testing.T, run *upkeepRemovalBuilds) {
 
 var missingObjectLine = regexp.MustCompile(`(?m)^.*SQLSTATE (?:42703|42704|42883|42P01).*$`)
 
-type failedIndexBuild struct{ Message, Index, SQLState string }
-
+// missingObjectLines leaves out the failed build of an index that is none of this removal's: once a later migration drops a
+// table, the previous build still owes that table's index.
 func missingObjectLines(output string) []string {
-	buildOfADroppedTablesIndex := failedIndexBuild{indexBuildFailedLine, "public.ci_merged_head_runs_pull_request", "42P01"}
 	return slices.DeleteFunc(missingObjectLine.FindAllString(output, -1), func(line string) bool {
-		var logged failedIndexBuild
-		return json.Unmarshal([]byte(line), &logged) == nil && logged == buildOfADroppedTablesIndex
+		return strings.Contains(line, indexBuildFailedLine) && !slices.ContainsFunc(olderUpkeepObjects, func(object string) bool {
+			relation, found := strings.CutPrefix(object, "relation ")
+			return found && strings.Contains(line, "public."+relation)
+		})
 	})
 }
 

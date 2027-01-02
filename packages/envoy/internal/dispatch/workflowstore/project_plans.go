@@ -38,6 +38,10 @@ import (
 // (workflow_tuples_inbound, whose predicate the literal to_kind implies) to the node rows of its
 // runs and plans, and by its key to its attempts, each with its standing report, what one look at
 // its launches tells, and its plan node. Its one row of counts stands alone when it lists no issue.
+//
+// Its searches of the plans and steps of one issue end in `offset 0`, which keeps Postgres from
+// joining them another way: where the links of every kind share one table, it counts those from
+// all steps and plans into their issues far too low, and then reads all of them first.
 func ProjectPlans(ctx context.Context, q store.Queryer, project string, window Window, filter PlansFilter) (PlansRead, error) {
 	// A null limit, which a Limit of 0 sends, keeps every issue.
 	var limit *int
@@ -57,9 +61,14 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			where not $4::boolean or exists (
 				select 1
 				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-				where `+plansPartOf+` and t.to_id = f.key
-					and (t.from_kind = '`+KindPlan+`'
-						or (t.from_kind = '`+KindStep+`' and `+positional+` and (n.attributes->>'`+AttributeRating+`')::int <> 0))
+				where `+plansPartOf+` and t.to_id = f.key and t.from_kind = '`+KindPlan+`'
+				offset 0
+			) or exists (
+				select 1
+				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+				where `+plansPartOf+` and t.to_id = f.key and t.from_kind = '`+KindStep+`'
+					and `+positional+` and (n.attributes->>'`+AttributeRating+`')::int <> 0
+				offset 0
 			) or exists (
 				select 1
 				from workflow_task_attempts a join workflow_run_reports r on `+plansStandingReport+`
@@ -133,8 +142,18 @@ func plansStatement(listed, counts, visible string) string {
 				null::text as decision, null::bigint as rating, null::text as rating_reason, null::text as fix_check,
 				null::text as agent
 			from listed l
-			join workflow_tuples t on ` + plansPartOf + ` and t.to_id = l.key and t.from_kind in ('` + KindStep + `', '` + KindPlan + `')
-			join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+			cross join lateral (
+				select t.from_kind, t.from_id
+				from workflow_tuples t
+				where ` + plansPartOf + ` and t.to_id = l.key and t.from_kind in ('` + KindStep + `', '` + KindPlan + `')
+				offset 0
+			) part
+			cross join lateral (
+				select n.kind, n.id, n.attributes, n.made_by, n.made_at
+				from workflow_nodes n
+				where n.kind = part.from_kind and n.id = part.from_id
+				offset 0
+			) n
 			where n.kind = '` + KindPlan + `' or ` + positional + `
 			union all
 			select l.key, '` + projectPlansAttempt + `', a.id::text, null, null, a.started_at, null,
