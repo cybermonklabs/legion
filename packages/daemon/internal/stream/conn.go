@@ -389,7 +389,7 @@ func (c *Conn) ModelTotals(ctx context.Context, replyWait func() context.Context
 		return runtime.LaunchTotals{}, fmt.Errorf("worker-stream: %s %s: %w", c.claim, shimwire.TypeModelTotals, ErrNoModelTotals)
 	}
 	id := rand.Text()
-	answer, err := c.requestUntil(ctx, replyWait, shimwire.ModelTotals{ID: id}, id, "", 0)
+	answer, err := c.requestUntil(ctx, nil, shimwire.ModelTotals{ID: id}, id, "", 0)
 	if err != nil {
 		return runtime.LaunchTotals{}, err
 	}
