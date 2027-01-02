@@ -46,20 +46,19 @@ const specVectorsHeldSwitch = "DISPATCH_SPEC_VECTORS_HELD"
 // in production's ratios within the test's tolerances.
 const sizeScale = 24
 
-// issueSweptShare bounds the issue kind's live bytes a row once swept (pg_column_size of body and
-// search, and the marks' bytes) as a share of what the same fixture's issue rows hold whole, read
-// in the same run before the sweep, so the bound holds what the rule saves and not the fixture's
-// size. On PostgreSQL 18, the fixture's issue rows hold 18,696 bytes a row whole and 11,910 swept,
-// a share of 0.637: its 24 latest versions stay whole at 18,834, and its 133 replaced versions
-// come to 10,661 with their marks of 39.0 bytes each, the token of the fill's cursor row among
-// them, 123 of them narrowed, whose vectors hold 0.551 of their whole bytes, as production's
-// narrowed vectors hold 0.553 (textversionstest.ProductionNarrowed). The bound is 0.656, the share
-// the measurement predicts for production's issue rows at today's versions under the rule, 12,144
-// of their 18,509 bytes a row, so the fixture passes only at or below that prediction. With the
-// rule off (specVectorsHeldSwitch) every issue row stays whole, a share of 1.0, which fails it by
-// a wide margin. The rule leaves the posts alone, so their live bytes after the sweep equal those
-// before it, with the rule on or off.
-const issueSweptShare = 0.656
+// issueSweptShare bounds the issue kind's live bytes a row once swept (pg_column_size of search, and
+// the marks' bytes) as a share of what the same fixture's issue rows hold whole, read in the same
+// run before the sweep, so the bound holds what the rule saves and not the fixture's size. On
+// PostgreSQL 18, the fixture's issue rows hold 21,185 bytes a row whole and 13,624 swept, a share of
+// 0.643: its 24 latest versions stay whole at 21,618, and its 133 replaced versions come to 12,182
+// with their marks of 39.0 bytes each, the token of the fill's cursor row among them, 123 of them
+// narrowed, whose vectors hold 0.553 of their whole bytes, as production's narrowed vectors do
+// (textversionstest.ProductionNarrowed). The bound is 0.654, the share the measurement predicts for
+// production's issue rows under the rule, 12,039 of their 18,404 bytes a row, so the fixture passes
+// only at or below that prediction. With the rule off (specVectorsHeldSwitch) every issue row stays
+// whole, a share of 1.0, which fails it by a wide margin. The rule leaves the posts alone, so their
+// live bytes after the sweep equal those before it, with the rule on or off.
+const issueSweptShare = 0.654
 
 // TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion reads two clones of a fixture of
 // production's shape (textversionstest.WriteProductionShape at sizeScale) filled with every row
