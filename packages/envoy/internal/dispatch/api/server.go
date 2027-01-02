@@ -968,6 +968,11 @@ func routeLayerTable() []routeLayer {
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeClosedOwner(ctx, q, caller, step, arg4)
 		}},
+		{applies: usecases.RefusesDeletedProject, wrap: func(s *server, route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
+			return usecases.Of(s.Server).GateDeletedProject(route, handler)
+		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
+			return usecases.Of(s.Server).JudgeDeletedProject(ctx, q, caller, step, arg4)
+		}},
 		{applies: everyRoute, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).GateCallerRuleLate(route, next)
 		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {

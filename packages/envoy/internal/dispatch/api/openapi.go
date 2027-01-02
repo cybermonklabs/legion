@@ -840,6 +840,7 @@ type RouteFacts struct {
 	ReportsRecipients bool
 	AmbiguousID       bool
 	DeletedDocument   bool
+	DeletedProject    bool
 	Problem           bool
 }
 
@@ -1027,6 +1028,9 @@ func operationCodes(p routing.Policy, facts RouteFacts) []apicode.Code {
 	if facts.AddressesSessions {
 		codes = append(codes, apicode.SessionScope)
 	}
+	if facts.DeletedProject {
+		codes = append(codes, apicode.ProjectDeleted)
+	}
 	switch facts.Body {
 	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
 		codes = append(codes, apicode.InvalidJSON, apicode.JSONContentType, apicode.RequestBodyUnreadable, apicode.RequestBodiesBusy)
@@ -1077,6 +1081,7 @@ func routeFactsOf(route core.ApiRoute) RouteFacts {
 		ActsAsPerson:      slices.Contains(requestkit.CallerRuleScopes(route.Caller), model.ScopePerson), Keyed: usecases.KeyedMethod(route),
 		Tagged: route.TagsItsAnswers(), ReportsRecipients: core.ReportsWriteRecipients(route), AmbiguousID: route.AnswersAmbiguousID(),
 		DeletedDocument: route.AnswersDeletedDocument(),
+		DeletedProject:  usecases.RefusesDeletedProject(route),
 		Problem:         heldToRefusals(route),
 	}
 	if query, err := route.QuerySchema(); err == nil {

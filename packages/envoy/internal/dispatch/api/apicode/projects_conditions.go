@@ -70,6 +70,13 @@ var (
 )
 
 var (
+	// WriteToDeletedProject is a write to a project that a person deleted, or to anything in it.
+	WriteToDeletedProject = shared("write to a deleted project", ProjectDeleted)
+	// ProjectHasLegionAddress is a delete of a project whose Legion daemon still has an address.
+	ProjectHasLegionAddress = Condition{"project deleted while its legion address is set"}
+)
+
+var (
 	// PrivateSwitchOff is a switch of a project to private that DISPATCH_PRIVATE_SWITCH does not name.
 	PrivateSwitchOff = Condition{"project not named for a switch to private"}
 	// PrivateListPending is a project made private that Envoy's list of private projects does not

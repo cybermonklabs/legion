@@ -37,6 +37,13 @@ type Project struct {
 	CreatedAt      time.Time `json:"created_at"`
 }
 
+// ProjectDeletion is who deleted a project, and when. The project keeps every row, its key and its
+// links: a deletion takes it out of every list and refuses the writes to it, until a restore.
+type ProjectDeletion struct {
+	DeletedBy Actor     `json:"deleted_by"`
+	DeletedAt time.Time `json:"deleted_at"`
+}
+
 // ProjectCreatedPayload is `project.created`'s row: the project as the create wrote it, and its
 // visibility after the write, which Legion's event store reads to keep a private project's rows
 // out of what every tailnet member reads (internal/dispatch/telemetry). The project reads answer
@@ -143,7 +150,7 @@ const (
 )
 
 // ProjectAccessEventPayload is `project.access_changed`: one write of a project's owner,
-// visibility, access list or Slack channels committed. It names the project, which change it was,
+// visibility, access list or Slack channels, its deletion or its restore committed. It names the project, which change it was,
 // the project's visibility as the write left it and its delivery-rank revision, and nothing else:
 // every reader of the project's events reads it - the event log, the live socket's events view and
 // the bus, credentials without the person scope included - so it carries no email, group name or
@@ -177,6 +184,10 @@ const (
 	AccessGroupRemoved      = "group_removed"
 	// AccessSlackChannelsChanged is a write of the project's Slack channels.
 	AccessSlackChannelsChanged = "slack_channels"
+	// AccessProjectDeleted and AccessProjectRestored take the project out of every list, and put it
+	// back.
+	AccessProjectDeleted  = "deleted"
+	AccessProjectRestored = "restored"
 )
 
 // The Change of an AccessGroupEventPayload.

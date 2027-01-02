@@ -197,6 +197,7 @@ var (
 	GitHubReadFailedRefusal        = wirekit.GitHubReadFailedRefusal
 	HandlerJSONBodyRefusals        = wirekit.HandlerJSONBodyRefusals
 	IssueClosedRefusal             = wirekit.IssueClosedRefusal
+	ProjectDeletedRefusal          = wirekit.ProjectDeletedRefusal
 	IssueStatusInvalidRefusal      = wirekit.IssueStatusInvalidRefusal
 	JSONBodyInvalidRefusal         = wirekit.JSONBodyInvalidRefusal
 	OwnerBusyRefusal               = wirekit.OwnerBusyRefusal

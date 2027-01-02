@@ -110,6 +110,7 @@ const tables = [
   "issue_continuations",
   "issue_folds",
   "issues_never_appended",
+  "project_deletions",
   "projects",
   "project_rank_orders",
   "project_repository_ids",

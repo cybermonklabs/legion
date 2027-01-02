@@ -36,7 +36,8 @@ func (query artifactReadV2Query) includes(part string) bool {
 // that the request asks for.
 type ArtifactReadV2 struct {
 	documentkit.ArtifactV2
-	SelectedVersion *model.Version `json:"selected_version,omitempty"`
+	SelectedVersion *model.Version         `json:"selected_version,omitempty"`
+	ProjectDeletion *model.ProjectDeletion `json:"project_deletion,omitempty"`
 }
 
 func (query artifactReadV2Query) declareReadBound(w http.ResponseWriter, r *http.Request) {

@@ -50,6 +50,10 @@ func (s *Server) JudgeProjectScope(ctx context.Context, q core.Queryer, caller c
 	return requestkit.LayerJudgement{Refusal: s.projectScopeRefusal(ctx, q, caller.Project, caller.Credential, caller.ReadsProjects, step.Route, step.Path)}, nil
 }
 
+func (s *Server) JudgeDeletedProject(ctx context.Context, q core.Queryer, _ core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
+	return requestkit.LayerJudgement{Refusal: s.deletedProjectRefusal(ctx, q, step.Route, step.Path)}, nil
+}
+
 func (s *Server) JudgeControllerRule(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
 	_, err := s.controllerScopeRefusal(ctx, q, caller.Actor, step.Route, step.Path)
 	return requestkit.LayerJudgement{Refusal: err}, nil

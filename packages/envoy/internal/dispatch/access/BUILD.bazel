@@ -9,6 +9,7 @@ go_library(
         "answer.go",
         "create.go",
         "credential.go",
+        "deletion.go",
         "delivery.go",
         "groups_testhooks.go",
         "hidden.go",

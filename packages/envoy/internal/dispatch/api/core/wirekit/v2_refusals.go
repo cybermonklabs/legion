@@ -8,6 +8,7 @@ import (
 )
 
 var (
+	ProjectDeletedRefusal      = apicode.Refusal{Condition: apicode.WriteToDeletedProject, Code: apicode.ProjectDeleted}
 	IssueClosedRefusal         = apicode.Refusal{Condition: apicode.OwnerIssueClosed, Code: apicode.IssueClosed}
 	OwnerBusyRefusal           = apicode.Refusal{Condition: apicode.OwnerBusy, Code: apicode.EditQueueFull}
 	PostDeletedRefusal         = apicode.Refusal{Condition: apicode.PostWithdrawn, Code: apicode.PostDeleted}

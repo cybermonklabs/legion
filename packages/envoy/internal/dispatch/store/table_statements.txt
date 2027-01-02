@@ -341,6 +341,7 @@ priority_tuples link | which issue advances which priority, and each value that 
 project_access link | the people and groups to whom a project is open
 project_access_changes event | each change of who may see a project, by its event
 project_controllers link | the session that controls a project for the daemon
+project_deletions judgement | that a project is deleted now, by whom and since when | nearest artifact_deletions: it holds documents, and its key is a document's id
 project_privacy_acks duty | the answer of each store to a project's change to private: that it holds back access, or that it has no data of the project | until no running build writes it, then INFRA-10507 deletes it
 project_privacy_preparations duty | each asked change of a project to private, and how far it is
 project_rank_orders setting | by which rule the issues of a project are put into their delivery order
