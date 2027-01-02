@@ -290,7 +290,7 @@ func sideBySideDeclared(mount callerfixture.CallerMount, target callerfixture.Ca
 		declared.NoItem["unlinked"] = "true"
 	case "GET /api/v2/issues/{key}/tree":
 		declared.NoItem["kind"] = "issue"
-	case apitest.TaskLaunchReadRow:
+	case apitest.TaskLaunchReadRow, apitest.InternalLaunchReadRow:
 		declared.NoItemReason = "getTaskLaunch checks one exact launch and returns TaskLaunchEligibility; authorizeTaskLaunch uses task to select its slot and returns errReportMissing when it does not match, never an empty list"
 	}
 	declared.Session = !route.NoSession

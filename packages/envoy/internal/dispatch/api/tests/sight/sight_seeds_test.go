@@ -270,6 +270,7 @@ func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserv
 		prefix + "/report":            worker,
 		prefix + "/reports/{receipt}": worker,
 		apitest.InternalReportReadRow: worker,
+		apitest.InternalLaunchReadRow: worker,
 	}
 	for _, route := range []string{prefix + "/report", prefix + "/reports/{receipt}", apitest.InternalReportReadRow} {
 		f.WalkValues[route+" {key}"] = issue.Key
@@ -277,9 +278,11 @@ func seedHiddenReportReads(t *testing.T, tour *testserver.RouteTour, f *testserv
 	}
 	f.WalkValues[prefix+"/reports/{receipt} {receipt}"] = receipt.ID
 	f.WalkValues[apitest.InternalReportReadRow+" {receipt}"] = receipt.ID
-	f.WalkValues[prefix+"/launches/{number} {key}"] = issue.Key
-	f.WalkValues[prefix+"/launches/{number} {run}"] = launch
-	f.WalkValues[prefix+"/launches/{number} ?"] = "task=launch"
+	for _, route := range []string{prefix + "/launches/{number}", apitest.InternalLaunchReadRow} {
+		f.WalkValues[route+" {key}"] = issue.Key
+		f.WalkValues[route+" {run}"] = launch
+		f.WalkValues[route+" ?"] = "task=launch"
+	}
 }
 
 func seedHiddenBroadcastsHandoffsLenses(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) {
