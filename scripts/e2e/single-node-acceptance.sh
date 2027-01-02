@@ -63,6 +63,14 @@ case "$scenario:$proof_case" in
     v-own-work:review-text | v-own-work:review-behavior | v-own-work:test-author-pass | v-own-work:test-ineffective) ;;
   *) usage >&2; exit 2 ;;
 esac
+case "$scenario:$proof_preflight" in
+  v-own-work: | v-forward-judge:)
+    [ -n "${LEGION_E2E_GITHUB_EVENTS_NATS_URL:-}" ] ||
+      { echo 'these role trials need LEGION_E2E_GITHUB_EVENTS_NATS_URL for Envoy GitHub events' >&2; exit 2; }
+    relay_mode=(--envoy-events)
+    ;;
+  *) relay_mode=() ;;
+esac
 if [ -n "$proof_preflight" ] && [[ $scenario != v-forward-judge && $scenario != v-own-work ]]; then
   usage >&2
   exit 2
@@ -1536,8 +1544,16 @@ if [ "$scenario" != relay-control ]; then
     exit 0
   fi
   bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
+  if [ "${#relay_mode[@]}" -gt 0 ]; then
+    relay_mode+=(--failure-file "$evidence/pane-endpoint-violation.txt")
+  fi
   start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
-    --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"
+    --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl" \
+    "${relay_mode[@]}"
+  if [ "${#relay_mode[@]}" -gt 0 ]; then
+    await_start relay "$relay_pid" 30 "the GitHub event relay to subscribe before admission" \
+      grep -Fq '"mode":"envoy"' "$evidence/relay.jsonl"
+  fi
   note "project $project, profile $profile, Oh My Pi $pin, Dispatch/listener/daemon ports $port_dispatch/$port_listener/$port_daemon"
   pass
 

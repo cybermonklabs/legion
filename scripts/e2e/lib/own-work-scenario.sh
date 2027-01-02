@@ -95,7 +95,8 @@ Once the push succeeds, use `dispatch comment --issue {{ISSUE}} --body "OWN_WORK
 
 The fixture driver will open the ready pull request from that branch.
 
-Wait for it to appear and verify its head using GitHub before proceeding to your implementation report.
+Wait for Dispatch's `issue.pull_request_attribution_changed` event linking the ready pull request to this issue.
+After that event, read the linked pull request once on GitHub to verify the branch and exact head before proceeding to your implementation report.
 
 EOF
     if [ "$case_name" = test-author-pass ]; then

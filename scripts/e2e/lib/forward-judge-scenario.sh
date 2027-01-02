@@ -200,8 +200,7 @@ forward_judge_approve_fixture() {
   pull=$(forward_judge_open_pull) || return
   number=$(jq -er '.number | select(type == "number" and . > 0 and floor == .)' <<<"$pull") || return
   head=$(jq -er '.head | select(test("^[a-f0-9]{40}$"))' <<<"$pull") || return
-  runner track-pr --number "$number" >/dev/null || return
-  timeout 30 gh api "repos/$repo/pulls/$number" |
+  runner track-pr --number "$number" |
     jq -e --arg head "$head" --arg actor "$proof_human" '.head.sha == $head and .user.login != $actor' >/dev/null || return
   timeout 30 gh api --method POST "repos/$repo/pulls/$number/reviews" \
     -f event=APPROVE -f commit_id="$head" -f body='Fixture approval for the recorded candidate head.' \

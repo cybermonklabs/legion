@@ -1,6 +1,9 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { appendFile } from "node:fs/promises";
+import { appendFile, readFile } from "node:fs/promises";
+import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
+import { jetstreamManager } from "@nats-io/jetstream";
+import { connect, credsAuthenticator } from "@nats-io/transport-node";
 
 type Pull = {
   number: number;
@@ -8,6 +11,8 @@ type Pull = {
   merged?: boolean;
   merged_at: string | null;
   head: { ref: string; sha: string; repo: { full_name: string } | null };
+  base?: { repo: { full_name: string; id: number } };
+  id?: number;
   user: { login: string } | null;
 };
 type CIObject = { id: number; status: string; conclusion: string | null };
@@ -21,6 +26,27 @@ type WorkflowRun = CIObject & {
   event: string;
 };
 type CIEvent = "check_run" | "check_suite" | "workflow_run";
+type EnvoyEvent = {
+  event_id: string;
+  source_event_id: string;
+  dedupe_key?: string;
+  topic: string;
+  payload: string;
+  source?: string;
+};
+type EnvoyPayload = {
+  kind?: string;
+  action?: string;
+  repo?: string;
+  number?: string;
+  head_repo?: string;
+  head_ref?: string;
+  head_sha?: string;
+  before?: string;
+  pull_request_id?: string;
+  pull_repository_id?: string;
+  sha?: string;
+};
 
 const { values: v } = parseArgs({
   args: process.argv.slice(2),
@@ -35,23 +61,33 @@ const { values: v } = parseArgs({
     "keep-calls": { type: "string" },
     "probe-pull": { type: "string" },
     "probe-sha": { type: "string" },
+    "envoy-events": { type: "boolean" },
+    "envoy-events-stdin": { type: "boolean" },
+    "failure-file": { type: "string" },
   },
 });
 const repo = v.repo ?? "";
 const prefix = v.prefix ?? "";
 const probePull = v["probe-pull"] ?? "";
 const probeSha = v["probe-sha"] ?? "";
+const eventMode = v["envoy-events"] || v["envoy-events-stdin"];
 if (
   !/^[^/\s]+\/[^/\s]+$/.test(repo) ||
   !prefix.startsWith("legion/") ||
   !v.listener ||
   !v["secret-file"] ||
   !v.log ||
+  (eventMode &&
+    (probePull ||
+      probeSha ||
+      v.interval ||
+      v["keep-calls"] ||
+      (v["envoy-events"] && v["envoy-events-stdin"]))) ||
   ((probePull !== "" || probeSha !== "") &&
     (!/^[1-9]\d*$/.test(probePull) || !/^[0-9a-f]{40}$/.test(probeSha)))
 )
   throw new Error(
-    "usage: github-relay.ts --repo OWNER/REPO --prefix legion/<PROJECT>- --listener URL --secret-file FILE --log FILE [--probe-pull NUMBER --probe-sha SHA]"
+    "usage: github-relay.ts --repo OWNER/REPO --prefix legion/<PROJECT>- --listener URL --secret-file FILE --log FILE [--envoy-events | --probe-pull NUMBER --probe-sha SHA]"
   );
 const secret = (await Bun.file(v["secret-file"]).text()).trim();
 const intervalMs = Number(v.interval ?? "15") * 1000;
@@ -95,10 +131,10 @@ async function gh<T>(path: string, ifNoneMatch?: string): Promise<GitHubResponse
 async function deliver(
   event: string,
   payload: Record<string, unknown>,
-  about: Record<string, unknown>
+  about: Record<string, unknown>,
+  id: string = randomUUID()
 ) {
   const body = JSON.stringify(payload);
-  const id = randomUUID();
   const response = await fetch(`${v.listener}/webhook/github`, {
     method: "POST",
     headers: {
@@ -222,7 +258,7 @@ async function deliverCI(
   sentCI.set(key, revision);
 }
 
-async function checks(repository: Record<string, unknown>, pull: Pull) {
+async function checkRuns(repository: Record<string, unknown>, pull: Pull) {
   const sha = pull.head.sha;
   const about = { number: pull.number, sha };
   const commit = `repos/${repo}/commits/${sha}`;
@@ -240,6 +276,13 @@ async function checks(repository: Record<string, unknown>, pull: Pull) {
       }
     }
   );
+}
+
+async function checks(repository: Record<string, unknown>, pull: Pull) {
+  await checkRuns(repository, pull);
+  const sha = pull.head.sha;
+  const about = { number: pull.number, sha };
+  const commit = `repos/${repo}/commits/${sha}`;
   await readCI<{ workflow_runs: WorkflowRun[] }>(
     `repos/${repo}/actions/runs?head_sha=${sha}&per_page=100`,
     (body) => body.workflow_runs,
@@ -279,6 +322,256 @@ async function checks(repository: Record<string, unknown>, pull: Pull) {
       }
     }
   );
+}
+
+const topicRepo = repo.toLowerCase().replaceAll(".", "_").replace("/", ".");
+const prSubject = `notifications.github.${topicRepo}.pr.`;
+const ciSubject = `notifications.github.${topicRepo}.ci.`;
+const copiesSubject = `envoy.ci.copies.${topicRepo}.`;
+const shaPattern = /^[0-9a-f]{40}$/;
+const ciActions: Readonly<Record<CIEvent, readonly string[]>> = {
+  check_run: ["created", "completed"],
+  check_suite: ["completed"],
+  workflow_run: ["requested", "in_progress", "completed"],
+};
+
+type CICopyBody = Record<string, unknown> & {
+  action?: string;
+  repository?: { full_name: string };
+  head_sha?: string;
+  body_omitted?: string;
+  raw_stream?: string;
+  raw_sequence?: number;
+};
+type CIHead = CIObject & {
+  head_sha?: string;
+  head_branch?: string;
+  check_suite_id?: number;
+  run_attempt?: number;
+};
+type WaitingCopy = {
+  event: CIEvent;
+  action: string;
+  body: CICopyBody;
+  head: string;
+  frame: EnvoyEvent;
+};
+type ReadCopy = (copy: WaitingCopy) => Promise<CICopyBody>;
+
+function eventReceiver(readCopy?: ReadCopy) {
+  const pulls = new Map<number, Pull>();
+  const received = new Set<string>();
+  const early: WaitingCopy[] = [];
+
+  async function forward(copy: WaitingCopy) {
+    const { event, frame, action, head } = copy;
+    const pull = [...pulls.values()].find((row) => row.state === "open" && row.head.sha === head);
+    if (!pull) return false;
+    const body = copy.body.raw_stream && readCopy ? await readCopy(copy) : copy.body;
+    const object = body[event] as CIHead | undefined;
+    if (
+      !object ||
+      !Number.isSafeInteger(object.id) ||
+      object.head_sha !== head ||
+      body.repository?.full_name !== repo ||
+      body.action !== action
+    )
+      throw new Error(
+        `the Envoy ${event}.${action} copy lacks the matching repository, object ID or head at ${head}`
+      );
+    if (event === "workflow_run") {
+      for (const key of ["check_suite_id", "run_attempt"] as const) {
+        if (!Number.isSafeInteger(object[key]) || (object[key] ?? 0) < 1)
+          throw new Error(`the Envoy ${event}.${action} copy lacks ${event}.${key} at ${head}`);
+      }
+    }
+    const checkKey = `${event}:${object.id}:`;
+    if (event === "check_run" && sentCI.get(checkKey) === "completed") return true;
+    await deliver(
+      event,
+      body,
+      { number: pull.number, sha: head, action, object_id: object.id },
+      frame.source_event_id
+    );
+    if (event === "check_run") sentCI.set(checkKey, action);
+    return true;
+  }
+
+  return async (frame: EnvoyEvent) => {
+    const key = frame.dedupe_key || frame.event_id;
+    if (!key || !/^[A-Za-z0-9_-]+$/.test(frame.source_event_id) || received.has(key)) return;
+    const topic = frame.topic;
+    if (topic.startsWith(ciSubject) || topic.startsWith(copiesSubject)) {
+      const [kind, action] = topic
+        .slice(topic.startsWith(ciSubject) ? ciSubject.length : copiesSubject.length)
+        .split(".");
+      const event = kind as CIEvent;
+      if (!kind || !action || !Object.hasOwn(ciActions, kind) || !ciActions[event].includes(action))
+        return;
+      const body = JSON.parse(frame.payload) as CICopyBody;
+      const object = body[event] as CIHead | undefined;
+      const head = object?.head_sha ?? body.head_sha;
+      if (
+        !head ||
+        !shaPattern.test(head) ||
+        (object?.head_branch && !object.head_branch.startsWith(prefix))
+      )
+        return;
+      received.add(key);
+      const copy = { event, action, head, body, frame };
+      if (!(await forward(copy))) {
+        early.push(copy);
+        if (early.length > 512) early.shift();
+      }
+      return;
+    }
+    if (!topic.startsWith(prSubject)) return;
+    const match = /^([1-9]\d*)(\.checks)?$/.exec(topic.slice(prSubject.length));
+    if (!match) return;
+    const number = Number(match[1]);
+    const previous = pulls.get(number);
+    const value = JSON.parse(frame.payload) as EnvoyPayload;
+    if (match[2]) {
+      if (!previous?.base || previous.state !== "open" || previous.head.sha !== value.sha) return;
+      received.add(key);
+      await checkRuns(previous.base.repo, previous);
+      return;
+    }
+    const { action, head_sha: sha, head_ref: branch } = value;
+    if (
+      value.kind !== "pr" ||
+      (action !== "opened" && action !== "synchronize" && action !== "closed") ||
+      value.repo !== repo ||
+      value.number !== match[1] ||
+      value.head_repo !== repo ||
+      !branch?.startsWith(prefix) ||
+      !sha ||
+      !shaPattern.test(sha)
+    )
+      return;
+    const state = action === "closed" ? "closed" : "open";
+    if (previous?.head.sha === sha && previous.state === state) return;
+    received.add(key);
+    const pull = (await gh<Pull>(`repos/${repo}/pulls/${number}`)).body;
+    if (
+      pull.number !== number ||
+      !inScope(pull) ||
+      !pull.base ||
+      pull.base.repo.full_name !== repo ||
+      pull.head.sha !== sha ||
+      pull.head.ref !== branch ||
+      pull.state !== state ||
+      (value.pull_request_id && String(pull.id) !== value.pull_request_id) ||
+      (value.pull_repository_id && String(pull.base.repo.id) !== value.pull_repository_id)
+    )
+      throw new Error(`GitHub pull ${repo}#${number} differs from its ${action} event at ${sha}`);
+    pulls.set(number, pull);
+    const change = action === "synchronize" ? { before: value.before, after: sha } : {};
+    await deliver(
+      "pull_request",
+      {
+        action,
+        number,
+        pull_request: pull,
+        repository: pull.base.repo,
+        sender: pull.user ?? { login: "" },
+        ...change,
+      },
+      { number, sha, action },
+      frame.source_event_id
+    );
+    if (state === "open") {
+      for (const copy of early.filter((item) => item.head === sha)) await forward(copy);
+    }
+    for (let i = early.length - 1; i >= 0; i--) {
+      if (early[i]?.head === sha) early.splice(i, 1);
+    }
+  };
+}
+
+async function runEnvoyEvents() {
+  const announce = () => note({ started: { repo, prefix, mode: "envoy" } });
+  if (v["envoy-events-stdin"]) {
+    const apply = eventReceiver();
+    await announce();
+    for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity }))
+      await apply(JSON.parse(line) as EnvoyEvent);
+    return;
+  }
+  const servers = process.env.LEGION_E2E_GITHUB_EVENTS_NATS_URL;
+  if (!servers || !/^(?:nats|tls|ws|wss):\/\/[^\s@,]+$/.test(servers))
+    throw new Error("LEGION_E2E_GITHUB_EVENTS_NATS_URL must name the authorized Envoy hub");
+  const file = process.env.LEGION_E2E_GITHUB_EVENTS_NATS_CREDS_FILE;
+  const nc = await connect({
+    servers,
+    reconnect: false,
+    name: "single-node GitHub event relay",
+    ...(file ? { authenticator: credsAuthenticator(await readFile(file)) } : {}),
+  });
+  const apply = eventReceiver(async ({ frame, body, event, action }) => {
+    const stream = "ENVOY_CI_COPIES";
+    if (
+      frame.source !== "envoy" ||
+      body.raw_stream !== stream ||
+      !body.raw_sequence ||
+      !Number.isSafeInteger(body.raw_sequence)
+    )
+      throw new Error(`the Envoy ${event}.${action} reference has no valid copy stream location`);
+    const js = await jetstreamManager(nc);
+    const raw = await js.streams.getMessage(stream, { seq: body.raw_sequence });
+    const copy = raw?.json<EnvoyEvent>();
+    if (
+      raw?.subject !== `${copiesSubject}${event}.${action}` ||
+      copy?.topic !== raw.subject ||
+      copy.source_event_id !== frame.source_event_id
+    )
+      throw new Error(`the Envoy ${event}.${action} reference did not resolve to its own CI copy`);
+    return JSON.parse(copy.payload) as CICopyBody;
+  });
+  const { promise: failed, reject } = Promise.withResolvers<never>();
+  let applying = Promise.resolve();
+  for (const subject of [`${prSubject}>`, `${ciSubject}>`]) {
+    nc.subscribe(subject, {
+      callback(error, message) {
+        if (error) {
+          reject(error);
+          return;
+        }
+        applying = applying.then(() => {
+          const frame = message.json<EnvoyEvent>();
+          if (frame.topic !== message.subject)
+            throw new Error("the Envoy frame names another topic");
+          return apply(frame);
+        });
+        applying.catch(reject);
+      },
+    });
+  }
+  try {
+    await Promise.race([failed, nc.flush()]);
+    await announce();
+    await Promise.race([
+      failed,
+      nc.closed().then((error) => {
+        throw error ?? new Error("the Envoy GitHub subscription ended");
+      }),
+    ]);
+  } finally {
+    await nc.close();
+  }
+}
+
+if (eventMode) {
+  try {
+    await runEnvoyEvents();
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    await note({ error: detail });
+    if (v["failure-file"])
+      await appendFile(v["failure-file"], `GitHub event relay stopped: ${detail}\n`);
+    throw error;
+  }
+  process.exit(0);
 }
 
 await note({ started: { repo, prefix, listener: v.listener, intervalMs } });

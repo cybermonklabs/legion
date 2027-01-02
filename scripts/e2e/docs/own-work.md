@@ -13,8 +13,10 @@ bash scripts/e2e/own-work.sh --source CHECKOUT --kit DIR
 ```
 
 The live command first runs the controls, then starts the [single-node rig](single-node-acceptance.md) using the [real-agent proof kit](role-proof-kit.md).
+Supply the [authorized Envoy GitHub feed](forward-judge.md#use-the-envoy-github-feed) before admitting the fixture.
 The driver opens the fixture pull request at the exact head recorded by the implementing worker after its push.
 The driver checks the head and pull request author against the GitHub response.
+The implementer waits for Dispatch's pull attribution event, then reads the linked pull once at that head.
 The implementing worker still records the author pass and its implementation report.
 The proof driver's GitHub actor must differ from the actor that reviews, and the implementing and reviewing Dispatch sessions must differ.
 Use `--case NAME` for one development trial.

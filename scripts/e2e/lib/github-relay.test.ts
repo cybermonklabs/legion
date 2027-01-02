@@ -7,7 +7,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 const scratch = temporaryDirectories("github-relay");
 const executableDirectories = temporaryDirectories("github-relay-gh", { root: bunModuleRoot() });
 
-async function startRelay(label: string, server: { url: URL }, repo: string) {
+async function startRelay(label: string, server: { url: URL }, repo: string, events?: object[]) {
   const dir = scratch(label);
   const bin = executableDirectories(label);
   const log = join(dir, "deliveries.jsonl");
@@ -43,8 +43,7 @@ if (!result.ok) process.exitCode = 1;
       key,
       "--log",
       log,
-      "--interval",
-      "0.05",
+      ...(events ? ["--envoy-events-stdin"] : ["--interval", "0.05"]),
     ],
     {
       env: {
@@ -52,9 +51,13 @@ if (!result.ok) process.exitCode = 1;
         PATH: `${bin}:${process.env.PATH}`,
         RELAY_FIXTURE_URL: server.url.href,
       },
-      stdio: ["ignore", "ignore", "inherit"],
+      stdio: [events ? "pipe" : "ignore", "ignore", "pipe"],
     }
   );
+  if (events) {
+    relay.stdin?.write(`${events.map((event) => JSON.stringify(event)).join("\n")}\n`);
+    relay.stdin?.end();
+  }
   return { relay, log };
 }
 
@@ -237,6 +240,124 @@ test("the relay delivers the original suite and workflow completion after unchan
     expect(await Bun.file(log).text()).not.toContain('"error":');
   } finally {
     relay.kill("SIGTERM");
+    await relay.exited;
+    server.stop(true);
+  }
+});
+
+test("Envoy events drive fixture reads and preserve the CI webhook inputs", async () => {
+  const repo = "example/fixture";
+  const repository = { id: 21, full_name: repo };
+  const head = "a".repeat(40);
+  const branch = "legion/RELAY-1.work";
+  const pull = {
+    id: 81,
+    number: 7,
+    state: "open",
+    head: { ref: branch, sha: head, repo: repository },
+    base: { repo: repository },
+    user: { login: "fixture" },
+  };
+  const seen = { id: 51, name: "gate", status: "completed", conclusion: "success", head_sha: head };
+  const read: string[] = [];
+  const received: { event: string; body: Record<string, unknown> }[] = [];
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/webhook/github") {
+        received.push({
+          event: request.headers.get("X-GitHub-Event") ?? "",
+          body: (await request.json()) as Record<string, unknown>,
+        });
+        return new Response(null, { status: 200 });
+      }
+      read.push(pathname);
+      if (pathname === `/repos/${repo}`) return Response.json(repository);
+      if (pathname === `/repos/${repo}/pulls/7`) return Response.json(pull);
+      if (pathname === `/repos/${repo}/commits/${head}/check-runs`)
+        return Response.json({ total_count: 1, check_runs: [seen] });
+      return new Response("unexpected GitHub read", { status: 404 });
+    },
+  });
+  const envelope = (id: string, topic: string, payload: object) => ({
+    event_id: id,
+    topic,
+    source_event_id: id,
+    payload: JSON.stringify(payload),
+  });
+  const prTopic = "notifications.github.example.fixture.pr.7";
+  const copyTopic = "envoy.ci.copies.example.fixture";
+  const opened = envelope("opened", prTopic, {
+    kind: "pr",
+    action: "opened",
+    repo,
+    number: "7",
+    head_sha: head,
+    head_ref: branch,
+    head_repo: repo,
+    pull_request_id: "81",
+    pull_repository_id: "21",
+  });
+  const settlement = envelope("checks", `${prTopic}.checks`, { sha: head });
+  const suite = { id: 100, head_sha: head, status: "completed", conclusion: "success" };
+  const workflow = {
+    id: 101,
+    head_sha: head,
+    status: "completed",
+    conclusion: "success",
+    run_attempt: 1,
+    check_suite_id: suite.id,
+    path: ".github/workflows/ci.yml",
+    event: "pull_request",
+  };
+  const { relay, log } = await startRelay("envoy-event", server, repo, [
+    envelope("unrelated", "notifications.github.example.fixture.pr.8", {
+      kind: "pr",
+      action: "opened",
+      repo,
+      number: "8",
+      head_sha: head,
+      head_ref: "legion/FOREIGN-1",
+      head_repo: repo,
+    }),
+    envelope("early-workflow", `${copyTopic}.workflow_run.completed`, {
+      action: "completed",
+      repository,
+      workflow_run: workflow,
+    }),
+    opened,
+    opened,
+    envelope("suite", `${copyTopic}.check_suite.completed`, {
+      action: "completed",
+      repository,
+      check_suite: suite,
+    }),
+    envelope("foreign-head", `${prTopic}.checks`, { sha: "b".repeat(40) }),
+    settlement,
+    settlement,
+  ]);
+  try {
+    const status = await relay.exited;
+    expect(await new Response(relay.stderr).text()).toBe("");
+    expect(status).toBe(0);
+    expect(read).toEqual([`/repos/${repo}/pulls/7`, `/repos/${repo}/commits/${head}/check-runs`]);
+    expect(received).toEqual([
+      {
+        event: "pull_request",
+        body: { action: "opened", number: 7, pull_request: pull, repository, sender: pull.user },
+      },
+      { event: "workflow_run", body: { action: "completed", repository, workflow_run: workflow } },
+      { event: "check_suite", body: { action: "completed", repository, check_suite: suite } },
+      {
+        event: "check_run",
+        body: { action: "completed", repository, check_run: seen, sender: { login: "" } },
+      },
+    ]);
+    expect(await Bun.file(log).text()).not.toContain('"error":');
+  } finally {
+    if (relay.exitCode === null) relay.kill("SIGTERM");
     await relay.exited;
     server.stop(true);
   }

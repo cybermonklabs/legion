@@ -23,6 +23,21 @@ The composer requires those stamps for `legion`, `legiond`, `envoy-dispatch`, `e
 `listener-image.txt` records the running listener's local image ID, source commit, and matching executable digest.
 Use the same pinned builds and credentials for the controls and treatment.
 
+### Use the Envoy GitHub feed
+
+The live role drivers take the authorized Envoy GitHub feed as an input through `LEGION_E2E_GITHUB_EVENTS_NATS_URL`.
+Set `LEGION_E2E_GITHUB_EVENTS_NATS_CREDS_FILE` when that read connection uses a NATS credentials file.
+For the smoke repository, the listener publishes `notifications.github.sjawhar.legion-smoke.pr.N` and its descendants, including `notifications.github.sjawhar.legion-smoke.pr.N.checks`.
+It also publishes the repository's `notifications.github.sjawhar.legion-smoke.ci.>` copies.
+The relay subscribes before issue admission because the pull request numbers are assigned during the run.
+It filters the pull family to the fixture's own branch prefix and reads a pull once for each accepted lifecycle change.
+It reads check runs once for an accepted settlement of that pull's current head.
+It takes workflow and check-suite bodies from the Envoy CI copies and resolves a reference through its retained `ENVOY_CI_COPIES` record on the same authorized connection.
+The scratch listener receives those bodies on its existing webhook route.
+`relay.jsonl` records the subscription and forwarded deliveries.
+An idle feed triggers zero GitHub reads from the relay.
+Both live role drivers require this feed before admitting an issue.
+
 ## Capture the single-node cases
 
 Run `retro`, `passing-merger`, and `required-check-refusal` on the single-node rig.
