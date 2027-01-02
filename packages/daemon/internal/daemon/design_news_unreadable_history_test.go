@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -48,13 +49,13 @@ func TestAnUnreadableReviewHistoryIsReadAgainOnceDispatchAnswers(t *testing.T) {
 			}
 
 			const review = "Review the change. Issue: LEGION-600. Phase: reviewing."
-			if err := r.runner.execute(r.ctx, mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
-				Role: claim.RoleReviewer, Generation: 1, Phase: phase.Reviewing, Entry: 1, Task: review}, time.Now())); err != nil {
-				t.Fatalf("run the reviewer's start: %v", err)
+			first, _ := r.says(mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
+				Role: claim.RoleReviewer, Generation: 1, Phase: phase.Reviewing, Entry: 1, Task: review}, time.Now()))
+			if !(strings.Contains(first, "could not be read") || strings.Contains(first, "unreadable")) || !strings.Contains(first, "502 BAD_GATEWAY") {
+				t.Fatalf("the first build = %q, want it to say the review history could not be read, and why", first)
 			}
-			_, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleReviewer))
-			if !found {
-				t.Fatal("the reviewer's start created no claim")
+			if strings.Contains(first, "the first version a person approved") {
+				t.Fatalf("the first build = %q, want no first approval: the history was not read", first)
 			}
 
 			answers = true
@@ -66,13 +67,16 @@ func TestAnUnreadableReviewHistoryIsReadAgainOnceDispatchAnswers(t *testing.T) {
 			}
 
 			const merge = "Merge it."
-			if err := r.runner.execute(r.ctx, mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
-				Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Entry: 1, Task: merge}, time.Now())); err != nil {
-				t.Fatalf("run the merger's start: %v", err)
+			second, news := r.says(mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
+				Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Entry: 1, Task: merge}, time.Now()))
+			if !strings.Contains(second, tc.says) {
+				t.Fatalf("the second build = %q, want it to say %q: Dispatch answered, so the news carries what its history says", second, tc.says)
 			}
-			_, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
-			if !found {
-				t.Fatal("the merger's start created no claim")
+			if strings.Contains(second, "could not be read") || strings.Contains(second, "unreadable") || strings.Contains(second, "502 BAD_GATEWAY") {
+				t.Fatalf("the second build = %q, want no word of the failed read: Dispatch answered", second)
+			}
+			if len(news.Items) != 1 || news.Items[0].From == nil || *news.Items[0].From != tc.before {
+				t.Fatalf("the second build carries %+v, want the spec item from version %d", news.Items, tc.before)
 			}
 			if len(r.client.history) <= designChangesAttempts {
 				t.Fatalf("Dispatch was asked the review history %d times, want more than the %d failed reads: once it answers, the next build reads it again",

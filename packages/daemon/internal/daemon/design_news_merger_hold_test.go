@@ -34,12 +34,9 @@ func TestTheMergersStartWaitsWhileItsMembersChangeSetIsUnrecorded(t *testing.T) 
 	}
 
 	r.record(reconcilePair, "")
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatalf("the merger's start once its news is recorded = %v, want it run", err)
-	}
-	_, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
-	if !found {
-		t.Fatal("the merger's start created no claim")
+	task, news := r.says(row)
+	if !strings.HasPrefix(task, own+"\n\n") || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
+		t.Fatalf("the merger is told %q with the news %+v, want its own text and the spec from 4 to 5", task, news)
 	}
 }
 
@@ -90,19 +87,24 @@ func TestThreeFailedHistoryReadsRecordTheHistoryUnreadWithNoVersionAndReleaseThe
 			len(r.client.changes), designChangesAttempts)
 	}
 
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatalf("the merger's start once the history is recorded unread = %v, want it released", err)
-	}
-	_, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
-	if !found {
-		t.Fatal("the merger's start created no claim")
-	}
+	task, news := r.says(row)
 	for _, want := range []string{"version 5, since a version the daemon could not read",
 		`The version your phase last took could not be read: "Dispatch failed 3 reads of the document's review history, the last with: dispatch: 502 BAD_GATEWAY".`} {
+		if !strings.Contains(task, want) {
+			t.Fatalf("the merger is told %q once the history is recorded unread, want it to say %q", task, want)
+		}
 	}
+	if strings.Contains(task, "first version a person approved") || len(news.Items) != 1 || news.Items[0].HistoryUnread == nil ||
+		!news.Items[0].HistoryUnread.ReadAt.Equal(unread.ReadAt) {
+		t.Fatalf("the merger is told %q with the news %+v, want no first approval and the item with no earlier version, with the unread history", task, news)
+	}
+	news.Items[0].HistoryUnread.ReadAt = unread.ReadAt
 	unknown := heldItem(reconcileRoot, 0)
 	unknown.From = nil
 	unknown.HistoryUnread = &record.DeliveryHistoryUnread{Reason: unread.Reason, ReadAt: unread.ReadAt}
+	if !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{unknown}) {
+		t.Fatalf("the merger is told the news %+v, want the item with no earlier version and the unread history", news.Items)
+	}
 
 	answers = true
 	if err := r.reconcile(0); err != nil {
@@ -196,35 +198,44 @@ func TestAPendingReconcileHoldsTheMergerOffAnUnreadHistoryUntilItReadsItAgain(t 
 		t.Fatalf("after the reconcile the unread history = %+v (held %t) with %d reconciles queued, want it cleared and the row finished",
 			unread, held, r.reconcilesQueued())
 	}
-	if err := r.runner.execute(r.ctx, row); err != nil {
-		t.Fatalf("the merger's start once the reconcile read the history = %v, want it released", err)
-	}
-	_, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
-	if !found {
-		t.Fatal("the merger's start created no claim")
+	task, news := r.says(row)
+	if !strings.Contains(task, "version 5, since version 3, which your phase last took") || strings.Contains(task, "could not be read") ||
+		strings.Contains(task, "502 BAD_GATEWAY") || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 3)}) {
+		t.Fatalf("once the reconcile read the history the merger is told %q with the news %+v, want the spec from version 3, which the history gave, and no word of the old failure", task, news)
 	}
 }
 
-func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T) {
+func TestAMergerReleasedOnAnUnreadHistoryIsToldWhatTheRecordSaysWhenItCanListen(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name    string
-		answers bool
-		says    []string
-		never   []string
-		rekeyed bool
+		name   string
+		then   func(t *testing.T, r *newsReconcileRig, answers *bool)
+		says   []string
+		never  []string
+		from   *int
+		unread bool
 	}{
-		{name: "Dispatch answered and the pair is recorded", answers: true, rekeyed: true,
-			says:  []string{"version 5, since version 3, which your phase last took", `"Design" changed`},
-			never: []string{"could not be read", "502 BAD_GATEWAY"}},
-		{name: "a reconcile is pending while Dispatch still fails", answers: false,
+		{name: "nothing read the history since",
 			says: []string{"version 5, since a version the daemon could not read",
 				`The version your phase last took could not be read: "Dispatch failed 3 reads of the document's review history, the last with: dispatch: 502 BAD_GATEWAY".`},
-			never: []string{"first version a person approved"}},
+			never: []string{"first version a person approved"}, unread: true},
+		{name: "Dispatch answered and the pair is recorded",
+			then: func(t *testing.T, r *newsReconcileRig, answers *bool) {
+				*answers = true
+				if err := r.reconcile(0); err != nil {
+					t.Fatalf("reconcile once Dispatch answers: %v", err)
+				}
+				if took, _ := r.toldOf(reconcileRoot, record.AudienceHolder).Took(record.DesignStepSpec); took != 3 {
+					t.Fatalf("the merger's told version once Dispatch answered = %d, want 3: the case's own premise", took)
+				}
+			},
+			says:  []string{"version 5, since version 3, which your phase last took", `"Design" changed`},
+			never: []string{"could not be read", "502 BAD_GATEWAY"}, from: new(3)},
+		{name: "a reconcile is pending, which reads the history again",
+			then: func(_ *testing.T, r *newsReconcileRig, _ *bool) { r.queueReconcile(0) }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsReconcileRig(t)
-			_ = &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: r.runner.gatedSteps, dispatchProject: "LEGION", log: quietLogger()}
 			r.member(reconcileRoot, "", phase.Merging)
 			r.told(reconcileRoot, record.AudienceHolder, -1)
 			r.holder(reconcileRoot, claim.RoleMerger, supervise.StateQueued, 0)
@@ -238,55 +249,42 @@ func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T
 			for attempts := range designChangesAttempts {
 				_ = r.reconcile(attempts)
 			}
-			const own = "Merge it."
-			if err := r.runner.execute(r.ctx, mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
-				Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Entry: 1, Task: own}, time.Now())); err != nil {
-				t.Fatalf("the merger's start on the unread history = %v, want it released", err)
-			}
-			_, found := r.sup.Machine(mustClaimToken(t, reconcileRoot, claim.RoleMerger))
-			if !found {
-				t.Fatal("the merger's start created no claim")
+			start := enqueueID(t, r.pool, r.records, mustOutboxRow(t, reconcileRoot, record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
+				Role: claim.RoleMerger, Generation: 1, Phase: phase.Merging, Entry: 1, Task: "Merge it."}, time.Now()))
+			runLeased(t, r.runner, start)
+			if spawns := len(r.rt.CallsOf("Spawn")) + len(r.rt.CallsOf("Resume")); spawns != 1 {
+				t.Fatalf("the merger's start on the unread history launched %d sessions, want it released", spawns)
 			}
 
-			answers = tc.answers
-			if tc.answers {
-				if err := r.reconcile(0); err != nil {
-					t.Fatalf("reconcile once Dispatch answers: %v", err)
-				}
-				if took, _ := r.toldOf(reconcileRoot, record.AudienceHolder).Took(record.DesignStepSpec); took != 3 {
-					t.Fatalf("the merger's told version once Dispatch answered = %d, want 3: the case's own premise", took)
-				}
-			} else {
-				r.queueReconcile(0)
+			if tc.then != nil {
+				tc.then(t, r, &answers)
 			}
 
-			_, conn := connectWorker(t, r.ctx, r.sup, reconcileRoot, claim.RoleMerger)
-			prompts := conn.Prompts()
-			if len(prompts) != 1 {
-				t.Fatalf("the merger's prompts = %+v, want its task, once", prompts)
-			}
-			message := prompts[0].Message
-			if !strings.HasPrefix(message, own+"\n\n") {
-				t.Fatalf("the merger's task sent = %q, want its own text and the news its start attached, never the bare text", message)
-			}
+			message, told := wordsOfStart(t, r.runner, start)
 			for _, want := range tc.says {
 				if !strings.Contains(message, want) {
-					t.Fatalf("the merger's task sent = %q, want it to say %q", message, want)
+					t.Fatalf("the merger is told %q, want it to say %q", message, want)
 				}
 			}
 			for _, never := range tc.never {
 				if strings.Contains(message, never) {
-					t.Fatalf("the merger's task sent = %q, want no %q", message, never)
+					t.Fatalf("the merger is told %q, want no %q", message, never)
 				}
 			}
-			var carried record.DeliveryNews
-			switch item := carried.Items; {
-			case len(item) != 1:
-				t.Fatalf("the sent delivery carries %+v, want the one item", item)
-			case tc.rekeyed && (item[0].From == nil || *item[0].From != 3 || item[0].HistoryUnread != nil):
-				t.Fatalf("the sent delivery carries %+v, want the item re-keyed to version 3 with no unread history", item[0])
-			case !tc.rekeyed && (item[0].From != nil || item[0].HistoryUnread == nil || !strings.Contains(item[0].HistoryUnread.Reason, "502 BAD_GATEWAY")):
-				t.Fatalf("the sent delivery carries %+v, want the item as attached, with its unread history", item[0])
+			if tc.says == nil {
+				if took, known := r.toldOf(reconcileRoot, record.AudienceHolder).Took(record.DesignStepSpec); message != "" || known {
+					t.Fatalf("the merger is told %q and its record says that it took version %d (known %t), want the news owed until the history is read",
+						message, took, known)
+				}
+				return
+			}
+			if len(told.Items) != 1 {
+				t.Fatalf("the merger is told the news %+v, want the one item", told.Items)
+			}
+			item := told.Items[0]
+			if !reflect.DeepEqual(item.From, tc.from) || (item.HistoryUnread != nil) != tc.unread ||
+				tc.unread && !strings.Contains(item.HistoryUnread.Reason, "502 BAD_GATEWAY") {
+				t.Fatalf("the merger is told %+v, want it since %v, with its unread history %t", item, tc.from, tc.unread)
 			}
 		})
 	}

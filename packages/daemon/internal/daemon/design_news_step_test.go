@@ -1,15 +1,14 @@
 package daemon
 
 import (
-	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -47,14 +46,25 @@ func TestDesignNewsReachesTheRoleOfARunningPlanRoleStep(t *testing.T) {
 
 	r.told(reconcileRoot, record.AudienceArchitect, 4)
 	r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 4, To: 5}, "")
-	_, err := json.Marshal(record.DeliveryNews{Task: "A person approved a new version of the design of " + reconcileRoot + ".",
-		Items: []record.DeliveryNewsItem{newsItem(reconcileRoot, record.AudienceArchitect, record.DesignStepSpec, reconcileDoc, 4, 5)}})
-	if err != nil {
-		t.Fatal(err)
+	summary := r.architectStart().task
+	prefix := "- " + reconcileChild + ", in step: "
+	for _, line := range strings.Split(summary, "\n") {
+		if strings.HasPrefix(line, prefix) {
+			if want := "; a task tells its checker now."; !strings.HasSuffix(line, want) {
+				t.Fatalf("the summary's line of %s = %q, want it to end %q", reconcileChild, line, want)
+			}
+			return
+		}
 	}
-	_ = &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(),
-		dispatchProject: "LEGION", log: quietLogger()}
-	_ = supervise.Claim{Token: mustClaimToken(t, reconcileRoot, claim.RoleArchitect), Project: "legion", Tree: reconcileRoot,
-		Issue: reconcileRoot, Role: claim.RoleArchitect}
-	t.Fatalf("summary =, want a line for %s", reconcileChild)
+	t.Fatalf("summary = %q, want a line for %s", summary, reconcileChild)
+}
+
+func (r *newsReconcileRig) architectStart() startNews {
+	r.t.Helper()
+	started, err := r.runner.newsForStart(r.ctx, *readIssue(r.t, r.pool, reconcileRoot), record.SuperviseRequest{Op: "start", Tree: reconcileRoot,
+		Role: claim.RoleArchitect, Generation: 1, News: true}, mustClaimToken(r.t, reconcileRoot, claim.RoleArchitect))
+	if err != nil {
+		r.t.Fatalf("compute what the root architect's start of news says: %v", err)
+	}
+	return started
 }

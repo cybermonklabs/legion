@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -31,10 +32,7 @@ func TestEveryBuilderRecordsExactlyTheNewsItsTextNames(t *testing.T) {
 	r.record(record.VersionPair{ArtifactID: reconcileDoc, From: 3, To: 5}, "")
 	childToken := r.holder(reconcileChild, claim.RoleImplementer, supervise.StateIdle, 1)
 	rootToken := mustClaimToken(t, reconcileRoot, claim.RoleArchitect)
-	childClaim := supervise.Claim{Token: childToken, Project: "legion", Tree: reconcileRoot, Issue: reconcileChild, Role: claim.RoleImplementer}
-	rootClaim := supervise.Claim{Token: rootToken, Project: "legion", Tree: reconcileRoot, Issue: reconcileRoot, Role: claim.RoleArchitect}
-	_ = &workflowRuntime{pool: r.pool, records: r.records, gatedSteps: config.DesignGateRootIssues.Steps(),
-		dispatchProject: "LEGION", log: quietLogger()}
+	steps := config.DesignGateRootIssues.Steps()
 
 	start := func(issue record.Issue, token claim.Token, request record.SuperviseRequest) startNews {
 		t.Helper()
@@ -49,41 +47,34 @@ func TestEveryBuilderRecordsExactlyTheNewsItsTextNames(t *testing.T) {
 	alone := start(child, childToken, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleImplementer,
 		Phase: phase.Implementing, Generation: 1, News: true})
 
-	at := time.Date(2026, 11, 17, 9, 0, 0, 0, time.UTC)
-	kept := record.DecisionMark{Issue: reconcileRoot, Ref: "dispatch://LEGION-600/ask/ask-0001", Decision: record.DecisionAskAnswered,
-		Actor: "user:alice", At: at}
-	replaced := record.DecisionMark{Issue: reconcileRoot, Ref: "dispatch://LEGION-600/ask/ask-0002", Decision: record.DecisionAskAnswered,
-		Actor: "user:alice", At: at.Add(time.Minute)}
-	if _, err := r.pool.Exec(r.ctx, `insert into parked_decisions (issue, ref, decision, actor, at, held_by_claim, held_by_delivery)
-		values ($1, $2, $3, $4, $5, $6, 'outbox:7'), ($1, $7, $3, $4, $8, null, null)`,
-		reconcileRoot, kept.Ref, string(kept.Decision), kept.Actor, kept.At, string(rootToken), replaced.Ref, at.Add(time.Hour)); err != nil {
-		t.Fatalf("keep the root's decisions, the first held by the architect's task: %v", err)
-	}
-	_, err := json.Marshal(record.KeptDecisions{Decisions: []record.DecisionMark{kept, replaced}})
-	if err != nil {
-		t.Fatal(err)
-	}
 	architect := start(root, rootToken, record.SuperviseRequest{Op: "start", Tree: reconcileRoot, Role: claim.RoleArchitect,
-		Generation: 1, Entry: 1, Task: "A person decided on the tree while nobody could hear them: " + kept.Ref + " and " + replaced.Ref + "."})
-	if !strings.Contains(architect.task, replaced.Ref) || len(architect.news) == 0 {
-		t.Fatalf("the architect's entry start = %q carrying %s, want it naming both decisions and carrying news: the case's premise",
-			architect.task, architect.news)
-	}
+		Generation: 1, Entry: 1, Task: "Take the tree up."})
 
 	for _, built := range []struct {
 		name  string
-		claim supervise.Claim
+		token claim.Token
 		task  string
 		news  []byte
 	}{
-		{"a phase entry's start", childClaim, entry.task, entry.news},
-		{"a start queued for news alone", childClaim, alone.task, alone.news},
-		{"the root architect's entry start", rootClaim, architect.task, architect.news},
-		{"the send of a held task again", childClaim},
-		{"the narrowing of a root architect's held task", rootClaim},
+		{"a phase entry's start", childToken, entry.task, entry.news},
+		{"a start queued for news alone", childToken, alone.task, alone.news},
+		{"the root architect's entry start", rootToken, architect.task, architect.news},
 	} {
 		t.Run(built.name, func(t *testing.T) {
 			wantTextNamesExactly(t, built.task, built.news)
+			var recorded record.DeliveryNews
+			if err := json.Unmarshal(built.news, &recorded); err != nil {
+				t.Fatalf("decode the recorded news %s: %v", built.news, err)
+			}
+			var again renderedNews
+			r.inTx(func(tx pgx.Tx) (err error) {
+				again, err = renderNews(r.ctx, tx, r.records, steps, built.token, recorded, nil, false, time.Now)
+				return err
+			})
+			if again.task != built.task || !bytes.Equal(again.news, built.news) {
+				t.Fatalf("rendering the recorded news again gives %q carrying %s, want the builder's own text %q and news %s",
+					again.task, again.news, built.task, built.news)
+			}
 		})
 	}
 }

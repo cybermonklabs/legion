@@ -114,19 +114,22 @@ func TestNewsRuleALookBesideAStartThatFindsNothing(t *testing.T) {
 		t.Fatal("UNKNOWN: the end of the start of news was not reached")
 	}
 	t.Logf("OBSERVED: the look beside the start that has begun queued a start of its own: %t", queued)
-	r.takesItsTasks()
+	r.hearsWhatWaits()
 	looks, starts, messages := r.left()
-	t.Logf("OBSERVED: told of version %d, holds; %d looks, %d starts, %d messages wait", r.architectTook(), looks, starts, messages)
+	t.Logf("OBSERVED: told of version %d; %d looks, %d starts, %d messages wait", r.architectTook(), looks, starts, messages)
 	if r.architectTook() != 6 {
 		t.Fatalf("version 6 is owed and the architect took version %d; %d looks, %d starts and %d messages wait", r.architectTook(),
 			looks, starts, messages)
 	}
 }
 
-// anErrorThatCannotClearFailsIt ends a turn that ran no prompt of the daemon's with a refusal of the provider that
-// cannot clear, which fails the architect. Launch failures fail no architect: it retries them without a bound.
-func (r *newsRuleRig) anErrorThatCannotClearFailsIt() {
+// aSessionConflictFailsIt tells the architect's machine that its session name belongs to another claim, which fails it.
+// Launch failures fail no architect: it retries them without a bound.
+func (r *newsRuleRig) aSessionConflictFailsIt() {
 	r.t.Helper()
+	if err := r.machine.Handle(r.ctx, supervise.SessionConflict{Claim: r.token, Reason: "the session name is another claim's"}); err != nil {
+		r.t.Fatal(err)
+	}
 	testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
 	if held := r.machine.Claim(); held.State != supervise.StateFailed {
 		r.t.Fatalf("UNKNOWN: the architect is %s (%q), want failed", held.State, held.Failure)
@@ -141,7 +144,7 @@ func (r *newsRuleRig) aPersonStartsItAgain() {
 }
 
 // comesBackBy gives the architect's machine the request of a person, lets the session that it starts answer and say that
-// it is ready, and lets each typed task it then holds become a turn.
+// it is ready, and runs the rows that wait.
 func (r *newsRuleRig) comesBackBy(request supervise.Event) {
 	r.t.Helper()
 	if err := r.machine.Handle(r.ctx, request); err != nil {
@@ -150,11 +153,11 @@ func (r *newsRuleRig) comesBackBy(request supervise.Event) {
 	r.connect(pathRoot, claim.RoleArchitect)
 	applyFact(r.t, r.pool, "supervise", fmt.Sprintf("supervise:%s:%d:ready", r.token, r.machine.Claim().Generation),
 		intake.ClaimReady{Issue: pathRoot, Role: claim.RoleArchitect, Launch: r.machine.Claim().Generation}, r.engine, r.admission)
-	r.takesItsTasks()
+	r.hearsWhatWaits()
 }
 
-// takesItsTasks lets each typed task that the architect holds become a turn, and runs the rows that wait.
-func (r *newsRuleRig) takesItsTasks() {
+// hearsWhatWaits runs the rows that wait for the architect until none of them is left to another.
+func (r *newsRuleRig) hearsWhatWaits() {
 	r.t.Helper()
 	for range 4 {
 		testwait.Returns(r.t, "the machine's decisions in flight to end", r.machine.Wait)
@@ -175,7 +178,7 @@ func (r *newsRuleRig) wantsTold(before, version int) {
 	}
 }
 
-// TestNewsRuleAnApprovalWhileTheArchitectIsFailed: a provider's refusal fails the architect while nothing waits for it,
+// TestNewsRuleAnApprovalWhileTheArchitectIsFailed: a session conflict fails the architect while nothing waits for it,
 // a version is approved, the look passes the failed architect by, and a person starts the architect again. Its claim
 // leaves failed, and that has to look again.
 func TestNewsRuleAnApprovalWhileTheArchitectIsFailed(t *testing.T) {
@@ -183,9 +186,9 @@ func TestNewsRuleAnApprovalWhileTheArchitectIsFailed(t *testing.T) {
 	r := newNewsRuleRig(t)
 	before := len(r.sent)
 	if looks, starts, messages := r.left(); looks+starts+messages != 0 {
-		t.Fatalf("UNKNOWN: %d looks, %d starts, %d messages wait and it holds, want nothing", looks, starts, messages)
+		t.Fatalf("UNKNOWN: %d looks, %d starts, %d messages wait, want nothing", looks, starts, messages)
 	}
-	r.anErrorThatCannotClearFailsIt()
+	r.aSessionConflictFailsIt()
 	r.approves(5)
 	for range 3 {
 		r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
@@ -196,7 +199,7 @@ func TestNewsRuleAnApprovalWhileTheArchitectIsFailed(t *testing.T) {
 	r.wantsTold(before, 5)
 }
 
-// TestNewsRuleAFailedArchitectAndANewerVersion: news waits, a provider's refusal fails the architect, a newer version is
+// TestNewsRuleAFailedArchitectAndANewerVersion: news waits, a session conflict fails the architect, a newer version is
 // approved, and a person starts the architect again.
 func TestNewsRuleAFailedArchitectAndANewerVersion(t *testing.T) {
 	t.Parallel()
@@ -204,7 +207,7 @@ func TestNewsRuleAFailedArchitectAndANewerVersion(t *testing.T) {
 	before := len(r.sent)
 	r.approves(5)
 	r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
-	r.anErrorThatCannotClearFailsIt()
+	r.aSessionConflictFailsIt()
 	r.approves(6)
 	for range 3 {
 		r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
@@ -289,7 +292,7 @@ func TestNewsRuleAPersonStopsTheFailedArchitect(t *testing.T) {
 	t.Parallel()
 	r := newNewsRuleRig(t)
 	before := len(r.sent)
-	r.anErrorThatCannotClearFailsIt()
+	r.aSessionConflictFailsIt()
 	r.approves(5)
 	r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
 	if err := r.machine.Handle(r.ctx, supervise.RequestStop{Claim: r.token, By: supervise.AskedByOperator, Asked: true}); err != nil {
@@ -303,7 +306,7 @@ func TestNewsRuleAPersonStopsTheFailedArchitect(t *testing.T) {
 		r.runs(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
 	}
 	if held := r.machine.Claim(); held.State != supervise.StateQueued || !held.StopHolds() {
-		t.Fatalf("after the stop the architect is %s, its stop holds: %t, and it holds; want it to stay stopped with nothing",
+		t.Fatalf("after the stop the architect is %s and its stop holds: %t; want it to stay stopped",
 			held.State, held.StopHolds())
 	}
 	r.comesBackBy(supervise.RequestAskedRetry{Claim: r.token, By: supervise.AskedByOperator})

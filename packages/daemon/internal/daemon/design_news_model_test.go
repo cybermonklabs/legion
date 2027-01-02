@@ -1,39 +1,35 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math/rand/v2"
 	"os"
-	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/documents"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
+
+// newsModelSeeds run the model where no seed and no count of runs is named.
+var newsModelSeeds = []int64{2, 5, 35}
 
 func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 	t.Parallel()
 	steps := keptPropertyEnv(t, "LEGION_NEWS_MODEL_STEPS", 40)
-	seeds := []int64{newsModelCISeed, newsModelReplacementSeed, newsModelReadmissionSeed}
+	seeds := newsModelSeeds
 	if named := os.Getenv("LEGION_NEWS_MODEL_SEED"); named != "" {
 		seed, err := strconv.ParseInt(named, 10, 64)
 		if err != nil {
@@ -41,41 +37,31 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 		}
 		seeds = []int64{seed}
 	} else if count := keptPropertyEnv(t, "LEGION_NEWS_MODEL_RUNS", 0); count > 0 {
-		seeds = seeds[:0]
+		seeds = nil
 		for seed := int64(1); seed <= int64(count); seed++ {
 			seeds = append(seeds, seed)
 		}
 	}
 	var mu sync.Mutex
 	counts := map[string]int{}
-	var ambiguous newsModelAmbiguity
 	for _, seed := range seeds {
 		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
 			m := newNewsModel(t, seed)
 			m.drive(steps)
 			m.quiesce()
-			t.Logf("seed %d ran %d kinds of step: %v; %s; %d looks at the news", seed, len(m.kinds), m.ran, m.ambiguity, m.looks)
+			t.Logf("seed %d ran %d kinds of step: %v; %d looks at the news", seed, len(m.ran), m.ran, m.looks)
 			mu.Lock()
 			defer mu.Unlock()
 			for op, n := range m.ran {
 				counts[op] += n
 			}
-			ambiguous.add(m.ambiguity)
 		})
 	}
-	t.Logf("%d runs of %d steps; steps run: %v; %s", len(seeds), steps, counts, ambiguous)
-}
-
-func TestTheBoundOfAConfirmationARestartLeftInDoubtSendsTheReviewerItsTaskAgain(t *testing.T) {
-	t.Parallel()
-	m := newNewsModel(t, 0)
-	m.direct("approve-changed", "reconcile", "starts", "turn-start", "fail-writes", "provider-error", "restart")
-	rev := m.reviewer
-	if ladder := m.clock.armedLadder(); rev.turn != "" || rev.next != "" || ladder {
-		m.fail("after the restart the reviewer's agent holds %q in a turn and %q not started, and a ladder wait is armed: %t; want nothing but the bound to send the task",
-			rev.turn, rev.next, ladder)
+	t.Logf("%d runs of %d steps; steps run: %v", len(seeds), steps, counts)
+	if !t.Failed() && os.Getenv("LEGION_NEWS_MODEL_SEED") == "" && (counts[newsModelTold] == 0 || counts[newsModelRepeated] == 0) {
+		t.Fatalf("UNKNOWN: the runs told an agent news %d times and repeated a text %d times, want both: the test's own premise",
+			counts[newsModelTold], counts[newsModelRepeated])
 	}
-	m.quiesce()
 }
 
 func TestTheModelsReadmissionRelaunchesAnIdleReviewerThroughItsTaskLaunch(t *testing.T) {
@@ -83,8 +69,12 @@ func TestTheModelsReadmissionRelaunchesAnIdleReviewerThroughItsTaskLaunch(t *tes
 	m := newNewsModel(t, 0)
 	holdWorkerLaunches(t, m.r.ctx, m.r.pool, nil)
 	if held := m.reviewer.machine.Claim(); held.State == supervise.StateWorking {
+		m.fail("the reviewer is %s before the re-admission, want it at rest: the case's own premise", held.State)
 	}
-	m.readmit()
+	if confirmed := m.readmit(); confirmed != 1 {
+		m.fail("the re-admission of the tree confirmed %d launches of the idle reviewer's task, want one", confirmed)
+	}
+	m.quiesce()
 }
 
 // TestTheModelsFailedArchitectHearsTheNewsItMissedOnItsRetry: a version is approved while the root's architect is
@@ -94,7 +84,7 @@ func TestTheModelsFailedArchitectHearsTheNewsItMissedOnItsRetry(t *testing.T) {
 	t.Parallel()
 	m := newNewsModel(t, 0)
 	m.architectFaults = true
-	m.direct("approve-changed", "reconcile", "root-task", "root-task-result", "architect-fails", "approve-changed")
+	m.direct("approve-changed", "reconcile", "root-task", "architect-hears", "architect-fails", "approve-changed")
 	looks := func() int { return len(m.r.held(ofKind(record.OutboxKindDesignChanges))) }
 	for range 4 {
 		if looks() == 0 {
@@ -102,37 +92,35 @@ func TestTheModelsFailedArchitectHearsTheNewsItMissedOnItsRetry(t *testing.T) {
 		}
 		m.direct("reconcile")
 	}
-	a := m.architect
-	if took, _ := m.r.toldOf(pathRoot, record.AudienceArchitect).Took(record.DesignStepSpec); looks() != 0 || took == m.latest {
+	took := func() int {
+		version, _ := m.r.toldOf(pathRoot, record.AudienceArchitect).Took(record.DesignStepSpec)
+		return version
+	}
+	if looks() != 0 || took() == m.latest {
 		m.fail("UNKNOWN: before the retry %d looks wait and the failed architect took version %d of %d, want no look and the version untold",
-			looks(), took, m.latest)
+			looks(), took(), m.latest)
 	}
 	m.direct("architect-retry")
 	if looks() != 1 {
 		m.fail("after a person's retry of the failed architect %d looks at the news wait, want the one that the retry queued", looks())
 	}
 	for range 12 {
-		held := m.r.observe()
-		switch {
-		case a.turn != "":
-			m.direct("root-task-result")
-		case a.next != "":
-			m.direct("architect-turn-start")
-		case slices.ContainsFunc(held, ofKind(record.OutboxKindDesignChanges)):
+		switch enabled := m.enabled(); {
+		case slices.Contains(enabled, "architect-hears"):
+			m.direct("architect-hears")
+		case slices.Contains(enabled, "reconcile"):
 			m.direct("reconcile")
-		case slices.ContainsFunc(held, architectNewsStarts):
+		case slices.Contains(enabled, "architect-starts"):
 			m.direct("architect-starts")
 		}
 	}
-	if took, _ := m.r.toldOf(pathRoot, record.AudienceArchitect).Took(record.DesignStepSpec); took != m.latest {
-		m.fail("the retried architect took version %d and never heard version %d; its agent holds %q in a turn and %q not started, outbox %s",
-			took, m.latest, a.turn, a.next, m.outboxRows())
+	if took() != m.latest {
+		m.fail("the retried architect took version %d and never heard version %d; outbox %s", took(), m.latest, m.outboxRows())
 	}
 	m.quiesce()
 }
 
-// newsModelRetrySeeds run the model with the root's architect failing, a person retrying it, and its news starts and
-// turns.
+// newsModelRetrySeeds run the model with the root's architect failing, a person retrying it, and its starts.
 var newsModelRetrySeeds = []int64{1, 2, 3, 4, 5, 6}
 
 func TestTheModelsFailedArchitectsAndTheirRetriesComeToRest(t *testing.T) {
@@ -165,83 +153,16 @@ func TestTheModelsFailedArchitectsAndTheirRetriesComeToRest(t *testing.T) {
 	}
 }
 
-const newsModelCISeed = 35
-
-const newsModelReplacementSeed = 5
-
-// newsModelReadmissionSeed re-admits the tree while the reviewer holds the task of its entry untaken, then
-// approves newer versions: the reviewer's step runs on through a task launch, and the news reaches it only
-// once that launch takes the step's entry.
-const newsModelReadmissionSeed = 2
-
-var errModelWrite = errors.New("the claim store refused this write")
-
-type newsModelStore struct {
-	*store.Store
-	refusing claim.Token
-	mu       sync.Mutex
-	fails    int
-	spent    int
-	landed   []newsModelWrite
-}
-
-type newsModelWrite struct {
-	token claim.Token
-}
-
-func (s *newsModelStore) refuse(n int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.fails = n
-}
-
-func (s *newsModelStore) armed() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.fails
-}
-
-func (s *newsModelStore) spentCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.spent
-}
-
-func (s *newsModelStore) take(token claim.Token) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.fails > 0 && token == s.refusing {
-		s.fails--
-		s.spent++
-		return errModelWrite
-	}
-	return nil
-}
-
-func (s *newsModelStore) drain() []newsModelWrite {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	landed := s.landed
-	s.landed = nil
-	return landed
-}
-
-func (s *newsModelStore) MarkDeliveryRan(ctx context.Context, token claim.Token, id string) error {
-	if err := s.take(token); err != nil {
-		return err
-	}
-	_, found, err := s.Store.ReadClaim(ctx, token)
-	if err != nil || !found {
-		return fmt.Errorf("read back the delivery %s marked on %s: found %t, %v", id, token, found, err)
-	}
-	return nil
-}
-
 const newsModelUnknown = -1
 
 const newsModelAny = -2
 
 const newsModelNoOpening = -1
+
+const (
+	newsModelTold     = "messages that told news"
+	newsModelRepeated = "texts sent again after a send that failed"
+)
 
 type newsModelLink struct{ from, to int }
 
@@ -252,113 +173,42 @@ func (l newsModelLink) String() string {
 	return fmt.Sprintf("%d→%d", l.from, l.to)
 }
 
-func newsModelClosure(base int, links []newsModelLink) (int, bool) {
-	took, known := base, base != newsModelUnknown
-	for moved := true; moved; {
-		moved = false
-		for _, link := range links {
-			if (link.from == newsModelAny || (known && link.from <= took)) && (!known || link.to > took) {
-				took, known, moved = link.to, true, true
-			}
-		}
-	}
-	return took, known
-}
-
-type newsModelPrompt struct {
-	text         string
-	run          int
-	gen, treeGen uint64
-	record       claim.Agent
-	pairs        []newsModelLink
-	opening      int
-	entry        int64
-	process      uint64
-	news         []byte
-}
-
-// sameNewsModelNews compares the news of two sends as the daemon does: as JSON values, not as bytes.
-func sameNewsModelNews(a, b []byte) bool {
-	var x, y any
-	if len(a) == 0 || len(b) == 0 {
-		return len(a) == len(b)
-	}
-	return json.Unmarshal(a, &x) == nil && json.Unmarshal(b, &y) == nil && reflect.DeepEqual(x, y)
-}
-
-func (p *newsModelPrompt) tells() bool { return len(p.pairs) > 0 || p.opening != newsModelNoOpening }
-
 type newsModelRow struct {
 	name     string
 	issue    string
 	audience record.DesignAudience
 	agents   []*newsModelAgent
-	run      int
 	records  []*newsModelRecord
-	prompts  map[string]*newsModelPrompt
 }
 
+// newsModelRecord is what the record has to say of one reader of the news: the version that it took, and the openings
+// of the gate that it was told of, or that never reached it.
 type newsModelRecord struct {
-	agent     claim.Agent
-	written   bool
-	base      int
-	final     []newsModelLink
-	cleared   map[int]bool
-	told      map[int]bool
-	openSeq   int
-	inherited *newsModelInherited
-}
-
-type newsModelInherited struct {
-	base    int
-	told    bool
-	seq     int
-	credits []newsModelInheritedCredit
-}
-
-type newsModelInheritedCredit struct {
-	token       claim.Token
-	confirmedAt time.Time
-	links       []newsModelLink
-	opens       map[int]bool
-}
-
-func (rec *newsModelRecord) start() {
-	in := rec.inherited
-	var links []newsModelLink
-	told := in.told
-	for _, credit := range in.credits {
-		links = append(links, credit.links...)
-		told = told || credit.opens[in.seq]
-	}
-	rec.base, _ = newsModelClosure(in.base, links)
-	rec.told[in.seq] = told
+	agent   claim.Agent
+	written bool
+	took    int
+	told    map[int]bool
+	openSeq int
 }
 
 type newsModelAgent struct {
-	name       string
-	row        *newsModelRow
-	role       claim.Role
-	token      claim.Token
-	machine    *supervise.Machine
-	conn       *fake.Conn
-	seen       int
-	next       string
-	turn       string
-	messages   int
-	took       []string
-	errored    map[string]bool
-	superseded map[string]bool
-	ranAt      map[string]int
-	finalized  map[string]bool
-	lost       map[string]bool
-	carried    []byte
-	behind     *newsModelStored
-	lagged     bool
+	name     string
+	row      *newsModelRow
+	role     claim.Role
+	token    claim.Token
+	machine  *supervise.Machine
+	messages int
+	// written holds each message whose send failed after its text was written.
+	written map[int64]newsModelText
+}
+
+type newsModelText struct {
+	text string
+	news bool
 }
 
 func newNewsModelRow(name, issue string, audience record.DesignAudience, agents ...claim.Agent) *newsModelRow {
-	row := &newsModelRow{name: name, issue: issue, audience: audience, prompts: map[string]*newsModelPrompt{}}
+	row := &newsModelRow{name: name, issue: issue, audience: audience}
 	for _, agent := range agents {
 		row.record(agent)
 	}
@@ -371,7 +221,7 @@ func (r *newsModelRow) record(agent claim.Agent) *newsModelRecord {
 			return rec
 		}
 	}
-	rec := &newsModelRecord{agent: agent, base: newsModelUnknown, cleared: map[int]bool{}, told: map[int]bool{}}
+	rec := &newsModelRecord{agent: agent, took: newsModelUnknown, told: map[int]bool{}}
 	r.records = append(r.records, rec)
 	return rec
 }
@@ -396,47 +246,12 @@ func (r *newsModelRow) recordName(rec *newsModelRecord) string {
 }
 
 func (r *newsModelRow) agent(t *testing.T, name string, role claim.Role) *newsModelAgent {
-	a := &newsModelAgent{name: name, row: r, role: role, token: mustClaimToken(t, r.issue, role), errored: map[string]bool{},
-		superseded: map[string]bool{}, ranAt: map[string]int{}, finalized: map[string]bool{}, lost: map[string]bool{}}
+	a := &newsModelAgent{name: name, row: r, role: role, token: mustClaimToken(t, r.issue, role), written: map[int64]newsModelText{}}
 	r.agents = append(r.agents, a)
 	return a
 }
 
 func (a *newsModelAgent) reads() *newsModelRecord { return a.row.reads(claim.Agent(a.role)) }
-
-func (r *newsModelRow) readPrompts(rec *newsModelRecord, keep func(a *newsModelAgent, id string) bool) []*newsModelPrompt {
-	var read []*newsModelPrompt
-	for _, a := range r.agents {
-		ids := slices.Clone(a.took)
-		if a.turn != "" {
-			ids = append(ids, a.turn)
-		}
-		for _, id := range ids {
-			if p := r.prompts[id]; p != nil && p.run == r.run && p.record == rec.agent && keep(a, id) {
-				read = append(read, p)
-			}
-		}
-	}
-	return read
-}
-
-func (r *newsModelRow) toldPrompts(rec *newsModelRecord, lagging bool) []*newsModelPrompt {
-	told := r.readPrompts(rec, func(*newsModelAgent, string) bool { return true })
-	if lagging {
-		for _, a := range r.agents {
-			for id := range a.errored {
-				if p := r.prompts[id]; p != nil && p.run == r.run && p.record == rec.agent {
-					told = append(told, p)
-				}
-			}
-		}
-	}
-	return told
-}
-
-func (r *newsModelRow) creditedPrompts(rec *newsModelRecord) []*newsModelPrompt {
-	return r.readPrompts(rec, func(a *newsModelAgent, id string) bool { return !a.superseded[id] && !a.lost[id] })
-}
 
 var (
 	newsModelHolderPair      = regexp.MustCompile(`version (\d+), since version (\d+), which your phase last took`)
@@ -466,82 +281,30 @@ func (r *newsModelRow) named(text string) ([]newsModelLink, bool) {
 	return pairs, strings.Contains(text, "The design gate of "+pathRoot+" opened:")
 }
 
-type newsModelAmbiguity struct {
-	steps, stretches, longest, open int
-}
-
-func (a *newsModelAmbiguity) step(ambiguous bool) {
-	if !ambiguous {
-		a.open = 0
-		return
-	}
-	a.steps++
-	a.open++
-	if a.open == 1 {
-		a.stretches++
-	}
-	a.longest = max(a.longest, a.open)
-}
-
-func (a *newsModelAmbiguity) add(b newsModelAmbiguity) {
-	a.steps += b.steps
-	a.stretches += b.stretches
-	a.longest = max(a.longest, b.longest)
-}
-
-func (a newsModelAmbiguity) String() string {
-	mean := 0.0
-	if a.stretches > 0 {
-		mean = float64(a.steps) / float64(a.stretches)
-	}
-	return fmt.Sprintf("ambiguous steps %d in %d stretches (mean %.1f, longest %d steps until settled)", a.steps, a.stretches, mean, a.longest)
-}
-
 type newsModel struct {
-	t      *testing.T
-	seed   int64
-	rng    *rand.Rand
-	r      *newsPathRig
-	claims *newsModelStore
-	clock  *heldClock
-	step   int
-	trace  []string
-	ran    map[string]int
-	kinds  map[string]bool
+	t     *testing.T
+	seed  int64
+	rng   *rand.Rand
+	r     *newsPathRig
+	step  int
+	trace []string
+	ran   map[string]int
 
 	latest                      int
 	decisionOnly                map[int]bool
 	childGen, rootGen           uint64
 	clears, handovers           int
-	handoverClear               int
 	child, root                 *newsModelRow
 	reviewer, tester, architect *newsModelAgent
-	reviewed                    bool
 	ticks                       int
 	entry                       int64
-	spent                       int
-	ambiguity                   newsModelAmbiguity
-	superseding                 string
-	entryStarts                 bool
 	readsMu                     sync.Mutex
 	reads                       map[string]int
 	relaunches                  int64
-	// launchOwed says that the last read of the child's tasks left the reviewer's claim without the launch's
-	// delivery: it held the task of its entry, or the claim store refused the delivery's write after Dispatch
-	// confirmed the launch. The daemon's read of the tasks once the reviewer holds nothing starts it again.
-	launchOwed bool
 	// looks counts the looks at the news that ran.
 	looks int
-	// architectFaults enables the steps that fail the root's architect, retry it, start its news and start its turns.
+	// architectFaults enables the steps that fail the root's architect and retry it.
 	architectFaults bool
-}
-
-type newsModelStored struct {
-	held      bool
-	id        string
-	confirmed bool
-	carried   string
-	ran       bool
 }
 
 func (m *newsModel) toldRows() map[record.ToldKey]record.DesignTold {
@@ -559,45 +322,32 @@ func (m *newsModel) toldRows() map[record.ToldKey]record.DesignTold {
 
 func newNewsModel(t *testing.T, seed int64) *newsModel {
 	t.Helper()
-	defaults := newsModelStepsBefore
-	r := newNewsPathRigOn(t, defaults, 4, pathMember{key: pathRoot, at: phase.Implementing},
+	r := newNewsPathRigOn(t, newsModelStepsBefore, 4, pathMember{key: pathRoot, at: phase.Implementing},
 		pathMember{key: pathChild, parent: pathRoot, at: phase.Testing})
 	r.told(pathRoot, record.AudienceHolder, 4)
 	r.told(pathRoot, record.AudienceArchitect, 4)
 	r.told(pathChild, record.AudienceHolder, 4)
-	st, ok := r.sup.deps.Store.(*store.Store)
-	if !ok {
-		t.Fatalf("the rig's claim store is %T, want the daemon's", r.sup.deps.Store)
-	}
 	child := newNewsModelRow("child's holder", pathChild, record.AudienceHolder, "", claim.Agent(claim.RoleReviewer),
 		claim.Agent(claim.RoleTester))
 	root := newNewsModelRow("root's architect", pathRoot, record.AudienceArchitect, "")
-	m := &newsModel{t: t, seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), r: r, clock: &heldClock{},
-		latest: 4, decisionOnly: map[int]bool{}, childGen: 1, rootGen: 1, child: child, root: root, ran: map[string]int{}, kinds: map[string]bool{},
-		reads: map[string]int{}}
+	m := &newsModel{t: t, seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), r: r, latest: 4,
+		decisionOnly: map[int]bool{}, childGen: 1, rootGen: 1, child: child, root: root, ran: map[string]int{}, reads: map[string]int{}}
 	r.admission.UseTaskReader(m.taskRead)
 	m.reviewer = child.agent(t, "reviewer", claim.RoleReviewer)
 	m.tester = child.agent(t, "tester", claim.RoleTester)
 	m.architect = root.agent(t, "root's architect", claim.RoleArchitect)
-	m.claims = &newsModelStore{Store: st, refusing: m.reviewer.token}
-	r.sup.deps.Store, r.sup.deps.Clock = m.claims, m.clock
 	r.client.answer = m.answer
 	r.client.before = func(_ string, version int) (int, error) { return version - 1, nil }
 	r.runner.githubAPI = newBranchGitHub(t, r.rt, branchExists).url
 	for _, a := range []*newsModelAgent{m.reviewer, m.tester} {
 		r.rt.ScriptPodRepository(a.token, "example/widgets")
 	}
-	m.reviewer.machine, m.reviewer.conn, _ = r.reviewerBetweenTurns(pathChild)
-	m.reviewer.seen = len(m.reviewer.conn.Prompts())
-	m.claims.drain()
-	child.record("").base, root.record("").base = 4, 4
-	reviewer := child.record(claim.Agent(claim.RoleReviewer))
-	reviewer.written, reviewer.base = true, 4
+	m.reviewer.machine, _ = r.reviewerBetweenTurns(pathChild)
+	child.record("").took, root.record("").took = 4, 4
+	m.entered(claim.Agent(claim.RoleReviewer), 4)
 	m.markOpenings(m.rows()...)
-	for _, row := range m.rows() {
-		for _, a := range row.agents {
-			a.messages = len(r.publishedTo(a.token))
-		}
+	for _, a := range m.agents() {
+		a.messages = len(r.publishedTo(a.token))
 	}
 	return m
 }
@@ -629,15 +379,6 @@ func (m *newsModel) rows() []*newsModelRow { return []*newsModelRow{m.child, m.r
 
 func (m *newsModel) agents() []*newsModelAgent {
 	return []*newsModelAgent{m.reviewer, m.tester, m.architect}
-}
-
-func (m *newsModel) agentOf(token claim.Token) *newsModelAgent {
-	for _, a := range m.agents() {
-		if a.token == token {
-			return a
-		}
-	}
-	return nil
 }
 
 func (m *newsModel) gens(row *newsModelRow) (uint64, uint64) {
@@ -695,33 +436,26 @@ func (m *newsModel) take(name string) {
 	m.t.Helper()
 	m.trace = append(m.trace, name)
 	m.ran[name]++
-	m.kinds[name] = true
 	m.do(name)
-	m.observe()
 	m.check()
 	m.trace[len(m.trace)-1] += " → " + m.state()
 }
 
 func (m *newsModel) state() string {
-	rows := m.toldRows()
 	parts := []string{fmt.Sprintf("approved %d", m.latest)}
 	for _, row := range m.rows() {
 		for _, rec := range row.records {
-			told := rows[record.ToldKey{Issue: row.issue, Audience: row.audience, Agent: rec.agent}]
-			took, known := told.Took(record.DesignStepSpec)
-			parts = append(parts, fmt.Sprintf("%s took %s owed %t (opening %d); run %d written %t base %d final %v standing",
-				row.recordName(rec), versionWords(took, known), told.OpeningOwed, told.Opening, row.run, rec.written, rec.base, rec.final))
+			parts = append(parts, fmt.Sprintf("%s took %s, told of opening %d %t", row.recordName(rec),
+				versionWords(rec.took, rec.took != newsModelUnknown), rec.openSeq, rec.told[rec.openSeq]))
 		}
 	}
 	for _, a := range m.agents() {
-		if a.machine == nil {
-			continue
+		if a.machine != nil {
+			held := a.machine.Claim()
+			parts = append(parts, fmt.Sprintf("the %s is %s at entry %d", a.name, held.State, held.GivenEntry))
 		}
-		pending := "none"
-		parts = append(parts, fmt.Sprintf("%s holds %s (the claim store), its agent next %q turn %q",
-			a.name, pending, a.next, a.turn))
 	}
-	return strings.Join(parts, "; ")
+	return strings.Join(parts, "; ") + "; outbox " + m.outboxRows()
 }
 
 func versionWords(took int, known bool) string {
@@ -731,82 +465,71 @@ func versionWords(took int, known bool) string {
 	return fmt.Sprintf("version %d", took)
 }
 
-func (m *newsModel) observe() {
+// tells takes the text that was written for an agent into the model: it names exactly the news that is recorded with
+// it, and that news starts where the agent's record stood.
+func (m *newsModel) tells(a *newsModelAgent, text string, news record.DeliveryNews) {
 	m.t.Helper()
-	for _, a := range m.agents() {
-		m.observeAgent(a)
-	}
-}
-
-func (m *newsModel) observeAgent(a *newsModelAgent) {
-	m.t.Helper()
-	if a.conn == nil {
-		return
-	}
 	row, rec := a.row, a.reads()
-	prompts := a.conn.Prompts()
-	gen, treeGen := m.gens(row)
-	for _, prompt := range prompts[a.seen:] {
-		told := &newsModelPrompt{text: prompt.Message, run: row.run, gen: gen, treeGen: treeGen, record: rec.agent, opening: newsModelNoOpening}
-		var opened bool
-		told.pairs, opened = row.named(prompt.Message)
-		if opened {
-			told.opening = rec.openSeq
-		}
-		told.process = a.machine.Claim().Generation
-		row.prompts[prompt.DeliveryID] = told
-		a.next = prompt.DeliveryID
-		if told.tells() {
-			m.ran["prompts that told news"]++
-		}
+	pairs, opened := row.named(text)
+	if why := m.namesExactly(row, rec, text, pairs, opened, news); why != "" {
+		m.fail("the news recorded for the %s is not the news that its message tells: %s", a.name, why)
 	}
-	a.seen = len(prompts)
+	for _, pair := range pairs {
+		if known := pair.from != newsModelAny; known != (rec.took != newsModelUnknown) || known && pair.from != rec.took || pair.to != m.latest {
+			m.fail("the message to the %s tells it of %v, want it since %s up to the approved version %d: %q", a.name, pair,
+				versionWords(rec.took, rec.took != newsModelUnknown), m.latest, text)
+		}
+		rec.took = pair.to
+	}
+	if opened {
+		if rec.told[rec.openSeq] {
+			m.fail("the message to the %s tells it of opening %d again: %q", a.name, rec.openSeq, text)
+		}
+		rec.told[rec.openSeq] = true
+	}
+	if len(pairs) > 0 || opened {
+		m.ran[newsModelTold]++
+	}
 }
 
-func (m *newsModel) namesExactly(row *newsModelRow, p *newsModelPrompt, encoded []byte) string {
-	var news record.DeliveryNews
-	if len(encoded) > 0 {
-		if err := json.Unmarshal(encoded, &news); err != nil {
-			return fmt.Sprintf("its news %s does not decode: %v", encoded, err)
-		}
-	}
+func (m *newsModel) namesExactly(row *newsModelRow, rec *newsModelRecord, text string, named []newsModelLink, opened bool, news record.DeliveryNews) string {
 	own, round, _ := reviewround.Split(news.Task)
-	if !strings.Contains(p.text, own) || !strings.HasSuffix(p.text, round) {
-		return fmt.Sprintf("it says the prompt opened with the start's own text %q, which the prompt %q does not carry, its round's sentences last",
-			news.Task, p.text)
+	if !strings.Contains(text, own) || !strings.HasSuffix(text, round) {
+		return fmt.Sprintf("it says that the message opens with the start's own text %q, and the message %q does not", news.Task, text)
 	}
+	gen, treeGen := m.gens(row)
 	var pairs []newsModelLink
 	for _, item := range news.Items {
-		if item.Issue != row.issue || item.Audience != row.audience || item.Agent != p.record || item.Step != record.DesignStepSpec {
-			return fmt.Sprintf("it carries an item of the %s of the record of agent %q of %s's %s row, which is not the record the prompt told, of the %s",
-				item.Step, item.Agent, item.Issue, item.Audience, row.recordName(row.record(p.record)))
+		if item.Issue != row.issue || item.Audience != row.audience || item.Agent != rec.agent || item.Step != record.DesignStepSpec {
+			return fmt.Sprintf("it carries an item of the %s of the record of agent %q of %s's %s row, which is not the record of the %s",
+				item.Step, item.Agent, item.Issue, item.Audience, row.recordName(rec))
 		}
-		if item.Generation != p.gen || item.TreeGeneration != p.treeGen {
-			return fmt.Sprintf("it marks its item with generation %d of %s in generation %d of its tree, but the prompt was sent in %d of %d",
-				item.Generation, item.Issue, item.TreeGeneration, p.gen, p.treeGen)
+		if item.Generation != gen || item.TreeGeneration != treeGen {
+			return fmt.Sprintf("it marks its item with generation %d of %s in generation %d of its tree, and the message was written in %d of %d",
+				item.Generation, item.Issue, item.TreeGeneration, gen, treeGen)
 		}
 		pairs = append(pairs, newsModelLinkOf(item))
 	}
 	opening := newsModelNoOpening
 	for _, carried := range news.Openings {
-		if carried.Issue != row.issue || carried.Audience != row.audience || carried.Closed {
+		if carried.Closed {
 			continue
 		}
-		if carried.Agent != p.record {
-			return fmt.Sprintf("it carries the opening %d on the record of agent %q, which is not the record the prompt told, of the %s",
-				carried.Seq, carried.Agent, row.recordName(row.record(p.record)))
+		if carried.Issue != row.issue || carried.Audience != row.audience || carried.Agent != rec.agent {
+			return fmt.Sprintf("it carries the opening %d on the record of agent %q of %s's %s row, which is not the record of the %s",
+				carried.Seq, carried.Agent, carried.Issue, carried.Audience, row.recordName(rec))
 		}
-		if carried.Generation != p.gen || carried.TreeGeneration != p.treeGen {
-			return fmt.Sprintf("it marks its opening with generation %d in generation %d of its tree, but the prompt was sent in %d of %d",
-				carried.Generation, carried.TreeGeneration, p.gen, p.treeGen)
+		if carried.Generation != gen || carried.TreeGeneration != treeGen {
+			return fmt.Sprintf("it marks its opening with generation %d in generation %d of its tree, and the message was written in %d of %d",
+				carried.Generation, carried.TreeGeneration, gen, treeGen)
 		}
 		opening = carried.Seq
 	}
-	if !newsModelSameLinks(pairs, p.pairs) {
-		return fmt.Sprintf("it carries the version pairs %v, but the prompt's text names %v", pairs, p.pairs)
+	if !newsModelSameLinks(pairs, named) {
+		return fmt.Sprintf("it carries the version pairs %v, and the message names %v: %q", pairs, named, text)
 	}
-	if opening != p.opening {
-		return fmt.Sprintf("it carries the opening %d, but the prompt told the opening %d (%d is none)", opening, p.opening, newsModelNoOpening)
+	if (opening != newsModelNoOpening) != opened || opened && opening != rec.openSeq {
+		return fmt.Sprintf("it carries the opening %d (%d is none), and the message tells of opening %d: %t", opening, newsModelNoOpening, rec.openSeq, opened)
 	}
 	return ""
 }
@@ -828,47 +551,75 @@ func newsModelSameLinks(a, b []newsModelLink) bool {
 	return slices.Equal(slices.SortedFunc(slices.Values(a), order), slices.SortedFunc(slices.Values(b), order))
 }
 
+// check holds the record of each reader to what the messages told it.
+func (m *newsModel) check() {
+	m.t.Helper()
+	told := m.toldRows()
+	for _, row := range m.rows() {
+		for _, rec := range row.records {
+			says := told[record.ToldKey{Issue: row.issue, Audience: row.audience, Agent: rec.agent}]
+			took, known := says.Took(record.DesignStepSpec)
+			if known != (rec.took != newsModelUnknown) || known && took != rec.took {
+				m.fail("the record says that the %s took %s, and what it was told gives %s", row.recordName(rec), versionWords(took, known),
+					versionWords(rec.took, rec.took != newsModelUnknown))
+			}
+			if want := !rec.told[rec.openSeq]; says.OpeningOwed != want {
+				m.fail("the record owes the %s the opening %d: %t, and by what it was told that is %t", row.recordName(rec), rec.openSeq,
+					says.OpeningOwed, want)
+			}
+		}
+	}
+}
+
+// newsModelRestRounds bounds the rounds in which the news comes to rest with no step from outside.
+const newsModelRestRounds = 8
+
+// quiesce runs what waits, with no step from outside, until nothing waits: each reader was told of everything that is
+// approved, and the looks at the news come to rest. A look that the end of a start queued again would go round here for
+// ever.
 func (m *newsModel) quiesce() {
 	m.t.Helper()
-	rev := m.reviewer
-	m.claims.refuse(0)
 	m.trace = append(m.trace, "quiesce")
-	for _, a := range []*newsModelAgent{m.tester, m.architect} {
-		if a.turn != "" {
-			m.result(a)
+	rev := m.reviewer
+	for range newsModelRestRounds {
+		m.r.inTx(func(tx pgx.Tx) error {
+			_, err := m.r.engine.PhaseWorkerOwedEntry(m.r.ctx, tx, pathChild, m.childGen, claim.RoleReviewer, rev.token)
+			return err
+		})
+		m.do("tick")
+		m.do("reconcile")
+		m.do("starts")
+		m.do("architect-starts")
+		if child := readIssue(m.t, m.r.pool, pathChild); child != nil && len(child.Running) > 0 && child.Running[0].Role == claim.RoleReviewer &&
+			rev.machine.Claim().GivenEntryOf(claim.RoleReviewer) < rolePhaseRow(m.t, m.r.pool, pathChild, claim.RoleReviewer).Entry {
+			m.trace = append(m.trace, "the reviewer was not given its step's entry: the child's tasks are read again")
+			m.relaunch(child.Running[0])
 		}
-	}
-	for range 40 {
-		if rev.turn != "" {
-			m.do("result")
-		} else if rev.next != "" {
-			m.do("turn-start")
-		} else {
-			if m.clock.armedLadder() {
-				m.do("ladder")
-			}
-			m.do("hello")
-			m.r.inTx(func(tx pgx.Tx) error {
-				_, err := m.r.engine.PhaseWorkerOwedEntry(m.r.ctx, tx, pathChild, m.childGen, claim.RoleReviewer, rev.token)
-				return err
-			})
-			m.do("tick")
-			m.do("reconcile")
-			m.do("starts")
+		for _, a := range m.agents() {
+			m.hears(a)
 		}
-		m.observe()
 		m.check()
-		m.trace = append(m.trace, "quiesce round → "+m.state()+"; outbox "+m.outboxRows())
-		told := m.r.toldOf(pathChild, record.AudienceHolder)
-		_, _ = told.Took(record.DesignStepSpec)
+		m.trace = append(m.trace, "quiesce round → "+m.state())
+		if m.atRest() {
+			return
+		}
 	}
-	_ = m.r.toldOf(pathChild, record.AudienceHolder)
-	m.r.inTx(func(tx pgx.Tx) error {
-		facts, err := record.TreeNewsFacts(m.r.ctx, m.r.records, tx, config.DesignGateRootIssues.Steps(), pathRoot)
-		owed = record.OwedNews(facts)
-		return err
+	m.fail("the news did not come to rest in %d rounds with no step from outside: the %s is %+v; outbox %s", newsModelRestRounds, rev.name,
+		rev.machine.Claim(), m.outboxRows())
+}
+
+func (m *newsModel) atRest() bool {
+	m.t.Helper()
+	waits := slices.ContainsFunc(m.r.observe(), func(row pathRow) bool {
+		return row.kind == record.OutboxKindDesignChanges || row.kind == record.OutboxKindAgentMessage || reviewerStarts(row) || architectStarts(row)
 	})
-	_ = rev.machine.Claim()
+	readers := []*newsModelRecord{m.stepRecord()}
+	if m.architect.machine != nil {
+		readers = append(readers, m.root.record(""))
+	}
+	return !waits && !slices.ContainsFunc(readers, func(rec *newsModelRecord) bool {
+		return rec.took != m.latest || !rec.told[rec.openSeq]
+	})
 }
 
 func (m *newsModel) outboxRows() string {
@@ -880,19 +631,69 @@ func (m *newsModel) outboxRows() string {
 	return strings.Join(rows, " ")
 }
 
-func (c *heldClock) armedLadder() bool {
-	for _, wait := range newsModelLadder {
-		if live, _ := c.armed(wait); live > 0 {
-			return true
+var errNewsModelSend = errors.New("the send had no answer")
+
+// waiting gives the messages that wait for an agent, oldest first.
+func (m *newsModel) waiting(a *newsModelAgent) []pathRow {
+	m.t.Helper()
+	return m.r.held(wordsFor(m.t, a.row.issue, a.role))
+}
+
+// hears lets an agent hear each message that waits for it. A text that was written before is heard as it was written,
+// and tells the agent nothing that the record does not say already.
+func (m *newsModel) hears(a *newsModelAgent) {
+	m.t.Helper()
+	if a.machine == nil || supervise.IsGone(a.machine.Claim().State) {
+		return
+	}
+	holdWorkerLaunches(m.t, m.r.ctx, m.r.pool, nil)
+	for _, row := range m.waiting(a) {
+		text, news := wordsOfStart(m.t, m.r.runner, row.id)
+		if written, again := a.written[row.id]; again {
+			if text != written.text && (text != "" || written.news) {
+				m.fail("the %s hears %q after a send that failed, want the text that was written: %+v", a.name, text, written)
+			}
+			delete(a.written, row.id)
+			m.ran[newsModelRepeated]++
+			continue
+		}
+		if text != "" {
+			m.tells(a, text, news)
 		}
 	}
-	return false
 }
 
-func (c *heldClock) fireLadder() {
-	for _, wait := range newsModelLadder {
-		c.fire(wait)
+// losesAMessage fails the send of the oldest message that waits for an agent. Its text is written, so the agent counts
+// as told of the news in it.
+func (m *newsModel) losesAMessage(a *newsModelAgent) {
+	m.t.Helper()
+	holdWorkerLaunches(m.t, m.r.ctx, m.r.pool, nil)
+	waiting := m.waiting(a)
+	if len(waiting) == 0 {
+		m.fail("no message waits for the %s, want one to lose", a.name)
 	}
+	id, send := waiting[0].id, m.r.runner.reportSender
+	defer func() { m.r.runner.reportSender = send }()
+	sent := ""
+	m.r.runner.reportSender = refuseSends(&sent)
+	runLeased(m.t, m.r.runner, id)
+	if sent == "" {
+		return
+	}
+	row, _, held := rowUnder(m.t, m.r.pool, id)
+	if !held || row.FirstPublish == nil || row.FirstPublish.Message != sent {
+		m.fail("after a send of %q that failed the message of the %s is %+v (waits %t), want the text kept for the next try", sent, a.name, row.FirstPublish, held)
+	}
+	if written, again := a.written[id]; again {
+		if written.text != sent {
+			m.fail("the second try sends the %s %q, want the text of the first: %q", a.name, sent, written.text)
+		}
+		return
+	}
+	var news record.DeliveryNews
+	if err := json.Unmarshal([]byte(row.FirstPublish.Payload), &news); err != nil {
+		m.fail("decode the news %s of the message to the %s: %v", row.FirstPublish.Payload, a.name, err)
+	}
+	a.written[id] = newsModelText{text: sent, news: !news.Empty()}
+	m.tells(a, sent, news)
 }
-
-var newsModelLadder = []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute}

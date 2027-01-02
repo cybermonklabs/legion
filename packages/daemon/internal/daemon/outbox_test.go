@@ -5332,12 +5332,28 @@ func executes(ctx context.Context, runner *outbox, row record.OutboxRow) error {
 func saysAtStart(t *testing.T, runner *outbox, id int64) (text string, news record.DeliveryNews) {
 	t.Helper()
 	runLeased(t, runner, id)
+	return wordsOfStart(t, runner, id)
+}
+
+func wordsOfStart(t *testing.T, runner *outbox, id int64) (text string, news record.DeliveryNews) {
+	t.Helper()
 	row, kept, held := rowUnder(t, runner.pool, id)
 	if !held {
 		return "", news
 	}
 	if row.Kind != record.OutboxKindAgentMessage {
 		t.Fatalf("start %d waits as %s (%s), want the message of its words in its place", id, row.Kind, kept)
+	}
+	var message record.AgentMessage
+	if err := json.Unmarshal(row.Payload, &message); err != nil {
+		t.Fatalf("decode what start %d says: %v", id, err)
+	}
+	token := message.Of.Agent
+	if machine, held := runner.supervisor.Machine(token); held {
+		testwait.Returns(t, "the machine's decisions in flight to end", machine.Wait)
+		if c := machine.Claim(); !supervise.SaidReady(c.State) {
+			answerLaunch(t, t.Context(), machine, token, cmp.Or(c.Session, "ses-of-"+string(token)))
+		}
 	}
 	send := runner.reportSender
 	defer func() { runner.reportSender = send }()
