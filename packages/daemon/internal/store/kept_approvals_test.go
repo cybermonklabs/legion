@@ -63,7 +63,14 @@ func requireApprovals(t *testing.T, st *Store, table, root, when string, want ..
 	}
 }
 
-func TestTheReleaseBeforeFindsOneApprovalOfEachRoot(t *testing.T) {
+func TestBothApprovalStepsAndTheirWayBackKeepWhatIsOwed(t *testing.T) {
+	t.Parallel()
+	t.Run("the release before finds one approval of each root", theReleaseBeforeFindsOneApprovalOfEachRoot)
+	t.Run("what the release before keeps after a way back stands", whatTheReleaseBeforeKeepsAfterAWayBackStands)
+	t.Run("this release takes over what the release before kept", thisReleaseTakesOverWhatTheReleaseBeforeKept)
+}
+
+func theReleaseBeforeFindsOneApprovalOfEachRoot(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
 	migrateThrough(t, st, keptApprovalsVersion-1)
@@ -98,7 +105,7 @@ func TestTheReleaseBeforeFindsOneApprovalOfEachRoot(t *testing.T) {
 	requireApprovals(t, st, "kept_approvals", "LEGION-2", "once the root is deleted")
 }
 
-func TestWhatTheReleaseBeforeKeepsAfterAWayBackStands(t *testing.T) {
+func whatTheReleaseBeforeKeepsAfterAWayBackStands(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
 	migrateThrough(t, st, keptApprovalsVersion)
@@ -119,7 +126,7 @@ func TestWhatTheReleaseBeforeKeepsAfterAWayBackStands(t *testing.T) {
 	requireApprovals(t, st, "readmitted_approvals", "LEGION-1", "once this release runs again", "spec 4/5")
 }
 
-func TestThisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
+func thisReleaseTakesOverWhatTheReleaseBeforeKept(t *testing.T) {
 	t.Parallel()
 	st := emptyStore(t)
 	migrateThrough(t, st, keptApprovalsVersion)

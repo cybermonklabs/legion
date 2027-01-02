@@ -253,14 +253,14 @@ func KeptForgotten(ctx context.Context, tx pgx.Tx, store Store, issue, key strin
 
 const keptApprovalDecidedSource = "kept-approval-decided"
 
-func approvalOfRun(root string, step DesignStep, run uint64) string {
+func approvalDecision(root string, step DesignStep, run uint64) string {
 	return fmt.Sprintf("%s %s %d", root, step, run)
 }
 
 // MarkApprovalDecided records that the admission of root to its present run decided on the approval of
 // step: it kept the approval for the new run, or found none to keep.
 func MarkApprovalDecided(ctx context.Context, tx pgx.Tx, store Store, root Issue, step DesignStep) error {
-	_, err := store.MarkProcessed(ctx, tx, keptApprovalDecidedSource, approvalOfRun(root.Key, step, root.TreeRun()))
+	_, err := store.MarkProcessed(ctx, tx, keptApprovalDecidedSource, approvalDecision(root.Key, step, root.TreeRun()))
 	return err
 }
 
@@ -268,7 +268,7 @@ func MarkApprovalDecided(ctx context.Context, tx pgx.Tx, store Store, root Issue
 // step. What run owed of that step is spent then.
 func ApprovalDecidedSince(ctx context.Context, tx pgx.Tx, store Store, root Issue, step DesignStep, run uint64) (bool, error) {
 	for later := run + 1; later <= root.TreeRun(); later++ {
-		if decided, err := store.Processed(ctx, tx, keptApprovalDecidedSource, approvalOfRun(root.Key, step, later)); err != nil || decided {
+		if decided, err := store.Processed(ctx, tx, keptApprovalDecidedSource, approvalDecision(root.Key, step, later)); err != nil || decided {
 			return decided, err
 		}
 	}
