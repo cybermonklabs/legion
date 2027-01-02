@@ -13,7 +13,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/envoylogin/settingnames"
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natsurl"
 )
 
@@ -192,13 +191,6 @@ func (w EnvoyLoginWorkload) Env(natsURLs, nativeURLs []string, settings map[stri
 			return nil, requiredLoginSetting(name)
 		}
 	}
-	if files.ProgramRecords == "" {
-		for _, entry := range strings.Fields(settings[envoyLoginServices]) {
-			if strings.HasPrefix(entry, natsgrant.KindDispatch+"/") {
-				return nil, InputErrorf("programRecords", "programRecords is required with the entry %q of settings.%s: Dispatch has the rights that the program records give it, and a copy does not start without them", entry, envoyLoginServices)
-			}
-		}
-	}
 	c := w.config
 	seed := func(entry string) string { return path.Join(files.SeedDir, entry) }
 	env := []EnvoyLoginSetting{
@@ -216,9 +208,6 @@ func (w EnvoyLoginWorkload) Env(natsURLs, nativeURLs []string, settings map[stri
 		c.database())
 	if len(nativeURLs) > 0 {
 		env = append(env, EnvoyLoginSetting{Name: "BROKER_NATIVE_NATS_URLS", Value: strings.Join(nativeURLs, ",")})
-	}
-	if files.ProgramRecords != "" {
-		env = append(env, EnvoyLoginSetting{Name: envoyLoginRecordsFile, Value: files.ProgramRecords})
 	}
 	for _, token := range w.Tokens {
 		env = append(env, EnvoyLoginSetting{Name: token.Setting, Value: path.Join(files.TokenDir, token.File)})
@@ -293,7 +282,6 @@ var envoyLoginWritten = map[string]string{
 	"ENVOY_LOGIN_WITHOUT_CUT":         "settings." + envoyLoginServerNames,
 	envoyLoginTokenSetting:            "cipher or signInService",
 	envoyLoginTradeSetting:            "cipher",
-	envoyLoginRecordsFile:             "programRecords",
 	EnvNATSServiceTokenFile:           "natsAudience",
 }
 

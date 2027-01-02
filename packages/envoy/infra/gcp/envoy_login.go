@@ -165,14 +165,6 @@ func newEnvoyLoginSettings(args *EnvoyLoginArgs) (envoyLoginSettings, error) {
 	if !dnsSubdomain(args.SecretName) {
 		return envoyLoginSettings{}, core.InputErrorf("secretName", "secretName %q must be the name of a Secret in the component's namespace", args.SecretName)
 	}
-	if r := args.ProgramRecords; r != nil {
-		if !dnsSubdomain(r.ConfigMapName) {
-			return envoyLoginSettings{}, core.InputErrorf("programRecords.configMapName", "programRecords.configMapName %q must be the name of a ConfigMap in the component's namespace", r.ConfigMapName)
-		}
-		if !isSecretKey(r.Key) {
-			return envoyLoginSettings{}, core.InputErrorf("programRecords.key", "programRecords.key %q must be the name of an entry of a ConfigMap: letters, digits, \"-\", \"_\" and \".\"", r.Key)
-		}
-	}
 	if _, _, err := autopilotPodSize(autopilotPod{
 		name:     "a copy",
 		cpuInput: "cpu", memoryInput: "memory",
@@ -188,7 +180,6 @@ func newEnvoyLoginSettings(args *EnvoyLoginArgs) (envoyLoginSettings, error) {
 	s := envoyLoginSettings{
 		EnvoyLoginWorkload: workload, release: args.Name, namespace: args.Namespace, secretName: args.SecretName,
 		routesNamespaces: args.RoutesNamespaces, metricsNamespaces: defaultClusteredHubMetricsNamespaces(),
-		programRecords: args.ProgramRecords,
 	}
 	if len(args.MetricsNamespaces) > 0 {
 		s.metricsNamespaces = args.MetricsNamespaces
