@@ -235,6 +235,7 @@ func TestANullAttributionDeliveryKeepsRetainedOwnClaimsInReaderDecisions(t *test
 	overlay.Add(CommitPulls{Heads: []PullRequestHead{{
 		Repo: gadgetsRepo, Number: 896, HeadSHA: "other-response-head", HeadRef: "work", BaseRef: "main", State: "open",
 	}}})
+	hidden, ofHide := PullRequestItemUse{GitHubItemUse: GitHubItemUse{Hidden: true}}, PullRequestItemUse{TargetProjectKeys: []string{"HIDE"}}
 	for _, source := range []struct {
 		name    string
 		answers HeadAnswers
@@ -243,17 +244,18 @@ func TestANullAttributionDeliveryKeepsRetainedOwnClaimsInReaderDecisions(t *test
 			for _, item := range []struct {
 				name   string
 				number int
+				member PullRequestItemUse
 			}{
-				{"retained own without a delivery", 892},
-				{"retained own with complete null attribution", 893},
-				{"retained own with unread null attribution", 894},
-				{"empty retained set does not suppress a hidden link", 895},
+				{"retained own without a delivery", 892, ofHide},
+				{"retained own with complete null attribution", 893, ofHide},
+				{"retained own with unread null attribution", 894, hidden},
+				{"empty retained set does not suppress a hidden link", 895, ofHide},
 			} {
 				t.Run(item.name, func(t *testing.T) {
 					requireAnswerItemUse(t, readAnswerItemUse(t, rig, item.number, source.answers,
-						[]string{deliveryProject, "GDGT"}, false), PullRequestItemUse{GitHubItemUse: GitHubItemUse{Hidden: true}})
+						[]string{deliveryProject, "GDGT"}, false), hidden)
 					requireAnswerItemUse(t, readAnswerItemUse(t, rig, item.number, source.answers,
-						[]string{deliveryProject, "GDGT", "HIDE"}, false), PullRequestItemUse{TargetProjectKeys: []string{"HIDE"}})
+						[]string{deliveryProject, "GDGT", "HIDE"}, false), item.member)
 				})
 			}
 		})
