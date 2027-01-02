@@ -888,6 +888,11 @@ export type IssueWith<Part extends IssuePart = never> = Omit<
 
 export type PlacedLink = GraphEdge & { readonly at?: GraphNode };
 
+interface NodeLinks {
+  readonly node: GraphNode;
+  readonly links: PlacedLink[];
+}
+
 interface LinkHolder {
   readonly node: GraphNode;
   readonly links:
@@ -3727,47 +3732,42 @@ export class DispatchClient {
 
   async readLinksWithin(issueRef: string): Promise<PlacedLink[]> {
     const asked = { to: issueRef, kind: "prevented_by,part_of", within: true };
-    return (await this.#everyLink(asked, "in")).links;
+    return (await this.#everyLink(asked)).links;
   }
 
   async getReferences(query: GraphReferencesQuery): Promise<GraphReferences> {
     const { kind = [], dependencyKind } = query;
-    const { node, links } = await this.#everyLink(
-      {
-        ...("to" in query ? { to: query.to } : { from: query.from }),
-        ...(kind.length === 0 ? {} : { kind: kind.join(",") }),
-        ...(dependencyKind === undefined ? {} : { dependency_kind: dependencyKind }),
-      },
-      "to" in query ? "in" : "out"
-    );
+    const { node, links } = await this.#everyLink({
+      ...("to" in query ? { to: query.to } : { from: query.from }),
+      ...(kind.length === 0 ? {} : { kind: kind.join(",") }),
+      ...(dependencyKind === undefined ? {} : { dependency_kind: dependencyKind }),
+    });
     return {
       node,
       edges: links.map(({ at, ...link }) => (at === undefined ? link : { ...link, block: at })),
     };
   }
 
-  async #everyLink(
-    asked: object,
-    direction: GraphEdge["direction"]
-  ): Promise<{ readonly node: GraphNode; readonly links: PlacedLink[] }> {
+  async #everyLink(asked: object): Promise<NodeLinks> {
     const first = await this.#json<LinksPagedByOffset | HoldersPagedByNext>(
       "GET",
       LINKS_PATH,
       undefined,
       { ...asked, limit: LIST_PAGE }
     );
-    if ("node" in first) {
-      return { node: first.node, links: await this.#everyLinkByOffset(asked, first) };
-    }
+    if ("node" in first) return this.#everyLinkByOffset(asked, first);
+    const [end, direction] =
+      first.to === null ? ([first.from, "out"] as const) : ([first.to, "in"] as const);
     const links = (await this.#everyHolderByNext(first)).flatMap(({ node, links: held }) =>
       (held ?? []).map((link): PlacedLink => ({ node, ...link, direction }))
     );
     const newestFirst = (left: PlacedLink, right: PlacedLink) =>
       Date.parse(right.created_at) - Date.parse(left.created_at);
-    return { node: first.to === null ? first.from : first.to, links: links.sort(newestFirst) };
+    return { node: end, links: links.sort(newestFirst) };
   }
 
-  async #everyLinkByOffset(asked: object, first: LinksPagedByOffset): Promise<PlacedLink[]> {
+  async #everyLinkByOffset(asked: object, first: LinksPagedByOffset): Promise<NodeLinks> {
+    let { node } = first;
     let unread: LinksPagedByOffset | undefined = first;
     const placed = await everyRow(
       async ({ limit, offset }) => {
@@ -3775,13 +3775,14 @@ export class DispatchClient {
         const page =
           unread ?? (await this.#json<LinksPagedByOffset>("GET", LINKS_PATH, undefined, query));
         unread = undefined;
+        ({ node } = page);
         const items = (page.items ?? []).map((link, index) => ({ place: offset + index, link }));
         return { items, total: page.total };
       },
       (row) => JSON.stringify(row),
       listMoved(LINKS_PATH)
     );
-    return placed.map(({ link }) => link);
+    return { node, links: placed.map(({ link }) => link) };
   }
 
   async #everyHolderByNext(first: HoldersPagedByNext): Promise<LinkHolder[]> {

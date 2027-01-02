@@ -770,6 +770,7 @@ describe("DispatchClient", () => {
     test("again from its start when it changed between two pages, and refuses a list that keeps changing", async () => {
       const edges = Array.from({ length: 201 }, (_, index) => linked(index));
       let moves = 0;
+      const issueAfter = (count: number) => ({ ...issue, parent_version: count });
       const listed = (movesAtMost: number) =>
         reader((query) => {
           const offset = Number(query.get("offset"));
@@ -777,10 +778,14 @@ describe("DispatchClient", () => {
             moves += 1;
             edges.unshift(linked(1000 + moves));
           }
-          return { node: issue, items: edges.slice(offset, offset + 200), total: edges.length };
+          return {
+            node: issueAfter(moves),
+            items: edges.slice(offset, offset + 200),
+            total: edges.length,
+          };
         }).client.getReferences({ to: "dispatch://DSP-1" });
 
-      expect((await listed(1)).edges).toEqual(edges);
+      expect(await listed(1)).toEqual({ node: issueAfter(1), edges });
       expect(edges).toHaveLength(202);
       moves = 0;
       await expect(listed(Number.POSITIVE_INFINITY)).rejects.toThrow(

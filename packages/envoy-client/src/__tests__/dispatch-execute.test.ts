@@ -168,6 +168,25 @@ function linksResponse(graph: Parameters<typeof linksAnswer>[0]) {
   return response(linksAnswer(graph));
 }
 
+const SECOND_NAMES: Readonly<Record<string, string>> = {
+  blocked_by: "needs",
+  depends_on: "needs",
+  child_of: "part_of",
+  attached_to: "part_of",
+  answers: "replies_to",
+};
+
+function linksNamedAsAsked<Link extends { readonly kind: string }>(
+  links: readonly Link[],
+  asked: readonly string[]
+): Link[] {
+  return links.flatMap((link) => {
+    if (asked.includes(link.kind)) return [link];
+    const second = SECOND_NAMES[link.kind];
+    return second !== undefined && asked.includes(second) ? [{ ...link, kind: second }] : [];
+  });
+}
+
 function emptyGraph(kind: string) {
   return linksAnswer({ node: { kind, id: "node" }, edges: [] });
 }
@@ -21123,12 +21142,9 @@ describe("executeDispatchTool", () => {
         edges: [edge("in", "cli", "Command line", "runtime")],
       };
 
-      for (const [answer, read] of [
-        [outgoing, "references-v1-from"],
-        [incoming, "references-v1-to"],
-      ] as const) {
-        expect(answerShape(answer), read).toEqual(
-          [...mainShape(read), "edges.[].dependency_kind string"].sort()
+      for (const { node, edges } of [outgoing, incoming]) {
+        expect(answerShape(linksAnswer({ node, edges: edges ?? [] }))).toEqual(
+          [...mainShape("references-v2-from"), "items.[].dependency_kind string"].sort()
         );
       }
       expect(graphSectionLines(incoming, outgoing)).toEqual([
@@ -22237,9 +22253,7 @@ describe("executeDispatchTool", () => {
           graphIn.push(kinds ?? "");
           if (edgesInto instanceof Response) return edgesInto;
           const asked = kinds?.split(",");
-          const edges = edgesInto.filter(
-            (edge) => asked === undefined || asked.includes(edge.kind)
-          );
+          const edges = asked === undefined ? edgesInto : linksNamedAsAsked(edgesInto, asked);
           return linksResponse({ node: issueNode, edges });
         }
         if (target.pathname === LINKS_PATH) {
