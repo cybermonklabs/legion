@@ -411,7 +411,7 @@ func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) 
 	k.requireAsLive([]string{ask}, lists, "before the workers count a document citing the ask")
 	k.Settle()
 	k.requireAsLive([]string{ask}, lists, "after the workers count a document citing the ask")
-	write("the document's citation edited away", http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
+	write("the document's citation edited away", http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "Waiting on " + cited + ".", "with": "Waiting on nothing."}},
 	})
 	write("the comment deleted", http.MethodDelete, "/api/v1/comments/"+comment.ID, nil)

@@ -223,7 +223,6 @@ func TestAReceiptAboveTheNewestCopyIsRefused(t *testing.T) {
 		request.Gaps = []native.SessionGapID{{Session: s.id, GapID: gap.ID}}
 		return request
 	}
-	tooHigh := func() float64 { return r.metric(t, calledWith(native.SessionCallVerbReceipt, "too_high")) }
 
 	early := h.stores(s.id, posted{})
 	for i, place := range []native.SessionPlace{
@@ -231,7 +230,7 @@ func TestAReceiptAboveTheNewestCopyIsRefused(t *testing.T) {
 	} {
 		requireTryAgain(h, s.asksToConfirm(beyond(place))())
 		require.Equal(t, before, h.value("session."+s.id), "the gap ends, and nothing else of the receipt is written")
-		require.EqualValues(t, i+1, tooHigh())
+		r.awaitMetric(t, calledWith(native.SessionCallVerbReceipt, "too_high"), float64(i+1))
 	}
 	stranger := beyond(own[1])
 	stranger.Places["ses_b"] = other[3]

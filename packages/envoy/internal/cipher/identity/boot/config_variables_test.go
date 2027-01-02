@@ -337,7 +337,7 @@ func TestEachProviderLoadsItsVariables(t *testing.T) {
 			read: func(t *testing.T, cfg config.Config) {
 				runs, _ := boot.ConfigOf[github.Config](cfg.Identity, github.Kind)
 				want := github.DeployEntry{Repository: varRepository, RepositoryID: varRepoID, Workflow: varWorkflow, Ref: varRef, Recorder: varRecorder, Session: varDeploySession}
-				if len(runs.Deploys) != 1 || runs.Deploys[0] != want {
+				if len(runs.Deploys) != 1 || !reflect.DeepEqual(runs.Deploys[0], want) {
 					t.Errorf("the github provider's deploy entries = %+v, want [%+v]", runs.Deploys, want)
 				}
 			},

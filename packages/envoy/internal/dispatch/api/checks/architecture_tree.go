@@ -20,7 +20,7 @@ import (
 
 func (s *Server) getArchitectureTree(w http.ResponseWriter, r *http.Request) {
 	project := r.PathValue("key")
-	pool := s.Deps.Store.Pool
+	pool := s.StoreOf(r.Context()).Pool
 	var tree model.ArchitectureTree
 	rows, err := pool.Query(r.Context(), `
 		select repo, branch, last_commit, last_sync_at, last_error from architecture_sources
@@ -175,7 +175,7 @@ var treeIssuesQuery = `
 	`
 
 func loadTreeIssues(ctx context.Context, q core.Queryer, project string) ([]treeIssue, error) {
-	rows, err := q.Query(ctx, treeIssuesQuery, project)
+	rows, err := q.Query(ctx, core.PriorityStatement(ctx, treeIssuesQuery), project)
 	if err != nil {
 		return nil, err
 	}
