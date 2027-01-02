@@ -166,11 +166,34 @@ func (h *levelHubs) reload(t *testing.T, level int, changed bool, runs ...int) {
 
 func (h *levelHubs) restart(t *testing.T, index, level int) {
 	t.Helper()
+	h.traceLoginRestart(t, index, level, "before stop")
 	h.moves.Add(1)
 	h.cluster.RestartMember(t, index, h.clusterConfig(t, level, false))
+	h.traceLoginRestart(t, index, level, "listener ready")
 	h.cluster.AwaitReady(t)
+	h.traceLoginRestart(t, index, level, "routes ready")
 	h.cluster.AwaitInterest(t, authSubject)
+	h.traceLoginRestart(t, index, level, "auth interest ready")
 	h.moves.Add(1)
+}
+
+func (h *levelHubs) traceLoginRestart(t *testing.T, index, level int, phase string) {
+	t.Helper()
+	if t.Name() != "TestLoginLevelFollowARaiseAndALowering" {
+		return
+	}
+	now := time.Now()
+	counts := make([]int, len(h.cluster.Servers))
+	for i, server := range h.cluster.Servers {
+		var list natsserver.Connz
+		readMonitor(t, server, "/connz?subs=1&limit=4096", &list)
+		for _, conn := range list.Conns {
+			if strings.HasPrefix(conn.Name, "envoy-broker-callout") && slices.Contains(conn.Subs, authSubject) {
+				counts[i]++
+			}
+		}
+	}
+	t.Logf("rollout %d %s: server %d level %d, %s, signer subscriptions %v", h.moves.Load(), now.Format(time.RFC3339Nano), index, level, phase, counts)
 }
 
 func (h *levelHubs) requireQuiet(t *testing.T, when string) {
@@ -281,8 +304,10 @@ func (h *levelHubs) signIn(server int) error {
 	if settled {
 		return fmt.Errorf("a sign-in failed at server %d while each server ran: %w", server, err)
 	}
-	if _, err := try(h.urls(server)...); err != nil {
-		return fmt.Errorf("a client that a stop failed at server %d did not get in at its next try: %w", server, err)
+	retryAt, retryMove := time.Now(), h.moves.Load()
+	if _, retryErr := try(h.urls(server)...); retryErr != nil {
+		return fmt.Errorf("a client that a stop failed at server %d did not get in at its next try: %w (initial failure %v; retry at %s during rollout %d through %d)",
+			server, retryErr, err, retryAt.Format(time.RFC3339Nano), retryMove, h.moves.Load())
 	}
 	return nil
 }
