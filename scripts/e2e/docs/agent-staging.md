@@ -72,7 +72,7 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
   It has no valid login, so it cannot count.
   The order prints the status of the answer, or null without one.
 
-- `do ISSUE copy-notice WORDS` sends from the pod of the daemon, through the door `envoy`, a copy of the last message about the issue that holds those words, with another key.
+- `do ISSUE copy-notice WORDS` sends from the pod of the daemon, through the door `envoy`, a copy of the last message about the issue whose reason holds those words, with another key.
   The copy has no login, so Envoy refuses it where it asks for one.
   The order prints the status of the answer.
 
@@ -123,6 +123,8 @@ Each `read ISSUE WHAT [ROLE]` prints what is there now.
 Times are in Unix seconds.
 
 - `work`: Dispatch's workflow of the issue.
+  The project's default steps can start an implementer before the architect has registered its plan, and the registration ends it.
+  The attempt of that implementer stands in `before_plan`, apart from the others, and `conversation` leaves out its sessions.
 
 - `pod`: `name`, `uid`, `node`, `phase`, and `ready` and `restarts` of the launcher's container, or null without a pod.
 
@@ -144,6 +146,8 @@ Times are in Unix seconds.
   An answer that was cut off gives no line.
   Oh My Pi runs no call of an answer that failed or was cut off, so those calls and their results are left out.
   The conversations of other programs cannot be read.
+
+- `messages`: each message about the issue that Dispatch has for the session of the role, as `at`, `text`, and the `state` and the `error` of its last delivery.
 
 - `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with the time of its save (`saved_at`) and Dispatch's answer or null.
 

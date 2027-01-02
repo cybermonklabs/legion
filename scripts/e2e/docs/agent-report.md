@@ -29,6 +29,7 @@ The launcher of the agent program sends each saved report to Dispatch itself; th
 In `lost-answer`, the three cases whose names begin with `killed`, and `replaced`, Dispatch must count one report of the attempt, with the words, the commit and the pull request that the agent saved, and its receipt must not change afterwards.
 Two minutes later no agent may have started again for work that Dispatch has a report of.
 The plan has one task for the implementer, so a second attempt is an agent that started again too.
+A case begins with the implementer of that plan: the project's default steps can start another one before the architect has registered it (`read ISSUE work`).
 
 |Case|What happens after the agent saved its report|What must hold as well|
 |---|---|---|
@@ -36,7 +37,7 @@ The plan has one task for the implementer, so a second attempt is an agent that 
 |`killed`|Away for 15 minutes, and the agent program is killed|No agent program runs at the end of that time, else the run shows nothing|
 |`killed-daemon-down`|The daemon stops, the agent program is killed, and 5 minutes later the fault ends|The report counts before the daemon starts again, so only the launcher can have sent it|
 |`killed-launcher`|Away for 5 minutes, and the agent program and the launcher are killed|The launcher's container has started again in the same pod before the fault ends, else the run shows nothing|
-|`refused`|Away for 15 minutes, and Dispatch refuses the content|The worker hears once of each refused report, with the code and the text of Dispatch|
+|`refused`|Away for 15 minutes, and Dispatch refuses the content|The worker and the architect each hear once of each refused report, with the code and the text of Dispatch|
 |`replaced`|Away, while a planned replacement of the pod is due for longer than `pod_update_grace_minutes`|The daemon holds the replacement because of the report, the pod is still the same one after that time, and the daemon replaces it after the answer|
 
 In the `killed` cases, `refused` and `replaced`, a report that leaves the disk of its pod without an answer is lost, and the case does not hold.
@@ -46,6 +47,7 @@ Then nobody can send it, and the run passes only when the judge says so.
 
 In `refused` the first summary of the agent holds an ask block, which a report cannot hold: Dispatch refuses it with 400 `DECISION_BLOCK_IN_BODY` at every send.
 A pull request that does not exist does not do for this case: Dispatch keeps such a report pending (503 `RUN_REPORT_PULL_IDENTITY_UNAVAILABLE`) and does not refuse it.
+The architect hears of a refusal in a message of Dispatch (`read ISSUE messages architect`), and Envoy must have taken it: its delivery is `sent`, or `queued` for an agent that is in a turn or stopped.
 
 **Who sends.**
 Every case also judges each request with a report or a declared wait that reached Dispatch or the fault (`read ISSUE sent`): its sender, its launch and the run of the agent whose login it has.
@@ -71,8 +73,6 @@ Dispatch must have the saved report as `historical`, and one new launch of the s
 Its agent must get the file of the late report with its task, and Dispatch must count one report, from that launch, with the same commit and the same pull request.
 Another commit or pull request means that the agent did the work again.
 When the launch does not end within 20 minutes, or the pod changes, the run exits 2.
-
-No run checks what the architect hears of a refusal: that is a notice of Dispatch, which does not exist yet.
 
 In `replaced` the run gives the daemon the order of the project's controller to replace the pod (`do ISSUE replace-pod`), when the report is saved and has no answer.
 A run that cannot give it exits 2.
@@ -114,12 +114,13 @@ In these three cases the run deletes the issue's pod without a grace period (`do
 |---|---|---|
 |`lost-disk-counted`|Dispatch has the report, then the pod is lost|For 10 minutes no new launch starts, and the receipt does not change|
 |`lost-disk`|Away until the report is saved, then the pod is lost and the fault ends|One new launch of the same attempt starts and Dispatch counts one report, from that launch. It names the pull request of the saved report, and a commit that is the head of that pull request at the loss or comes after it|
-|`lost-disk-unread`|As `lost-disk`, and from just before the loss each `GET` of the daemon that names the issue is refused|For 10 minutes, while that holds, no new launch starts and no agent runs in a pod of the issue. After the fault, as `lost-disk`|
+|`lost-disk-unread`|As `lost-disk`, and from just before the loss each `GET` of the daemon that names the issue is refused|For 10 minutes, while that holds, no new launch starts and no agent of the task runs in a pod of the issue. After the fault, as `lost-disk`|
 
 The run asks GitHub for the head of the pull request at the loss, and whether the new commit comes after it (`compare`), with `gh` and the login of `staging-run.ts`.
 When the pod still has the same ID 5 minutes after the deletion, the run exits 2.
 The saved reports are on the issue's volume, which goes with the pod where it is an ephemeral volume; a kept issue volume of a microVM stays.
 When the new pod's disk holds the saved report, the disk was not lost, and `lost-disk` and `lost-disk-unread` exit 2.
+The architect's session may come back in the new pod meanwhile, because its start needs no answer of Dispatch.
 `lost-disk-unread` does not refuse a read of the daemon that does not name the issue, such as a list of the project's work: when the daemon learns of the ended launch that way, an agent can start, and the case does not hold.
 
 **No final answer.**

@@ -24,7 +24,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
-  agent-staging.ts read ISSUE work|pod|agents|conversation|saved|sent|published|log|setting [ROLE]
+  agent-staging.ts read ISSUE work|pod|agents|conversation|messages|saved|sent|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
   agent-staging.ts read ISSUE records CLAIM
   agent-staging.ts read ISSUE commit SHA
@@ -658,12 +658,11 @@ async function filesOf(pod: Pod, find: string): Promise<[string, string][]> {
   });
 }
 
-type Workflow = {
-  attempts: {
-    definition: { role: string };
-    launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
-  }[];
+type Attempt = {
+  definition: { role: string; block_id?: string };
+  launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
 };
+type Workflow = { attempts: Attempt[]; before_plan?: Attempt[] };
 function targetMode(): "staging" | "scratch" {
   const mode = process.env.STAGING_RUN_TARGET ?? "staging";
   if (mode !== "staging" && mode !== "scratch")
@@ -701,8 +700,17 @@ async function dispatch(...args: string[]): Promise<string> {
     DISPATCH_URL: dispatchURL(),
   });
 }
+function plannedIn(work: Workflow): Workflow {
+  const early = ({ definition }: Attempt) =>
+    definition.role === "implementer" && !definition.block_id;
+  return {
+    ...work,
+    attempts: work.attempts.filter((attempt) => !early(attempt)),
+    before_plan: work.attempts.filter(early),
+  };
+}
 async function workOf(issue: string): Promise<Workflow> {
-  return JSON.parse(await dispatch("api", "--path", `/api/v2/issues/${issue}/workflow`));
+  return plannedIn(JSON.parse(await dispatch("api", "--path", `/api/v2/issues/${issue}/workflow`)));
 }
 
 function agentsIn(work: Workflow, role: string): string[] {
@@ -804,8 +812,10 @@ async function addressOf(issue: string, name: Door): Promise<string> {
   if (!listen || !through?.ip) throw new Error(`no door ${name} stands here`);
   return `http://${through.ip}:${listen}`;
 }
+const reasonOf = (payload: unknown) =>
+  String((payload as { reason?: unknown } | null)?.reason ?? "");
 function copyOf(sent: Published[], words: string): Record<string, string> {
-  const notice = sent.findLast(({ text }) => text.includes(words));
+  const notice = sent.findLast(({ payload }) => reasonOf(payload).includes(words));
   if (!notice) throw new Error(`the daemon sent no message with the words ${words}`);
   const payload = JSON.stringify(notice.payload);
   return { topic: notice.to, message: notice.text, payload, dedupe_key: `${notice.key}-copy` };
@@ -1712,8 +1722,11 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
               return [];
             }
           );
+      const early = (work.before_plan ?? []).flatMap(({ launches }) => launches);
       const missing = [...new Set([...all, ...claimed])].filter(
-        (session) => !files.some(([path]) => path.endsWith(`/${session}.jsonl`))
+        (session) =>
+          !early.some((launch) => launch.session === session) &&
+          !files.some(([path]) => path.endsWith(`/${session}.jsonl`))
       );
       const read = `${sessionsDatabase}\nawait (${readStored})(${JSON.stringify(missing)})`;
       const stored: string[] =
@@ -1737,6 +1750,8 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
         ...savedIn(await filesOf(pod, findSaved)),
       };
     }
+    case "messages":
+      return messagesOf(issue, role);
     case "sent":
     case "published":
       return ask({ verb: what, issue });
@@ -1757,6 +1772,28 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
     default:
       throw new Error(`there is no reading ${what}`);
   }
+}
+
+type Message = {
+  issue_key: string;
+  created_at: string;
+  body: string;
+  deliveries: { attempt: number; state: string; error?: string | null }[];
+};
+function messagesIn(page: { items: Message[]; total: number }, issue: string) {
+  if (page.total > page.items.length) throw new Error("the agent has more messages than one page");
+  return page.items
+    .filter((message) => message.issue_key === issue)
+    .map(({ created_at: at, body: text, deliveries }) => {
+      const last = deliveries.toSorted((a, b) => a.attempt - b.attempt).at(-1);
+      return { at, text, state: last?.state ?? null, error: last?.error ?? null };
+    });
+}
+async function messagesOf(issue: string, role: string) {
+  const session = await holderOf(issue, role);
+  if (!session) throw new Error(`there is no session of the ${role}`);
+  const path = `/api/v2/agents/${encodeURIComponent(session)}/messages?limit=200`;
+  return messagesIn(JSON.parse(await dispatch("api", "--path", path)), issue);
 }
 
 async function holderOf(issue: string, role: string): Promise<string | undefined> {
@@ -2128,17 +2165,38 @@ async function selfTest() {
       await Bun.sleep(5);
   };
   await settled();
-  const notice = { at: 1, to: "t", key: "k", text: "no final answer yet", payload: { a: 1 } };
+  const notice = { at: 1, to: "t", key: "k", text: "message-refused on T-1", status: 200 };
   const earlier = [
-    { ...notice, status: 200 },
-    { ...notice, text: "done", status: 200 },
+    { ...notice, payload: { reason: "no final answer yet" } },
+    { ...notice, key: "l", payload: { reason: "done" } },
+    { ...notice, key: "m", payload: null },
   ];
   same("a copy of a notice", copyOf(earlier, "final answer"), {
     topic: "t",
-    message: "no final answer yet",
-    payload: '{"a":1}',
+    message: "message-refused on T-1",
+    payload: '{"reason":"no final answer yet"}',
     dedupe_key: "k-copy",
   });
+  const written = { issue_key: "T-1", created_at: "t", body: "b" };
+  const failed = { attempt: 1, state: "failed", error: "no" };
+  same(
+    "the messages of an agent",
+    messagesIn(
+      {
+        items: [
+          { ...written, deliveries: [{ attempt: 2, state: "sent", error: null }, failed] },
+          { ...written, deliveries: [] },
+          { ...written, issue_key: "T-2", deliveries: [failed] },
+        ],
+        total: 3,
+      },
+      "T-1"
+    ),
+    [
+      { at: "t", text: "b", state: "sent", error: null },
+      { at: "t", text: "b", state: null, error: null },
+    ]
+  );
   const pod1 = { from: "pod-1", own: true };
   same(
     "what was sent",
@@ -2766,6 +2824,17 @@ async function selfTest() {
     ),
     { all: ["s1", "s3"], runs: true }
   );
+  const attempt = (role: string, session: string, block_id?: string) => ({
+    definition: { role, block_id },
+    launches: [{ agent_key: role, session }, {}],
+  });
+  const planner = attempt("planner", "s0");
+  const early = attempt("implementer", "s1");
+  const ofThePlan = attempt("implementer", "s2", "T-1/plan-md#work@1");
+  same("the attempts of the plan", plannedIn({ attempts: [planner, early, ofThePlan] }), {
+    attempts: [planner, ofThePlan],
+    before_plan: [early],
+  });
   const ended = launched({ agent_key: "a", session: "s1", ended_at: "x" }, { agent_key: "a" });
   same("no agent of a task runs", sessionsOf(ended, ["a"]), { all: ["s1"], runs: false });
   const claimOf = (slot: string, role: string, session?: string) =>
