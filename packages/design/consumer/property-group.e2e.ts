@@ -187,8 +187,7 @@ for (const scheme of SCHEMES) {
     await expect(control).toHaveAttribute("aria-expanded", "false");
     await expect(row).toBeHidden();
 
-    await control.focus();
-    await page.keyboard.press("Shift+Tab");
+    await page.getByRole("button", { name: "Envoy listener", exact: true }).focus();
     await page.keyboard.press("Tab");
     await expect(control).toBeFocused();
     const ring = await control.evaluate((node) => {
