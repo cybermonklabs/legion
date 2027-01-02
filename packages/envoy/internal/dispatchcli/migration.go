@@ -169,6 +169,25 @@ func (form oldForm) match(args []string, cmd *cobra.Command) (map[string]string,
 	return bindings, true
 }
 
+func (form oldForm) namesRemovedLeafFlag(cmd *cobra.Command) bool {
+	path := strings.Fields(cmd.CommandPath())[1:]
+	if len(form.words) < len(path) {
+		return false
+	}
+	for i, name := range path {
+		words := form.words[i].literal
+		if len(words) != 1 || words[0] != name {
+			return false
+		}
+	}
+	for name := range form.flags {
+		if cmd.Flag(name) == nil {
+			return true
+		}
+	}
+	return false
+}
+
 func migrationBefore(program *clikit.Program) func([]string) (*cobra.Command, error) {
 	forms := make([]oldForm, 0, len(program.Migration))
 	for _, row := range program.Migration {
@@ -181,13 +200,14 @@ func migrationBefore(program *clikit.Program) func([]string) (*cobra.Command, er
 		if cmd == nil {
 			cmd = program.Root
 		}
-		if cmd != program.Root && cmd.Runnable() && !cmd.HasSubCommands() {
-			return nil, nil
-		}
+		registeredLeaf := cmd != program.Root && cmd.Runnable() && !cmd.HasSubCommands()
 		var picked *oldForm
 		var bindings map[string]string
 		for i := range forms {
 			form := &forms[i]
+			if registeredLeaf && !form.namesRemovedLeafFlag(cmd) {
+				continue
+			}
 			if values, matches := form.match(args, cmd); matches && (picked == nil || form.rank > picked.rank) {
 				picked, bindings = form, values
 			}

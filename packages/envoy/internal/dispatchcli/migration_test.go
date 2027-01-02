@@ -28,7 +28,7 @@ func TestMigrationRefusals(t *testing.T) {
 	}
 	cases := []scenario{
 		{args: []string{"read", "DSP-7"}, code: 0},
-		{args: []string{"read", "--issue=DSP-7"}, code: 2, forms: []string{"dispatch read REF"}},
+		{args: []string{"read", "--issue=DSP-7"}, code: 2, forms: []string{"dispatch read DSP-7"}},
 		{args: []string{"read", "--output", "--issue", "DSP-7"}, code: 0},
 		{args: []string{"read", "--", "--issue"}, code: 0},
 		{args: []string{"issue", "create"}, code: 0},

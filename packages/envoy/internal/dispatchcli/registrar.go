@@ -19,7 +19,7 @@ type toolTarget struct {
 
 func (r *registrar) commandTools(parent, cmd *cobra.Command, command Command) (tools.Declaration, []toolTarget) {
 	if command.Tool == "" {
-		return tools.Declaration{}, nil
+		return tools.Declaration{Steps: command.Steps}, nil
 	}
 	decl, ok := r.decls[command.Tool]
 	if !ok {
@@ -44,8 +44,10 @@ func cliDeclaration(command Command, decl tools.Declaration, alternatives []tool
 	out := command.Declaration
 	if decl.Tool != "" {
 		out.Right = clikit.Right(decl.Right)
-		out.Steps = nil
 		out.Checks = nil
+	}
+	if decl.Tool != "" || len(command.Steps) != 0 {
+		out.Steps = nil
 	}
 	declaredGuards := make(map[string]bool)
 	add := func(d tools.Declaration) {
