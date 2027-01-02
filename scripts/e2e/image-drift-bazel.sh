@@ -16,7 +16,7 @@ git show "$CHECK_PROOFS_DRIVER_HEAD:scripts/check-proofs/check_proofs.py" > "$so
 census=tests/census/infra-3570
 git archive "$CHECK_PROOFS_MAP_HEAD" "$census/v-image-drift.tsv" "$census/faults/v-image-drift" |
   tar -x -C "$source_dir"
-if [[ $CHECK_PROOFS_MAP_HEAD == b027cb23ffade89f99a73ede4868b27e6e21a28c ]]; then
+if [[ $CHECK_PROOFS_MAP_HEAD == 77c6d4c33d74cad8beeb06b8140e4faab5ee26db ]]; then
   printf 'Read image drift faults 12 and 13 from checkout %s\n' "$(git rev-parse HEAD)"
   for id in 12 13; do
     patch=$census/faults/v-image-drift/$id.patch

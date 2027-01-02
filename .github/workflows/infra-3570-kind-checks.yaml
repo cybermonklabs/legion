@@ -84,7 +84,7 @@ jobs:
       LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
       TESTED_SHA: ${{ github.sha }}
       CHECK_PROOFS_DRIVER_HEAD: 7718338f200357d77719db732cfe41a0392b38fd
-      CHECK_PROOFS_MAP_HEAD: b027cb23ffade89f99a73ede4868b27e6e21a28c
+      CHECK_PROOFS_MAP_HEAD: 77c6d4c33d74cad8beeb06b8140e4faab5ee26db
       CHECK_PROOFS_JOB_NAME: infra-3570/v-image-drift-public
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
