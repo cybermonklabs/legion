@@ -15,9 +15,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
-	"strconv"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 )
 
 type request struct {
@@ -53,10 +54,18 @@ type absent struct {
 
 type parsed struct {
 	tests, fuzz, examples []string
-	// goTest holds each Test and Fuzz func with an empty result list. go test runs it, but the pinned
-	// rules_go test main does not; a target that builds its binary with go test -c runs it.
+	// goTest holds each Test and Fuzz func that go test runs and the pinned rules_go test main does
+	// not; a target that builds its binary with go test -c runs it.
 	goTest     []string
 	constraint string
+}
+
+// goTestName reports whether go test takes name as a case of prefix: the prefix alone, or the prefix
+// and a first letter that is not lower case (isTest in cmd/go/internal/load/test.go).
+func goTestName(name, prefix string) bool {
+	rest := name[len(prefix):]
+	first, _ := utf8.DecodeRuneInString(rest)
+	return rest == "" || !unicode.IsLower(first)
 }
 
 func source(file string) (parsed, error) {
@@ -75,54 +84,42 @@ func source(file string) (parsed, error) {
 			}
 		}
 	}
-	dotted := false
-	for _, imp := range f.Imports {
-		if path, err := strconv.Unquote(imp.Path.Value); err == nil && path == "testing" && imp.Name != nil && imp.Name.Name == "." {
-			dotted = true
-		}
-	}
 	// The pinned rules_go test main (go/tools/builders/generate_test_main.go) takes a func with no
-	// receiver, one parameter of the type *<qualifier>.T and no result list as a test, and reads no
-	// import: it names no qualifier, since an import can rename testing. A result list, even an empty
-	// one, makes it no test there. go test takes a func with an empty result list too: see goTest.
+	// receiver, one parameter of the type *<qualifier>.T and no result list as a test. It reads no
+	// import, so a renamed testing counts, and it takes no *T without a qualifier, even under a dot
+	// import. go test (isTestFunc in cmd/go/internal/load/test.go) also takes an empty result list
+	// and a *T without a qualifier, such as a local alias of testing.T, but no name whose letter
+	// after the prefix is lower case. goTest holds each case that only go test takes.
 	for _, decl := range f.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Recv != nil || fn.Type.TypeParams != nil || len(fn.Type.Params.List) != 1 {
+		if !ok || fn.Recv != nil || fn.Type.TypeParams != nil || len(fn.Type.Params.List) != 1 || len(fn.Type.Params.List[0].Names) > 1 {
 			continue
 		}
-		param := fn.Type.Params.List[0]
-		if len(param.Names) > 1 {
-			continue
-		}
-		ptr, ok := param.Type.(*ast.StarExpr)
+		ptr, ok := fn.Type.Params.List[0].Type.(*ast.StarExpr)
 		if !ok {
 			continue
 		}
-		var typeName string
+		typeName, qualified := "", false
 		switch typ := ptr.X.(type) {
 		case *ast.SelectorExpr:
-			if _, ok := typ.X.(*ast.Ident); ok {
-				typeName = typ.Sel.Name
-			}
+			typeName, qualified = typ.Sel.Name, true
 		case *ast.Ident:
-			if dotted {
-				typeName = typ.Name
+			typeName = typ.Name
+		}
+		name := fn.Name.Name
+		for _, kind := range []struct {
+			prefix, typeName string
+			list             *[]string
+		}{{"Test", "T", &p.tests}, {"Fuzz", "F", &p.fuzz}} {
+			if !strings.HasPrefix(name, kind.prefix) || typeName != kind.typeName {
+				continue
 			}
-		}
-		var list *[]string
-		switch {
-		case strings.HasPrefix(fn.Name.Name, "Test") && typeName == "T":
-			list = &p.tests
-		case strings.HasPrefix(fn.Name.Name, "Fuzz") && typeName == "F":
-			list = &p.fuzz
-		default:
-			continue
-		}
-		switch {
-		case fn.Type.Results == nil:
-			*list = append(*list, fn.Name.Name)
-		case len(fn.Type.Results.List) == 0:
-			p.goTest = append(p.goTest, fn.Name.Name)
+			switch {
+			case qualified && fn.Type.Results == nil:
+				*kind.list = append(*kind.list, name)
+			case goTestName(name, kind.prefix) && fn.Type.Results.NumFields() == 0:
+				p.goTest = append(p.goTest, name)
+			}
 		}
 	}
 	for _, ex := range doc.Examples(f) {

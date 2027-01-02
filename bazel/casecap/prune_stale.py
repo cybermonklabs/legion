@@ -52,28 +52,34 @@ class Refused(Exception):
     pass
 
 
+def run_census(root, args, data, cwd=None):
+    """The standard output of the Go census of root, run with args on data in cwd (root by default)."""
+    binary = os.environ.get("LEGION_CASECAP_CENSUS")
+    command = [binary, *args] if binary else ["go", "run", str(root / CENSUS), *args]
+    try:
+        census = subprocess.run(
+            command, input=data, env={**os.environ, "GOWORK": "off", "GO111MODULE": "off"},
+            cwd=cwd or root, capture_output=True, check=False,
+        )
+    except OSError as error:
+        raise Refused(f"the census did not run: {error}") from error
+    if census.returncode != 0:
+        raise Refused(
+            f"the census exited {census.returncode}: {census.stderr.decode(errors='replace').strip()}"
+        )
+    return census.stdout
+
+
 def census_cases(root, files, *, go_test=True):
     """The cases that each of files declares, by the Go census's parser: {file: {case}}. With go_test,
     a case is one that the pinned rules_go test main or go test runs; without it, one that the pinned
     rules_go test main runs."""
     mode = "-declared" if go_test else "-declared-rules-go"
-    binary = os.environ.get("LEGION_CASECAP_CENSUS")
-    command = [binary, mode] if binary else ["go", "run", CENSUS, mode]
     try:
-        census = subprocess.run(
-            command,
-            input=b"".join(os.fsencode(file) + b"\0" for file in files),
-            env={**os.environ, "GOWORK": "off", "GO111MODULE": "off"},
-            cwd=root, capture_output=True, check=False,
-        )
-    except OSError as error:
-        raise Refused(f"declared Go cases UNKNOWN: the census did not run: {error}") from error
-    if census.returncode != 0:
-        raise Refused(
-            f"declared Go cases UNKNOWN: the census exited {census.returncode}: "
-            f"{census.stderr.decode(errors='replace').strip()}"
-        )
-    lines = census.stdout.split(b"\n")
+        output = run_census(root, [mode], b"".join(os.fsencode(file) + b"\0" for file in files))
+    except Refused as error:
+        raise Refused(f"declared Go cases UNKNOWN: {error}") from error
+    lines = output.split(b"\n")
     if lines.pop():
         raise Refused("declared Go cases UNKNOWN: the census output does not end with a line break")
     cases = defaultdict(set)
@@ -87,7 +93,7 @@ def declared_go_cases(root):
     """Each Go case that a tracked *_test.go of root's working tree declares."""
     try:
         listed = subprocess.run(
-            ["git", "ls-files", "-z", "--", "*_test.go"], cwd=root, capture_output=True, check=False,
+            ["git", "ls-files", "-z", "-t", "--", "*_test.go"], cwd=root, capture_output=True, check=False,
         )
     except OSError as error:
         raise Refused(f"declared Go cases UNKNOWN: git did not run: {error}") from error
@@ -96,10 +102,20 @@ def declared_go_cases(root):
             f"declared Go cases UNKNOWN: git ls-files exited {listed.returncode}: "
             f"{listed.stderr.decode(errors='replace').strip()}"
         )
+    entries = [entry.partition(b" ") for entry in listed.stdout.split(b"\0") if entry]
+    # A sparse checkout leaves a tracked file out of the working tree without deleting it.
+    outside = [
+        os.fsdecode(name) for tag, _, name in entries
+        if tag == b"S" and not (root / os.fsdecode(name)).is_file()
+    ]
+    if outside:
+        raise Refused(
+            f"declared Go cases UNKNOWN: {len(outside)} tracked *_test.go files are outside the "
+            f"sparse checkout, such as {outside[0]}"
+        )
     # A tracked file that the working tree deletes declares nothing.
     files = [
-        os.fsdecode(name) for name in listed.stdout.split(b"\0")
-        if name and (root / os.fsdecode(name)).is_file()
+        os.fsdecode(name) for _, _, name in entries if (root / os.fsdecode(name)).is_file()
     ]
     names = set().union(*census_cases(root, files).values())
     if not names:
@@ -180,11 +196,18 @@ class Unfinished(Exception):
     pass
 
 
+def discard(names):
+    for name in names:
+        with contextlib.suppress(OSError):
+            os.unlink(name)
+
+
 def write_all(root, writes):
-    """Write the new text of each file of writes beside its path first, so that a failure to write
-    one changes nothing; then each replaces its path, within its own directory, in the order of
-    writes. If a replacement fails, the table, which comes last, still holds the stale rows, and the
-    next run finishes the work."""
+    """Write every file of writes or none. Each new text goes to a new file beside its path, and each
+    old text keeps a second link beside it. Only when all are written does each new file replace its
+    path, within its own directory, in the order of writes, the table last. If a replacement fails,
+    the old texts go back. If that fails too, the table still holds the stale rows, and the next run
+    finishes the work."""
     for path in writes:
         if not os.access(root / path, os.W_OK):
             raise Refused(f"{path}: not writable")
@@ -193,25 +216,30 @@ def write_all(root, writes):
         for path, data in writes.items():
             target = root / path
             with tempfile.NamedTemporaryFile(dir=target.parent, prefix=f".{target.name}.", delete=False) as file:
-                staged.append((file.name, target))
+                staged.append((file.name, f"{file.name}.old", target))
                 file.write(data)
             shutil.copymode(target, file.name)
+            os.link(target, f"{file.name}.old")
     except OSError as error:
-        for name, _ in staged:
-            with contextlib.suppress(OSError):
-                os.unlink(name)
+        discard(name for new, old, _ in staged for name in (new, old))
         raise Refused(f"{path}: cannot write it: {error}") from error
-    for done, (name, target) in enumerate(staged):
+    for done, (new, _, target) in enumerate(staged):
         try:
-            os.replace(name, target)
+            os.replace(new, target)
         except OSError as error:
-            for rest, _ in staged[done:]:
-                with contextlib.suppress(OSError):
-                    os.unlink(rest)
-            raise Unfinished(
-                f"{target.relative_to(root)}: cannot replace it: {error}; replaced {done} of "
-                f"{len(staged)} files, the table last; run {COMMAND} again to finish"
-            ) from error
+            try:
+                for _, old, changed in staged[:done]:
+                    os.replace(old, changed)
+            except OSError as undo:
+                raise Unfinished(
+                    f"{target.relative_to(root)}: cannot replace it: {error}; nor could it put the "
+                    f"old text back: {undo}; the table still holds the stale rows, so run {COMMAND} "
+                    "again to finish"
+                ) from error
+            finally:
+                discard(name for new, old, _ in staged for name in (new, old))
+            raise Refused(f"{target.relative_to(root)}: cannot replace it: {error}") from error
+    discard(old for _, old, _ in staged)
 
 
 def main():

@@ -123,11 +123,11 @@ func TestCollectExactTagWithTesthooks(t *testing.T) {
 }
 
 // A case is a declaration the parser reads, whatever the file's build constraint, as the pinned
-// rules_go test main or go test reads it: any qualifier of T, whatever the import (the census also
-// keeps *T under a dot import of testing). A line of a string or a comment that looks like one is no
-// case, nor is TestMain, nor a func that returns a value. A func with an empty result list is one
-// that go test runs and the pinned rules_go test main does not, so -declared lists it and
-// -declared-rules-go does not.
+// rules_go test main or go test reads it. A line of a string or a comment that looks like one is no
+// case, nor is TestMain, nor a func that returns a value. The pinned rules_go test main takes any
+// qualifier of T, whatever the import. go test also takes a func with an empty result list and a *T
+// with no qualifier, under a dot import or a local alias, but not a name with a lower-case letter
+// after Test; -declared lists what either takes and -declared-rules-go what rules_go takes.
 func TestDeclaredReadsTheCasesOfEachFileWhateverItsConstraint(t *testing.T) {
 	dir := t.TempDir()
 	var input, want, wantRulesGo strings.Builder
@@ -140,7 +140,9 @@ func TestDeclaredReadsTheCasesOfEachFileWhateverItsConstraint(t *testing.T) {
 			"func FuzzTagged(f *testing.F) {}\n\nfunc ExampleTagged() {\n\t// Output:\n}\n\nfunc ExampleNoOutput() {}\n",
 			"TestTagged FuzzTagged ExampleTagged", ""},
 		{"c_test.go", "package a\n\nimport tt `testing`\n\nfunc TestRaw(t *tt.T) {}\n", "TestRaw", ""},
-		{"d_test.go", "package a\n\nimport . `testing`\n\nfunc TestDotted(t *T) {}\n", "TestDotted", ""},
+		{"d_test.go", "package a\n\nimport . `testing`\n\nfunc TestDotted(t *T) {}\n", "", "TestDotted"},
+		{"f_test.go", "package a\n\nimport \"testing\"\n\ntype T = testing.T\n\nfunc TestAlias(t *T) {}\n\n" +
+			"func Testlower(t *testing.T) () {}\n", "", "TestAlias"},
 		{"e_test.go", "package a\n\nfunc TestNoImport(t *testing.T) {}\n", "TestNoImport", ""},
 	} {
 		file := filepath.Join(dir, fixture.name)
