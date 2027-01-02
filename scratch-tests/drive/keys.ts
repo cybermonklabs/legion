@@ -84,7 +84,8 @@ await tried("a conversation with an agent", async () => {
   await sql`insert into table_copy_open (copy, kind, id, why, detail) select 'text_editions', 'comment', id::text, 'to_build', 'the tester asks for it' from comments where direct_session_id is not null on conflict (copy, kind, id) do nothing`;
   await quiet();
   const built = await count();
-  check("the editions of direct posts have an owner and no project, from the triggers and from the job", direct.length > 0 && followed.n >= direct.length && followed.owned === followed.n && built.n === followed.n && built.owned === built.n, JSON.stringify({ direct: direct.length, followed, built }));
+  const owned = direct.filter(({ owner, project_key }) => owner && !project_key).length;
+  check("the editions of direct posts have the owner, or the project, of their post, from the triggers and from the job", owned > 0 && owned < direct.length && followed.n >= direct.length && followed.owned >= owned && built.n === followed.n && built.owned === followed.owned, JSON.stringify({ direct: direct.length, followed, built }));
   await same("with the direct posts");
 });
 
@@ -107,7 +108,7 @@ await tried("who reads", async () => {
   const [{ may }] = await sql`select has_any_column_privilege('dispatch_app', 'text_editions', 'select') as may`;
   say(`dispatch_app may read columns of text_editions: ${may}`);
   await sql`grant select on text_editions to dispatch_app`;
-  for (const [name, sees, person, session] of [["reads AAA alone", "AAA", "carol", ""], ["reads nothing", "", "carol", ""], ["bob, whose session has a conversation", "", "bob", ""], ["reads both", "AAA,BBB", "alice", ""]]) {
+  for (const [name, sees, person, session] of [["reads AAA alone", "AAA", "carol", ""], ["reads nothing", "", "carol", ""], ["bob, whose session has a conversation", "", "bob", ""], ["reads both", "AAA,BBB", "alice", ""], ["has the conversations", "", "alice@example.com", ""]]) {
     const row = await sql.begin(async (tx) => {
       await tx`select set_config('dispatch.viewer_sees', ${sees}, true), set_config('dispatch.viewer_person', ${person}, true), set_config('dispatch.viewer_session', ${session}, true), set_config('dispatch.viewer_project', '', true), set_config('dispatch.viewer_open', 'false', true),
         set_config('role', set_config('dispatch.request_role', 'dispatch_app', true), true)`;
@@ -118,7 +119,7 @@ await tried("who reads", async () => {
       const [own] = await tx`select count(distinct comment_id)::int as of_editions from text_editions where comment_id is not null`;
       return { ...seen, ...parts, ...own, ...few };
     });
-    check(`who ${name} sees the editions of each text that they may read, and no other`, row.role === "dispatch_app" && row.too_many === 0 && row.too_few === 0 && (sees.includes("BBB") || row.private === 0), JSON.stringify(row));
+    check(`who ${name} sees the editions of each text that they may read, and no other`, row.role === "dispatch_app" && row.too_many === 0 && row.too_few === 0 && (sees.includes("BBB") || row.private === 0) && (row.conversations > 0) === (person === "alice@example.com"), JSON.stringify(row));
   }
 });
 

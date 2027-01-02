@@ -11,7 +11,6 @@ const pick = <T>(list: T[]) => list[int(list.length)] as T;
 
 const kinds = [
   ["comment", "comment_block_refs", "comment_id", "comments"],
-  ["message", "message_block_refs", "message_id", "messages"],
   ["ask", "ask_block_refs", "ask_id", "asks"],
   ["artifact", "block_refs", "artifact_id", "artifacts"],
 ] as const;

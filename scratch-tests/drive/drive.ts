@@ -34,7 +34,7 @@ const indexSettled = () =>
 async function sqlEqual(when: string, ignoreOpen: boolean) {
   const links = await linksDiff(ignoreOpen);
   const editions = await editionsDiff(ignoreOpen);
-  check(`${when}: text_links equals the five tables`, links.differ.length === 0, `${links.rows} rows, ${links.differ.length} differ ${JSON.stringify(links.differ.slice(0, 4))}`);
+  check(`${when}: text_links equals the old tables`, links.differ.length === 0, `${links.rows} rows, ${links.differ.length} differ ${JSON.stringify(links.differ.slice(0, 4))}`);
   check(`${when}: text_editions equals the old tables`, editions.differ.length === 0, `${editions.rows} rows, ${editions.differ.length} differ ${JSON.stringify(editions.differ.slice(0, 6))}`);
   return { links, editions };
 }

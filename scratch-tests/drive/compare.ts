@@ -12,12 +12,11 @@ export async function linksDiff(ignoreOpen: boolean, ids?: string[], from: typeo
       select 'artifact' as fk, artifact_id as fid, block_id, kind, to_kind, to_id, created_at, created_version, source_seq, node_kind, node_address from block_refs where kind <> 'decided_by'${only('artifact_id')}
       union all select 'comment', comment_id, block_id, kind, to_kind, to_id, created_at, null, source_seq, null, null from comment_block_refs where kind <> 'decided_by'${only('comment_id')}
       union all select 'ask', ask_id, block_id, kind, to_kind, to_id, created_at, null, source_seq, null, null from ask_block_refs where kind <> 'decided_by'${only('ask_id')}
-      union all select 'message', message_id, block_id, kind, to_kind, to_id, created_at, null, source_seq, null, null from message_block_refs where kind <> 'decided_by'${only('message_id')}
     ), l as (
       select * from b
       union all
       select f.from_kind, f.from_id::uuid, '', 'mentions', f.to_kind, f.to_id, f.created_at, null, f.source_seq, null, null
-      from (select * from refs where from_kind in ('artifact', 'comment', 'ask', 'message') and from_id ~ ${uuid}${ids ? ` and from_id = any(${list}::text[])` : ""}) f
+      from (select * from refs where from_kind in ('artifact', 'comment', 'ask') and from_id ~ ${uuid}${ids ? ` and from_id = any(${list}::text[])` : ""}) f
       left join (select distinct fk, fid::text as fid, to_kind, to_id from b) k on k.fk = f.from_kind and k.fid = f.from_id and k.to_kind = f.to_kind and k.to_id = f.to_id
       where k.fk is null
     ), newest as (
