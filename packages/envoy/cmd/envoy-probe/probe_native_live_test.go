@@ -51,9 +51,13 @@ func brokerBeside(t *testing.T, broker *ciphertokentest.TradeBroker, session str
 		}
 		recorded := httptest.NewRecorder()
 		forward.ServeHTTP(recorded, r)
+		if r.Context().Err() != nil {
+			return
+		}
 		var traded map[string]any
 		if err := json.Unmarshal(recorded.Body.Bytes(), &traded); err != nil {
 			t.Errorf("the broker's answer %s: %v", recorded.Body, err)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
 		answer(w, traded)
