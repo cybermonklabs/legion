@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  On the new issue page, `t o` with Details shut and its People group folded now opens Details at the
+  collaborators and keeps it open. Before, Details opened for a moment and shut again.
+time: 2027-01-02T08:04:05Z
+custom:
+  Issue: INFRA-1253

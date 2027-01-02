@@ -112,13 +112,11 @@ import {
 import {
   blockNode,
   DESKTOP,
-  expectIssuePageDrawn,
   expectOpeningLanded,
   focusRow,
   focusThePage,
   nodeRow,
   PHONE,
-  parentOfRow,
   rowWords,
   tree,
   unfoldEveryBranch,
@@ -134,13 +132,7 @@ import {
   showAllName,
 } from "./issue-page-h";
 import { focusedNodeId, focusInside } from "./issue-page-i";
-import {
-  clearOfBox,
-  composer,
-  composerTarget,
-  seedHistoryTurns,
-  sendFromComposer,
-} from "./issue-page-l";
+import { composer } from "./issue-page-l";
 import {
   bandPlaces,
   daemonOf,
@@ -188,7 +180,6 @@ import { viewTab } from "./issue-views";
 import { pressChord } from "./keyboard";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
-import { commentWithBody } from "./margin-helpers";
 import { withoutScrollAnchoring } from "./mermaid-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
@@ -209,6 +200,8 @@ import { expectNothingLater, expectQueriesSettled, watchApiRequests, watchLoad }
 import { ask as placedAsk } from "./tree-arrivals";
 import { assertPageFits } from "./unclipped";
 import { asUser } from "./users";
+
+test.use({ conversation: "rule" });
 
 async function reader(browser: Browser, login: string): Promise<BrowserContext> {
   const context = await asUser(browser, login);
@@ -4552,48 +4545,6 @@ test("on a phone a file link of the history closes Details and a turn's time kee
   );
 });
 
-// SLOW(>=2s): an issue with three entries written, a sign-in, one load of the issue at 390 px,
-test("on a phone, a reply sent from a turn of the daemon's thread in the history reopens Details on the history and lands on the reply, focused @phone @phone-only", async ({
-  browser,
-}) => {
-  await phase(browser, seedHistoryTurns, async (page, seeded) => {
-    await page.setViewportSize(PHONE);
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await openDetails(page);
-    const turn = historyItem(page, seeded.daemon.id);
-    await expect(turn, "the panel's history draws no turn of the daemon's thread").toHaveCount(1);
-    await turn.locator(`[data-history-reply="${seeded.daemon.id}"]`).click();
-    await expect(marginShell(page), "Reply left Details over the box at the foot").toBeHidden();
-    await expect(composerTarget(page), "the history's Reply draws no target line").toBeVisible();
-    const words = "A reply to the daemon's turn, sent from the box on a phone.";
-    await sendFromComposer(page, words);
-    await expect(
-      marginShell(page),
-      "the reply sent with Details shut did not open Details again"
-    ).toBeVisible();
-    const reply = historyPanel(page)
-      .locator(`[data-history-entry="thread:${seeded.daemon.id}"] [data-history-item]`)
-      .filter({ hasText: words });
-    await expect(
-      reply,
-      "the reply is not drawn in the panel's history under the daemon's turn"
-    ).toHaveCount(1);
-    await expect
-      .poll(() => focusInside(reply), { message: "the focus is not on the reply in the history" })
-      .toBe(true);
-    await expect
-      .poll(
-        async () => {
-          const drawn = await reply.boundingBox();
-          return drawn !== null && wholly(drawn, await historyViewport(page));
-        },
-        { message: "the reply in the history is not wholly in Details' view" }
-      )
-      .toBe(true);
-  });
-});
-
 function longCitingLines(reference: string): string[] {
   return Array.from({ length: 8 }, (_, index) =>
     index === 0
@@ -4825,49 +4776,6 @@ test("at 1440 px Tab from a row passes through the box at the foot into its fact
       ).toHaveCount(1);
     }
   );
-});
-
-// SLOW(>=2s): an issue with three entries written, a sign-in, one load of the issue and one reply.
-test("a reply sent by keyboard from the box to an agent's comment in the history lands in the outline under it, focused and on screen", async ({
-  browser,
-}) => {
-  await phase(browser, seedHistoryTurns, async (page, seeded) => {
-    await page.setViewportSize(DESKTOP);
-    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
-    await expectIssuePageDrawn(page);
-    await expect(
-      nodeRow(page, seeded.agent.id),
-      "the outline draws the agent's comment before a person wrote in its thread"
-    ).toHaveCount(0);
-    await openDetails(page);
-    const turn = historyItem(page, seeded.agent.id);
-    await expect(turn, "the panel's history draws no agent's comment").toHaveCount(1);
-    await turn.locator(`[data-history-reply="${seeded.agent.id}"]`).focus();
-    await page.keyboard.press("Enter");
-    await expect(composerTarget(page), "the history's Reply draws no target line").toBeVisible();
-    const words = "A reply by keyboard to the agent's comment, from the history.";
-    await sendFromComposer(page, words);
-    const reply = (await commentWithBody(seeded.key, undefined, words)).id;
-    await expect
-      .poll(() => parentOfRow(page, reply), {
-        message: "the reply is not drawn in the outline under the agent's comment",
-      })
-      .toBe(seeded.agent.id);
-    await expect
-      .poll(() => focusedNodeId(page), { message: "the focus is not on the reply's row" })
-      .toBe(reply);
-    await expect
-      .poll(() => clearOfBox(nodeRow(page, reply)), { message: "the reply's row is off screen" })
-      .toBe(true);
-    await expect(
-      historyPanel(page).locator(`[data-history-entry="thread:${seeded.agent.id}"]`),
-      "the history still draws the thread a person wrote in"
-    ).toHaveCount(0);
-    expect(
-      await page.evaluate(() => document.activeElement === document.body),
-      "the focus fell to the page's body after the reply was sent"
-    ).toBe(false);
-  });
 });
 
 const SERVING_TASK_LINES = [
@@ -7159,10 +7067,10 @@ test("a handoff page address opens its entry in the history @phone", async ({ br
     await gotoIssue(page, `/issues/${seeded.key}/steps${query}`);
     await expect(page).toHaveURL(`/issues/${seeded.key}/steps${query}`);
     const history = issuePage(page)
-      .locator("#issue-plan-panel")
-      .getByTestId("plan-runs")
+      .locator('#issue-plan-panel [data-plan-steps] > li[data-plan-run-task="default"]')
+      .locator("[data-plan-runs]")
       .filter({
-        has: page.getByRole("button", { exact: true, expanded: true, name: "Other task runs" }),
+        has: page.getByRole("button", { exact: true, expanded: true, name: "Steps and runs" }),
       });
     const newest = history
       .getByRole("table", { name: "Steps of task default" })

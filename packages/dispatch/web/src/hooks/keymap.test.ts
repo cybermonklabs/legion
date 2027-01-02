@@ -1082,6 +1082,23 @@ test("describe() leaves out a binding marked help: false", () => {
   expect(keymap.describe().map(({ id }) => id)).toEqual(["next"]);
 });
 
+test("describe() names what an id does where one binding of it is enabled and an earlier one is not", () => {
+  const { keymap } = harness();
+  const chord = (label: string, enabled: boolean) => ({
+    effect: "moves the reader" as const,
+    id: "tab-activity",
+    keys: "t v",
+    label,
+    run: () => {},
+    when: () => enabled,
+  });
+  keymap.register("issue", [chord("Activity tab", false)]);
+  keymap.register("issue", [chord("Open the issue's history in Details", true)]);
+  expect(keymap.describe().map(({ enabled, id, label }) => [id, label, enabled])).toEqual([
+    ["tab-activity", "Open the issue's history in Details", true],
+  ]);
+});
+
 test("conflicts counts in a text field only the bindings that fire in one", () => {
   const { keymap } = harness();
   keymap.register("inbox", [
