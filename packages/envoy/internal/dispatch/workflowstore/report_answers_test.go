@@ -20,7 +20,7 @@ func TestAReceiptWhoseReportIsHiddenGivesNoAnswer(t *testing.T) {
 		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
 			return err
 		}
-		return KeepReportReceipt(ctx, tx, key, "session", uuid.NewString(), []byte(`{}`))
+		return KeepReportReceipt(ctx, tx, key, nil, "session", uuid.NewString(), []byte(`{}`))
 	}); err != nil {
 		t.Fatal(err)
 	}

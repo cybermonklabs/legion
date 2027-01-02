@@ -1304,7 +1304,7 @@ func seedNativeRun(t *testing.T, pool *store.Pool, issue, plan string, run nativ
 	attempt := seededAttempt{id: run.id, task: run.task, team: "LEG", plan: plan, planVersion: 1, started: run.started,
 		launches: []seededLaunch{{session: "session", agent: &run.agent, ended: &run.launchEnded}}}
 	if run.decision != "" {
-		attempt.report = &seededReport{launch: 1, decision: run.decision, rating: run.rating, reason: run.reason, accepted: run.accepted}
+		attempt.report = &seededReport{launch: 1, commit: new(""), decision: run.decision, rating: run.rating, reason: run.reason, accepted: run.accepted}
 	}
 	return seedAttempt(t, pool, issue, attempt)
 }

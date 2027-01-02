@@ -114,15 +114,13 @@ func nodeRun(step Step) StepRead {
 }
 
 // OverNodes lays each attempt over the node of its id: runs holds the one run of each node, in the
-// order of nodes, and native the attempts that no node holds. An attempt that never had a session adds
-// nothing to its node.
+// order of nodes, and native the attempts that no node holds. Each attempt began: it has a start with a
+// session.
 func OverNodes(nodes, attempts []StepRead) (runs, native []StepRead) {
 	runs, native = slices.Clone(nodes), slices.Clone(attempts)
 	for i := range runs {
 		if at := slices.IndexFunc(native, func(attempt StepRead) bool { return attempt.ID == runs[i].ID }); at >= 0 {
-			if len(native[at].Starts) > 0 {
-				runs[i] = OverNode(runs[i], native[at])
-			}
+			runs[i] = OverNode(runs[i], native[at])
 			native = slices.Delete(native, at, at+1)
 		}
 	}
@@ -277,12 +275,13 @@ func runGeneration(plan int64, taskKey string) int64 {
 	return duty.generation
 }
 
+const taskRunDefinition = `jsonb_build_object('role', a.task->'role', 'type', a.task->'type', 'model', a.task->'model', 'launch_role_types', a.task->'launch_role_types')`
+
 func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...any) ([]storedTaskRun, error) {
 	rows, err := q.Query(ctx, `
 		with picked as materialized (`+picked+`)
 		select p.issue, i.project_key, p.id::text, a.task_id, a.task_key, a.team_project, a.plan_id, a.plan_version,
-		       jsonb_build_object('role', a.task->'role', 'type', a.task->'type', 'model', a.task->'model', 'launch_role_types', a.task->'launch_role_types'),
-		       a.started_at, coalesce(a.fix_check, ''),
+		       `+taskRunDefinition+`, a.started_at, coalesce(a.fix_check, ''),
 		       coalesce(l.launch, 0), coalesce(l.session, ''), coalesce(l.retired, false), coalesce(l.agent_key, ''), l.placement, l.execution_model, `+LaunchEndedAt("l")+`,
 		       coalesce(r.id::text, ''), coalesce(r.launch, 0), coalesce(r.summary, ''), coalesce(r.handoff_id::text, ''), coalesce(r.commit_id, ''),
 		       r.result_pull_request, r.rating, r.rating_reason, coalesce(r.task_decision, ''), r.received_at
@@ -334,6 +333,68 @@ func readTaskRuns(ctx context.Context, q store.Queryer, picked string, args ...a
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the attempts of tasks: %w", err)
+	}
+	return runs, acceptRunReports(ctx, q, runs)
+}
+
+func readIssueTaskRuns(ctx context.Context, q store.Queryer, issue string) ([]storedTaskRun, error) {
+	var runs []storedTaskRun
+	places, roleTypes := map[string]int{}, map[string]map[int64]string{}
+	if err := readTaskRows(ctx, q, issue, `
+		select i.project_key, a.id::text, a.task_id, a.task_key, a.team_project, a.plan_id, a.plan_version,
+		       `+taskRunDefinition+`, a.started_at, coalesce(a.fix_check, '')
+		from public.workflow_task_attempts a join public.issues i on i.key = a.issue_key
+		where a.issue_key = $1 order by a.started_at, a.id`, func(row pgx.Rows) error {
+		stored := storedTaskRun{issue: issue}
+		var definition storedTaskDefinition
+		attempt := &stored.attempt
+		if err := row.Scan(&stored.project, &attempt.ID, &attempt.Task, &attempt.TaskKey, &attempt.TeamProject, &attempt.PlanID, &attempt.PlanVersion,
+			&definition, &attempt.StartedAt, &attempt.FixCheck); err != nil {
+			return err
+		}
+		attempt.Definition, roleTypes[attempt.ID] = report.AttemptPlanTask(definition.PlanTask), definition.LaunchRoleTypes
+		places[attempt.ID] = len(runs)
+		runs = append(runs, stored)
+		return nil
+	}); err != nil || len(runs) == 0 {
+		return nil, err
+	}
+	if err := readTaskRows(ctx, q, issue, `
+		select l.run_id::text, l.launch, l.session, l.retired, l.agent_key, l.placement, l.execution_model, `+LaunchEndedAt("l")+`
+		from public.workflow_run_launches l where l.issue_key = $1 order by l.run_id, l.launch`, func(row pgx.Rows) error {
+		var run string
+		var launch AttemptLaunch
+		if err := row.Scan(&run, &launch.Number, &launch.Session, &launch.Retired, &launch.Agent, &launch.Placement, &launch.ExecutionModel, &launch.EndedAt); err != nil {
+			return err
+		}
+		if at, held := places[run]; held {
+			launch.RoleType = roleTypes[run][launch.Number]
+			runs[at].attempt.Launches = append(runs[at].attempt.Launches, launch)
+		}
+		return nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := readTaskRows(ctx, q, issue, `
+		select run_id::text, id::text, launch, summary, coalesce(handoff_id::text, ''), commit_id, result_pull_request, rating, rating_reason,
+		       coalesce(task_decision, ''), received_at
+		from public.workflow_run_reports where issue_key = $1 and state in ('accepted', 'applied')`, func(row pgx.Rows) error {
+		var run string
+		var launch int64
+		var receipt report.Receipt
+		var decision report.TaskDecision
+		var received *time.Time
+		if err := row.Scan(&run, &receipt.ID, &launch, &receipt.Summary, &receipt.HandoffID, &receipt.Commit, &receipt.PullRequest, &receipt.Rating, &receipt.RatingReason,
+			&decision, &received); err != nil {
+			return err
+		}
+		if at, held := places[run]; held {
+			receipt.Launch = uint64(launch)
+			runs[at].attempt.Report, runs[at].decision, runs[at].received = &receipt, decision, received
+		}
+		return nil
+	}); err != nil {
+		return nil, err
 	}
 	return runs, acceptRunReports(ctx, q, runs)
 }
