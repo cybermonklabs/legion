@@ -2,12 +2,16 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "signinlist",
-    srcs = ["signinlist.go"],
+    srcs = [
+        "list.go",
+        "signinlist.go",
+    ],
     importpath = "github.com/sjawhar/envoy/internal/cipher/signinlist",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/cipher/ends",
         "//packages/envoy/internal/cipher/logindb",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/signinends",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
@@ -17,11 +21,16 @@ go_library(
 go_test(
     name = "signinlist_test",
     size = "small",
-    srcs = ["signinlist_test.go"],
+    srcs = [
+        "list_test.go",
+        "signinlist_test.go",
+    ],
+    embed = [":signinlist"],
     services = ["postgres"],
     deps = [
-        ":signinlist",
+        "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/signinends",
         "//packages/envoy/signinends/signinendstest",

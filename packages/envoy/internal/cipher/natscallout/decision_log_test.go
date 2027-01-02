@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/cipher/signinlist"
 	"github.com/sjawhar/envoy/internal/cipher/signinlog"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -169,7 +170,7 @@ func TestEachRightChangesTheHash(t *testing.T) {
 
 var labelsOfNoDecision = []string{
 	labelBrokerUnreachable, labelHoldUncheckable, labelHoldUnknown, labelLoginDatabase, labelPathTryAgain,
-	labelBudget, labelWaitingBound, labelServiceFailed, labelDeadlinePassed,
+	labelBudget, labelWaitingBound, labelServiceFailed, labelDeadlinePassed, labelSignInListOld,
 }
 
 func TestEachLabelSaysWhetherItDecided(t *testing.T) {
@@ -178,7 +179,7 @@ func TestEachLabelSaysWhetherItDecided(t *testing.T) {
 		labelNoCredential, labelTokenNotLive, labelMembershipHeld, labelKeyMismatch, labelNotASession, labelProofInvalid, labelNoExpiry,
 		labelBadSessionID, labelServiceToken, labelTokenTooLong, labelServiceNotListed, labelHeldToProjects, labelSystemSubject,
 		labelOpenDirection, labelUnsealed, labelUserJWTInvalid, labelLayoutUnknown, labelOperatorNotHeld, labelConnectionCutHeld,
-		labelPathGetNewToken, labelPathNotMoved, labelPathAnotherList, labelServiceEnded, labelPathNotHere, labelNoAccount,
+		labelPathGetNewToken, labelPathNotMoved, labelPathAnotherList, labelServiceEnded, labelPathNotHere, labelNoAccount, labelSignInEnded,
 	}
 	file, err := parser.ParseFile(token.NewFileSet(), "decide.go", nil, 0)
 	require.NoError(t, err)
@@ -229,6 +230,11 @@ func signIns(t *testing.T) []signInRow {
 		deps.Paths = pathAnswer(sessionpath.Admission{}, &sessionpath.Refused{Code: code}, nil)
 		return deps
 	}
+	listed := func(deps Deps, standing signinlist.Standing, err error) Deps {
+		deps.SignInList = func(context.Context, []signinlist.Record) (signinlist.Standing, error) { return standing, err }
+		return deps
+	}
+	noAnswer := errors.New("the database gives no answer")
 	anotherList := on(sessionpath.Native)
 	anotherList.Lists = listAnswer("", []string{"access"}, nil)
 	holdUnknown := on(sessionpath.Legacy)
@@ -277,6 +283,8 @@ func signIns(t *testing.T) []signInRow {
 	onLegacy, onNative := letIn("session", "", 600), letIn("session", "", 600)
 	onLegacy.Path, onLegacy.Link = "legacy", link
 	onNative.Path, onNative.Link, onNative.List = "native", link, list
+	onLegacyForTwoMinutes := onLegacy
+	onLegacyForTwoMinutes.Lasts = 120
 	refusedAs := func(kind, label string) signinlog.Line {
 		return signinlog.Line{Kind: kind, Answer: label, Undecided: slices.Contains(labelsOfNoDecision, label)}
 	}
@@ -301,6 +309,12 @@ func signIns(t *testing.T) []signInRow {
 		{name: "a session that is not moved", deps: refusedPath(sessionpath.RefusedNotMoved), req: session, want: refusedAs("session", "path_not_moved")},
 		{name: "a path that cannot be read", deps: refusedPath(sessionpath.RefusedTryAgain), req: session, want: refusedAs("session", "path_try_again")},
 		{name: "another list", deps: anotherList, req: session, want: refusedAs("session", "path_another_list")},
+		{name: "let in: a session for as long as the sign-in service's list counts", deps: listed(on(sessionpath.Legacy), signinlist.Standing{Left: 2 * time.Minute}, nil), req: session, want: onLegacyForTwoMinutes},
+		{name: "let in: the operator with an unread list of the sign-in service", deps: listed(service, signinlist.Standing{}, noAnswer), req: operator, want: withoutReading("ends", 60)},
+		{name: "a session that the sign-in service has ended", deps: listed(on(sessionpath.Legacy), signinlist.Standing{Ended: true, Left: time.Minute}, nil), req: session, want: refusedAs("session", "signin_ended")},
+		{name: "a service that the sign-in service has ended", deps: listed(service, signinlist.Standing{Ended: true}, nil), req: listener, want: refusedAs("service", "signin_ended")},
+		{name: "a list of the sign-in service that does not count", deps: listed(on(sessionpath.Legacy), signinlist.Standing{}, nil), req: session, want: refusedAs("session", "signin_list_not_current")},
+		{name: "a list of the sign-in service that cannot be read", deps: listed(on(sessionpath.Legacy), signinlist.Standing{}, noAnswer), req: session, want: refusedAs("session", "login_database_unread")},
 	}
 	for _, row := range refusals(t) {
 		rows = append(rows, signInRow{name: "refused: " + row.name, deps: row.deps, ctx: row.ctx, req: row.req, want: refusedAs(credentialKind(row.req), row.label)})
