@@ -27,8 +27,6 @@ def check_layer(stream, expected):
                 or name in {
                     "opt/omp/bin/omp",
                     "opt/legion/pi-dispatch/bin/dispatch",
-                    "opt/legion/pi-envoy/bin/dispatch",
-                    "opt/legion/codex-envoy/bin/dispatch",
                 }
             ) and not member.isdir() and (not member.isreg() or member.mode & 0o111 != 0o111):
                 raise ValueError(f"not executable: {name}")

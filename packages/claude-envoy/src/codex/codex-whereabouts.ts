@@ -31,7 +31,7 @@ import { claimRuns, RUN_ID_MAX_MS, uuidV7Time } from "./codex-run-claims"
 import { codexThreadGone } from "./codex-session-record"
 import { type HookFact, isWithHook } from "./codex-take-rule"
 
-const SPOTS = ["record", "handoff", "inbox", "hook", "queue", "row"] as const
+const SPOTS = ["record", "inbox", "hook", "queue", "row"] as const
 type Spot = (typeof SPOTS)[number]
 
 export interface InboxEntry {
@@ -48,7 +48,7 @@ export interface QueuedCopy {
   readonly isUnserved: boolean
   readonly thread: string
   readonly input: QueuedInput
-  readonly held: CodexHeldInput | undefined
+  readonly held: CodexHeldInput
 }
 
 export type Whereabouts =
@@ -79,12 +79,6 @@ export type Whereabouts =
   | { readonly kind: "nowhere"; readonly wasGiven: boolean }
   | { readonly kind: "not known"; readonly reason: string }
 
-export interface CodexHandoffSpot {
-  readonly clientId: string
-  readonly thread: string
-  readonly admission: "prepared" | "attempted" | "accepted"
-}
-
 export interface CodexPlaces {
   readonly stateDirectory: string
   readonly records: (sessionId: string) => CodexHostRecords
@@ -93,7 +87,6 @@ export interface CodexPlaces {
     question: () => Promise<Answer | Unavailable>,
   ) => Promise<Answer>
   readonly queue: Pick<CodexQueueReader, "list">
-  readonly handoffs: (identity: HandledIdentity) => Promise<readonly CodexHandoffSpot[]>
   readonly process: () => CodexHeldInput["process"]
   readonly adds: {
     readonly isRunning: (heldId: string) => boolean
@@ -119,7 +112,7 @@ interface Trace {
 }
 
 interface GivenTrace extends Trace {
-  readonly held: CodexHeldInput | undefined
+  readonly held: CodexHeldInput
   readonly clientId: string | undefined
   queued?: QueuedInput
 }
@@ -204,7 +197,6 @@ export function codexWhereabouts(places: CodexPlaces): CodexWhereabouts {
     })
 
   const isRunningAdd = ({ held }: GivenTrace): boolean => {
-    if (held === undefined) return false
     if (adds.isRunning(held.id)) return true
     const mayOutliveUs = held.clientId === undefined && !adds.isOver(held.id)
     return mayOutliveUs && Date.now() - held.at < RUN_ID_MAX_MS
@@ -213,7 +205,7 @@ export function codexWhereabouts(places: CodexPlaces): CodexWhereabouts {
   const isTurnOpen = async (look: Look, { thread, turn, held }: GivenTrace): Promise<boolean> => {
     if (turn?.state !== "running") return false
     const isCurrent = thread === look.thread && look.before === Infinity
-    const by = isCurrent ? undefined : held?.process
+    const by = isCurrent ? undefined : held.process
     if (by !== undefined && (await codexThreadGone(stateDirectory, thread, by))) return false
     const { pid } = by ?? places.process()
     const started = await processStartTime(pid)
@@ -223,7 +215,7 @@ export function codexWhereabouts(places: CodexPlaces): CodexWhereabouts {
   const isUnserved = async (look: Look, { thread, turn, held }: GivenTrace): Promise<boolean> => {
     if (thread === look.thread) return false
     if (turn?.state === "interrupted") return true
-    return held !== undefined && (await codexThreadGone(stateDirectory, thread, held.process))
+    return await codexThreadGone(stateDirectory, thread, held.process)
   }
 
   const readers: Record<Spot, (look: Look) => Promise<void>> = {
@@ -236,16 +228,6 @@ export function codexWhereabouts(places: CodexPlaces): CodexWhereabouts {
       for (const held of open.kind === "found" ? open.value : []) {
         const { identity: named, thread, clientId, at } = held
         if (at <= before) look.given.push({ identity: named, thread, clientId, held })
-      }
-    },
-    async handoff(look) {
-      for (const { clientId, thread, admission } of await places.handoffs(look.identity)) {
-        const isKnown = look.given.some((trace) => trace.clientId === clientId)
-        if (admission === "prepared") {
-          look.given = look.given.filter((trace) => trace.clientId !== clientId)
-        } else if (!isKnown) {
-          look.given.push({ identity: look.identity, thread, clientId, held: undefined })
-        }
       }
     },
     async inbox(look) {
@@ -269,7 +251,7 @@ export function codexWhereabouts(places: CodexPlaces): CodexWhereabouts {
         const inputs = await places.queue.list(thread)
         const known = inputs.find((input) => input.clientId === clientId)
         if (clientId !== undefined && known !== undefined) trace.queued = known
-        if (clientId !== undefined || held === undefined) continue
+        if (clientId !== undefined) continue
         const saved = await ask(sessionId, () => places.records(sessionId).heldInputs(thread))
         const runs = saved.kind === "found" ? saved.value : []
         const claims = claimRuns(

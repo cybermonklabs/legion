@@ -191,12 +191,6 @@ bash -n "$probe" || refuse "the probe $probe is not valid bash"
 python3 -c 'import ast, sys; ast.parse(open(sys.argv[1]).read(), sys.argv[1])' "$sampler" ||
   refuse "the sampler $sampler is not valid Python"
 
-holds_line() {
-  grep -qxF -- "$2" "$repo_root/$1" || refuse "$1 no longer holds the line the probe copies: [${2#"${2%%[![:space:]]*}"}]; change the probe with it"
-}
-holds_line packages/pi-shared/src/handoff-record.ts \
-  'const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;'
-
 dockerfile=packages/daemon/docker/worker.Dockerfile
 mapfile -t jj_tool < <(grep -E '^ARG JJ_TOOL=' "$repo_root/$dockerfile" || true)
 [ "${#jj_tool[@]}" -eq 1 ] || refuse "$dockerfile holds ${#jj_tool[@]} lines ARG JJ_TOOL=…, not one; the probe checks the image's jj --version against it"

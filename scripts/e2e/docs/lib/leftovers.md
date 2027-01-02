@@ -2,7 +2,7 @@
 
 A driver that dies with no chance to clean up (SIGKILL, a crashed host) leaves its daemon, listener, agents and containers running.
 `refuse_leftovers PREFIX` is how the next run of the same stage notices:
-`claude-backend-tmux.sh` (`legion-e2ecc`) runs it before it starts anything.
+`multi-task-release.sh` (`legion-e2emt`) and `single-node-acceptance.sh` (`legion-sna`) run it before they start anything.
 
 ```sh
 . "$root/scripts/e2e/lib/rig-services.sh"  # choose_rig_backend, rig_docker

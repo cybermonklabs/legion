@@ -7,7 +7,7 @@ DISPATCH = "extensions/controller-start-omp-dispatch.test.ts"
 HANDOVER = "extensions/controller-start-omp-handover-live.test.ts"
 ROWS = (
     (DISPATCH,
-     "a daemon-launched controller receives Dispatch requests, peer messages and side turns"),
+     "a controller receives Dispatch requests, peer messages and side turns"),
     (HANDOVER,
      "a person's message that the listener hands from the controller's dead session to the session "
      "replacing it reaches the new session's model"),

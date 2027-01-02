@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  The settings of a Codex role that Legion runs are gone: `LEGION_CODEX_PANE_RECEIPT` and `LEGION_CODEX_THREAD_FILE` no longer have an effect.
+time: 2027-01-02T05:12:00Z
+custom:
+  Issue: INFRA-8609

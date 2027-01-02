@@ -131,34 +131,14 @@ COPY packages/contracts packages/contracts
 COPY packages/cipher-client packages/cipher-client
 COPY packages/envoy-client packages/envoy-client
 COPY packages/pi-shared packages/pi-shared
-COPY packages/pi-envoy packages/pi-envoy
-COPY packages/pi-legion packages/pi-legion
 COPY plugins/pi-dispatch plugins/pi-dispatch
 COPY skills skills
 COPY scripts/pi-plugin-prepack.sh scripts/pi-plugin-prepack.sh
 COPY scripts/plugin-skills.ts scripts/plugin-skills.ts
 COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
-COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
-COPY scripts/codex-skill-transform.ts scripts/codex-skill-transform.ts
-RUN bun build --target=bun scripts/codex-skill-transform.ts --outfile /out/codex-skill-transform.js
 RUN bun packages/contracts/scripts/gen-api.ts
 
-ARG PI_ENVOY_VERSION
-WORKDIR /repo/packages/pi-envoy
-RUN jq --arg v "$PI_ENVOY_VERSION" '(if $v != "" then .version = $v else . end) | .omp.extensions = ["dist/envoy.js"]' package.json > tmp.json \
-    && mv tmp.json package.json \
-    && rm -f ./*.tgz && bun pm pack \
-    && mkdir -p /out/pi-envoy \
-    && tar xzf ./*.tgz -C /out/pi-envoy --strip-components=1
-WORKDIR /repo/packages/pi-legion
-ARG PI_LEGION_VERSION
-RUN contract="$(bash /repo/scripts/daemon-contract.sh)" \
-    && jq --arg v "$PI_LEGION_VERSION" --argjson c "$contract" '(if $v != "" then .version = $v else . end) | .legion.daemonApiVersion = $c | .omp.extensions = ["dist/legion.js"]' package.json > tmp.json \
-    && mv tmp.json package.json \
-    && rm -f ./*.tgz && bun pm pack \
-    && mkdir -p /out/pi-legion \
-    && tar xzf ./*.tgz -C /out/pi-legion --strip-components=1
 ARG PI_DISPATCH_VERSION
 WORKDIR /repo/plugins/pi-dispatch
 RUN jq --arg v "$PI_DISPATCH_VERSION" '(if $v != "" then .version = $v else . end) | .omp.extensions = ["dist/extension.js"]' package.json > tmp.json \
@@ -167,20 +147,16 @@ RUN jq --arg v "$PI_DISPATCH_VERSION" '(if $v != "" then .version = $v else . en
     && mkdir -p /out/pi-dispatch \
     && tar xzf ./*.tgz -C /out/pi-dispatch --strip-components=1
 
-COPY .bun-version /repo/.bun-version
-COPY bun.lock /repo/bun.lock
-COPY packages/claude-envoy /repo/packages/claude-envoy
-WORKDIR /repo/packages/claude-envoy
+# What each role of the image starts with: its skills for each program and its task agents.
+FROM plugin AS role-files
+WORKDIR /repo
+COPY packages/pi-legion/agents packages/pi-legion/agents
+COPY scripts/codex-skill-transform.ts scripts/install-role-files.sh scripts/role-agents.ts scripts/stage-role-files.sh scripts/
 RUN set -eu; \
-    bun scripts/build.ts --out /out/claude-envoy; \
-    chmod -R go-w /out/claude-envoy; \
-    test -f /out/claude-envoy/dist/envoy-channel.js; \
-    bun scripts/build.ts --codex-out /out/codex-envoy --dist /out/claude-envoy/dist; \
-    test -s /out/claude-envoy/legion/codex-role-server.js; \
-    for role in architect planner implementer tester reviewer merger; do \
-      for plugin in legion superpowers compound-engineering; do \
-        test -f "/out/claude-envoy/legion/roles/$role/$plugin/.claude-plugin/plugin.json"; \
-      done; \
+    scripts/stage-role-files.sh /out/role-files; \
+    chmod -R go-w /out/role-files; \
+    for package in superpowers compound-engineering; do \
+      cp "packages/pi-legion/node_modules/$package/LICENSE" "/out/$package-LICENSE"; \
     done
 
 FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools-base
@@ -355,15 +331,11 @@ RUN mkdir -p /out \
 FROM go-source AS go
 ARG LEGION_REVISION
 ARG LEGION_CONTRACT_ORDER
-ARG PI_LEGION_VERSION
-ARG PI_ENVOY_VERSION
 ARG LEGION_GO_TAGS=
 RUN test -n "$LEGION_REVISION" \
     && test -n "$LEGION_CONTRACT_ORDER" \
     && ldflags="-X main.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
-    && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then ldflags="$ldflags -X main.piLegionVersion=${PI_LEGION_VERSION} -X main.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
     && daemon_flags="-X github.com/sjawhar/legion/daemon/internal/app.revision=${LEGION_REVISION} -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=${LEGION_CONTRACT_ORDER}" \
-    && if [ -n "$PI_LEGION_VERSION" ] && [ -n "$PI_ENVOY_VERSION" ]; then daemon_flags="$daemon_flags -X github.com/sjawhar/legion/daemon/internal/app.piLegionVersion=${PI_LEGION_VERSION} -X github.com/sjawhar/legion/daemon/internal/app.piEnvoyVersion=${PI_ENVOY_VERSION}"; fi \
     && CGO_ENABLED=0 go build -tags "$LEGION_GO_TAGS" -ldflags "$ldflags" -o /out/legion ./cmd/legion \
     && CGO_ENABLED=0 go build -tags "$LEGION_GO_TAGS" -ldflags "$daemon_flags" -o /out/legiond ./cmd/legiond \
     && CGO_ENABLED=0 go build -ldflags "-X main.revision=${LEGION_REVISION}" -o /out/legion-harness ./cmd/legion-harness \
@@ -851,10 +823,8 @@ COPY --from=go-notices /out/go-notices-legion-toolwrap /in/go-notices-legion-too
 COPY --from=go-notices /out/go-notices-agent-secrets /in/go-notices-agent-secrets
 COPY --from=go-notices /out/go-notices-envoy /in/go-notices-envoy
 COPY --from=go-notices /out/go-notices-legion-carry /in/go-notices-legion-carry
-COPY --from=plugin /out/pi-envoy/dist/THIRD_PARTY_NOTICES /in/pi-envoy-notices
 COPY --from=plugin /out/pi-dispatch/dist/THIRD_PARTY_NOTICES /in/pi-dispatch-notices
-COPY --from=plugin /out/pi-legion/dist/THIRD_PARTY_NOTICES /in/pi-legion-notices
-COPY --from=plugin /out/claude-envoy/dist/THIRD_PARTY_NOTICES /in/claude-envoy-notices
+COPY --from=role-files /out/superpowers-LICENSE /out/compound-engineering-LICENSE /in/
 COPY --from=tar-checked /out/licenses/ /in/tar-licenses/
 COPY --from=toolchain /opt/node/LICENSE /in/node-LICENSE
 COPY --from=toolchain /out/licenses/aws-cli-THIRD_PARTY_LICENSES /in/aws-cli-THIRD_PARTY_LICENSES
@@ -907,10 +877,9 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Go modules compiled into /opt/legion/bin/envoy and /opt/legion/bin/envoy-agent" /in/go-notices-envoy \
       "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
       "Biome 2.5.15, /opt/legion/bin/biome: LICENSE-MIT from @biomejs/biome npm package (Biome is offered under Apache-2.0 or MIT)" /in/biome-LICENSE-MIT \
-      "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
       "npm packages inlined into the pi-dispatch plugin, /opt/legion/pi-dispatch (also its dist/THIRD_PARTY_NOTICES)" /in/pi-dispatch-notices \
-      "npm packages inlined into the pi-legion plugin, /opt/legion/pi-legion (also its dist/THIRD_PARTY_NOTICES)" /in/pi-legion-notices \
-      "npm packages inlined into the claude-envoy plugin, /opt/legion/claude-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/claude-envoy-notices \
+      "superpowers, whose skills are among the role files in /opt/legion/role-files: LICENSE" /in/superpowers-LICENSE \
+      "compound-engineering, whose skills are among the role files in /opt/legion/role-files: LICENSE" /in/compound-engineering-LICENSE \
       "Bun ${BUN_VERSION}, /usr/local/bin/bun: LICENSE.md of github.com/oven-sh/bun at bun-v${BUN_VERSION}" /in/bun-LICENSE.md \
       "Oh My Pi, /opt/omp and the native module it extracted into /home/legion/.omp/natives: LICENSE of github.com/${omp_repo} at ${omp_tag}" /in/omp-LICENSE \
       "Oh My Pi, /opt/omp: packages/coding-agent/THIRD-PARTY-NOTICES.txt of github.com/${omp_repo} at ${omp_tag}" /in/omp-coding-agent-THIRD-PARTY-NOTICES.txt \
@@ -1025,16 +994,8 @@ RUN --mount=type=bind,from=tar-checked,source=/out/openat2-enosys,target=/tmp/ta
     rm -rf "$scratch"
 
 # List the variable trees at their producers, independently of the COPYs into the payload.
-FROM plugin AS dist-plugins
-ARG LEGION_REVISION
-RUN set -eu; \
-    printf '%s\n' "$LEGION_REVISION" | grep -Eqx '[0-9a-f]{40}'; \
-    for plugin in pi-envoy claude-envoy; do \
-      printf '%s\n' "$LEGION_REVISION" > "/out/$plugin/dist/build-commit"; \
-      chmod 0444 "/out/$plugin/dist/build-commit"; \
-    done; \
-    cd /out; \
-    find pi-envoy pi-dispatch pi-legion claude-envoy codex-envoy ! -type d -printf 'opt/legion/%p\n' > /plugin-inventory
+FROM role-files AS dist-plugins
+RUN cd /out && find pi-dispatch role-files ! -type d -printf 'opt/legion/%p\n' > /plugin-inventory
 
 FROM codex AS dist-codex
 RUN cd /out && find codex ! -type d -printf 'opt/legion/%p\n' > /codex-inventory
@@ -1051,6 +1012,7 @@ COPY --from=bun /usr/local/bin/bun /rootfs/usr/local/bin/bun
 COPY --from=dist-runtime /bun-links/ /rootfs/usr/local/bin/
 COPY --from=go /out/legion /out/legiond /out/legion-harness /out/legion-toolwrap /out/agent-secrets /out/envoy /out/envoy-agent /out/legion-carry /rootfs/opt/legion/bin/
 COPY --chmod=0755 packages/daemon/docker/dispatch packages/daemon/docker/gh packages/daemon/docker/git packages/daemon/docker/jj packages/pi-legion/preload/not-dumpable.ts /rootfs/opt/legion/bin/
+COPY --chmod=0755 scripts/activate-role.sh /rootfs/opt/legion/bin/activate-role
 COPY packages/daemon/docker/claude-code/package.json packages/daemon/docker/claude-code/package-lock.json /rootfs/opt/legion/claude-code/
 COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /rootfs/usr/local/bin/gh
 COPY --chmod=0555 packages/daemon/docker/legion-testpg /rootfs/usr/local/bin/legion-testpg
@@ -1069,11 +1031,8 @@ COPY --from=dist-plugins /plugin-inventory /
 COPY --from=dist-runtime /omp-inventory /
 COPY --from=dist-codex /codex-inventory /
 COPY --from=dist-runtime /release-env /
-COPY --from=dist-plugins /out/pi-envoy /rootfs/opt/legion/pi-envoy
 COPY --from=dist-plugins /out/pi-dispatch /rootfs/opt/legion/pi-dispatch
-COPY --from=dist-plugins /out/pi-legion /rootfs/opt/legion/pi-legion
-COPY --from=dist-plugins /out/claude-envoy /rootfs/opt/legion/claude-envoy
-COPY --from=dist-plugins /out/codex-envoy /rootfs/opt/legion/codex-envoy
+COPY --from=dist-plugins /out/role-files /rootfs/opt/legion/role-files
 COPY --from=dist-codex /out/codex /rootfs/opt/legion/codex
 COPY --from=dist-runtime /opt/omp /rootfs/opt/omp
 
@@ -1250,23 +1209,15 @@ RUN --mount=type=bind,from=webkit-check,source=/out,target=/tmp/webkit-check \
       "webkit: Playwright "*) ;; \
       *) echo "the webkit-check stage's marker does not start with 'webkit: Playwright '" >&2; exit 1 ;; \
     esac
-COPY --from=plugin /out/pi-envoy /opt/legion/pi-envoy
 COPY --from=plugin /out/pi-dispatch /opt/legion/pi-dispatch
-COPY --from=plugin /out/pi-legion /opt/legion/pi-legion
-COPY --from=plugin /out/claude-envoy /opt/legion/claude-envoy
-COPY --from=plugin /out/codex-envoy /opt/legion/codex-envoy
 COPY --from=codex /out/codex /opt/legion/codex
-# Role files: stage each role's skills per host into /opt/legion/role-files/<role>/<host>/skills/
-# and role text into /opt/legion/roles/. Each role's directory is isolated — no cross-role union.
-# Community skills come from the pi-legion build output (bundled superpowers and compound-engineering).
-# At launch, the selected role's staged skills are linked to the host's discovery directory, and for
-# Claude Code its task agents beside them.
-# This has no dependency on pi-legion extensions, only its bundled community packages.
+# At an agent's start, activate-role links the files of its role to where its program reads them.
+COPY --from=role-files /out/role-files /opt/legion/role-files
+COPY --chmod=0755 scripts/activate-role.sh /opt/legion/bin/activate-role
 USER root
 RUN --mount=type=bind,source=.legion/roles,target=/tmp/role-text-src \
     set -eu; \
     install -d -m 0755 -o root -g root /opt/legion/roles; \
-    install -d -m 0755 -o 1000 -g 1000 /opt/legion/role-files; \
     for role in architect planner implementer tester reviewer merger; do \
       src="/tmp/role-text-src/$role.md"; \
       test -f "$src" || { echo "role text missing: $src" >&2; exit 1; }; \
@@ -1274,29 +1225,6 @@ RUN --mount=type=bind,source=.legion/roles,target=/tmp/role-text-src \
     done; \
     echo "role-files: installed role text for 6 roles"
 USER 1000:1000
-COPY --chmod=0755 scripts/install-role-files.sh /opt/legion/bin/install-role-files
-COPY --from=plugin --chmod=0644 /out/codex-skill-transform.js /opt/legion/bin/codex-skill-transform.js
-COPY --chmod=0755 scripts/activate-role.sh /opt/legion/bin/activate-role
-RUN --mount=type=bind,source=packages/pi-shared/src/role-skills.json,target=/tmp/role-skills.json \
-    set -eu; \
-    sp=/opt/legion/pi-legion/node_modules/superpowers/skills; \
-    ce=/opt/legion/pi-legion/node_modules/compound-engineering/skills; \
-    for role in architect planner implementer tester reviewer merger controller; do \
-      for host in omp claude codex; do \
-        dest="/opt/legion/role-files/$role/$host/skills"; \
-        install-role-files \
-          --role "$role" --host "$host" \
-          --target-dir "$dest" \
-          --skill-table /tmp/role-skills.json \
-          --skills-source /opt/legion/pi-legion/dist/skills \
-          --roles-source /nonexistent \
-          --community-root "superpowers=$sp" \
-          --community-root "compound-engineering=$ce"; \
-      done; \
-      cp -R "/opt/legion/claude-envoy/legion/roles/$role/agents" "/opt/legion/role-files/$role/claude/agents"; \
-      test -s "/opt/legion/role-files/$role/claude/agents/fresh-reader.md"; \
-    done; \
-    echo "role-files: staged skills for 7 roles x 3 hosts"
 COPY --from=go /out/legion /opt/legion/bin/legion
 COPY --from=go /out/legiond /opt/legion/bin/legiond
 COPY --from=go /out/legion-harness /opt/legion/bin/legion-harness
@@ -1338,26 +1266,9 @@ ARG LEGION_REVISION
 ARG LEGION_CONTRACT_ORDER
 ARG ROLE_RULES=2
 LABEL org.cybermonklabs.envoy.role-rules=${ROLE_RULES}
-ARG PI_LEGION_VERSION
-ARG PI_ENVOY_VERSION
-USER root
-RUN for dir in /opt/legion/pi-envoy/dist /opt/legion/claude-envoy/dist; do \
-      printf '%s\n' "$LEGION_REVISION" > "$dir/build-commit" && chmod 0444 "$dir/build-commit"; \
-    done
-USER 1000:1000
 ARG JJ_TOOL
-RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/pi-envoy.json \
-    --mount=type=bind,source=packages/pi-legion/package.json,target=/tmp/source/pi-legion.json \
-    --mount=type=bind,source=packages/contracts/fixtures/daemon-api/released-contracts.json,target=/tmp/source/released-contracts.json \
+RUN --mount=type=bind,source=packages/contracts/fixtures/daemon-api/released-contracts.json,target=/tmp/source/released-contracts.json \
     set -eu; \
-    for plugin in pi-envoy pi-legion; do \
-      case "$plugin" in pi-envoy) want="${PI_ENVOY_VERSION:-}" ;; *) want="${PI_LEGION_VERSION:-}" ;; esac; \
-      if [ -n "$want" ]; then source="the release's"; else \
-        source="this commit's"; want="$(jq -er '.version | strings' "/tmp/source/$plugin.json")"; \
-      fi; \
-      have="$(jq -er '.version | strings' "/opt/legion/$plugin/package.json")"; \
-      echo "$plugin: /opt/legion/$plugin $have, $source $want"; test "$have" = "$want"; \
-    done; \
     for dir in /opt/legion /opt/legion/bin /var/run/legion /var/run/legion/gh /var/run/legion/private \
       /var/run/legion/state /var/run/legion/agent-secrets; do \
       owner="$(stat -c '%u:%g %a' "$dir")"; echo "$dir: $owner"; test "$owner" = "0:0 755"; \
@@ -1373,8 +1284,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
       /usr/share/postgresql/18/extension/pg_textsearch.control /usr/share/postgresql/18/extension/pg_textsearch--*.sql; do \
       owner="$(stat -c '%u:%g %a' "$file")"; echo "$file: $owner"; test "$owner" = "0:0 644"; \
     done; \
-    plugins="$(find /opt/legion/pi-envoy /opt/legion/pi-dispatch /opt/legion/pi-legion /opt/legion/claude-envoy /opt/legion/gh-extensions /opt/legion/bin/not-dumpable.ts \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
-    echo "plugin, gh extension and preload files not root's alone: ${plugins:-none}"; test -z "$plugins"; test -r /opt/legion/bin/not-dumpable.ts; \
+    plugins="$(find /opt/legion/pi-dispatch /opt/legion/role-files /opt/legion/gh-extensions /opt/legion/bin/not-dumpable.ts \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    echo "pi-dispatch, role, gh extension and preload files not root's alone: ${plugins:-none}"; test -z "$plugins"; test -r /opt/legion/bin/not-dumpable.ts; \
     kubectl="$(command -v kubectl)"; test "$kubectl" = /usr/local/bin/kubectl; \
     stat -c '%a %n' /usr/lib/openssh/ssh-keysign /usr/bin/ssh-agent; \
     setid="$(find /usr/lib/openssh /usr/bin/ssh-agent -perm /6000)"; echo "set-id bits: ${setid:-none}"; test -z "$setid"; \
@@ -1420,10 +1331,6 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     echo "bazel --version: $bazel_version"; test "$bazel_version" = "bazel ${BAZEL_VERSION}"; \
     biome="$(command -v biome)"; echo "biome: $biome"; test "$biome" = /opt/legion/bin/biome; \
     biome_version="$(biome --version)"; echo "biome --version: $biome_version"; test "$biome_version" = "Version: 2.5.15"; \
-    DISPATCH_HOST=omp DISPATCH_SESSION_ID=image-check HOME=/tmp \
-      /opt/legion/pi-envoy/bin/dispatch --help > /tmp/dispatch-help; \
-    echo "dispatch: $(sed -n 1p /tmp/dispatch-help)"; grep -q '^Usage: dispatch ' /tmp/dispatch-help; \
-    rm /tmp/dispatch-help; \
     dispatch="$(command -v dispatch)"; echo "dispatch on PATH: $dispatch"; test "$dispatch" = /opt/legion/bin/dispatch; \
     DISPATCH_HOST=omp DISPATCH_SESSION_ID=image-check HOME=/tmp \
       dispatch --help > /tmp/dispatch-help; \
@@ -1436,9 +1343,6 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     toolwrap="$(command -v legion-toolwrap)"; echo "legion-toolwrap: $toolwrap"; test "$toolwrap" = /opt/legion/bin/legion-toolwrap; \
     version="$(legion version)"; echo "$version"; \
     expected="legion (devel) commit ${LEGION_REVISION}"; \
-    if [ -n "${PI_LEGION_VERSION:-}" ] && [ -n "${PI_ENVOY_VERSION:-}" ]; then \
-      expected="$(printf '%s\nplugins @sjawhar/pi-legion %s @sjawhar/pi-envoy %s' "$expected" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION")"; \
-    fi; \
     test "$version" = "$expected"; \
     daemon_version="$(legiond version)"; echo "$daemon_version"; \
     test "$daemon_version" = "legiond${expected#legion}"; \
@@ -1450,22 +1354,26 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     test "$(printf '%s\n' "$contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$expected"; \
     daemon_contracts="$(legiond version --contracts)"; echo "$daemon_contracts"; \
     test "$(printf '%s\n' "$daemon_contracts" | awk 'NR > 2 && NF == 3 { print $1, $2; next } 1')" = "$expected"; \
-    legion probe-image --plugin-root /opt/legion/pi-legion --envoy-plugin-root /opt/legion/pi-envoy --claude-root /opt/legion/claude-envoy --claude-code-pin /opt/legion/claude-code --skip-agent-models; \
+    legion probe-image --claude-code-pin /opt/legion/claude-code --skip-agent-models; \
     agent-secrets --help >/dev/null; \
+    role_home="$(mktemp -d)"; \
+    for host in omp claude codex; do \
+      activate-role --role tester --host "$host" --target "$role_home/$host/skills"; \
+      test -s "$role_home/$host/skills/using-dispatch/SKILL.md"; \
+      [ "$host" = codex ] || test -s "$role_home/$host/agents/fresh-reader.md"; \
+    done; \
+    rm -rf "$role_home"; \
     /opt/legion/bin/envoy-agent -h 2>/dev/null; \
     envoy --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
 RUN --network=none --mount=type=tmpfs,target=/run/codex-home set -eu; \
-    test -z "$(find /opt/legion/codex-envoy /opt/legion/codex \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
+    test -z "$(find /opt/legion/codex \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
     codex_version="$(HOME=/run/codex-home CODEX_HOME=/run/codex-home /opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \
     test "$codex_version" = "codex-cli $(cat /opt/legion/codex/version)"; \
     test -x /opt/legion/codex/bin/codex-code-mode-host; \
     codex_acp_version="$(node /opt/legion/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js --version)"; echo "$codex_acp_version"; \
     test "$codex_acp_version" = "@agentclientprotocol/codex-acp $(jq -r '.dependencies["@agentclientprotocol/codex-acp"]' /opt/legion/codex-acp/package.json)"; \
-    test -s /opt/legion/claude-envoy/legion/codex-role-server.js; \
-    DISPATCH_HOST=codex DISPATCH_SESSION_ID=image-check HOME=/tmp \
-      /opt/legion/codex-envoy/bin/dispatch --help >/dev/null; \
     if [ -e /home/legion/.codex ] || [ -L /home/legion/.codex ]; then \
       echo "the image ships /home/legion/.codex: a build step ran Codex with its default home" >&2; \
       ls -laR /home/legion/.codex >&2; exit 1; \

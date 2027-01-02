@@ -11,16 +11,15 @@ const QUIET_MS = 1_000
 const NO_ANSWER_COMES = "an answer that must not come leaves no later fact to wait for"
 
 test.each([false, true])(
-  "a direct post corrected after the agent had it shows as a card, managed %s",
-  async (managed) => {
-    const run = open(THREAD, { managed })
+  "a direct post corrected after the agent had it shows as a card, during a turn %s",
+  async (inTurn) => {
+    const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
-    if (managed) journal.append(turnStarted)
-    const env = managed ? { ...run.managedRole(journal), ...run.nativeQueue() } : {}
-    await run.start(journal, { env })
+    if (inTurn) journal.append(turnStarted)
+    await run.start(journal)
     const first = run.send(run.person(SEND, "Ship it.", { post: true }))
-    if (managed) {
-      const context = await run.postToolUse(env)
+    if (inTurn) {
+      const context = await run.postToolUse()
       expect(context).toContain(`(message ${SEND}, attempt 1):\nShip it.`)
       journal.append(hookContextRow(context))
     } else {
@@ -33,13 +32,13 @@ test.each([false, true])(
 
     const editedAt = "2026-09-30T00:01:00Z"
     const corrected = run.send(run.person(SEND, "Ship it on Friday.", { post: true, editedAt }))
-    if (managed) {
-      const card = await run.nextNativeRun()
-      expect(card.message).toContain("Ship it on Friday.")
-      expect(card.message).toContain("envoy:")
+    if (inTurn) {
+      const card = await run.postToolUse()
+      expect(card).toContain("Ship it on Friday.")
+      expect(card).toContain("envoy:")
       await span(QUIET_MS, NO_ANSWER_COMES)
       expect(corrected.answers()).not.toContain("done")
-      journal.append(...inputRows(card.message, card.clientId))
+      journal.append(hookContextRow(card))
       await run.until("the corrected card's answer", () => corrected.answers().includes("done"))
     } else {
       const card = await run.nextRun()

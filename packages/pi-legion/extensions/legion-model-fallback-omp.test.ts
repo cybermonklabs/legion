@@ -1,9 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import * as path from "node:path";
-import type { LegionOwed } from "@legion/contracts/legion-api";
-import { PHASE_STALL_ENTRY } from "@legion/pi-shared/phase-stall";
-import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
 import {
   type Block,
   type Cleanup,
@@ -20,10 +17,8 @@ import {
   toolResultsIn,
   transcriptRecordsIn,
 } from "@legion/pi-shared/test/omp-harness";
-import { inSendOrder } from "@legion/pi-shared/test/standin-send-order";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { settled, until } from "@legion/test-fixtures/wait";
-import { ACTIVITY_ROUTE, wakeReportsAfter } from "../test/activity-wakes";
 import { TYPED_ANSWER_ROUTE, TYPED_LINE_ROUTE, type TypedLine } from "../test/typed-input";
 
 const { skip, setup } = ompNatsGuard();
@@ -188,11 +183,6 @@ interface RunningPane {
   readonly type: (line: string, signal: AbortSignal) => Promise<Record<string, unknown>>;
 }
 
-const OWED_ROUTE = "/legion/v1/claims/owed";
-const TURN_OUTCOME_ROUTE = "/legion/v1/claims/turn-outcome";
-
-const OWED_WORK = "the implementing phase of FALL-2";
-
 const TYPED_INPUT_EXTENSION = path.resolve(import.meta.dir, "../test/typed-input.ts");
 
 const TYPED_TAG = "switch-message-1";
@@ -216,7 +206,6 @@ async function transcriptsUnder(sessions: string): Promise<unknown[]> {
 async function fallbackPane(options: {
   readonly prompt: readonly string[];
   readonly answer: (model: string, nth: number, request: Request, running: RunningPane) => Response;
-  readonly role?: "architect" | "implementer";
   readonly chains?: readonly string[];
   readonly providers?: readonly StandinProvider[];
   readonly args?: readonly string[];
@@ -228,7 +217,6 @@ async function fallbackPane(options: {
   const promptResults: PromptResult[] = [];
   let workspace = "";
   let runsEnded = 0;
-  const role = options.role ?? "architect";
   const liveTranscript = (): Promise<unknown[]> =>
     transcriptsUnder(path.join(path.dirname(workspace), "sessions"));
   const { whileUp } = options;
@@ -268,14 +256,10 @@ async function fallbackPane(options: {
     [],
     {
       name: "fallback",
-      role,
-      tree: "FALL-1",
-      issue: role === "architect" ? "FALL-1" : "FALL-2",
       nats,
       prompt: options.prompt,
       config: overlay(options.chains ?? ONE_STEP),
       providers: options.providers ?? PROVIDERS,
-      ...(role === "architect" ? {} : { env: { LEGION_PROJECT: "fallback" } }),
       ...(options.args === undefined ? {} : { args: options.args }),
       ...(options.typed === true
         ? { extensions: [TYPED_INPUT_EXTENSION], standinIdleTimeout: 0 }
@@ -296,13 +280,6 @@ async function fallbackPane(options: {
         ? {}
         : { whileUp: async (rpc: Rpc) => await whileUp(idleLife(rpc)) }),
       answer: (url, body) => {
-        if (url.pathname === TURN_OUTCOME_ROUTE) {
-          return Response.json({ refusedRun: 0, failed: false });
-        }
-        if (url.pathname === OWED_ROUTE) {
-          return Response.json({ owes: true, work: OWED_WORK } satisfies LegionOwed);
-        }
-        if (url.pathname === ACTIVITY_ROUTE) return new Response(null, { status: 204 });
         if (url.pathname === TYPED_LINE_ROUTE) {
           return typedLine.promise.then((typed) =>
             typed === undefined ? new Response(null, { status: 204 }) : Response.json(typed)
@@ -592,18 +569,6 @@ function expectSameTask(request: Request, prompt: string): void {
   expect(results.map((result) => result.text.split("fallback-step-").length - 1)).toEqual([1]);
 }
 
-const OWN_WORDS = "Done on the strong model.";
-
-const MESSAGES = "/anthropic/v1/messages";
-
-function reminderRecords(entries: readonly unknown[]): Record<string, unknown>[] {
-  return entries.map((entry) => {
-    const data: Record<string, unknown> =
-      typeof entry === "object" && entry !== null ? { ...entry } : {};
-    return { count: data.count, lastMessage: data.lastMessage };
-  });
-}
-
 async function released(release: Promise<Outcome<Barrier>> | undefined): Promise<Barrier> {
   if (release === undefined) {
     throw new Error("the weaker model served no first turn, so no barrier started");
@@ -614,21 +579,20 @@ async function released(release: Promise<Outcome<Barrier>> | undefined): Promise
 }
 
 test.skipIf(skip)(
-  "a fallback run hands the task back to the session's own model at the first turn after that model's cooldown ends, with no new prompt, and the plugin reads the handoff as a turn that goes on, settling no phase reminder there",
+  "a fallback run hands the task back to the session's own model at the first turn after that model's cooldown ends, with no new prompt",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
+    useRowGuard(60_000);
     let overloads = 0;
     let release: Promise<Outcome<Barrier>> | undefined;
     const pane = await fallbackPane({
-      role: "implementer",
-      prompt: ["Start FALL-2."],
+      prompt: ["Start FALL-1."],
       answer: (model, nth, _request, running) => {
         if (model === "strong-model") {
           if (overloads === 0) {
             overloads += 1;
             return overloaded(OVERLOAD_COOLDOWN_MS);
           }
-          return replies([{ type: "text", text: OWN_WORDS }], `msg_${nth}`);
+          return replies([{ type: "text", text: "Done on the strong model." }], `msg_${nth}`);
         }
         if (release !== undefined) {
           return replies([{ type: "text", text: "Done on the weak model." }], `msg_${nth}`);
@@ -641,50 +605,15 @@ test.skipIf(skip)(
     const models = pane.models();
     const barrier = await released(release);
     expect(barrier.served).toBe(2);
-    expect(models).toEqual(["strong-model", "weak-model", "strong-model", "strong-model"]);
+    expect(models).toEqual(["strong-model", "weak-model", "strong-model"]);
     expect(await pane.cooldownEnds(STRONG)).toEqual([barrier.cooledUntil]);
-    const turns = pane.turns();
-    expectSameTask(turns[2] as Request, "Start FALL-2.");
+    expectSameTask(pane.turns()[2] as Request, "Start FALL-1.");
     expect(await pane.modelTimeline()).toEqual([STRONG]);
     expect(await pane.failures()).toEqual([]);
     expect(await pane.records()).toEqual([]);
-    expect(
-      inSendOrder(
-        pane.requests,
-        (request) => request.path === OWED_ROUTE || request.path === MESSAGES
-      ).map((request) => (request.path === OWED_ROUTE ? "owed" : "turn"))
-    ).toEqual(["turn", "turn", "turn", "owed", "turn"]);
-    expect(turns.map((turn) => userText(turn).includes(OWED_WORK))).toEqual([
-      false,
-      false,
-      false,
-      true,
-    ]);
-    expect(reminderRecords(await pane.transcriptEntries(PHASE_STALL_ENTRY))).toEqual([
-      { count: 0, lastMessage: OWN_WORDS },
-      { count: 1, lastMessage: OWN_WORDS },
-    ]);
-    expect(wakeReportsAfter(pane, 1, 3).filter((wake) => wake !== null)).toEqual([]);
-    const wakes = wakeReportsAfter(pane, 4).filter((wake) => wake !== null);
-    expect(wakes).toHaveLength(1);
-    expect(wakes[0]).toBeLessThanOrEqual(DEFAULT_STALL_LIMITS.reminderMs);
-    expect(wakes[0]).toBeGreaterThan(DEFAULT_STALL_LIMITS.reminderMs - 60_000);
     expect(pane.promptResults).toEqual([{ status: "completed", afterTurns: models.length }]);
-    expect(
-      inSendOrder(pane.requests, (request) => request.path === TURN_OUTCOME_ROUTE).map(
-        ({ body }) => ({
-          sequence: body.sequence,
-          outcome: body.outcome,
-          unprompted: body.unprompted,
-        })
-      )
-    ).toEqual([
-      { sequence: 1, outcome: "clean", unprompted: undefined },
-      { sequence: 2, outcome: "clean", unprompted: undefined },
-      { sequence: 3, outcome: "clean", unprompted: undefined },
-    ]);
   },
-  300_000
+  60_000
 );
 
 const SWITCH_TARGETS = [

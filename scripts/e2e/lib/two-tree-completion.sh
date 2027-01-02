@@ -205,7 +205,6 @@ two_tree_input() {
   local server=$1 client=$2 old=$3 row=$4 backend=$5 via_support=$6 evidence=$7
   jq -n --slurpfile server "$server" --slurpfile client "$client" \
     --slurpfile old "$old" --arg row "$row" --arg backend "$backend" --argjson viaSupport "$via_support" \
-    --arg receipts "${LATE_COMPLETION_RECEIPTS:-$evidence/receipts.jsonl}" \
     --arg expectedServerCommit "$TWO_TREE_EXPECT_SERVER_COMMIT" --arg expectedServerTree "$TWO_TREE_EXPECT_SERVER_TREE" \
     --arg expectedClientCommit "$TWO_TREE_EXPECT_CLIENT_COMMIT" --arg expectedClientTree "$TWO_TREE_EXPECT_CLIENT_TREE" \
     --arg expectedOldCommit "${TWO_TREE_EXPECT_OLD_COMMIT:-}" --arg expectedOldTree "${TWO_TREE_EXPECT_OLD_TREE:-}" \
@@ -213,7 +212,7 @@ two_tree_input() {
     '{server:$server[0],client:$client[0],old:$old[0],row:$row,backend:$backend,
       expectedServerCommit:$expectedServerCommit,expectedServerTree:$expectedServerTree,
       expectedClientCommit:$expectedClientCommit,expectedClientTree:$expectedClientTree,
-      expectedOldCommit:$expectedOldCommit,expectedOldTree:$expectedOldTree,receipts:$receipts,
+      expectedOldCommit:$expectedOldCommit,expectedOldTree:$expectedOldTree,
       controls:{twoTree:$treeControl,rollback:$rollbackControl}}
       | if $viaSupport then .viaSupport = true else . end
       | if env.TWO_TREE_CONTROL == "server-is-client" then .server = .client else . end' \

@@ -189,11 +189,6 @@ claim_session_text() {
   f=$(claim_session_file "$1" "$2") || return 1
   cat -- "$f"
 }
-workspace_jj() {
-  local issue=$1
-  shift
-  jj -R "$state/workspaces/$repo/${issue,,}" "$@"
-}
 
 read_environ() {
   local -n _env=$2
@@ -232,13 +227,6 @@ pane_shim() {
     printf 'pane incarnation %s ended while what it runs was read\n' "$1"
     return 1
   }
-}
-claim_incarnation() {
-  local inc
-  inc=$(daemon_state | jq -er --arg issue "$1" --arg role "$2" \
-    '(if $role == "architect" then .issues[$issue].architect else .issues[$issue].workers[$role].claim end).locator.incarnation') || return 1
-  incarnation_pid "$inc" >/dev/null || return 1
-  printf '%s\n' "$inc"
 }
 endpoint_mismatch() {
   local agent=$1 name want
@@ -296,30 +284,6 @@ endpoint_mismatch() {
     fi
   done
   return 1
-}
-pane_agent_read() {
-  pane_agent=$(agent_descendant "$1") && return 0
-  printf '%s pane %s: %s\n' "$(date -u +%FT%T.%3NZ)" "$1" "$pane_agent" >>"$evidence/agent-reads-refused.txt"
-  return 1
-}
-report_agent_reads_refused() {
-  note "the last reads of the pane's agent that found none: $(tail -n 3 "$evidence/agent-reads-refused.txt" 2>/dev/null | tr '\n' ';')"
-}
-assert_claim_endpoints() {
-  local issue=$1 role=$2 inc agent found status=0 hook
-  inc=$(claim_incarnation "$issue" "$role") || fail "$role pane on $issue has no live process locator"
-  if ! pane_agent_read "$inc"; then
-    hook=$timeout_hook
-    timeout_hook=report_agent_reads_refused
-    until_true 30 "the agent process of the $role pane on $issue (incarnation $inc), which a read of its tree did not find" pane_agent_read "$inc"
-    timeout_hook=$hook
-  fi
-  agent=$pane_agent
-  found=$(endpoint_mismatch "$agent") || status=$?
-  case $status in
-    0) fail "ABORT: $role pane on $issue (agent pid $agent) has $found" ;;
-    2) fail "$role pane on $issue (agent pid $agent) was not checked: $found" ;;
-  esac
 }
 pane_watcher() {
   local claims inc issue role agent found status

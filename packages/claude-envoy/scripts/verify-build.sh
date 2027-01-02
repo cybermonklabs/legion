@@ -30,11 +30,11 @@ second=$scratch/second
 cd "$package_dir"
 bun scripts/build.ts --out "$first"
 bun scripts/build.ts --out "$second"
-if ! differ=$(diff -r -q "$first/dist" "$second/dist" && diff -r -q "$first/legion" "$second/legion"); then
+if ! differ=$(diff -r -q "$first/dist" "$second/dist"); then
   echo "::error::verify-build.sh: two builds of this tree differ, so its build is not reproducible and the release would publish one run's output: ${differ//$'\n'/; }" >&2
   exit 1
 fi
 
-tar -cf "$tar_file" -C "$first" dist legion
+tar -cf "$tar_file" -C "$first" dist
 "$repo_root/.github/scripts/release-push.sh" check-built "$tar_file"
 echo "verify-build.sh: $tar_file holds a build the release publishes"

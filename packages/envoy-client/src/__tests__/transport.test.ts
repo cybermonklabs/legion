@@ -51,7 +51,6 @@ import {
   EnvoyUnreachedError,
   isBusUnanswered,
   type KeyTakenResult,
-  lastAnswerOf,
   mayActOnRoleRecord,
   mayHaveReachedListener,
   newClientInstanceID,
@@ -3135,7 +3134,7 @@ describe("EnvoyClient", () => {
     expect(answered.calls).toBe(2);
     expect(answered.error).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
     expect(answered.error?.message).toBe(`${maybe}; ${refusal}`);
-    expect(lastAnswerOf(answered.error)).toMatchObject({
+    expect(answered.error?.cause).toMatchObject({
       reason: "unclaimed",
       details: { status: 404 },
     });
@@ -3240,7 +3239,9 @@ describe("EnvoyClient", () => {
       expect(error).toMatchObject({ code: "maybe_stored", details: { status: 503 } });
       expect(error?.message).toStartWith(`${maybe}; ${ends}`);
       expect(mayHaveReachedListener(error)).toBe(true);
-      expect(lastAnswerOf(error)).toMatchObject(answered ?? { code: "maybe_stored" });
+      expect(error?.cause instanceof EnvoyApiError ? error.cause : error).toMatchObject(
+        answered ?? { code: "maybe_stored" }
+      );
     });
   });
 

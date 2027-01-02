@@ -132,7 +132,6 @@ export interface ClaudeAgentStreamDeps {
     source: Extract<ModEvent, { kind: "append" | "step" }>,
   ) => boolean | undefined
   readonly noteRow?: (identity: ClaudeRowIdentity) => void
-  readonly isPane: boolean
   readonly tagFor?: (row: string) => string | undefined
   readonly runsCommandRow?: (row: string) => boolean
   readonly runsUnreadPrompt?: (row: string) => boolean
@@ -140,7 +139,7 @@ export interface ClaudeAgentStreamDeps {
 }
 
 export interface ClaudeAgentStream {
-  readonly record: (subject: string, event: ClaudeModEvent, paneCard?: string) => void
+  readonly record: (subject: string, event: ClaudeModEvent) => void
   readonly appendMessages: (
     event: ClaudeAppendEvent,
     at: number | undefined,
@@ -387,12 +386,6 @@ function commandPrinted(
   }
 }
 
-const PANE_SEEDED_COMMAND = "/rename"
-
-function isPaneSeededRename(line: string): boolean {
-  return line === PANE_SEEDED_COMMAND || line.startsWith(`${PANE_SEEDED_COMMAND} `)
-}
-
 function callArguments(args: string): unknown {
   if (args === "") return undefined
   try {
@@ -430,7 +423,7 @@ export function claudeAgentStreamCommands(
 }
 
 export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgentStream {
-  const { isPane, record, now } = deps
+  const { record, now } = deps
   const steps = new Map<string, { readonly timestamp: number; readonly streamId: string }>()
   let allocated = 0
   let activeStep: { readonly at: number; readonly id: string; readonly turnId: string } | undefined
@@ -594,7 +587,6 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     const claimed = deps.appendedRow?.(uuid) === true
     const foreignMeta = message.isMeta === true && !claimed && !recorded
     const personOrigin = isPersonOrigin(origin)
-    if (door === "prompt" && isPane && isPaneSeededRename(claudeRowText(message.content))) return
     if (door === "tool-result") {
       if (foreignMeta) return
       for (const block of message.content) {
@@ -676,7 +668,6 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         }
         const line = claudeEchoedCommandLine(message.content)
         if (line !== undefined) {
-          if (isPane && isPaneSeededRename(line)) return
           yield row("user", [{ text: line, type: "text" }])
           return
         }
@@ -700,30 +691,15 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         claimed ||
         claimedCard !== undefined ||
         (door === "prompt" && origin.kind === "plugin" && origin.name === MOD_PLUGIN_NAME)
-      const block = message.content[0]
-      const legionText =
-        isPane &&
-        (door === "prompt" || (door === "command" && event.submitted === true)) &&
-        origin.kind === "unclassified" &&
-        message.type === "user" &&
-        message.isMeta !== true &&
-        dispatchId === undefined &&
-        !card &&
-        message.content.length === 1 &&
-        block?.type === "text" &&
-        typeof block["text"] === "string"
-          ? block["text"]
-          : undefined
-      const source = legionText === undefined ? contextOrigin(origin) : "Legion"
+      const source = contextOrigin(origin)
       if (card || contextDoor || source !== undefined) {
-        if (!card && legionText === undefined && isCommandBookkeeping(message.content)) return
+        if (!card && isCommandBookkeeping(message.content)) return
         const projectedCard = card
           ? cardEvent(message.content, door === "prompt", claimedCard)
           : undefined
-        const content =
-          projectedCard?.content ?? legionText ?? withPictures(message.content, eventText)
+        const content = projectedCard?.content ?? withPictures(message.content, eventText)
         if (content === "") return
-        const notice = !card && legionText === undefined && NOTICE_ORIGINS.has(origin.kind)
+        const notice = !card && NOTICE_ORIGINS.has(origin.kind)
         const projected: AgentStreamEvent = {
           content,
           id: uuid,
@@ -742,7 +718,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     yield row(roleOf(message), content)
   }
 
-  const recordAppend = (subject: string, event: ClaudeAppendEvent, paneCard?: string): void => {
+  const recordAppend = (subject: string, event: ClaudeAppendEvent): void => {
     const { uuid } = event
     if (event.door === "response") {
       if (activeStep !== undefined && event.origin.kind === "model") {
@@ -757,12 +733,11 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       return
     }
     const claimedCard =
-      paneCard ??
-      (event.dispatchMessageId !== undefined &&
+      event.dispatchMessageId !== undefined &&
       deps.appendedRow?.(uuid) === true &&
       !isPersonOrigin(event.origin)
         ? writtenCardText(event.message.content)
-        : undefined)
+        : undefined
     const tag = deps.tagFor?.(uuid)
     let visible = false
     let drawnAs: string | undefined
@@ -796,9 +771,9 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     appendMessages,
     canShowNativeAppend: (uuid, door, visible) =>
       appendVisibility(uuid, door, visible) === "visible",
-    record(subject, event, paneCard): void {
+    record(subject, event): void {
       if (event.kind === "step") recordStep(subject, event)
-      else if (event.kind === "append") recordAppend(subject, event, paneCard)
+      else if (event.kind === "append") recordAppend(subject, event)
       else if (
         event.kind === "turn-start" ||
         (event.kind === "turn-complete" && activeStep?.turnId === event.turnId)

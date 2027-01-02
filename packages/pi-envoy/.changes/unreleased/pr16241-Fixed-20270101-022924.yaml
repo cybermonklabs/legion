@@ -4,8 +4,8 @@ body: |-
   wakeup from the plugin: the registry heartbeat, the plan reread and the context frame's publish run
   on plain timers, which the host does not count, and each logs its own error. Work the session
   owes still shows one until it is done: the hand-back of an unwritten card or turn, the retry of a
-  Stop's notice that Dispatch did not take, the start's registration retry until a registration is
-  accepted, and the heartbeat while a saved task report waits for its replay.
+  Stop's notice that Dispatch did not take, and the
+  start's registration retry until a registration is accepted.
 time: 2027-01-01T02:29:24Z
 custom:
   Issue: pr16241

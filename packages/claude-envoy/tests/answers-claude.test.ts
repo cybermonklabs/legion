@@ -47,16 +47,6 @@ import {
 import { collected } from "./row-deadline"
 
 const claude = process.env["LEGION_TEST_CLAUDE"]
-function legionBridge(): string | undefined {
-  const path = process.env["LEGION_TEST_LEGION"]
-  if (path === undefined) return undefined
-  const executable = Bun.which(path)
-  if (executable === null) {
-    throw new Error(`LEGION_TEST_LEGION names ${path}, which resolves to no executable`)
-  }
-  return executable
-}
-const bridgeBinary = legionBridge()
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
 const skipped = claude === undefined && !onActions
 const binary = (): string => {
@@ -404,27 +394,16 @@ function print(
 function streamSession(
   setup: { readonly work: string; readonly env: Record<string, string> },
   args: readonly string[],
-  bridge = false,
   loadsFirst: readonly string[] = [],
 ): {
   readonly turn: (text: string) => Promise<void>
   readonly end: () => Promise<void>
-  readonly idle: () => Promise<void>
   readonly resultCount: () => number
   readonly completedAfter: (before: number) => Promise<void>
   readonly control: (subtype: string, args: Readonly<Record<string, string>>) => Promise<void>
 } {
-  const bridgeArgv: string[] = []
-  if (bridge) {
-    if (bridgeBinary === undefined)
-      throw new Error(
-        "a bridge run requires LEGION_TEST_LEGION to name a legion built from this checkout",
-      )
-    bridgeArgv.push(bridgeBinary, "claude-bridge", "--")
-  }
   const run = Bun.spawn(
     [
-      ...bridgeArgv,
       binary(),
       ...loadsFirst,
       ...CLAUDE_FLAGS,
@@ -439,7 +418,7 @@ function streamSession(
     ],
     {
       cwd: setup.work,
-      env: { ...setup.env, ...(bridge ? { LEGION_ROLE: "tester", LEGION_ISSUE: "REF-1" } : {}) },
+      env: setup.env,
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",
@@ -453,7 +432,6 @@ function streamSession(
   const results: Record<string, unknown>[] = []
   const controlled = new Map<string, Record<string, unknown>>()
   const waiting = new Set<() => void>()
-  let bridgeBusy = false
   const reading = (async () => {
     const decoder = new TextDecoder()
     let buffered = ""
@@ -470,13 +448,11 @@ function streamSession(
           continue
         }
         if (typeof parsed === "object" && parsed !== null && "type" in parsed) {
-          if (parsed.type === "agent_start") bridgeBusy = true
-          if (parsed.type === "agent_end") bridgeBusy = false
           if (parsed.type === "control_response" && "response" in parsed) {
             const response = parsed.response as Record<string, unknown>
             controlled.set(String(response["request_id"]), response)
           }
-          if (parsed.type === (bridge ? "prompt_result" : "result")) {
+          if (parsed.type === "result") {
             results.push(parsed as Record<string, unknown>)
             for (const check of waiting) check()
           }
@@ -486,16 +462,7 @@ function streamSession(
   })()
   const stderr = collected(run.stderr)
   const output = () => `stdout:\n${lines.join("\n")}\nstderr: ${stderr.text()}`
-  const idle = async () => {
-    if (!bridge) throw new Error("idle reads the bridge's agent_start/agent_end frames")
-    await until("the bridge's current turn to end", () => {
-      if (run.exitCode !== null)
-        throw new Error(`the bridge exited ${run.exitCode} before becoming idle`)
-      return bridgeBusy ? undefined : true
-    })
-  }
   return {
-    idle,
     resultCount: () => results.length,
     async completedAfter(before) {
       await until("Claude's result after the unsolicited Send turn", () =>
@@ -513,19 +480,19 @@ function streamSession(
       }
     },
     async turn(text) {
-      if (bridge) await idle()
       const id = randomUUID()
       const ownResult = () =>
-        results.find((result) =>
-          bridge
-            ? result["id"] === id
-            : result["user_message_uuid"] === id ||
-              (Array.isArray(result["user_message_uuids"]) &&
-                result["user_message_uuids"].includes(id)),
+        results.find(
+          (result) =>
+            result["user_message_uuid"] === id ||
+            (Array.isArray(result["user_message_uuids"]) &&
+              result["user_message_uuids"].includes(id)),
         )
-      const input = bridge
-        ? { type: "prompt", id, message: text }
-        : { type: "user", uuid: id, message: { role: "user", content: [{ type: "text", text }] } }
+      const input = {
+        type: "user",
+        uuid: id,
+        message: { role: "user", content: [{ type: "text", text }] },
+      }
       run.stdin.write(`${JSON.stringify(input)}\n`)
       run.stdin.flush()
       const done = new Promise<void>((settle) => {
@@ -552,31 +519,21 @@ function streamSession(
           `claude ended no turn for ${JSON.stringify(text)} (${outcome})\n${output()}`,
         )
       }
-      if (bridge ? ownResult()?.["error"] !== undefined : ownResult()?.["is_error"] !== false) {
+      if (ownResult()?.["is_error"] !== false) {
         throw new Error(`the turn for ${JSON.stringify(text)} failed\n${output()}`)
       }
     },
     async end() {
       run.stdin.end()
       let exitCode: number
-      let err: string
       try {
         exitCode = await settled("claude's exit after its input ended", run.exited)
-        ;[, err] = await settled("claude stdout and stderr", Promise.all([reading, stderr.ended]))
+        await settled("claude stdout and stderr", Promise.all([reading, stderr.ended]))
       } catch (error) {
         throw new Error(`${error instanceof Error ? error.message : String(error)}\n${output()}`, {
           cause: error,
         })
       }
-      if (
-        bridge &&
-        !bridgeBusy &&
-        exitCode === 143 &&
-        err.includes(
-          "Claude Code is still running 3s after its input ended: sending SIGTERM to Claude Code",
-        )
-      )
-        return
       if (exitCode !== 0) throw new Error(`claude exited ${exitCode}\n${output()}`)
     },
   }
@@ -1075,74 +1032,6 @@ describe("over NATS", () => {
     },
   )
 
-  test.skipIf(skipped || bridgeBinary === undefined)(
-    `real references: Legion bridge inbox, Aside, slash command and BTW each become eligible in a later real hook list${bridgeBinary === undefined ? " [requires LEGION_TEST_LEGION]" : ""}`,
-    async () => {
-      const began = performance.now()
-      const setup = await realSetUp()
-      const keep = preservedItems(setup.session)
-      setup.routes.items = keep
-      const host = streamSession(setup, ["--session-id", setup.session], true)
-      await host.turn("Establish the bridge parent.")
-      await modConnected(setup)
-      const send = personMessage("BRIDGE-INBOX-SEND")
-      const aside = personMessage("ASIDE-IS-A-USER-TURN")
-      const card = personMessage("BRIDGE-ISSUE-CARD")
-      const command = personMessage("COMMAND", "/effort low")
-      const btw = personMessage("BTW-SIDE-QUESTION")
-      const pending = [send, aside, card, command, btw]
-      const items = [
-        ...pending.map((message) =>
-          messageItem(setup.session, message, { targeted: true, issue: message === card }),
-        ),
-        ...keep,
-      ]
-      setup.routes.items = items
-      setup.routes.register(send)
-      setup.routes.register(aside, "aside")
-      setup.routes.register(command)
-      const relay = await heldRelay(setup.session, cleanup, natsUrl())
-      await relay.hold(send).release()
-      const transcript = await transcriptOf(setup)
-      await claudeUserTake(transcript, send.body)
-      await relay.hold(aside, "aside").release()
-      await claudeUserTake(transcript, aside.body)
-      await relay.hold(card, "steer", true).release()
-      await claudeUserTake(transcript, card.body)
-      await relay.hold(command).release()
-      await until("the slash command's final Dispatch reply", () =>
-        setup.routes.requests.find(
-          (request) =>
-            request.path.endsWith(`/messages/${command.id}/reply`) &&
-            request.body["command_outcome"] === "ran",
-        ),
-      )
-      await host.idle()
-      const beforeBtw = await readFile(transcript, "utf8")
-      await relay.hold(btw, "btw").release()
-      await until("the BTW side answer posted to Dispatch", () =>
-        setup.routes.requests.find(
-          (request) =>
-            request.path.endsWith(`/messages/${btw.id}/reply`) &&
-            typeof request.body["body"] === "string",
-        ),
-      )
-      expect(await readFile(transcript, "utf8")).toBe(beforeBtw)
-      await takesRecorded(setup, ...pending)
-      const after = await startSubagent(setup, host, "AFTER-BRIDGE-TAKES")
-      expectReference(
-        after.body,
-        items,
-        new Set(),
-        `SubagentStart after real bridge/Aside/command/BTW takes, request ${after.index}`,
-      )
-      await host.end()
-      console.log(
-        `Claude ${setup.session}: real bridge inbox ${send.id}; Aside user take ${aside.id}; issue card ${card.id}; command final reply ${command.id}; BTW side reply ${btw.id}; later SubagentStart ${after.index}; ${((performance.now() - began) / 1000).toFixed(2)}s`,
-      )
-    },
-  )
-
   // If this test fails because it is brittle, delete it.
   test.skipIf(skipped)(
     "real references: rollout keeps legacy rows not handled attempts, final command marks, old-server items and capped asOf lists",
@@ -1441,7 +1330,7 @@ describe("over NATS", () => {
       const host =
         holds === "the start"
           ? streamSession(setup, [...session, ...holder.flags])
-          : streamSession(setup, session, false, holder.flags)
+          : streamSession(setup, session, holder.flags)
       await host.turn("Establish the session.")
       await modConnected(setup)
       const relay = await heldRelay(setup.session, cleanup, natsUrl())
@@ -1552,7 +1441,7 @@ describe("over NATS", () => {
       const session = ["--session-id", setup.session]
       const host =
         order === "before"
-          ? streamSession(setup, session, false, [...refuser.flags, ...between.flags])
+          ? streamSession(setup, session, [...refuser.flags, ...between.flags])
           : streamSession(setup, [...session, ...between.flags, ...refuser.flags])
       await host.turn("Establish the session.")
       await modConnected(setup)
@@ -1682,7 +1571,7 @@ describe("over NATS", () => {
       },
     }
     setup.routes.register(send)
-    const host = streamSession(setup, ["--session-id", setup.session], false, watcher.flags)
+    const host = streamSession(setup, ["--session-id", setup.session], watcher.flags)
     await host.turn("Establish the session.")
     await modConnected(setup)
 

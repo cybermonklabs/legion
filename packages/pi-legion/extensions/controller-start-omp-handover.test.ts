@@ -10,7 +10,7 @@ import {
   createControllerFixture,
   newHold,
   PROJECT,
-  START_MESSAGE,
+  START_COMMAND,
   START_MESSAGE_JSON,
   settledOn,
   WAKE_ONE,
@@ -18,7 +18,7 @@ import {
 } from "../test/controller-start-omp-support";
 
 const { skip, setup } = ompNatsGuard();
-const { cleanup, controllerInbound, startController, startDaemonController } =
+const { cleanup, controllerInbound, startController, startRpcController } =
   createControllerFixture();
 afterEach(async () => {
   useRowGuard(COLD_PANE_GUARD_MS);
@@ -39,29 +39,26 @@ afterEach(async () => {
 }, COLD_PANE_GUARD_MS);
 
 test.skipIf(skip)(
-  "an RPC abort stops the daemon-launched controller's start turn, and its startup card then starts a turn at once",
+  "an RPC abort stops the controller's start turn, and its startup card then starts a turn at once",
   async () => {
-    useRowGuard(COLD_PANE_GUARD_MS);
-    const ready = newHold();
+    useRowGuard(60_000);
     let sid: string | undefined;
-    const session = await startDaemonController({
-      ready,
-      onRoleClaim: (claimed) => {
-        sid = claimed;
+    const session = await startRpcController({
+      onListener: (listened) => {
+        if (listened !== "") sid ??= listened;
       },
     });
-    await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
-    const claimed = await session.until("the controller role's claim", () => sid);
+    await session.state();
+    const opened = await session.until("the session's listener registration", () => sid);
     const inbound = await controllerInbound(setup().nats);
-    const { card, taken } = inbound.card(claimed, "interrupted-start");
+    const { card, taken } = inbound.card(opened, "interrupted-start");
     await taken;
-    await inbound.repeat(claimed, card);
-    ready.release();
+    await inbound.repeat(opened, card);
 
     await session.state();
     expect((await session.state()).isStreaming).toBe(false);
     expect(session.turns).toHaveLength(0);
-    session.deliver(START_MESSAGE);
+    session.deliver(START_COMMAND);
     const start = await session.nextTurn("the start turn's model request");
     expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
     expect(conversation(start.request)).toContain(card.summary);
@@ -76,7 +73,7 @@ test.skipIf(skip)(
     );
     expect(session.turns).toHaveLength(2);
   },
-  COLD_PANE_GUARD_MS
+  60_000
 );
 
 test.skipIf(skip)(
@@ -180,7 +177,7 @@ test.skipIf(skip)(
     let lapsed = false;
     let otherHolder: string | undefined;
     let sid: string | undefined;
-    const session = await startDaemonController(
+    const session = await startRpcController(
       {
         onRoleClaim: (claimed) => {
           sid = claimed;
@@ -201,12 +198,13 @@ test.skipIf(skip)(
       },
       { heartbeatMs: 250 }
     );
+    await session.state();
+    session.deliver(START_COMMAND);
     const claimed = await session.until("the controller role's claim", () => sid);
     await session.until("the registration that carries the lane", () =>
       registered.some((topics) => topics.includes(lane)) ? true : undefined
     );
 
-    session.deliver(START_MESSAGE);
     const start = await session.nextTurn("the start turn's model request");
     expect(conversation(start.request)).toContain(START_MESSAGE_JSON);
     start.reply("Start procedure done.");

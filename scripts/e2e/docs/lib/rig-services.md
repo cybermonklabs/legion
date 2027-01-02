@@ -1,6 +1,6 @@
 # lib/rig-services.sh
 
-[`single-node-acceptance.sh`](../single-node-acceptance.md) and [`lib/tmux-deployment.sh`](tmux-deployment.md) share the Dispatch start, and `single-node-acceptance.sh` and [`claude-backend-tmux.sh`](../claude-backend-tmux.md) the daemon configuration.
+[`single-node-acceptance.sh`](../single-node-acceptance.md) and [`lib/tmux-deployment.sh`](tmux-deployment.md) share the Dispatch start, and `single-node-acceptance.sh` takes the daemon configuration from here too.
 Only `single-node-acceptance.sh` starts the PostgreSQL container; `lib/tmux-deployment.sh` starts a `legion-testpg` cluster of its own.
 The callers keep their own daemon routes, App routes and Envoy settings.
 
