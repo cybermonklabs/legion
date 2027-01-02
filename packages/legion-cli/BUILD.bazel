@@ -21,6 +21,7 @@ bun_test(
     data = [
         "launcher.js",
         "//:.github/legion-cli.json",
+        "//:.github/scripts/release-check-packed-dispatch.sh",
         "//:.github/scripts/release-claude-envoy-check-packed.sh",
         "//:.github/scripts/release-codex-envoy-check-packed.sh",
         "//:.github/scripts/repo-paths.sh",

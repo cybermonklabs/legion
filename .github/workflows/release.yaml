@@ -233,6 +233,8 @@ jobs:
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh packages/pi-envoy
       - run: legion-cli-release check-packed pi-envoy packages/pi-envoy/*.tgz
+      - name: Check the packed tarball holds no TypeScript dispatch
+        run: .github/scripts/release-check-packed-dispatch.sh packages/pi-envoy/*.tgz
       - uses: *upload_archive_action
         with:
           name: pi-envoy-tarball
@@ -301,6 +303,8 @@ jobs:
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh plugins/pi-dispatch
       - run: legion-cli-release check-packed pi-dispatch plugins/pi-dispatch/*.tgz
+      - name: Check the packed tarball holds no TypeScript dispatch
+        run: .github/scripts/release-check-packed-dispatch.sh plugins/pi-dispatch/*.tgz
       - uses: *upload_archive_action
         with:
           name: pi-dispatch-tarball
@@ -342,6 +346,8 @@ jobs:
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).claude_envoy.version }}
         run: .github/scripts/release-claude-envoy-check-packed.sh
+      - name: Check the packed tarball holds no TypeScript dispatch
+        run: .github/scripts/release-check-packed-dispatch.sh packages/claude-envoy/*.tgz
       - uses: *upload_archive_action
         with:
           name: claude-envoy-tarball
@@ -384,6 +390,8 @@ jobs:
         env:
           VERSION: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).codex_envoy.version }}
         run: .github/scripts/release-codex-envoy-check-packed.sh
+      - name: Check the packed Codex tarball holds no TypeScript dispatch
+        run: .github/scripts/release-check-packed-dispatch.sh "$RUNNER_TEMP"/codex-envoy-tarball/*.tgz
       - uses: *upload_archive_action
         with:
           name: codex-envoy-tarball

@@ -176,6 +176,9 @@ check_built() {
     if ! [[ $member =~ ^(dist|legion)(/[A-Za-z0-9._-]+)*/?$ ]]; then
       fail_error "$shown is not dist, legion or a path under them in letters, digits, '.', '_' and '-'"
     fi
+    if [ "$member" = dist/dispatch.js ]; then
+      fail_error "$shown is the TypeScript dispatch, which the Legion CLI launcher at bin/dispatch replaces"
+    fi
     if [[ $member == legion/* ]] && ! {
       [[ $member =~ ^legion/(roles/(($roles)/)?)?$ ]] ||
         [[ $member == legion/codex-role-server.js || $member == legion/THIRD_PARTY_NOTICES ]] ||
@@ -203,7 +206,7 @@ check_built() {
       regular[$member]=1
     fi
   done
-  for need in dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js dist/dispatch.js \
+  for need in dist/envoy-channel.js dist/session-hook.js dist/session-title-hook.js \
     dist/THIRD_PARTY_NOTICES legion/codex-role-server.js legion/THIRD_PARTY_NOTICES; do
     if [ -z "${regular[$need]:-}" ]; then
       fail_error "$shown_tar lacks $need, a file every build of the plugin holds"

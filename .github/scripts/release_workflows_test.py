@@ -1087,7 +1087,8 @@ class ReleaseFixtures:
                      "release-pi-dispatch-manifest.sh", "release-cipher-manifest.sh", "release-dispatch-host-manifest.sh",
                      "release-pi-envoy-extensions.sh", "release-pi-envoy-manifest-repository.sh",
                      "release-pi-legion-extensions.sh", "release-pi-legion-manifest-repository.sh",
-                     "release-claude-envoy-manifest-repository.sh", "release-check-packed-repository.sh"):
+                     "release-claude-envoy-manifest-repository.sh", "release-check-packed-repository.sh",
+                     "release-check-packed-dispatch.sh"):
             shutil.copy(SCRIPTS / name, scripts)
         for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
             shutil.copy(SCRIPTS.parent / name, scripts.parent)
@@ -2682,6 +2683,27 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
                 self.assertEqual(plan.get("resolved_version"), version, plan)
                 self.assertEqual(plan["skip"], "true" if prior_is_head else "false")
                 self.assertCountEqual(events.read_text().splitlines(), [f"npm-view\t{package}" for package in packages])
+
+    def test_each_dispatch_carrier_refuses_the_typescript_dispatch(self):
+        carriers = set(json.loads(CLI_LIST.read_text())["binaries"]["dispatch"]["plugins"])
+        carry = re.compile(r"legion-cli-release (?:--repo \S+ )?release-carry (\S+)")
+        checked = set()
+        for name, job in load_workflow("release.yaml")["jobs"].items():
+            steps = job.get("steps", [])
+            runs = [step.get("run", "") for step in steps]
+            carried = {plugin for run in runs for plugin in carry.findall(run)} & carriers
+            checks = [index for index, run in enumerate(runs) if "release-check-packed-dispatch.sh" in run]
+            if not carried:
+                self.assertEqual(checks, [], f"{name} carries no Dispatch carrier, yet runs the TypeScript dispatch check")
+                continue
+            packs = [index for index, run in enumerate(runs) if "bun pm pack" in run]
+            uploads = [index for index, step in enumerate(steps) if "upload-artifact" in step.get("uses", "")]
+            self.assertEqual(len(checks), 1, f"{name} carries {sorted(carried)} and runs the TypeScript dispatch check {len(checks)} times, want once")
+            self.assertTrue(packs and uploads, f"{name} carries {sorted(carried)} but has no pack step or no upload step")
+            self.assertLess(max(packs), checks[0], f"{name} runs the TypeScript dispatch check before its last pack")
+            self.assertLess(checks[0], min(uploads), f"{name} uploads its tarball before the TypeScript dispatch check")
+            checked |= carried
+        self.assertEqual(checked, carriers)
 
     def test_frozen_plan_order_and_artifact_isolation(self):
         world = self.world("frozen")

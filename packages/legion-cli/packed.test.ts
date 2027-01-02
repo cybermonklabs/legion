@@ -99,7 +99,6 @@ test.each(cases)(
       await put(join(pack, "package/package.json"), JSON.stringify({ version, repository, bin: { dispatch: "bin/dispatch" } }));
       await put(join(pack, "package/.codex-plugin/plugin.json"), JSON.stringify({ version }));
       await put(join(pack, "package/dist/envoy-channel.js"), "");
-      await put(join(pack, "package/dist/dispatch.js"), "");
       await put(join(pack, "package/hooks/hooks.json"), "{}");
       if (situation !== "a missing dispatch") await put(join(pack, "package/bin/dispatch"), "#!/bin/sh\n", 0o755);
       await mkdir(join(scratch, "codex-envoy-tarball"), { recursive: true });
@@ -126,3 +125,24 @@ test.each(cases)(
     if (message !== "") expect(`${stdout}${stderr}`).toContain(message);
   }
 );
+
+const typescriptDispatch = ".github/scripts/release-check-packed-dispatch.sh";
+
+test.each([
+  { situation: "a TypeScript dispatch", extra: ["dist/dispatch.js"], status: 1, message: "holds package/dist/dispatch.js, the TypeScript dispatch, which the Legion CLI launcher at bin/dispatch replaces" },
+  { situation: "only the launcher", extra: [], status: 0, message: "" },
+  { situation: "a dispatch.js in another directory", extra: ["lib/dist/dispatch.js"], status: 0, message: "" },
+])("the carrier pack check with $situation", async ({ situation, extra, status, message }) => {
+  const scratch = join(scratchRoot, `dispatch-${situation}`);
+  const pack = join(scratch, "build");
+  for (const member of ["package.json", "bin/dispatch", "bin/legion-cli.json", "dist/extension.js", ...extra])
+    await put(join(pack, "package", member), "");
+  const tarball = join(scratch, "fixture.tgz");
+  expect(Bun.spawnSync(["tar", "-czf", tarball, "-C", pack, "package"]).exitCode).toBe(0);
+  const child = Bun.spawnSync(["bash", join(source, typescriptDispatch), tarball], { cwd: scratch });
+  const output = `${child.stdout.toString()}${child.stderr.toString()}`;
+  expect({ exitCode: child.exitCode, refused: message !== "" && output.includes(message) }).toEqual({
+    exitCode: status,
+    refused: message !== "",
+  });
+});
