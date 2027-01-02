@@ -31,31 +31,33 @@ const tourRefusalGroups = 3
 // tests of their own, since the clock of one test runs on while a part of it waits for a free slot.
 func TestV2RouteTourRefusalsAreListedOnTheirOperations1(t *testing.T) {
 	t.Parallel()
-	v2RouteTourRefusalsAreListedOnTheirOperations(t, 0)
+	v2RouteTourRefusalsAreListedOnTheirOperations(t, tableInventory(t, apptest.ReadOnlyTable()), 0, tourRefusalGroups)
 }
 
 // TestV2RouteTourRefusalsAreListedOnTheirOperations2 sends the second third.
 func TestV2RouteTourRefusalsAreListedOnTheirOperations2(t *testing.T) {
 	t.Parallel()
-	v2RouteTourRefusalsAreListedOnTheirOperations(t, 1)
+	v2RouteTourRefusalsAreListedOnTheirOperations(t, tableInventory(t, apptest.ReadOnlyTable()), 1, tourRefusalGroups)
 }
 
 // TestV2RouteTourRefusalsAreListedOnTheirOperations3 sends the last third.
 func TestV2RouteTourRefusalsAreListedOnTheirOperations3(t *testing.T) {
 	t.Parallel()
-	v2RouteTourRefusalsAreListedOnTheirOperations(t, 2)
+	v2RouteTourRefusalsAreListedOnTheirOperations(t, tableInventory(t, apptest.ReadOnlyTable()), 2, tourRefusalGroups)
 }
 
-func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, group int) {
+func v2RouteTourRefusalsAreListedOnTheirOperations(t *testing.T, inventory routeInventory, group, groups int) {
+	refusals := maps.Clone(tourRefusals)
+	maps.DeleteFunc(refusals, func(route string, _ []testserver.TourRefusal) bool { return !inventory.sends(route) })
 	first := map[string]testserver.TourStep{}
-	for _, step := range testserver.TourSteps() {
+	for _, step := range inventory.sentSteps() {
 		if _, seen := first[step.Route()]; !seen {
 			first[step.Route()] = step
 		}
 	}
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
-	contract := testserver.NewTourContract(t)
-	tour.WalkRefusals(t, "tourRefusals", refusalGroup(tourRefusals, group, tourRefusalGroups), first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
+	tour := inventory.routeTour(t)
+	contract := testserver.NewTourContractOver(t, inventory.document)
+	tour.WalkRefusals(t, "tourRefusals", refusalGroup(refusals, group, groups), first, tour.StepRoute, func(t *testing.T, tour *testserver.RouteTour, route core.ApiRouteForTest, request testserver.TourRequest, refusal testserver.TourRefusal) {
 		if refusal.ExplicitResponse && apitest.OpenAPIAt(contract.At(route.Pattern).Document, "paths", route.Pattern,
 			strings.ToLower(route.Method), "responses", strconv.Itoa(refusal.Code.Status())) == nil {
 			t.Errorf("%s %s does not declare a response at %d", route.Method, route.Pattern, refusal.Code.Status())

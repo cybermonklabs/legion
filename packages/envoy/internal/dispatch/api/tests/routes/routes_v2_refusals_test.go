@@ -16,7 +16,11 @@ import (
 
 func TestV2Refusals(t *testing.T) {
 	t.Parallel()
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	v2Refusals(t, tableInventory(t, apptest.ReadOnlyTable()))
+}
+
+func v2Refusals(t *testing.T, inventory routeInventory) {
+	tour := inventory.routeTour(t)
 
 	t.Run("a missing issue's comments", func(t *testing.T) {
 		response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/issues/NOPE-9/comments", nil, "alice")

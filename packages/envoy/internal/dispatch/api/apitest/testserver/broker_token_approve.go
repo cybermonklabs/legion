@@ -13,10 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func NamesApprove(route core.ApiRouteForTest) bool {
-	return slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule core.AuthorityRuleForTest) bool {
+	return slices.Contains(requestkit.CallerRuleScopesForTest(route.Caller), model.ScopeApprove) || slices.ContainsFunc(route.Authorities, func(rule routing.AuthorityRule) bool {
 		return slices.Contains(rule.Scopes, model.ScopeApprove)
 	})
 }
@@ -41,7 +42,7 @@ func ApproveProbeBody(t *testing.T, route core.ApiRouteForTest) json.RawMessage 
 			continue
 		}
 		member := requestkit.UnionMemberForTest(route.Body)
-		if _, named := route.Body.Arms[rule.Value]; rule.Where.In != core.PartBodyForTest || member == "" || rule.Where.Name != member || !named {
+		if _, named := route.Body.Arms[rule.Value]; rule.Where.In != routing.PartBody || member == "" || rule.Where.Name != member || !named {
 			t.Fatalf("%s %s: its rule %s needs %s, and the walk probes only a rule on an arm of a union",
 				route.Method, route.Pattern, rule, model.ScopeApprove)
 		}
@@ -72,5 +73,7 @@ func UnionArmBody(t *testing.T, route core.ApiRouteForTest, arm string) json.Raw
 func NewCredentialRelayRig(t *testing.T, register RegisterServer) (*apitest.FakeBrokerRig, *BrokerTokenRig) {
 	t.Helper()
 	credentials := apitest.NewFakeBrokerRig(t)
-	return credentials, NewBrokerTokenRigOn(t, TestServerOptions{AgentSecretsURL: credentials.Server.URL, Admins: []string{apitest.BrokerTestPerson}, Register: register})
+	return credentials, NewBrokerTokenRigOn(t, TestServerOptions{
+		AgentSecretsURL: credentials.Server.URL, Admins: []string{apitest.BrokerTestPerson}, Register: register,
+	})
 }

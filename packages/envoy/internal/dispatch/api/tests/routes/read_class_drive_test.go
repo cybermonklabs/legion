@@ -20,14 +20,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
 
-func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string]apitest.RowDrive, *apptest.Visits) {
+func drivenRows(t *testing.T, inventory routeInventory, class routing.ReadWrites) ([]string, map[string]apitest.RowDrive, *apptest.Visits) {
 	t.Helper()
 	only := map[string]bool{}
-	if class == core.ReadWritesNothingForTest {
+	if class == routing.ReadWritesNothing {
 		for name := range strings.SplitSeq(os.Getenv(driveRowsVariable), ",") {
 			if name = strings.TrimSpace(name); name != "" {
 				only[name] = true
@@ -39,16 +40,13 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	}
 	var rows, missing []string
 	drives := map[string]apitest.RowDrive{}
-	table := apptest.ReadOnlyTable()
+	table := inventory.routes
 	for _, route := range core.RoutesAndEntries(table) {
 		name := route.Method + " " + route.Pattern
 		if !inClass(route) {
 			continue
 		}
-		drive, ok := testserver.ReadRowDrives[name]
-		if !ok {
-			drive, ok = apitest.GetWriteDrives[name]
-		}
+		drive, ok := inventory.drives[name]
 		if !ok {
 			drive, ok = testserver.MadeUpDrives[name]
 		}
@@ -76,7 +74,16 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 	if len(rows) == 0 {
 		t.Fatal("no row to drive")
 	}
-	return rows, drives, apptest.VisitsOfEntries(t, true, inClass)
+	visits := inventory.visitsOfEntries(t, true, inClass)
+	var sent []string
+	for _, name := range rows {
+		if inventory.sends(name) {
+			sent = append(sent, name)
+		} else {
+			visits.AddNamed(name)
+		}
+	}
+	return sent, drives, visits
 }
 
 // TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter: every read row of the table
@@ -143,14 +150,18 @@ func drivenRows(t *testing.T, class api.ReadWritesForTest) ([]string, map[string
 // If this test fails because it is brittle, delete it.
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T) {
 	t.Parallel()
-	rows, drives, visits := drivenRows(t, core.ReadWritesNothingForTest)
+	everyReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t, tableInventory(t, apptest.ReadOnlyTable()))
+}
+
+func everyReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T, inventory routeInventory) {
+	rows, drives, visits := drivenRows(t, inventory, routing.ReadWritesNothing)
 	worlds := max(1, min(len(rows), driveWorlds))
 	t.Run("worlds", func(t *testing.T) {
 		var running sync.WaitGroup
 		for first := range worlds {
 			running.Go(func() {
 				t.Run(fmt.Sprintf("world %d of %d", first+1, worlds), func(t *testing.T) {
-					world := newDriveWorld(t)
+					world := newDriveWorld(t, inventory)
 					world.Calibrate(t)
 					world.Precheck(t)
 					tally := apitest.DriveTally{Writes: map[string]int{}}
@@ -187,7 +198,11 @@ const driveWorlds = 2
 // the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
-	rows, drives, visits := drivenRows(t, core.ReadWritesStateForTest)
+	everyGETThatWritesMakesItsWrite(t, tableInventory(t, apptest.ReadOnlyTable()))
+}
+
+func everyGETThatWritesMakesItsWrite(t *testing.T, inventory routeInventory) {
+	rows, drives, visits := drivenRows(t, inventory, routing.ReadWritesState)
 	worlds := map[string]*testserver.DriveWorld{}
 	stored := func(t *testing.T, world *testserver.DriveWorld, drive apitest.RowDrive) int {
 		t.Helper()
@@ -201,7 +216,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		version, _, _ := strings.Cut(strings.TrimPrefix(name, "GET /api/"), "/")
 		world := worlds[version]
 		if world == nil {
-			world = testserver.NewDriveRigServing(t, apptest.RegisterModules)
+			world = testserver.NewDriveRigServing(t, inventory.register)
 			apitest.CreateTestProject(t, world.Rig.Handler, apitest.DriveProject)
 			world.SeedWrites(t)
 			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world.Rig.Database.Pool)
