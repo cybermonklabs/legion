@@ -2,6 +2,7 @@ package main
 
 import (
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -91,6 +92,7 @@ func TestASessionThatSignsInOnTheNewPathAfterItRegisteredIsServedThereAlone(t *t
 	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
 	followMoves(t, rig.sessionConsumerRig).look(t)
 	rig.readsListEntries(t)
+	rig.serve(openKnownSessionsOn(t, rig.harness.client.Conn, time.Now))
 	rig.relays.setOwned(endlessTerm())
 	standIn := startSessionStandIn(t, rig.url, session, answerDone)
 	for _, sessionID := range []string{session, unread} {
@@ -119,9 +121,19 @@ func TestASessionThatSignsInOnTheNewPathAfterItRegisteredIsServedThereAlone(t *t
 		t.Fatalf("%d frames reached a session that the new path serves, want none", waiting)
 	}
 
-	waitFor(t, "a heartbeat that puts off the next look by five minutes, though its own had no answer", func() bool {
+	looks := func() int {
+		return len(linesIn(rig.harness.logs.String(), "the listener could not read whether the new path serves a session that names no path",
+			map[string]any{"session_id": unread}))
+	}
+	waitFor(t, "a heartbeat that leaves its look out after one that had no answer", func() bool {
+		before := looks()
 		rig.subscribe(t, consumerRegistration(unread, "epoch-1"))
-		return rig.deps.consumers.newPath.recent(unread, time.Now())
+		return before > 0 && looks() == before
 	})
+	filters := rig.filters(t, unread)
+	rig.refusedSubscribe(t, consumerRegistration(unread, "epoch-1", otherTopic)).requireRefused(t, http.StatusServiceUnavailable, "path_unknown")
 	rig.requireSameConsumer(t, unread, created)
+	if now := rig.filters(t, unread); !slices.Equal(now, filters) {
+		t.Errorf("the consumer of a session whose list cannot be read filters %v after a refused registration, want %v", now, filters)
+	}
 }
