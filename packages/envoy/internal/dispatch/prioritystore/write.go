@@ -36,13 +36,13 @@ func SetAttributes(ctx context.Context, tx pgx.Tx, id string, patch AttributesPa
 	})
 }
 
-// SetState removes a live priority, or brings any priority back to live.
-func SetState(ctx context.Context, tx pgx.Tx, id, state string, actor model.Actor, at time.Time) error {
+// SetGone removes a live priority.
+func SetGone(ctx context.Context, tx pgx.Tx, id string, actor model.Actor, at time.Time) error {
 	return changePriority(ctx, tx, targetOf(id), func(held graphstore.HeldNode) (graphstore.NodeChange, error) {
-		if held.State != StateLive && state != StateLive {
+		if held.State != StateLive {
 			return graphstore.NodeChange{}, graphstore.ErrNoNode
 		}
-		return graphstore.NodeChange{State: state, Tuples: []graphstore.Tuple{valueTuple(id, AttributeState, state, actor, at)}}, nil
+		return graphstore.NodeChange{State: StateGone, Tuples: []graphstore.Tuple{valueTuple(id, AttributeState, StateGone, actor, at)}}, nil
 	})
 }
 

@@ -34,8 +34,8 @@ var lostSources = map[string]struct {
 			values ($1, $2, 'mentions', $3, $4, now(), '{"kind":"user","id":"carol"}', 0)`,
 		sources: []lostSource{
 			{"comment", linkingPost, "issue", "OPEN-900", ""}, {"comment", linkingPost, "value", "a word", ""}, {"person", "dave", "issue", "OPEN-900", ""},
-			{"comment", lostItem, "issue", "OPEN-900", EveryProjectTarget}, {"later_kind", "later", "issue", "OPEN-900", EveryProjectTarget},
-			{"comment", lostItem, "value", "a word", NobodyTarget}, {"comment", lostItem, "later_kind", "a word", NobodyTarget},
+			{"comment", lostItem, "issue", "OPEN-900", EveryProjectTarget}, {"invented_later_kind", "later", "issue", "OPEN-900", EveryProjectTarget},
+			{"comment", lostItem, "value", "a word", NobodyTarget}, {"comment", lostItem, "invented_later_kind", "a word", NobodyTarget},
 		},
 	},
 	"refs": {
@@ -45,7 +45,7 @@ var lostSources = map[string]struct {
 			{"message", linkingMessage, "issue", "OPEN-900", ""}, {"issue", "OPEN-1", "issue", "OPEN-900", ""},
 			{"ask", lostItem, "issue", "OPEN-900", EveryProjectTarget}, {"comment", lostItem, "issue", "OPEN-900", EveryProjectTarget},
 			{"message", lostItem, "issue", "OPEN-900", EveryProjectTarget},
-			{"artifact", lostItem, "issue", "OPEN-900", NobodyTarget}, {"later_kind", "later", "issue", "OPEN-900", NobodyTarget},
+			{"artifact", lostItem, "issue", "OPEN-900", NobodyTarget}, {"invented_later_kind", "later", "issue", "OPEN-900", NobodyTarget},
 		},
 	},
 }
@@ -266,7 +266,7 @@ func TestTheNodeOfARemovedDocumentStaysInItsProject(t *testing.T) {
 	}
 	changeRow(t, database, `insert into artifacts (project_key, slug, name, kind, created_by) values ('HIDE', 'plan', 'Hidden', 'doc', '{"kind":"user","id":"dave"}')`)
 	changeRow(t, database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		select 'artifact', id, 'artifact', 'project', 'live', now(), '{"kind":"user","id":"dave"}', 0 from unnest(array['HIDE/plan', 'HIDE-7/notes']) id`)
+		select 'artifact', id, 'document', 'project', 'live', now(), '{"kind":"user","id":"dave"}', 0 from unnest(array['HIDE/plan', 'HIDE-7/notes']) id`)
 	changeRow(t, database, `delete from artifacts where ref_key = 'HIDE/plan'`)
 	contentWant(t, database, `select string_agg(id || ' ' || coalesce(subject_project, 'no project') || ' '
 			|| case when (`+metadata.Complete+`) and not (`+rowSecurityExpectedKeyDifferenceSQL(metadata)+`) then 'agrees' else 'differs' end, ', ' order by id collate "C")

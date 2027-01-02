@@ -104,6 +104,7 @@ type MilestoneAttributes struct {
 	WaitsFor        jsontext.Value `json:"waits_for"`
 	ExpectedAt      *time.Time     `json:"expected_at"`
 	ExpectedFirstAt *time.Time     `json:"expected_first_at"`
+	Status          jsontext.Value `json:"status"`
 	Removed         bool           `json:"removed"`
 }
 

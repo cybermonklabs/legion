@@ -245,9 +245,18 @@ func (p *Pool) WritersWaitingForOwnerForTest(owner Owner) int {
 // StepsWaitingForOwnerForTest is how many steps of the server (InBackground) that need owner's lock
 // wait on p and let the writes go first, and how many wait at their place in the order.
 func (p *Pool) StepsWaitingForOwnerForTest(owner Owner) (givingWay, placed int) {
+	return p.stepsWaitingFor(turnLock{owner: owner})
+}
+
+// StepsWaitingForLockForTest is StepsWaitingForOwnerForTest for an advisory lock that is no owner's.
+func (p *Pool) StepsWaitingForLockForTest(lock AdvisoryLock) (givingWay, placed int) {
+	return p.stepsWaitingFor(turnLock{advisory: lock})
+}
+
+func (p *Pool) stepsWaitingFor(lock turnLock) (givingWay, placed int) {
 	p.turns.mu.Lock()
 	defer p.turns.mu.Unlock()
-	for _, turn := range p.turns.byLock[turnLock{owner: owner}] {
+	for _, turn := range p.turns.byLock[lock] {
 		switch {
 		case !turn.step || turn.state == turnWorking:
 		case turn.number == stepWithoutNumber:
@@ -279,7 +288,7 @@ func WithRequestViewerObserverForTest(ctx context.Context, observe func(context.
 const requestViewerStateSQL = `select current_user::text, coalesce(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ','), '{}'::text[]), coalesce(dispatch_viewer_person(), ''), ` +
 	`coalesce(dispatch_viewer_session(), ''), coalesce(dispatch_viewer_project(), ''), dispatch_viewer_open()`
 
-func observerStatements() []string { return []string{requestViewerStateSQL} }
+func observerStatements() []string { return []string{requestViewerStateSQL, viewerWithoutRoleSQL} }
 
 func requestViewerObserverOf(ctx context.Context) func(context.Context, RequestViewerStateForTest) {
 	observe, _ := ctx.Value(requestViewerObserverKey{}).(func(context.Context, RequestViewerStateForTest))
@@ -499,11 +508,6 @@ func (s effectivePoolSizes) within(budget PoolLimits) effectivePoolSizes {
 		s[kind] = min(s[kind], int(*limit))
 	}
 	return s
-}
-
-// OpenRequestPoolAsOwnerForTest carries viewer settings without changing to RequestRole.
-func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool, size int) (*Pool, error) {
-	return openRequestPool(ctx, system, keepingRole, int32(size))
 }
 
 // AcquireAllIdle takes every idle connection the pool holds, and none where Acquire refuses one.

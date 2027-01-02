@@ -19,7 +19,7 @@ func NewSearchDeps(input SearchDepsInput) core.SearchDeps {
 		SearchOneKeywordList:    input.SearchOneKeywordList,
 		SearchOneListRestricted: input.SearchOneListRestricted,
 		SearchLiveMean:          input.SearchLiveMean,
-		SearchItemsWorkerRuns:   input.SearchItemsWorkerRuns,
+		SearchConditionStops:    input.SearchConditionStops,
 	}
 }
 
@@ -44,6 +44,5 @@ type SearchDepsInput struct {
 	// Deps.SearchOneListRestricted.
 	SearchOneListRestricted bool
 	SearchLiveMean          bool
-	// SearchItemsWorkerRuns says a worker process of the same database runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
-	SearchItemsWorkerRuns bool
+	SearchConditionStops    bool
 }

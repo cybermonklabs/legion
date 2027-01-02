@@ -99,7 +99,7 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 			union all select 'comment', md5('edges-six-target-comment')::uuid::text`},
 		{"store the blocks' nodes", `
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			select 'block', node_id, 'paragraph',
+			select 'block', node_id, 'block',
 				case when artifact_id = md5('edges-six-citing-reserved')::uuid then 'author' else 'project' end,
 				'live', now(),
 				case when artifact_id = md5('edges-six-citing-reserved')::uuid then '{"kind":"user","id":"other-author"}'::jsonb else '{"kind":"user","id":"bob"}'::jsonb end,
@@ -117,7 +117,7 @@ func seedEdgeReaders(t *testing.T, ctx context.Context, pool *store.Pool) []edge
 		{"carry each mention, b2's under another kind", `
 			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
 			select b.artifact_id, b.block_id, b.node_id, t.to_kind, t.to_id,
-				case when b.block_id = 'b2' then 'depends_on' else 'mentions' end, 1, 'block', b.node_id
+				case when b.block_id = 'b2' then 'informed_by' else 'mentions' end, 1, 'block', b.node_id
 			from six_blocks b cross join six_targets t`},
 		{"mention every target from the reserved and the hidden comments", `
 			insert into refs (from_kind, from_id, to_kind, to_id, kind)

@@ -68,7 +68,7 @@ func callerWorldReadsTarget(w *callerfixture.CallerWorld, t *testing.T, mount ca
 
 func callerWorldCallOf(w *callerfixture.CallerWorld, t *testing.T, mount callerfixture.CallerMount, kind callerfixture.CapturedCaller, send callerfixture.CallerSend, target callerfixture.CallerTarget) (callerCall, bool) {
 	t.Helper()
-	presented := kind.Present(t, w, callerSendRekeyed(send.AtEntry()), target)
+	presented := kind.Present(t, w, callerSendRekeyed(send), target)
 	var (
 		actor model.Actor
 		human bool
@@ -365,7 +365,7 @@ var callerRuleTable = map[routing.CallerKind]func(w *callerfixture.CallerWorld, 
 	routing.CallerIssueCloser: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")
 		credential := call.Credential()
-		return callerExpect(credential.IsPerson() || call.provesProjectDaemon(project), true)
+		return callerExpect(credential.IsPerson() || call.provesReportSession() && (call.Project() == "" || call.Project() == project), true)
 	},
 	routing.CallerTaskRelease: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		project, _, _ := strings.Cut(call.path["key"], "-")

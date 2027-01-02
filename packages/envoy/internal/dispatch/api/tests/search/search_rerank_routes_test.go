@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -246,8 +247,8 @@ func TestASearchHoldsNoMeaningSlotWhileItReranks(t *testing.T) {
 // runSearchStages). Where the project is given to the reader after that read, the search still
 // finds nothing, calls no reranker, records no rerank step and keeps no meaning slot. The next
 // search reads the project: its words are reranked once, to the reverse of the same search without
-// the reranker, and a key alone keeps the order of that search without the reranker, though the two
-// issues that name the key give the reranker two hits to order below the named issue.
+// the reranker, and a key written twice, words that are keys alone, keeps the order of that search
+// without the reranker, though the issue and the two that name it give the reranker hits to order.
 func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *testing.T) {
 	t.Parallel()
 	const word = "Lanternwort"
@@ -259,7 +260,7 @@ func TestASearchOfAProjectGivenToItsReaderWhileItSearchesCallsNoReranker(t *test
 		reversed bool
 	}{
 		{"a word", func(string) string { return word }, 1, []string{"reranked"}, true},
-		{"a key alone", func(key string) string { return key }, 0, nil, false},
+		{"keys alone", func(key string) string { return key + " " + key }, 0, nil, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -366,7 +367,7 @@ func TestASearchOfKeysWhoseProjectIsGivenBeforeItsAnswerCallsNoReranker(t *testi
 		calls.Add(1)
 		return reverseRerank(ctx, q, inputs)
 	})}
-	path := "/api/v1/search?" + url.Values{"q": {key}}.Encode()
+	path := "/api/v1/search?" + url.Values{"q": {key + " " + key}}.Encode()
 	search := func(what string) []string {
 		t.Helper()
 		calls.Store(0)
@@ -505,13 +506,13 @@ func (p *pageHeldPastItsContext) TraceQueryEnd(ctx context.Context, _ *pgx.Conn,
 
 func rerankedSlowSearch(t *testing.T, options testserver.TestServerOptions, arm func(), fallback time.Duration) (answer, fused displaymodel.SearchResponse, calls int) {
 	t.Helper()
+	options.Tracer = multitracer.New(options.Tracer, meaningStatementEndsAt(t, 50*time.Millisecond))
 	w := newSearchAtCutWorldWith(t, options, "SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
 	for _, body := range []string{"The navigation lamp needs a new wick.", "The navigation lamp has a new wick.", "A new navigation table came."} {
 		w.Comment(t, body)
 	}
 	fused = apitest.SearchResponse(t, w.handler, "q=navigation&keywords_only=true")
 	(*api.ServerSearchFallbackBudgetForTest(w.served)) = fallback
-	w.served.MeaningStatementBound = 50 * time.Millisecond
 	api.ServerDepsForTest(w.served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: 10 * time.Second, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {
 		calls++
 		return reverseRerank(ctx, q, inputs)
@@ -572,7 +573,7 @@ func TestAMeaningSearchPastItsWordsLastHitTimesOutWithTheReranker(t *testing.T) 
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			w := newSearchAtCutWorld(t, "SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
+			w := newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: meaningStatementEndsAt(t, 50*time.Millisecond)}, "SPENT", "Celestial navigation device maintenance", "Routine upkeep notes.")
 			for _, body := range []string{"The navigation lamp needs a new wick.", "The navigation lamp has a new wick.", "A new navigation table came."} {
 				w.Comment(t, body)
 			}
@@ -581,7 +582,6 @@ func TestAMeaningSearchPastItsWordsLastHitTimesOutWithTheReranker(t *testing.T) 
 				t.Fatalf("the words find %d hits on a page of %d; want all of them on one page, and fewer than 48", fused.Total, len(fused.Results))
 			}
 			(*api.ServerSearchFallbackBudgetForTest(w.served)) = 3 * time.Second
-			w.served.MeaningStatementBound = 50 * time.Millisecond
 			var calls atomic.Int32
 			if tc.reranker {
 				api.ServerDepsForTest(w.served).SearchReranking = core.SearchReranking{EverySearch: true, Timeout: 10 * time.Second, Client: rerankForTest(func(ctx context.Context, q string, inputs []rerank.Input) ([]int, error) {

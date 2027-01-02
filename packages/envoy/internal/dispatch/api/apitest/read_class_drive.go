@@ -15,10 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
-// RowDrive is a request to a read. Address is the method and the pattern that serve the read where
-// it is the entry of a case, and is empty for one at an address of its own.
 type RowDrive struct {
-	Address          string
 	Target           string
 	StepReportTarget string
 	Statement        *regexp.Regexp
@@ -33,6 +30,7 @@ type RowDrive struct {
 	ExpiredLink      bool
 	Plain            *RowDrive
 	Stored           string
+	ReadsForWriter   bool
 }
 
 func StatementOf(pattern string) *regexp.Regexp {

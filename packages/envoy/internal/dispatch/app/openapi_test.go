@@ -4,17 +4,22 @@ package app_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/danielgtaylor/huma/v2"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/app/scratch/scratchops"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -26,9 +31,10 @@ type statedDocument struct {
 }
 
 type statedOperation struct {
-	ID         string `json:"operationId"`
-	TestHook   bool   `json:"x-test-hook"`
-	Parameters []struct {
+	Description string `json:"description"`
+	ID          string `json:"operationId"`
+	TestHook    bool   `json:"x-test-hook"`
+	Parameters  []struct {
 		Name string `json:"name"`
 	} `json:"parameters"`
 	Responses    map[string]json.RawMessage `json:"responses"`
@@ -51,7 +57,7 @@ func readDocument(t *testing.T, rendered []byte) statedDocument {
 // api's rows stays as it was but for a schema that both parts name.
 func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	t.Parallel()
-	rows, err := api.RenderOpenAPI()
+	rows, err := api.RenderOpenAPI(apptest.Composed(true))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -107,16 +113,14 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 				[]string{"key", "Idempotency-Key", "Dispatch-Invocation-Id", "Dispatch-Invocation-Digest", "session"}, []string{"201", "400"}, "ProblemWithInvocationSteps"},
 		},
 		nil,
+		{
+			{"/api/v1/scratch/_test/strip", "post", "postApiV1ScratchTestStrip", "application/json", true, nil, []string{"200"}, "ErrorBody"},
+			{"/api/v2/_test/scratch/strip", "post", "postApiV2TestScratchStrip", "application/json", true, nil, []string{"200"}, "ProblemWithInvocationSteps"},
+		},
 	}
 	tint := wantedOperation{"/api/v2/projects/{key}/scratch-tints", "post", "postApiV2ProjectsByKeyScratchTints", "application/json", false,
 		[]string{"key", "Idempotency-Key", "Dispatch-Invocation-Id", "Dispatch-Invocation-Digest", "session"}, []string{"201", "400"}, "ProblemWithInvocationSteps"}
 	documents[1] = append(documents[1], tint)
-	if everyRouteDeps.TestHooks.On() {
-		documents = append(documents, []wantedOperation{
-			{"/api/v1/scratch/_test/strip", "post", "postApiV1ScratchTestStrip", "application/json", true, nil, []string{"200"}, "ErrorBody"},
-			{"/api/v2/_test/scratch/strip", "post", "postApiV2TestScratchStrip", "application/json", true, nil, []string{"200"}, "ProblemWithInvocationSteps"},
-		})
-	}
 	if len(joined) != len(documents) {
 		t.Fatalf("the module list renders %d documents, want %d", len(joined), len(documents))
 	}
@@ -183,18 +187,15 @@ func sameJSON(t *testing.T, a, b json.RawMessage) bool {
 	return reflect.DeepEqual(left, right)
 }
 
-// TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation holds each document's bytes, whose
+// TestTheDocumentIsPackageAPIsWhereNoSetDeclaresAnOperation holds each document's bytes, whose
 // escapes an encoding of it again would change.
-func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
+func TestTheDocumentIsPackageAPIsWhereNoSetDeclaresAnOperation(t *testing.T) {
 	t.Parallel()
-	rows, err := api.RenderOpenAPI()
+	rows, err := api.RenderOpenAPI(apptest.Composed(true))
 	if err != nil {
 		t.Fatal(err)
 	}
-	withRowsAlone := slices.DeleteFunc(app.Modules(), func(module app.Module) bool {
-		return len(module.Build(everyRouteDeps).Operations) > 0
-	})
-	files, err := app.BuildSets(withRowsAlone, nil, everyRouteDeps).RenderOpenAPI()
+	files, err := app.BuildSets(app.Modules(), nil, everyRouteDeps).RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,5 +203,44 @@ func TestTheDocumentIsPackageAPIsWhereNoModuleHasAnOperation(t *testing.T) {
 		if file.Version != rows[index].Version || file.Path != rows[index].Path || !bytes.Equal(file.Bytes, rows[index].Bytes) {
 			t.Errorf("%s is not the bytes package api renders", file.Path)
 		}
+	}
+}
+
+// TestTheDocumentIsWrittenWhereAModuleServesAComputation puts an operation in the place of the
+// computation POST /api/v2/markdown-round-trips. The row of its /api/v1 address admits a limited token
+// because the computation stores nothing, so the table refuses that row where it cannot see the operation.
+func TestTheDocumentIsWrittenWhereAModuleServesAComputation(t *testing.T) {
+	t.Parallel()
+	type input struct{ routing.Chain }
+	set := routing.NewSet("scratch", routing.Policy{})
+	computation := routing.Declare(set, routing.Operation[input, struct{}]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/markdown-round-trips", Description: "Render a text."},
+		Policy: routing.Policy{
+			Versions: routing.OnlyV2, Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightDeployment,
+			Resource: "markdown-round-trips", Kind: routing.KindComputation, Scope: routing.ScopeNoWrite, DelegationRead: true,
+		},
+	})
+	moved := apptest.Replacing([]routing.Binding{routing.Bind(computation, func(context.Context, *input) (*struct{}, error) {
+		return nil, nil
+	}, routing.Hooks{})}, "POST /api/v2/markdown-round-trips")
+	before, err := app.RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := app.BuildSets(moved, append(humadoc.Sets(), set), everyRouteDeps).RenderOpenAPI()
+	if err != nil {
+		t.Fatal(err)
+	}
+	const predecessor = "/api/v1/markdown/round-trip"
+	was, is := readDocument(t, before[0].Bytes).Paths[predecessor]["post"], readDocument(t, after[0].Bytes).Paths[predecessor]["post"]
+	if len(was) == 0 || !bytes.Equal(was, is) {
+		t.Errorf("the /api/v1 document states POST %s as %.300s, want it as before the move: %.300s", predecessor, is, was)
+	}
+	var stated statedOperation
+	if err := json.Unmarshal(readDocument(t, after[1].Bytes).Paths["/api/v2/markdown-round-trips"]["post"], &stated); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stated.Description, "Render a text.") {
+		t.Errorf("the /api/v2 document states the computation as %.300q, want the module's operation", stated.Description)
 	}
 }

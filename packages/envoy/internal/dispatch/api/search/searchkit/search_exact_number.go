@@ -42,7 +42,7 @@ func searchExactNumberSourcesSQL() string {
                   order by v.number desc limit 1)`
 	body := `coalesce((select ` + versions.TextOf("v") + ` from public.artifact_versions v
                   where v.artifact_id = a.id order by v.number desc limit 1),
-                 (select f.text from public.file_text f where f.artifact_id = a.id and f.state = 'text'), '')`
+                 (select ` + store.SearchedFileText("f.text") + ` from public.file_text f where f.artifact_id = a.id and f.state = 'text'), '')`
 	return `with selected as materialized (
   select c.kind, c.id
     from jsonb_to_recordset($3::jsonb) as c(kind text, id text)
@@ -131,18 +131,18 @@ func readSearchExactNumberCandidates(ctx context.Context, tx pgx.Tx, statement s
 	return candidates, nil
 }
 
-func querySearchPage(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, statement string, arguments []any, statementLimit time.Duration) (pgx.Rows, error) {
+func querySearchPage(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, statement string, arguments []any) (pgx.Rows, error) {
 	if parameters.Versions != nil || !parameters.listsWordsFirst() {
 		return tx.Query(ctx, statement, arguments...)
 	}
-	if err := setSearchRemainingBound(ctx, tx, parameters, read.deadline, statementLimit); err != nil {
+	if err := setSearchRemainingBound(ctx, tx, parameters, read.deadline); err != nil {
 		return nil, err
 	}
 	candidates, err := readSearchExactNumberCandidates(ctx, tx, statement, arguments)
 	if err != nil {
 		return nil, err
 	}
-	if err := setSearchRemainingBound(ctx, tx, parameters, read.deadline, statementLimit); err != nil {
+	if err := setSearchRemainingBound(ctx, tx, parameters, read.deadline); err != nil {
 		return nil, err
 	}
 	sources, err := readSearchExactNumberSources(ctx, tx, parameters, candidates)
@@ -153,7 +153,7 @@ func querySearchPage(ctx context.Context, tx pgx.Tx, parameters SearchParameters
 	if err != nil {
 		return nil, err
 	}
-	if err := setSearchRemainingBound(ctx, tx, parameters, read.deadline, statementLimit); err != nil {
+	if err := setSearchRemainingBound(ctx, tx, parameters, read.deadline); err != nil {
 		return nil, err
 	}
 	pageArguments := appendSearchOrigins(ctx, []any{arguments[0], candidates.items, parameters.Limit,

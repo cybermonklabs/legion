@@ -25,7 +25,6 @@ const Model = "claude-scripted-1"
 
 // Agent is the scripted agent. ConfigDir is the directory that Claude Code keeps its conversations
 // under. Play is what the model does in the turn of a prompt, and nil answers each prompt with OK.
-// Before runs in the turn of a prompt, when that turn has begun and the agent has not asked the model yet.
 // Refuse can answer a prompt with an error before the agent takes it, and nil lets it through.
 // Steering offers _session/steering, which puts a message into the turn of a prompt that runs, as
 // codex-acp 2.18.0 does. Steered can give the outcome of such a message in the agent's place. The message
@@ -33,8 +32,7 @@ const Model = "claude-scripted-1"
 // into the conversation. Keeps leaves it in that queue when its turn is stopped or fails, and takes
 // one during a turn that the agent started itself too, as Oh My Pi does. With Joins, session/load sends each
 // message as Oh My Pi does: its texts as one and then its pictures, under a new ID, and in the _meta of each update the ID
-// that the client gave it and the time at which it came into the conversation. With Bare too, that _meta is missing, as
-// with an older Oh My Pi.
+// that the client gave it and the time at which it came into the conversation.
 // Each message stands there under the ID that the client gave it. Unchanged is an
 // adapter as its makers publish it: it takes no such ID, and does not say that it takes one.
 // Aside takes the prompts and the steered messages in the agent's place, with their IDs, and answers when it likes: a
@@ -63,7 +61,6 @@ type Agent struct {
 	ConfigDir string
 	Model     string
 	Play      func(*Turn) Outcome
-	Before    func(prompt string)
 	Refuse    func(prompt string) *acp.RequestError
 	Aside     func(id string, answer func(string))
 	Unchanged bool
@@ -72,7 +69,6 @@ type Agent struct {
 	Unshown   bool
 	Keeps     bool
 	Joins     bool
-	Bare      bool
 	Commands  []string
 	Hang      func() <-chan struct{}
 	Answer    func() *acp.RequestError
@@ -699,10 +695,7 @@ func (l *live) cursor(message string, anchor map[string]any) {
 func (l *live) sendAgain(message string, at time.Time, blocks ...acp.ContentBlock) (id string) {
 	id, params := message, map[string]any{"sessionId": l.store.conversation}
 	if l.agent.Joins {
-		id = uuid.NewString()
-	}
-	if l.agent.Joins && !l.agent.Bare {
-		params["_meta"] = map[string]any{legionacp.KeyMessageID: message, legionacp.KeyAt: at.UnixMilli()}
+		id, params["_meta"] = uuid.NewString(), map[string]any{legionacp.KeyMessageID: message, legionacp.KeyAt: at.UnixMilli()}
 	}
 	for _, block := range blocks {
 		params["update"] = map[string]any{"sessionUpdate": "user_message_chunk", "messageId": id, "content": block}
@@ -858,9 +851,6 @@ func (t *Turn) run(play func(*Turn) Outcome) {
 			t.live.raw(map[string]any{
 				"type": "result", "subtype": "success", "num_turns": 0, "total_cost_usd": t.live.total, "origin": map[string]any{"kind": t.origin},
 			})
-		}
-		if t.Prompt != nil && t.live.agent.Before != nil {
-			t.live.agent.Before(t.Text())
 		}
 		t.Request()
 		outcome := play(t)

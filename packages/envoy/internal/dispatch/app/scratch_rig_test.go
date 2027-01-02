@@ -13,8 +13,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/cipheroauth"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
@@ -23,30 +24,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// scratchRows serves each scratch operation that a row could serve as a row of package api's table, so that
-// a test can compare the two forms: the server mounts it behind the layers of a row, and form.Row writes the answer that
-// Huma writes for the operation.
-func scratchRows() app.Module {
-	return app.Module{Name: "scratch", Build: func(core.Deps) app.Built {
-		var rows []core.Route
-		for _, form := range scratchhandlers.Forms(scratchHooks) {
-			if form.Row == nil {
+func scratchRows(serve func(...apptest.Option) http.Handler) http.Handler {
+	var background api.Background
+	module := scratchModule()
+	build := module.Build
+	module.Build = func(deps core.Deps) app.Built {
+		built := build(deps)
+		built.Background = func(composed *api.Background) { background = *composed }
+		return built
+	}
+	serve(apptest.WithModule(module))
+	server, rows := &api.ServerForTest{Server: background.Server}, http.NewServeMux()
+	routes := api.ServerRoutesForTest(server)
+	for _, form := range scratchhandlers.Forms(scratchHooks) {
+		if form.Row == nil {
+			continue
+		}
+		for _, route := range routes {
+			if route.Ref != core.OperationRouteRef(form.Binding.Facts()) {
 				continue
 			}
-			routes := api.OperationRoutes(form.Binding.AtServedAddress())
-			for index := range routes {
-				routes[index].Route.Handler = form.Row
+			route.Handler = func(w http.ResponseWriter, r *http.Request) {
+				form.Row(background.Server, w, r.WithContext(routing.WithRequest(r.Context(), background.Request(r))))
 			}
-			rows = append(rows, routes...)
+			rows.HandleFunc(route.Method+" "+route.Pattern, api.ServerRouteHandlerForTest(server, route))
 		}
-		return app.Built{Rows: rows}
-	}}
+	}
+	return rows
 }
 
 const (
@@ -65,38 +77,43 @@ func newScratchForms(t *testing.T) scratchForms {
 	broker, caller := ciphertokentest.NewStubBroker(t), ciphertokentest.NewCaller(t)
 	live := ciphertoken.Introspection{
 		Active: true, Session: "a-session", ExpiresAt: time.Now().Add(time.Hour).Unix(), ValidFor: new(int64(8)),
-		ClientID: ciphertoken.ExchangeClientID, Thumbprint: caller.JKT(),
+		ClientID: cipheroauth.ExchangeClientID, Thumbprint: caller.JKT(),
 	}
 	writer, reader := live, live
-	writer.Person, writer.ProjectScope, writer.Projects, writer.Scope = "alice@example.com", ciphertoken.ProjectScopeNamed, []string{"ACME"}, "dispatch.write"
-	reader.Service, reader.ProjectScope, reader.Scope = "system:serviceaccount:example:reader", ciphertoken.ProjectScopeNone, ciphertoken.ScopeRead
+	writer.Person, writer.ProjectScope, writer.Projects, writer.Scope = "alice@example.com", cipheroauth.ProjectScopeNamed, []string{"ACME"}, "dispatch.write"
+	reader.Service, reader.ProjectScope, reader.Scope = "system:serviceaccount:example:reader", cipheroauth.ProjectScopeNone, cipheroauth.ScopeRead
 	broker.Says(ofACME, writer)
 	broker.Says(readOnly, reader)
-	account := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(account, []byte("dispatch-account-token"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	serve := func(options ...apptest.Option) http.Handler {
 		database := storetest.Open(t)
 		if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee, visibility, owner) values
 			('ACME', 'Acme', 'bob', 'public', null), ('BRONZE', 'Bronze', 'bob', 'public', null), ('HIDDEN', 'Hidden', 'bob', 'private', 'bob')`); err != nil {
 			t.Fatal(err)
 		}
-		tokens, err := ciphertoken.New(ciphertoken.Options{
-			BrokerURL: broker.Server.URL, Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", account),
-			Origins: []string{scratchOrigin}, Replay: dpopreplay.NewDPoPProofs(database.Pool), Address: auth.ForwardedAddress,
-			WaitArm: testwait.BoundArm(t), ServesReadOnly: true,
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		return apptest.New(t, append(options, apptest.WithDatabase(database), apptest.WithBrokerTokens(tokens))...).Mux
+		return apptest.New(t, append(options, apptest.WithDatabase(database), apptest.WithBrokerTokens(brokerTokens(t, broker, database)))...).Mux
 	}
 	return scratchForms{
 		operations: serve(apptest.WithModule(scratchModule()), apptest.WithSet(scratchops.Operations)),
-		rows:       serve(apptest.WithModule(scratchRows())),
+		rows:       scratchRows(serve),
 		caller:     caller,
 	}
+}
+
+func brokerTokens(t *testing.T, broker *ciphertokentest.StubBroker, database *store.Store) *ciphertoken.Verifier {
+	t.Helper()
+	account := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(account, []byte("dispatch-account-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tokens, err := ciphertoken.New(ciphertoken.Options{
+		BrokerURL: broker.Server.URL, Account: ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", account),
+		Origins: []string{scratchOrigin}, Replay: dpopreplay.NewDPoPProofs(database.Pool), Address: auth.ForwardedAddress,
+		WaitArm: testwait.BoundArm(t), ServesReadOnly: true, ServesDelegation: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tokens
 }
 
 type scratchRequest struct {
@@ -151,10 +168,10 @@ func (forms scratchForms) same(t *testing.T, why string, sent scratchRequest) *r
 	return row
 }
 
-// startsAs says that body starts as want states it. A refusal of /api/v2 holds the members of want behind
-// the ones that a problem adds.
+// startsAs says that body starts as want states it. A refusal of /api/v2 or /api/internal holds the
+// members of want behind the ones that a problem adds.
 func startsAs(path string, status int, body, want string) bool {
-	if status < http.StatusBadRequest || !strings.HasPrefix(path, "/api/v2/") {
+	if status < http.StatusBadRequest || !routing.UnderV2(path) {
 		return strings.HasPrefix(body, want)
 	}
 	problem, refusal, held := strings.Cut(body, `,"code":`)
@@ -180,7 +197,12 @@ func (transport signedIn) RoundTrip(request *http.Request) (*http.Response, erro
 
 func (forms scratchForms) called(t *testing.T) (*http.Client, string) {
 	t.Helper()
-	server := httptest.NewServer(forms.operations)
+	return calledAs(t, "alice", forms.operations)
+}
+
+func calledAs(t *testing.T, person string, served http.Handler) (*http.Client, string) {
+	t.Helper()
+	server := httptest.NewServer(served)
 	testcleanup.Add(t, server.Close)
-	return &http.Client{Transport: signedIn{"alice"}}, server.URL
+	return &http.Client{Transport: signedIn{person}}, server.URL
 }

@@ -180,7 +180,8 @@ type transactionState struct {
 	beforeCommit  BeforeCommit
 	committed     func()
 	turnRequest   *turnRequest
-	forget        func()
+	itemClaims    *itemClaimCommit
+	watched       watchedOpening
 	release       func()
 	releaseConn   func()
 	readOnly      bool
@@ -248,9 +249,7 @@ func (s *transactionState) send() (sent func()) {
 
 func (s *transactionState) end() {
 	s.root.closed = true
-	if s.forget != nil {
-		s.forget()
-	}
+	s.watched.forget()
 	s.release()
 	s.releaseConn()
 }
@@ -353,7 +352,11 @@ func (t *classedTx) Commit(ctx context.Context) error {
 		watchUnchecked(t.inner)
 	}
 	err := t.state.conflict.faultedCommit(t.state, t.state.commit)(ctx, wrote)
+	t.state.itemClaims.capture(t.inner.Conn())
 	t.state.end()
+	if err == nil {
+		t.state.itemClaims.committed(ctx)
+	}
 	return err
 }
 

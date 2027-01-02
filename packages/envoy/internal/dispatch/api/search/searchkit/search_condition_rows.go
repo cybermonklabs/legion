@@ -113,19 +113,22 @@ func (p SearchParameters) conditionRows(ctx context.Context, tx pgx.Tx, engine s
 		found.scanEach(asked)
 		return found, nil
 	}
+	if p.conditionStops {
+		return p.conditionRowsByKind(ctx, tx, engine, asked, deadline)
+	}
 	most := cmp.Or(p.lookedRows, searchConditionListed) * searchConditionMetShare
 	met, err := p.rowsThatMeetTheCondition(ctx, tx, engine, asked, most+1)
 	if err != nil {
 		return found, fmt.Errorf("find the rows that meet the search's condition: %w", err)
 	}
-	if err := setSearchRemainingBound(ctx, tx, p, deadline, 0); err != nil {
+	if err := setSearchRemainingBound(ctx, tx, p, deadline); err != nil {
 		return found, err
 	}
 	rows, err := p.readableOf(ctx, tx, engine, asked, met, len(met) <= most)
 	if err != nil {
 		return found, fmt.Errorf("read which rows that meet the search's condition its reader may read: %w", err)
 	}
-	return rows, setSearchRemainingBound(ctx, tx, p, deadline, 0)
+	return rows, setSearchRemainingBound(ctx, tx, p, deadline)
 }
 
 func (p SearchParameters) conditionWindow() searchWindow {

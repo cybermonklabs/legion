@@ -798,3 +798,24 @@ func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {
 		})
 	}
 }
+
+// A client that waits to be told to send its body reads the refusal of one that is too long.
+func TestAClientWaitingToContinueIsToldThatItsBodyIsTooLong(t *testing.T) {
+	t.Parallel()
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	server := httptest.NewServer(handler)
+	testcleanup.Add(t, server.Close)
+	header := http.Header{}
+	header.Set("Content-Type", "application/json")
+	header.Set("X-Dispatch-User", "alice")
+	header.Set("Expect", "100-continue")
+	target := "/api/v2/issues/" + apitest.CreateArtifactIssue(t, handler).Key + "/comments"
+	body := `{"body":"` + strings.Repeat("a", int(core.MaxJSONRequestBytesForTest)) + `"}`
+	sent := apitest.SendPartOfBody(t, server.Listener.Addr().String(), http.MethodPost, target, header, len(body), nil)
+	if told, answer := sent.Answer(); told.StatusCode != http.StatusContinue {
+		t.Fatalf("answered %d %s, want 100", told.StatusCode, answer)
+	}
+	if refused, answer := sent.Finish([]byte(body)); refused.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Errorf("answered %d %s, want 413", refused.StatusCode, answer)
+	}
+}

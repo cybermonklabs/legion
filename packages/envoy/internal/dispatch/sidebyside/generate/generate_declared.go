@@ -13,7 +13,6 @@ const (
 	BodyNone BodyKind = iota
 	BodyJSON
 	BodyForm
-	BodyBytes
 )
 
 // Declared is what a route's declaration says of the requests it takes.
@@ -31,6 +30,7 @@ type Declared struct {
 	Headers         map[string][]string
 	Samples, NoItem map[string]string
 	NoItemReason    string
+	NoMatchReason   string
 	OddTexts        map[string]string
 }
 

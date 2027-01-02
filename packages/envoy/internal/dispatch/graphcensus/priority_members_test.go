@@ -249,7 +249,7 @@ func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("begin mark priority gone: %v", err)
 	}
-	if err := prioritystore.SetState(ctx, tx, "prio-beta", prioritystore.StateGone, priorityMembersActor, time.Now().UTC()); err != nil {
+	if err := prioritystore.SetGone(ctx, tx, "prio-beta", priorityMembersActor, time.Now().UTC()); err != nil {
 		_ = tx.Rollback(ctx)
 		t.Fatalf("mark prio-beta gone: %v", err)
 	}

@@ -225,7 +225,7 @@ func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
 		return err
 	}
 	opening := asks.New{IssueKey: own.IssueKey, ArtifactID: own.ArtifactID, Author: writer}
-	if _, err := askroutes.NewAskOf(input, true); err != nil {
+	if _, err := askroutes.NewAskOf(input); err != nil {
 		return err
 	}
 	if input.AskedOf != nil {
@@ -259,6 +259,7 @@ func (k askKit) MayOpen(r *http.Request, input askroutes.CreateAskInput) error {
 }
 
 func (s *Server) openIssueAsk(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.AskRecovery]) {
+	// arch: receives id=web-conversations at="Dispatch server"
 	s.AskRoutes().Create(w, r, s.askIssue(r), conversationkit.KeepOpenedAsk(recovery))
 }
 

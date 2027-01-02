@@ -18,8 +18,12 @@ const SearchShapeIssueKey = "issue-key"
 
 var searchSpacedKeyDashesPattern = regexp.MustCompile(`\s+-[-\s]*`)
 
-var searchKeyProjectReadableSQL = `select exists (select from public.projects p
-	where p.key = any($1::text[]) and ` + access.ProjectClause("p.key", "$2") + `)`
+var searchKeyProjectReadableSQL = `select ` + searchKeyProjectReadable("$1::text[]", "$2")
+
+func searchKeyProjectReadable(projects, viewer string) string {
+	return `exists (select from public.projects p
+	where p.key = any(` + projects + `) and ` + access.ProjectClause("p.key", viewer) + `)`
+}
 
 func searchAsOfIssueKeyQuery(versions store.TextVersions) string {
 	return searchQOpener(9, false) + "text_versions as not materialized " + versions.SQL() + `,
@@ -71,7 +75,7 @@ func (s *Server) readIssueKey(ctx context.Context, parameters SearchParameters, 
 	for index, key := range keys {
 		projects[index], _, _ = strings.Cut(key, "-")
 	}
-	if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
+	if err := setSearchRemainingBound(ctx, tx, parameters, deadline); err != nil {
 		return displaymodel.SearchResponse{}, false, err
 	}
 	var readable bool
@@ -86,7 +90,7 @@ func (s *Server) readIssueKey(ctx context.Context, parameters SearchParameters, 
 	parameters.ownKeys = keys
 	parameters.Text = searchSpacedKeyDashesPattern.ReplaceAllString(parameters.Text, "-")
 	statement, arguments := parameters.issueKeyStatement(ctx)
-	if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
+	if err := setSearchRemainingBound(ctx, tx, parameters, deadline); err != nil {
 		return displaymodel.SearchResponse{}, false, err
 	}
 	rows, err := tx.Query(ctx, statement, arguments...)

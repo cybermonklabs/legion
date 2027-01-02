@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -219,14 +218,6 @@ func TestALoginWithNoRightsHearsNoKey(t *testing.T) {
 		}
 		hears(event.what, event.channel)
 	}
-
-	if _, err := cancel.RecordEvent(ctx, pool, cancel.Delivery{
-		Key: "key", GUID: "guid", Repo: repo, Workflow: "ci.yaml", Action: cancel.ChecksRequested, HeadRef: cancel.QueueRefPrefix + "main/pr-7-" + head,
-		HeadSHA: head, BaseRef: "refs/heads/main", BaseSHA: head, IssuedAt: started,
-	}, started); err != nil {
-		t.Fatalf("record a merge group's event: %v", err)
-	}
-	hears("a merge group's event", cancel.Channel)
 
 	exec(`select pg_notify($1, $2), pg_notify($3, $4)`, legion.StateChannel, project, mergewindow.MergeWindowChannel, repo)
 	planted := listener.heard(t)

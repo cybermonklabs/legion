@@ -32,26 +32,20 @@ func resultsLimitedToken() testserver.LimitedToken {
 		},
 		Seed: func(t *testing.T, rig *testserver.BrokerTokenRig) {
 			t.Helper()
-			if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.ResultsTokenProject, "name": "Test"}); created.Code != http.StatusCreated {
+			if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": apitest.ResultsTokenProject, "name": "Test"}); created.Code != http.StatusCreated {
 				t.Fatalf("create project %s: status=%d body=%s", apitest.ResultsTokenProject, created.Code, created.Body.String())
 			}
 		},
 	}
 }
 
-// The server serves the results write at a second address too, as the case of a route there, and the
-// list names it once.
-//
 // If this test fails because it is brittle, delete it.
 func TestEveryRowTheResultsListDoesNotNameRefusesAResultsTokenBeforeItsHandler(t *testing.T) {
 	t.Parallel()
-	register, table := apptest.WithRows(func(s *core.Server) core.RouteRow {
-		return testserver.OnlyACase(testserver.RegisteredRow(s, http.MethodPost, "/projects/{key}/spec-check-results"))
-	})
-	testserver.WalkEveryChainWith(t, resultsLimitedToken(), register, table, apptest.VisitsOfEntries(t, true, apptest.EveryRoute).Add)
+	testserver.WalkEveryChainWith(t, resultsLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable(), apptest.VisitsOf(t, true, apptest.EveryRoute).Add)
 }
 
 func TestTheMountedServerServesAResultsTokenOnTheResultsListAlone(t *testing.T) {
 	t.Parallel()
-	testserver.WalkTheMountedServerWith(t, resultsLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable(), apptest.VisitsOfEntries(t, true, apptest.EveryRoute).Add)
+	testserver.WalkTheMountedServerWith(t, resultsLimitedToken(), apptest.RegisterModules, apptest.ReadOnlyTable(), apptest.VisitsOf(t, true, apptest.EveryRoute).Add)
 }

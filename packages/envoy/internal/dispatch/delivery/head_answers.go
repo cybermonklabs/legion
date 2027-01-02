@@ -163,6 +163,7 @@ type HeadAnswers struct {
 	merges    []PullRequestHead
 	runs      map[pullRequestKey]heldRun
 	headCodes map[string]int32
+	itemAnswerList
 }
 
 type pullRequestKey struct {
@@ -256,6 +257,7 @@ func (a *HeadAnswers) Add(pulls CommitPulls) {
 		if head.State != "merged" {
 			head.MergeCommitSHA, head.MergedAt = "", nil
 		}
+		a.addItemAnswer(head, pulls.stamped)
 		if head.seedsBranch() && !pulls.stamped {
 			a.merges = append(a.merges, head)
 		}

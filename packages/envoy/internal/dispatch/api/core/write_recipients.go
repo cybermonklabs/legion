@@ -25,7 +25,7 @@ import (
 )
 
 func ReportsWriteRecipients(route ApiRoute) bool {
-	return route.Method != http.MethodGet && !route.StoresNothing && !route.NoWriteRecipients && !strings.Contains(route.Pattern, "/_test")
+	return route.Method != http.MethodGet && !route.StoresNothing && !route.NoWriteRecipients && !route.TestHook.Marked()
 }
 
 func (s *Server) NameWriteRecipients(next http.HandlerFunc, previous ...*model.WriteRecipients) http.HandlerFunc {
@@ -463,7 +463,8 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 		return err
 	}
 	askID := post.AskID
-	if strings.HasPrefix(event.Type, "ask.") {
+	askEvent := strings.HasPrefix(event.Type, "ask.")
+	if askEvent {
 		askID = post.ID
 	}
 	if askID == "" {
@@ -487,7 +488,7 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 	}
 	var visible bool
 	if err := pool.QueryRow(ctx, inboxRecipientVisibleQuery,
-		"", askID, access.VisibilityArgument(viewer), *person).Scan(&visible); err != nil {
+		"", askID, access.VisibilityArgument(viewer), *person, askEvent).Scan(&visible); err != nil {
 		return err
 	}
 	if visible {

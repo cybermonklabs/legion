@@ -563,11 +563,11 @@ test("by touch, Discard of an unconfirmed Approve in the Inbox and the buttons u
     await page.clock.install();
     await page.goto("/");
     const card = await askControls(page, ask.id);
-    await expect(card.getByRole("combobox", { name: "Version 1" })).toBeVisible();
+    await expect(card.getByRole("button", { exact: true, name: "Version 1" })).toBeVisible();
     await card.getByRole("button", { exact: true, name: "Approve" }).click();
     await expect(pendingWrites(page)).toBeVisible();
     await page.reload();
-    await expect(card.getByRole("combobox", { name: "Version 1" })).toBeVisible();
+    await expect(card.getByRole("button", { exact: true, name: "Version 1" })).toBeVisible();
     await expect(pendingWrites(page)).toBeVisible();
     await page.clock.fastForward(SEND_DEADLINE_MS);
     await stopTrying(page, "Approval of spec.md").click();
@@ -625,7 +625,7 @@ for (const { label, press, recorded, refusal, stopped } of [
         await page.clock.install();
         await page.goto("/");
         const card = await askControls(page, ask.id);
-        await expect(card.getByRole("combobox", { name: "Version 1" })).toBeVisible();
+        await expect(card.getByRole("button", { exact: true, name: "Version 1" })).toBeVisible();
         if (press !== "Approve") {
           await card.getByRole("button", { exact: true, name: "Request changes" }).click();
           await card
@@ -652,7 +652,7 @@ for (const { label, press, recorded, refusal, stopped } of [
         );
         if (way === "its Retry") {
           network.end();
-          await expect(card.getByRole("combobox", { name: "Version 2" })).toBeVisible();
+          await expect(card.getByRole("button", { exact: true, name: "Version 2" })).toBeVisible();
           await page.clock.fastForward(AFTER_A_NEW_VERSION_MS);
           await card.getByRole("button", { exact: true, name: "Retry" }).click();
         } else {
@@ -664,7 +664,7 @@ for (const { label, press, recorded, refusal, stopped } of [
         expect(await answer.json()).toMatchObject({ code: "ASK_EDITED" });
         if (way === "its Retry") await expect(card).toContainText(refusal);
         else await expect(pendingWrites(page)).toContainText(`Not saved: ${label}`);
-        await expect(card.getByRole("combobox", { name: "Version 2" })).toBeVisible();
+        await expect(card.getByRole("button", { exact: true, name: "Version 2" })).toBeVisible();
         expect((await getArtifact(spec)).approval).toMatchObject({
           latest_version: 2,
           state: "awaiting",

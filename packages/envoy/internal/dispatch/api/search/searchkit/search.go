@@ -135,6 +135,9 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 	step := trace.start(searchStepKeys)
 	keys, _ := searchKeyForms(parameters.Text)
 	named, answered, err := s.searchIssueKey(ctx, parameters, keys)
+	if key := parameters.onlyKey(keys); key != "" {
+		named, answered, err = s.searchReferences(ctx, parameters, key, &step)
+	}
 	step.endWith(ctx, err)
 	if answered || err != nil {
 		return named, err
@@ -147,7 +150,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 		}
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
 		parameters.lists, parameters.wideRows, parameters.lookedRows = s.searchKeywordLists(ctx, read), s.KeywordListWideRows, s.KeywordListLookedRows
-		parameters.liveMean = s.Deps.SearchLiveMean
+		parameters.liveMean, parameters.conditionStops = s.Deps.SearchLiveMean, s.Deps.SearchConditionStops
 		if read.Missing.LeavesOut() {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
@@ -384,7 +387,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	if parameters.Versions != nil {
 		rows, err = s.queryAtACut(ctx, tx, bound, statement, arguments)
 	} else {
-		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments, 0)
+		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments)
 	}
 	if err != nil {
 		trace.recordPart(searchStepPage, clock.Now().Sub(pageStarted), outcome(err))
@@ -598,8 +601,8 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	}
 	pageStarted := boundClock.Now()
 	left := deadline.Sub(pageStarted)
-	if meaning && s.MeaningStatementBound > 0 {
-		left = s.MeaningStatementBound
+	if meaning {
+		left = cmp.Or(s.MeaningStatementBound, left)
 	}
 	var rows pgx.Rows
 	switch {
@@ -608,16 +611,12 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	case parameters.Versions != nil:
 		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments)
 	default:
-		var statementLimit time.Duration
-		if meaning {
-			statementLimit = s.MeaningStatementBound
-		}
-		if waited || queue != nil || statementLimit > 0 {
+		if waited || queue != nil {
 			if _, err := tx.Exec(ctx, store.StatementTimeoutSetting(left)); err != nil {
 				return searchPage{}, SearchEndedAt(err, bound)
 			}
 		}
-		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments, statementLimit)
+		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments)
 	}
 	if err != nil {
 		SearchTraceOf(ctx).recordPart(searchStepPage, boundClock.Now().Sub(pageStarted), outcome(err))

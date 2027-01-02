@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "draftstream",
     srcs = [
@@ -7,7 +9,10 @@ go_library(
         "draftstream.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/draftstream",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/dispatch/httpanswer",

@@ -42,7 +42,6 @@ type (
 	HeldCaller                  = sightkit.HeldCaller
 	HeldCallerKey               = sightkit.HeldCallerKey
 	HeldMessages                = sightkit.HeldMessages
-	InternalAddress             = sightkit.InternalAddress
 	KeyRecordKey                = sightkit.KeyRecordKey
 	KeyedAnswer                 = sightkit.KeyedAnswer
 	LazyViewer                  = sightkit.LazyViewer
@@ -50,7 +49,6 @@ type (
 	OwnerRead                   = sightkit.OwnerRead
 	PodReader                   = sightkit.PodReader
 	PrivacyStores               = sightkit.PrivacyStores
-	Program                     = sightkit.Program
 	ProjectPath                 = sightkit.ProjectPath
 	ProjectResolver             = sightkit.ProjectResolver
 	ProjectTie                  = sightkit.ProjectTie
@@ -66,7 +64,6 @@ type (
 	ServiceSubject              = sightkit.ServiceSubject
 	SessionListQuery            = sightkit.SessionListQuery
 	SessionMoveLegacy           = sightkit.SessionMoveLegacy
-	SessionPosition             = sightkit.SessionPosition
 	TaskApprovalBasis           = sightkit.TaskApprovalBasis
 	TaskApprovalReadinessChange = sightkit.TaskApprovalReadinessChange
 	TaskPlanHolder              = sightkit.TaskPlanHolder
@@ -90,7 +87,6 @@ type (
 const (
 	AgentFromRecordText                 = sightkit.AgentFromRecordText
 	AgentRosterScope                    = sightkit.AgentRosterScope
-	AnyProgram                          = sightkit.AnyProgram
 	CommitAnswerBound                   = sightkit.CommitAnswerBound
 	CredentialBrokerToken               = sightkit.CredentialBrokerToken
 	CredentialPersonalToken             = sightkit.CredentialPersonalToken
@@ -100,11 +96,7 @@ const (
 	InternalPrefix                      = sightkit.InternalPrefix
 	IssueHeldQuery                      = sightkit.IssueHeldQuery
 	KnownSessionIDMax                   = sightkit.KnownSessionIDMax
-	LegionDaemon                        = sightkit.LegionDaemon
 	LegionDaemonSessionPrefix           = sightkit.LegionDaemonSessionPrefix
-	LegionTool                          = sightkit.LegionTool
-	LegionWorker                        = sightkit.LegionWorker
-	PrivacyStore                        = sightkit.PrivacyStore
 	ProjectPathArtifact                 = sightkit.ProjectPathArtifact
 	ProjectPathArtifactForAPI           = sightkit.ProjectPathArtifactForAPI
 	ProjectPathIssueForAPI              = sightkit.ProjectPathIssueForAPI
@@ -117,7 +109,6 @@ const (
 	SessionOrderText                    = sightkit.SessionOrderText
 	StoredWriteRecipients               = sightkit.StoredWriteRecipients
 	TokenExpiresHeader                  = sightkit.TokenExpiresHeader
-	WebPage                             = sightkit.WebPage
 	agentTokenUse                       = sightkit.AgentTokenUse
 	credentialNoBearer                  = sightkit.CredentialNoBearer
 	credentialSharedToken               = sightkit.CredentialSharedToken
@@ -248,10 +239,6 @@ func CheckIssueProject(ctx context.Context, q wirekit.Queryer, caller sightkit.P
 	return sightkit.CheckIssueProject(ctx, q, caller, checkIssue)
 }
 
-func CheckNamedAgents(idKey string, ids []string, roles []string, invalid apicode.Code, pastBound apicode.Code) error {
-	return sightkit.CheckNamedAgents(idKey, ids, roles, invalid, pastBound)
-}
-
 func ClaimCommented(tx pgx.Tx, comment model.Comment) error {
 	return sightkit.ClaimCommented(tx, comment)
 }
@@ -376,6 +363,10 @@ func JudgeRefusal() *apicode.Refused {
 	return sightkit.JudgeRefusal()
 }
 
+func LeaveOwnStepOut(ctx context.Context) {
+	sightkit.LeaveOwnStepOut(ctx)
+}
+
 func LegionWaitsSeen(ctx context.Context, q store.Queryer, reader model.Viewer, waits []*legion.WaitDetail) (func(*legion.WaitDetail) bool, error) {
 	return sightkit.LegionWaitsSeen(ctx, q, reader, waits)
 }
@@ -454,10 +445,6 @@ func PersonalTokenStands(ctx context.Context, q wirekit.Queryer, plaintext strin
 
 func PooledOwnerRead(q wirekit.Queryer) sightkit.OwnerRead {
 	return sightkit.PooledOwnerRead(q)
-}
-
-func ProjectOfCaller(r *http.Request, actor model.Actor) sightkit.ProjectTie {
-	return sightkit.ProjectOfCaller(r, actor)
 }
 
 func ProjectPathOf(stated routing.ProjectPath, pattern string) routing.ProjectPath {
@@ -743,6 +730,8 @@ func provesBoxSession(actor model.Actor) bool {
 func provesServiceAlone(caller model.Actor) bool {
 	return sightkit.ProvesServiceAlone(caller)
 }
+
+func recordHeldUp(err error) bool { return sightkit.RecordHeldUp(err) }
 
 func requestNativeSessionID(r *http.Request) (string, error) {
 	return sightkit.RequestNativeSessionID(r)

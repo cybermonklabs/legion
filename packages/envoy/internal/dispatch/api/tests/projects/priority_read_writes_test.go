@@ -175,7 +175,7 @@ func checkPriorityWrites(t *testing.T, handler http.Handler, database *store.Sto
 				t.Fatal(err)
 			}
 			defer func() { _ = tx.Rollback(ctx) }()
-			if err := prioritystore.SetState(ctx, tx, target.Priority, prioritystore.StateLive, model.Actor{Kind: "user", ID: "alice"}, time.Now()); err != nil {
+			if err := prioritystore.SetLiveForTest(ctx, tx, target.Priority, model.Actor{Kind: "user", ID: "alice"}, time.Now()); err != nil {
 				t.Fatalf("restore priority %s: %v", target.Priority, err)
 			}
 			if err := tx.Commit(ctx); err != nil {

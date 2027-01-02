@@ -731,7 +731,7 @@ func contentSeedOverrides(table string) map[string]string {
 		"asks":                        {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "block_artifact_id": "null", "block_id": "null"},
 		"comments":                    {"issue_key": issue, "artifact_id": "null", "author": `'{"kind":"user","id":"carol"}'`, "reply_to": "null", "answers": "null", "ask_id": "null", "turn": "null", "direct_session_id": "null", "broadcast_id": "null", "broadcast_position": "null"},
 		"agreements":                  {"ask_id": ask, "answer_event_id": "1", "answer_at": "now()", "artifact_id": "null", "block_id": "null", "text_sha256": "null", "changed_version": "null"},
-		"comment_deliveries":          {"command_outcome": "null", "command_outcome_at": "null", "send_outcome": "null", "send_ended_at": "null", "send_ended_envelopes": "null"},
+		"comment_deliveries":          {"command_outcome": "null", "command_outcome_at": "null"},
 		"comment_fallback_copies":     {"comment_id": comment},
 		"comment_list_marks":          {"comment_id": comment, "issue_key": issue, "artifact_id": "null"},
 		"comment_thread_follows":      {"comment_id": comment, "session_id": "'catalog-session'", "follows": "true", "since": "now()"},
@@ -794,6 +794,8 @@ func contentSeedOverrides(table string) map[string]string {
 		"check_states":                        {"check_artifact_id": artifact},
 		"check_state_sets":                    {"check_artifact_id": artifact},
 		"push_waits":                          {"ask_id": ask},
+
+		"github_repository_observations": {"source": "'repository_authority_rest'", "repository": "''", "previous_repository": "''", "queried_repository": "'acme/widgets'", "action": "''"},
 	}
 	row := overrides[table]
 	if row == nil {

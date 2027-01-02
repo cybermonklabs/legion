@@ -212,15 +212,12 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 			handoff = f.HiddenHandoff
 		}
 		return []string{"ids=" + handoff}
-	case strings.HasSuffix(pattern, "/agents/known"), strings.HasSuffix(pattern, "/known-sessions"), pattern == "/api/v2/agents":
-		session, key := "session-of-nobody", "id="
+	case strings.HasSuffix(pattern, "/agents/known"), strings.HasSuffix(pattern, "/known-sessions"):
+		session := "session-of-nobody"
 		if of.Key == apitest.SightHidden {
 			session = f.HiddenSession
 		}
-		if pattern == "/api/v2/agents" {
-			key = "ids="
-		}
-		return []string{key + session}
+		return []string{"id=" + session}
 	case strings.HasSuffix(pattern, "/projects/{key}/results"), strings.HasSuffix(pattern, "/spec-check-run-reads"),
 		strings.HasSuffix(pattern, "/spec-check-results") && route.Method == http.MethodGet:
 		return []string{"commit=" + apitest.HeadCommit}
@@ -246,15 +243,10 @@ func (f *SightFixture) serveWith(route core.ApiRouteForTest, call apitest.SightC
 	var request *http.Request
 	key := ""
 	if route.Method == http.MethodGet {
-		request = httptest.NewRequest(route.Method, f.At(route, call.Target, nil).Target, nil)
+		request = httptest.NewRequest(route.Method, call.Target, nil)
 	} else {
 		key = uuid.NewString()
-		method, target, body := route.Method, call.Target, testserver.RouteProbeBody(route)
-		if route.Ref.Entry {
-			asked := f.At(route, call.Target, testserver.RouteProbeBodyValue(route))
-			method, target, body = asked.Method, asked.Target, apitest.AsJSON(f.t, asked.Body)
-		}
-		request = httptest.NewRequest(method, target, strings.NewReader(body))
+		request = httptest.NewRequest(route.Method, call.Target, strings.NewReader(testserver.RouteProbeBody(route)))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
 		request.Header.Set("Prefer", core.RecipientPreference)

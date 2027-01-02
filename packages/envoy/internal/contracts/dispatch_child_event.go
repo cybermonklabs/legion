@@ -68,3 +68,9 @@ func HideDispatchResult(payload map[string]json.RawMessage) bool {
 	maps.DeleteFunc(payload, func(member string, _ json.RawMessage) bool { return !slices.Contains(resultMembersThatStay, member) })
 	return len(payload) != before
 }
+
+// HideDispatchResultOfHiddenIssue applies HideDispatchResult to the payload of a result event of this kind where the issue that
+// recorded the result is in a project that the reader does not see.
+func HideDispatchResultOfHiddenIssue(kind string, payload map[string]json.RawMessage, sees func(project string) bool) bool {
+	return hiddenDispatchIssueKey(payload[DispatchSecondIssueField(kind)], sees) && HideDispatchResult(payload)
+}

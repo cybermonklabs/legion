@@ -159,7 +159,7 @@ func TestGraphEdgesCarryBlockMentionsAndPartOf(t *testing.T) {
 		block as (insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at) select id, 'b1', 'CORE-1/spec#b1', 'paragraph', 'x', 'x', 1, now() from spec returning artifact_id)
 		insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, source_seq)
 		select artifact_id, 'b1', 'CORE-1/spec#b1', 'issue', 'CORE-2', link.kind, 1, 7
-		from block, target, (values ('mentions'), ('depends_on')) as link (kind)
+		from block, target, (values ('mentions'), ('informed_by')) as link (kind)
 	`); err != nil {
 		t.Fatalf("seed block: %v", err)
 	}
@@ -184,7 +184,7 @@ func TestGraphEdgesCarryBlockMentionsAndPartOf(t *testing.T) {
 	}
 	want := []graphEdgeRow{
 		{"block", "CORE-1/spec#b1", "mentions", "issue", "CORE-2", true},
-		{"block", "CORE-1/spec#b1", "depends_on", "issue", "CORE-2", true},
+		{"block", "CORE-1/spec#b1", "informed_by", "issue", "CORE-2", true},
 		{"block", "CORE-1/spec#b1", "part_of", "artifact", "CORE-1/spec", false},
 	}
 	sortGraphEdges(got)

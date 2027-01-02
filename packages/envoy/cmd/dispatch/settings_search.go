@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -19,6 +19,7 @@ const (
 	searchPagesWarmBytesSetting        = "DISPATCH_SEARCH_PAGES_WARM_BYTES"
 	searchIndexJoinsSetting            = "DISPATCH_SEARCH_INDEX_JOINS"
 	searchKeywordMeanSetting           = "DISPATCH_SEARCH_KEYWORD_MEAN"
+	searchConditionStopSetting         = "DISPATCH_SEARCH_CONDITION_STOP"
 )
 
 var _ = declareSettingGroup(settingGroup{
@@ -37,7 +38,7 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_SEARCH_ADDED_ISSUES", Default: "`off`", Required: "no",
 			Description: "`on` makes a search of the present add, directly above its highest-ranked matching document, an issue that is not itself a hit, as a row of kind `issue` that shows that document's passage, where the search includes issues, the issue meets the status, author and date filters, the query writes no phrase, exclusion or `OR`, and the search did not broaden the query; `off` adds no such row. Either way an issue that is itself a hit ranks directly above its highest-ranked matching document unless it already ranks higher. Read once at boot; any value but `on` or `off` stops the boot."},
 		{Name: "DISPATCH_FILE_SEARCH", Default: "`off`", Required: "no",
-			Description: "Which uploaded text files a search finds by the words in them. `off` writes no file to the search table; `uploads` writes each file whose text Dispatch reads from now on: a new file, a new version, and an older file whose text it has not read yet. That holds from the moment every live process runs with it, and a file uploaded before that moment can stay out until `all`. `all` also writes, one at a time in the background, every text file that the search table lacks, once every live process serves the same build. Dispatch reads and stores the text of files at every value, so `all` later brings in the files that `off` and `uploads` left out. A lower value stops the writes that it leaves out, and files already in the search table can stay there. Read once at boot; any value but `off`, `uploads` or `all` stops the boot."},
+			Description: "Which uploaded text files a search finds by the words in them. `off` writes no file to the search table; `uploads` writes each file whose text Dispatch reads from now on: a new file, a new version, and an older file whose text it has not read yet. That holds from the moment every live process runs with it, and a file uploaded before that moment can stay out until `all`. `all` also writes, at most 250,000 bytes of text a second in the background, every text file that the search table lacks, once every live process serves the same build. Dispatch reads and stores the text of files at every value, so `all` later brings in the files that `off` and `uploads` left out. A search reads the first 64 KiB of a file, and at `uploads` and `all` its answer says so, so give the processes that answer searches the same value. A lower value stops the writes that it leaves out, and files already in the search table can stay there. Read once at boot; any value but `off`, `uploads` or `all` stops the boot."},
 		{Name: searchKeywordListSetting, Default: "`kinds`", Required: "no",
 			Description: fmt.Sprintf("Which keyword list a search of the present ranks. `one` makes one list over every kind that the search asks for: the best %[1]d items that the reader may read, or the best %[2]d of each kind where the search names some of the five kinds, each by its exact score, and of equal scores the newest first. Where the search has a condition or a filter, where its projects hold fewer than %[3]d items, or where a restricted member's search names no project (`DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED`), each kind first gives its best %[2]d by the kind's own word statistics, and the list is made of those, so it then holds at most %[2]d of a kind. `kinds` makes a list of the best %[2]d of each kind and gives the exact score to the best %[4]d of each. "+
 				"With `one`, a server that ranks without pg_textsearch, and one whose index over every kind is missing or still being built, reads as with `kinds`. One whose fill of `search_items_bm25_terms` is not done, or whose table `search_items_unwritten` is missing, makes the lists of `kinds` too, but still chooses its index by the number of items in the projects that the reader may read. To turn `one` on, set it for the `worker` role first, and for the other roles once that worker's first pass has written the keyword indexes out; to turn it off, set the `worker` role last. Only a worker with `one` writes them out often, at %[5]d saved items (%[7]d with `DISPATCH_SEARCH_INDEX_JOINS=steps`) or after ten minutes, and one with `kinds` does so at %[6]d. Beside such a worker the one list can score a row too low and miss it, such as one that a key fill moved, and it scores about %[6]d saved rows one by one, or many more while one transaction on the database stays open. Read once at boot; any other value stops the boot.",
@@ -55,6 +56,9 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: searchKeywordMeanSetting, Default: "`index`", Required: "no",
 			Description: "Which mean length of a text orders the one keyword list, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. A word weighs less in a text that is longer than the mean. `index` takes the mean that the keyword index keeps: it also counts texts that are deleted or changed, until the index joins its segments, so it can grow to several times the true one, and long texts then rank too high. `live` takes the mean of the texts that exist, which a worker with `live` counts about once a minute. It changes the order of the list and never which items are in it, nor the total. Without a count of the last hour, `live` orders as `index`. " +
 				"To turn `live` on, set it for the `worker` role first; to turn it off, set that role last. Where `DISPATCH_SEARCH_KEYWORD_LIST` is `kinds`, this setting does nothing for a search. Read once at boot; any other value stops the boot."},
+		{Name: searchConditionStopSetting, Default: "`on`", Required: "no",
+			Description: fmt.Sprintf("Whether a search of the present with quotes, an `OR` or an excluded word stops looking for the items that meet its condition once it has found enough of them for its total, where `DISPATCH_SEARCH_KEYWORD_LIST` is `one`. `on` tests one kind after the other, issues first and documents last: each kind up to %d items that the reader may read, and the documents only until all kinds together have that many. The kinds that it has tested to their end give their items to the list, and each other kind is read in the order of its score until it has its best %d. `off` looks for up to 20,000 items that meet the condition, of every kind, before it ranks any. "+
+				"Both values find the same items in the same order with the same total, which is exact up to %d and `total_capped` above. `on` is faster for a phrase that many items hold. Read once at boot; any value but `on` or `off` stops the boot.", contracts.SearchTotalCap+1, contracts.SearchKindDepth, contracts.SearchTotalCap)},
 	},
 })
 

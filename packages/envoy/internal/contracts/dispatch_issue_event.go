@@ -60,6 +60,14 @@ func DispatchWorkflowActorScoped(kind string) bool {
 	}
 }
 
+// DispatchEventNamesProjects reports whether kind is an event of an issue, a check result, a comment or a suggestion, or one that can
+// name a foreign project's actor (DispatchWorkflowActorScoped). Such an event can name an issue or an agent of another project, so the
+// live feed cuts it by the reader's projects as they are now.
+func DispatchEventNamesProjects(kind string) bool {
+	return IsDispatchIssueEvent(kind) || IsDispatchResultEvent(kind) || DispatchWorkflowActorScoped(kind) ||
+		strings.HasPrefix(kind, "comment.") || strings.HasPrefix(kind, "suggestion.")
+}
+
 // DispatchWorkflowActor holds the fields that can identify the project executing a task. Alone says that the text gives the agent's id
 // and has no place for its project, as the act of a person.
 type DispatchWorkflowActor struct {
@@ -325,6 +333,17 @@ func redactDispatchIssueEvent(kind string, payload map[string]json.RawMessage, s
 	for _, field := range [...]string{"ancestors", "blocked_by", "needs", "unmet_blockers"} {
 		changed = redactIssueEventList(payload, field, hiddenKey) || changed
 	}
+	inheritsHidden, err := rewriteObject(payload, "components", func(components map[string]json.RawMessage) (bool, error) {
+		if !hiddenKey(components["inherited_from"]) {
+			return false, nil
+		}
+		components["inherited_from"] = json.RawMessage(`null`)
+		return true, nil
+	})
+	if err != nil {
+		return false, err
+	}
+	changed = changed || inheritsHidden
 	if raw := payload["cause"]; len(raw) != 0 {
 		var cause struct{ Issue string }
 		err := json.Unmarshal(raw, &cause)

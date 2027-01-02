@@ -41,17 +41,16 @@ func scratchModule() app.Module {
 	}}
 }
 
-// TestTheScratchModuleIsServedOnHuma sends a typed read, a typed write and a generated write of the
-// scratch module to a composed server, at both versions of the API: each answers through the layers
-// that a row of package api has, so a caller with no identity and an unknown query key are refused
-// before the handler, and a handler's own refusal is written as the server's writer writes it.
+// TestTheScratchModuleIsServedOnHuma sends a typed read and a typed write of the scratch module to a
+// composed server, at both versions of the API: each answers through the layers that a row of package
+// api has, so a caller with no identity and an unknown query key are refused before the handler, and a
+// handler's own refusal is written as the server's writer writes it.
 func TestTheScratchModuleIsServedOnHuma(t *testing.T) {
 	t.Parallel()
 	server := apptest.New(t, apptest.WithModule(scratchModule()))
 	const (
 		read     = "/scratch/paints/red%20&%20blue"
 		paints   = "/projects/ACME/scratch-paints"
-		varnish  = "/projects/ACME/scratch-varnishes"
 		newPaint = `{"name":"red","finish":{"gloss":true}}`
 	)
 	for _, version := range []int{1, 2} {
@@ -75,16 +74,11 @@ func TestTheScratchModuleIsServedOnHuma(t *testing.T) {
 			answer                          string
 		}{
 			{"a typed write", http.MethodPost, paints, "alice", newPaint, http.StatusCreated, created},
-			{"a generated write", http.MethodPost, varnish, "alice", newPaint, http.StatusCreated, created},
 			{"a typed read with no caller", http.MethodGet, read, "", "", http.StatusUnauthorized, `{"code":"NO_IDENTITY",`},
 			{"a typed write with no caller", http.MethodPost, paints, "", newPaint, http.StatusUnauthorized, `{"code":"NO_IDENTITY",`},
-			{"a generated write with no caller", http.MethodPost, varnish, "", newPaint, http.StatusUnauthorized, `{"code":"NO_IDENTITY",`},
 			{"a typed read with an unknown query key", http.MethodGet, read + "?colour=red", "alice", "", http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`},
 			{"a typed write with an unknown query key", http.MethodPost, paints + "?colour=red", "alice", newPaint, http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`},
-			{"a generated write with an unknown query key", http.MethodPost, varnish + "?colour=red", "alice", newPaint, http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`},
 			{"a typed write that its handler refuses", http.MethodPost, paints, "alice", `{"name":""}`, http.StatusBadRequest,
-				`{"code":"INVALID_BODY","error":"a paint has a name"}` + "\n"},
-			{"a generated write that its handler refuses", http.MethodPost, varnish, "alice", `{"name":""}`, http.StatusBadRequest,
 				`{"code":"INVALID_BODY","error":"a paint has a name"}` + "\n"},
 		} {
 			response, media := send(sent.method, sent.path, sent.person, sent.body), "application/json"
@@ -96,11 +90,8 @@ func TestTheScratchModuleIsServedOnHuma(t *testing.T) {
 					sent.why, prefix, response.Code, response.Header().Get("Content-Type"), response.Body.String(), sent.status, media, sent.answer)
 			}
 		}
-		typed, generated := send(http.MethodPost, paints, "alice", newPaint), send(http.MethodPost, varnish, "alice", newPaint)
-		if typed.Body.String() != generated.Body.String() {
-			t.Errorf("at %s the typed write answered %s and the generated one %s, want the same bytes", prefix, typed.Body.String(), generated.Body.String())
-		}
-		if link, want := typed.Header().Get("Link"), "</api/v2"+paints+`>; rel="successor-version"`; version == 1 && link != want {
+		written := send(http.MethodPost, paints, "alice", newPaint)
+		if link, want := written.Header().Get("Link"), "</api/v2"+paints+`>; rel="successor-version"`; version == 1 && link != want {
 			t.Errorf("the write at %s links %q, want its /api/v2 path %q", prefix, link, want)
 		}
 		if refused := send(http.MethodPost, paints, "alice", `{"name":""}`); refused.Header().Get("Cache-Control") != "no-store" {
@@ -133,6 +124,46 @@ func TestAnOperationOfBothVersionsIsServedAtBoth(t *testing.T) {
 		want := fmt.Sprintf(`{"name":"red \u0026 blue","shade":"dark","finish":{"gloss":false},"version":%d,"by":"alice"}`+"\n", version)
 		if response.StatusCode != http.StatusOK || response.Header.Get("Content-Type") != "application/json" || string(body) != want {
 			t.Errorf("GET %s answered %d %q %s, want 200 application/json %s", path, response.StatusCode, response.Header.Get("Content-Type"), body, want)
+		}
+	}
+}
+
+// TestHumaReadsTheSecondVersionWhileTheDecoderReadsTheFirst names two operations of both versions by
+// their /api/v1 addresses: each request there is refused as it was, and the same one at /api/v2 with the
+// codes of a new address, where the input's own bounds hold too.
+func TestHumaReadsTheSecondVersionWhileTheDecoderReadsTheFirst(t *testing.T) {
+	t.Parallel()
+	const paints = "/projects/{key}/scratch-paints"
+	module := scratchModule()
+	for index, name := range module.Served {
+		if method, path, _ := strings.Cut(name, " "); path == paints {
+			module.Served[index] = method + " /api/v1" + path
+		}
+	}
+	server := apptest.New(t, apptest.WithModule(module))
+	for _, sent := range []struct {
+		why, method, query, body string
+		first, second            int
+		firstSays, secondSays    string
+	}{
+		{"a list", http.MethodGet, "?limit=1&issue=", "", http.StatusOK, http.StatusOK, `{"items":[`, `{"items":[`},
+		{"a write", http.MethodPost, "", `{"name":"red","finish":{"gloss":true}}`, http.StatusCreated, http.StatusCreated, `{"name":"red",`, `{"name":"red",`},
+		{"a limit that is no number", http.MethodGet, "?limit=few", "", http.StatusBadRequest, http.StatusBadRequest, `{"code":"INVALID_LIMIT",`, `{"code":"INVALID_INPUT",`},
+		{"a name of another type", http.MethodPost, "", `{"name":7}`, http.StatusBadRequest, http.StatusBadRequest, `{"code":"INVALID_JSON",`, `{"code":"INVALID_INPUT",`},
+		{"an unknown query key", http.MethodGet, "?colour=red", "", http.StatusBadRequest, http.StatusBadRequest, `{"code":"QUERY_KEY_UNKNOWN",`, `{"code":"QUERY_KEY_UNKNOWN",`},
+	} {
+		for version, want := range map[string]struct {
+			status int
+			says   string
+		}{"/api/v1": {sent.first, sent.firstSays}, "/api/v2": {sent.second, sent.secondSays}} {
+			request := httptest.NewRequestWithContext(t.Context(), sent.method, version+strings.Replace(paints, "{key}", "ACME", 1)+sent.query, strings.NewReader(sent.body))
+			request.Header.Set(identity.UserHeader, "alice")
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			server.Mux.ServeHTTP(response, request)
+			if response.Code != want.status || !startsAs(version+"/", want.status, response.Body.String(), want.says) {
+				t.Errorf("%s at %s answered %d %s, want %d starting %s", sent.why, version, response.Code, response.Body, want.status, want.says)
+			}
 		}
 	}
 }
@@ -272,21 +303,16 @@ func holdsTheRulesOfANewAddress(t *testing.T, forms scratchForms) {
 
 // TestAModulesTestHookIsServedOnlyWithTheFlag: a server with the test-hooks flag composes and
 // answers a module's test hook at its /api/v1 path and at its twin under /api/v2/_test, which the
-// first links as its successor, and a server without the flag holds neither. The production build
-// has no flag, so there neither server holds one.
+// first links as its successor, and a server without the flag holds neither.
 func TestAModulesTestHookIsServedOnlyWithTheFlag(t *testing.T) {
 	t.Parallel()
 	hook := []string{"POST /api/v1/scratch/_test/strip", "POST /api/v2/_test/scratch/strip"}
-	var flagged []string
-	if everyRouteDeps.TestHooks.On() {
-		flagged = hook
-	}
 	for _, serving := range []struct {
 		why     string
 		options []apptest.Option
 		held    []string
 	}{
-		{"with the flag", []apptest.Option{apptest.WithModule(scratchModule())}, flagged},
+		{"with the flag", []apptest.Option{apptest.WithModule(scratchModule())}, hook},
 		{"without the flag", []apptest.Option{apptest.WithModule(scratchModule()), apptest.WithoutTestHooks()}, nil},
 	} {
 		server := apptest.New(t, serving.options...)

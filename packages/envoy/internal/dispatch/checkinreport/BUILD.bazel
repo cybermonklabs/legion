@@ -1,0 +1,38 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "checkinreport",
+    srcs = ["checkinreport.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/checkinreport",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/dispatch/pmdoc"],
+)
+
+go_test(
+    name = "checkinreport_test",
+    size = "small",  # keep
+    srcs = [
+        "checkinreport_test.go",
+        "example_test.go",
+        "page_texts_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":checkinreport",
+        "//packages/envoy/internal/dispatch/pmdoc",
+    ],
+)
+
+# keep
+filegroup(
+    name = "reads_dispatch",
+    srcs = ["testdata/page-texts.json"],
+    visibility = ["//packages/dispatch:__pkg__"],
+)
+
+# keep
+filegroup(
+    name = "reads_envoy_client",
+    srcs = glob(["testdata/answers/*"]),
+    visibility = ["//packages/envoy-client:__pkg__"],
+)

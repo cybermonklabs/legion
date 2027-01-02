@@ -133,6 +133,13 @@ func (s *Server) RelatedCheckOf(r *http.Request, input RelatedInput) (*displaymo
 	return s.relatedCheckTimed(r.Context(), input)
 }
 
+// RelatedCheckFor is RelatedCheckOf for caller, the admitted caller that a handler has read of its
+// request.
+func (s *Server) RelatedCheckFor(ctx context.Context, caller model.Actor, input RelatedInput) (*displaymodel.Suggestions, *int) {
+	input.Viewer = func(ctx context.Context) (model.Viewer, error) { return s.ViewerAt(ctx, caller) }
+	return s.relatedCheckTimed(ctx, input)
+}
+
 type RelatedRecord struct {
 	Project      string   `json:"-" dispatch:"private"`
 	Reason       string   `json:"-" dispatch:"private"`
@@ -275,7 +282,7 @@ func (s *Server) RunRelatedCheck(
 	keyword := make(chan RelatedStage, 1)
 	if !s.GoReadWorker(ctx, func() {
 		var stage RelatedStage
-		if stage.err = s.DrainSearchItemsBeforeSearch(keywordCtx); stage.err != nil {
+		if stage.err = s.Deps.TestHooks.BeforeSearchForAPI(keywordCtx, s.Deps.Store); stage.err != nil {
 			pick.chose(RelatedTerms{}, stage.err)
 		} else {
 			stage.response, stage.err = s.relatedKeywordSearch(keywordCtx, project, input.Text, input.Title, exclusion, excluded, input.Trees, pick)

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/humaserve"
 	"github.com/sjawhar/envoy/internal/dispatch/app/docbuild"
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -33,7 +34,7 @@ func movedFrom(route core.ApiRoute) humaserve.StampedOperation {
 
 func humaPartOf(t *testing.T, version int, operations []humaserve.StampedOperation) humadoc.Part {
 	t.Helper()
-	part, err := docbuild.Part(version, operations)
+	part, err := docbuild.Part(api.OpenAPIFile{Version: version}, apptest.Composed(version == 0), operations)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +49,7 @@ func TestAMovedOperationKeepsItsIDNamesAndExtensions(t *testing.T) {
 	t.Parallel()
 	var operations []humaserve.StampedOperation
 	names := map[string]bool{}
-	for _, route := range api.OpenAPIRoutesForTest(core.ApiV2) {
+	for _, route := range api.OpenAPIRoutesForTest(core.ApiV2, apptest.Composed(false)) {
 		if !route.Columns {
 			continue
 		}
@@ -59,7 +60,7 @@ func TestAMovedOperationKeepsItsIDNamesAndExtensions(t *testing.T) {
 		t.Fatal("the table holds no /api/v2 row")
 	}
 	part := humaPartOf(t, 2, operations)
-	files, err := api.RenderOpenAPI()
+	files, err := api.RenderOpenAPI(apptest.Composed(false))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,13 +98,13 @@ func TestAMovedOperationKeepsItsIDNamesAndExtensions(t *testing.T) {
 // table's emitter writes in the document that states the route, which for a hook is the hooks' own.
 func TestAMovedEntryOfV1KeepsItsBytes(t *testing.T) {
 	t.Parallel()
-	moved := map[string][]humaserve.StampedOperation{}
-	for _, route := range api.OpenAPIRoutesForTest(core.ApiV1) {
+	composed, moved := apptest.Composed(true), map[string][]humaserve.StampedOperation{}
+	for _, route := range api.OpenAPIRoutesForTest(core.ApiV1, composed) {
 		if route.Columns {
 			moved[api.OpenAPIDocumentPath] = append(moved[api.OpenAPIDocumentPath], movedFrom(route))
 		}
 	}
-	for _, route := range api.OpenAPIHookRoutesForTest() {
+	for _, route := range api.OpenAPIHookRoutesForTest(composed) {
 		if route.Version == core.ApiV1 {
 			moved[api.OpenAPITestHooksDocumentPath] = append(moved[api.OpenAPITestHooksDocumentPath], movedFromHook(route))
 		}
@@ -112,7 +113,7 @@ func TestAMovedEntryOfV1KeepsItsBytes(t *testing.T) {
 		t.Fatalf("the table holds %d test hooks and %d rows of both versions",
 			len(moved[api.OpenAPITestHooksDocumentPath]), len(moved[api.OpenAPIDocumentPath]))
 	}
-	files, err := api.RenderOpenAPI()
+	files, err := api.RenderOpenAPI(composed)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,8 +154,6 @@ func movedFromHook(route core.ApiRoute) humaserve.StampedOperation {
 	shape := route.ShapeForAPI()
 	route.Query, route.Body = shape.Params, routing.RequestBody{Optional: shape.OptionalRequest}
 	switch {
-	case shape.OpaqueRequest != "":
-		route.Body.Kind, route.Body.Optional = routing.BodyBytes, true
 	case shape.Multipart:
 		route.Body.Kind, route.Body.Type = routing.BodyUpload, shape.Request
 	case shape.Request != nil:
@@ -162,10 +161,5 @@ func movedFromHook(route core.ApiRoute) humaserve.StampedOperation {
 	}
 	moved := movedFrom(route)
 	moved.Facts.Policy.TestHook = true
-	if shape.OpaqueRequest != "" {
-		moved.Facts.Huma.RequestBody = &huma.RequestBody{Description: shape.OpaqueRequest, Content: map[string]*huma.MediaType{
-			"application/json": {Schema: &huma.Schema{Type: huma.TypeObject, AdditionalProperties: &huma.Schema{}}},
-		}}
-	}
 	return moved
 }

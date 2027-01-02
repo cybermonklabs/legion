@@ -17,7 +17,6 @@ type WriteBatch struct {
 	last   []*lastStatement
 	run    string
 	locks  queuedLocks
-	owners []Owner
 	rows   []*pgx.QueuedQuery
 
 	ownerRules []ownerrule.Rule
@@ -165,16 +164,10 @@ func (r batchRow) Scan(dest ...any) error {
 }
 
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
-	owners, rows := b.owners, b.rows
-	b.owners, b.rows = nil, nil
+	rows := b.rows
+	b.rows = nil
 	turn := openingTurn(tx)
-	if turn == nil {
-		return b.send(ctx, tx)
-	}
-	if err := LockOwners(ctx, tx, owners...); err != nil {
-		return err
-	}
-	if len(rows) == 0 {
+	if turn == nil || len(rows) == 0 {
 		return b.send(ctx, tx)
 	}
 	for _, row := range rows {
@@ -231,6 +224,9 @@ func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx) error {
 		end, nextLifted, buildErr := partEnd(queued, start, sendBound, size, lifted)
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
+			// arch: sends id=dispatch-pg-issues in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="Projects, issues, graph relations and workflow records" direction="two-way"
+			// arch: sends id=dispatch-pg-docs in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="Document versions and blocks, comments, messages and asks" direction="two-way"
+			// arch: sends id=dispatch-pg-events in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="Event records, notification progress and delivery retry state" direction="two-way"
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 				if len(switches) > 0 {
 					RollbackDetached(ctx, tx)

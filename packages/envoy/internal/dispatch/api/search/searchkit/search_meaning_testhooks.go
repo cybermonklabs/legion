@@ -29,9 +29,11 @@ func (h *meaningConnTestHooks) beforeItem(ctx context.Context, q *meaningQueue, 
 	seen := core.MeaningItemSeen{Conn: h.number, Role: role, Kind: item.kind, Graph: item.arm.graph.Key, Projects: item.reads(),
 		Cold: item.cold, Filtered: item.filteredPath()}
 	if seen.Cold || seen.Filtered != 0 {
-		q.mu.Lock()
-		seen.Share = q.shareLocked(q.clock.Now())
-		q.mu.Unlock()
+		seen.Share = func() time.Duration {
+			q.mu.Lock()
+			defer q.mu.Unlock()
+			return q.shareLocked(q.clock.Now())
+		}
 	}
 	extra := q.s.Hooks.BeforeMeaningItem(ctx, seen)
 	return func(batch *pgx.Batch) {
@@ -125,3 +127,5 @@ func (q *meaningQueue) afterFilteredPass(pass *meaningFilteredPassState) {
 		q.s.Hooks.MeaningFilteredSeen(core.MeaningFilteredEvent{Graph: pass.graph, Path: meaningFilteredPass, Preparation: pass.preparation, Outcome: pass.outcome})
 	}
 }
+
+func (p SearchParameters) leavesTheCountOut() bool { return p.listDepths != nil }
