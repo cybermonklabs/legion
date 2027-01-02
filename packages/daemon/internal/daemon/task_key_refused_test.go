@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"encoding/json"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -94,5 +95,48 @@ func TestTheArchitectHearsOncePerAttemptThatTheBrokerRefusesTheAgentsKey(t *test
 				t.Fatalf("no second process asked the broker: launch %d after %d, %d requests after %d", second.Launch, first.Launch, asked.Load(), asks)
 			}
 		})
+	}
+}
+
+func TestATaskStartsInItsLiveAgentOnceTheBrokerTakesTheKeyItRefused(t *testing.T) {
+	t.Parallel()
+	var repaired atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if !repaired.Load() {
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"access_denied"}`))
+			return
+		}
+		var asked struct {
+			Session    string `json:"session"`
+			Thumbprint string `json:"thumbprint"`
+			Generation int64  `json:"generation"`
+		}
+		if err := json.NewDecoder(req.Body).Decode(&asked); err != nil {
+			t.Error(err)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"pod_uid": "worker-key-pod", "session": asked.Session, "thumbprint": asked.Thumbprint,
+			"generation": asked.Generation, "expires_at": time.Now().Add(24 * time.Hour)})
+	}))
+	defer server.Close()
+	clock := newWaveClock()
+	r := newOldPodRigWithRegistrar(t, true, onClaudeCode, testWorkerRegistrar(t, server), clock)
+	r.w.records = record.NewStore()
+	worker, _ := r.startConvertedTaskWorker(r.pass)
+	testwait.Eventually(t, "the agent to be ready", func() bool { return r.machine.Published().State == supervise.StateReady })
+	testwait.Returns(t, "the refusal to settle", r.machine.Wait)
+	r.pass()
+	if told := len(noticesOfKind(t, r.st.Pool(), custodyTestIssue, record.MessageRefusedNotice)); told != 1 || r.launch().Session != "" {
+		t.Fatalf("after the refusal the architect was told %d times and the task is in session %q, want once and none", told, r.launch().Session)
+	}
+	process := r.machine.Published().Locator.Incarnation
+
+	repaired.Store(true)
+	clock.advance(5 * time.Minute)
+	testwait.Returns(t, "the next registration to settle", r.machine.Wait)
+	r.pass()
+
+	if got := r.launch().Session; got != worker || r.machine.Published().Locator.Incarnation != process {
+		t.Fatalf("once the broker takes the key, the task is in session %q of process %s, want %s of %s", got, r.machine.Published().Locator.Incarnation, worker, process)
 	}
 }

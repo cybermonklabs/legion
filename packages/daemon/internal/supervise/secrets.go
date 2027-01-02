@@ -76,7 +76,7 @@ type podRegistration struct {
 	stop                             func()
 }
 
-// KeyRefusal is the broker's final no to the key of one process. The daemon does not ask again for that process.
+// KeyRefusal is the broker's last final no to the key of one process. It is gone when the broker takes the key.
 type KeyRefusal struct {
 	Reason string
 	At     time.Time
@@ -380,6 +380,7 @@ func (m *Machine) notePodRegistration(taken PodSessionTaken) *podRegistration {
 		m.claim.Locator.Incarnation != r.incarnation {
 		return nil
 	}
+	r.refused = KeyRefusal{}
 	if taken.expires.After(r.verifiedUntil) {
 		r.verifiedUntil = taken.expires
 	}

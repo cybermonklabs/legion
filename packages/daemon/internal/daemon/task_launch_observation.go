@@ -116,7 +116,7 @@ func (w *workflowRuntime) noticeTaskPlacementRefused(ctx context.Context, role c
 func (w *workflowRuntime) noticeTaskKeyRefused(ctx context.Context, issue string, role claim.Role, launch store.SavedTaskLaunch, refused supervise.KeyRefusal) error {
 	return w.noticeTaskLaunchOnce(ctx, issue, "task-key-refused", launch.Attempt, record.Notice{Kind: record.MessageRefusedNotice, Role: claim.RoleArchitect,
 		Reason: fmt.Sprintf("The %s of %s cannot sign in, so its task %s (attempt %s, launch %d) does not start: the secrets broker refused the agent's key at %s. "+
-			"The broker answered: %s. Each new process of the agent asks again with a new key, and the task starts when the broker takes one. "+
+			"The broker answered: %s. Legion asks again every 5 minutes and for each new process of the agent, and the task starts when the broker takes its key. "+
 			"Legion sends this message once for this attempt. If the task does not start, a person has to look at the broker.",
 			role, launch.Issue, launch.Task, launch.Attempt, launch.Launch, refused.At.UTC().Format(time.RFC3339), storetext.FarSideError(refused.Reason))})
 }

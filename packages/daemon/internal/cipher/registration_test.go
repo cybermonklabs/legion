@@ -297,7 +297,7 @@ func TestARegistrarNotListedRefusalIsRetried(t *testing.T) {
 	}
 }
 
-func TestAPermanentRefusalEndsTheRenewal(t *testing.T) {
+func TestARefusalOfTheBrokerIsAskedAgainAtTheSlowestPace(t *testing.T) {
 	broker, server := newRegistrationBroker(t, "pod-uid-2")
 	broker.answers = []enrollAnswer{{status: http.StatusForbidden, body: `{"code":"POD_ACCOUNT_NOT_LISTED","error":"not listed"}`}}
 	var logged lockedLog
@@ -311,8 +311,12 @@ func TestAPermanentRefusalEndsTheRenewal(t *testing.T) {
 	if !IsPermanent(err) {
 		t.Fatalf("the first write answered %v, want the permanent refusal", err)
 	}
-	if timers.armed() != 0 || len(broker.received()) != 1 {
-		t.Fatalf("after a permanent refusal %d writes were made and %d are scheduled, want 1 and none", len(broker.received()), timers.armed())
+	if timers.armed() != 1 || len(broker.received()) != 1 {
+		t.Fatalf("after a permanent refusal %d writes were made and %d are scheduled, want 1 and 1", len(broker.received()), timers.armed())
+	}
+	refusedAt := timers.now()
+	if !timers.fire() || len(broker.received()) != 2 || timers.now().Sub(refusedAt) != registrationRetryMax {
+		t.Fatalf("%d writes were made %s after the refusal, want the second after %s", len(broker.received()), timers.now().Sub(refusedAt), registrationRetryMax)
 	}
 	if text := logged.String(); !strings.Contains(text, "POD_ACCOUNT_NOT_LISTED") || !strings.Contains(text, "pod=pod-uid-2") || !strings.Contains(text, "session=ses_tester") {
 		t.Errorf("logged %q, want the refusal named with the pod and the session", text)
