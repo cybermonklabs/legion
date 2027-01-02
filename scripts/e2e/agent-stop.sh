@@ -595,7 +595,10 @@ fault_begins() {
       ;;
     pod-cut) staging on "$issue" daemon refuse ;;
     envoy-cut) staging on "$issue" nats refuse ;;
-    event-lost) staging on "$issue" nats lose --body "$stop_said" && staging on "$issue" nats lose ;;
+    event-lost)
+      staging on "$issue" nats lose --body "$stop_said" && staging on "$issue" nats lose || return 1
+      [ -z "$control" ] || staging on "$issue" dispatch status:503 --from daemon
+      ;;
     late-stop) staging on "$issue" nats hold --body "$stop_said" --times 1 ;;
   esac
 }
