@@ -41,8 +41,9 @@ select 'issue', i.key, null, i.status, i.assignee,
                          where h.issue_key = i.key and ` + delivery.HeadWinsItsSpellings + `
                         union
                         select m.part[3]::int,
-                               (select h.state from pull_request_heads h
-                                 where lower(h.repo) = lower(m.part[1] || '/' || m.part[2]) and h.number = m.part[3]::int
+                               (select h.state from (select stored.repo, stored.number, stored.state from pull_request_heads stored
+                                                     where stored.number = (select m.part[3]::int) offset 0) h
+                                 where lower(h.repo) = lower(m.part[1] || '/' || m.part[2])
                                  and ` + delivery.HeadWinsItsSpellings + `)
                           from issue_external_links l
                           -- offset 0 keeps Postgres from inlining this lateral, which runs the pattern once per expression reading it

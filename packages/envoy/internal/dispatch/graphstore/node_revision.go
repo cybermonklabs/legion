@@ -12,8 +12,8 @@ import (
 // holds none. Who follows a comment's thread is no change of the comment, so a comment's
 // followed_by is left out.
 func NodeRevisionSQL(kind, id string) string {
-	return `(select max(revision.seq)::text from graph_tuples revision where revision.from_kind = ` + kind +
-		` and revision.from_id = ` + id + ` and (revision.from_kind, revision.kind) <> ('` + KindComment + `', '` + TupleFollowedBy + `'))`
+	return `(select max(revision.seq)::text from graph_tuples revision where revision.from_kind = ` + store.SearchValue(kind) +
+		` and revision.from_id = ` + store.SearchValue(id) + ` and (revision.from_kind, revision.kind) <> ('` + KindComment + `', '` + TupleFollowedBy + `'))`
 }
 
 // NodeRevision is the revision of the node kind/id: the seq of the last tuple the store holds

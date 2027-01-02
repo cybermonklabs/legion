@@ -25,7 +25,7 @@ func movedPostEnds(alias, kind, id string) string {
 	case string(ItemComment):
 		return alias + `.to_kind in ('` + string(ItemComment) + `', '` + string(ItemMessage) + `') and ` + alias + `.to_id = ` + id
 	case ItemComment.BlockKind():
-		message := messageBlockSpelling(id)
+		message := store.SearchValue(messageBlockSpelling(id))
 		return alias + `.to_kind in ('` + kind + `', '` + ItemMessage.BlockKind() + `') and ` + alias + `.to_id in (` + id + `, ` + message + `) and (` +
 			alias + `.to_kind = '` + kind + `' and ` + alias + `.to_id = ` + id + ` or ` +
 			alias + `.to_kind = '` + ItemMessage.BlockKind() + `' and ` + alias + `.to_id = ` + message + `)`
@@ -178,7 +178,7 @@ func itemBlockIDs(kind ItemKind, param string) string {
 
 func movedBlockIDs(param string) string {
 	return `(select '` + string(ItemMessage) + `/' || substr(b.node_id, ` + strconv.Itoa(len(ItemComment)+2) + `) from comment_blocks b
-		where b.comment_id = ` + param + `::uuid and ` + itemBlockCurrent + `)`
+		where b.comment_id = ` + param + `::uuid and ` + itemBlockCurrent + ` offset 0)`
 }
 
 // itemBlockCurrent is the condition that the item's block aliased b is one of its item's current

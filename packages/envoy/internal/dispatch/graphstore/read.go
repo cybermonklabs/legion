@@ -247,7 +247,7 @@ func TreeParentSQL(kind, id string) string {
 		union all
 		select ` + PostKindSQL("placed.to_kind") + `, placed.to_id, true, placed.seq from (
 			` + CurrentTupleRead(`t.to_kind, t.to_id`, `t.to_kind, t.to_id, t.seq, t.asserted`,
-		`t.from_kind = `+kind+` and t.from_id = `+id+` and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
+		`t.from_kind = `+store.SearchValue(kind)+` and t.from_id = `+store.SearchValue(id)+` and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
 		) placed
 		where placed.asserted
 	) above
@@ -277,7 +277,7 @@ var nodesBeneathStatement = `
 			from walked
 			cross join lateral (
 				` + CurrentTupleRead(`t.to_kind, t.from_kind, t.from_id`, `t.from_kind, t.from_id, t.asserted`,
-	`t.to_kind in (walked.node_kind, `+AddressKindSQL("walked.node_kind", "walked.node_id")+`)
+	`t.to_kind in (walked.node_kind, `+store.SearchValue(AddressKindSQL("walked.node_kind", "walked.node_id"))+`)
 					and t.to_id = walked.node_id and t.kind = '`+TuplePartOf+`' and t.to_kind <> '`+KindValue+`'`) + `
 			) placed
 			where placed.asserted and placed.from_kind not in ('` + KindRequirement + `', '` + KindCheck + `')

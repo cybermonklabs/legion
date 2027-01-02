@@ -460,7 +460,7 @@ func liveVisibleNodeOf(kindExpr, address string) string {
 // reason liveVisibleNode gives.
 func liveNode(kindExpr, address, visible string) string {
 	return `exists (select 1 from graph_nodes live
-		where live.kind = ` + kindExpr + ` and live.id = ` + address + ` and live.state <> '` + graphstore.StateGone + `'
+		where live.kind = ` + store.SearchValue(kindExpr) + ` and live.id = ` + store.SearchValue(address) + ` and live.state <> '` + graphstore.StateGone + `'
 			and ` + visible + `
 		offset 0)`
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // WithinKinds are the edge kinds a read with Query.Within takes: a risk's pointer at the check that
@@ -48,7 +49,7 @@ func edgesWithinStatement(who model.Actor, argument []byte, query Query) (string
 				placedTuples(`t.to_kind = '`+kind+`' and t.to_id collate "C" = any (array(
 				select x.id::text from `+tables.items+` x where x.issue_key = $1::text))`),
 				`select placed.* from `+tables.items+` x cross join lateral (`+
-					placedInRange(`'`+ItemKind(kind).BlockKind()+`'`, low, high)+`
+					placedInRange(`'`+ItemKind(kind).BlockKind()+`'`, store.SearchValue(low), store.SearchValue(high))+`
 				offset 0) placed where x.issue_key = $1::text`)
 		}
 	}

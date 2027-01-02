@@ -32,7 +32,7 @@ func ensureGoingRunInteraction(ctx context.Context, tx pgx.Tx, id string) error 
 		select r.author_login, coalesce(r.context->>'project', ''), coalesce(r.conversation_id, r.id)::text, r.created_at
 		from going_runs r
 		where r.id = $1::uuid and r.state is not null
-		  and not exists (select 1 from graph_nodes n where n.kind = $2 and n.id = r.id::text)
+		  and not exists (select 1 from graph_nodes n where n.kind = $2 and n.id = $1::uuid::text)
 	`, id, graphstore.KindInteraction).Scan(&login, &project, &conversation, &at)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil

@@ -16,6 +16,9 @@ const (
 	leftQuestion  = "0b000000-0000-4000-8000-000000000001"
 	rightQuestion = "0b000000-0000-4000-8000-000000000002"
 	leftMessage   = "0b000000-0000-4000-8000-000000000003"
+	leftRun       = "0b000000-0000-4000-8000-000000000004"
+	bothRun       = "0b000000-0000-4000-8000-000000000005"
+	ownRun        = "0b000000-0000-4000-8000-000000000006"
 
 	projectsApart = `
 		insert into projects (key, name, default_assignee, visibility) values
@@ -105,6 +108,79 @@ func TestARelationshipIsReadByWhoSeesEachItemThatItNames(t *testing.T) {
 					}
 				})
 			})
+		}
+	}
+}
+
+// reservedNodesApart holds nodes that are kept for alice: in LEFT, in RIGHT, in both, in no project and moved from LEFT to RIGHT. Each is linked
+// from and to an issue of either project.
+const reservedNodesApart = `
+	insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+		select kind, case kind when 'block' then 'lens/' || place || '#finding' else place end, kind, 'author', 'live', now(), '{"kind":"user","id":"alice"}', 0,
+			case place when 'nowhere' then null when 'moved' then 'LEFT' else place end
+		from unnest(array['lens', 'block', 'risk', 'constraint']) kind, unnest(array['LEFT', 'RIGHT', 'nowhere', 'moved']) place;
+	insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event, project_key)
+		select 'interaction', id, 'interaction', 'author', 'live', '{"source": "agent_run"}', now(), '{"kind":"user","id":"alice"}', 0, place
+		from (values ('` + leftRun + `', 'LEFT'), ('` + bothRun + `', 'LEFT'), ('` + ownRun + `', null)) run (id, place);
+	insert into going_runs (id, author_login, words, context, issues) values
+		('` + leftRun + `', 'alice', 'left', '{"issue": "LEFT-1"}', '{}'), ('` + bothRun + `', 'alice', 'both', '{"issue": "LEFT-1"}', '{RIGHT-1}'),
+		('` + ownRun + `', 'alice', 'own', null, '{}');
+	insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+		select 'issue', issue.key, 'mentions', named.kind, node.id, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true
+		from graph_nodes node cross join issues issue
+		cross join lateral unnest(case node.kind when 'block' then array['block', 'lens_block'] else array[node.kind] end) named (kind)
+		where node.visibility = 'author'
+		union all
+		select node.kind, node.id, 'part_of', 'issue', issue.key, now(), '{"kind":"user","id":"alice"}'::jsonb, 0, true
+		from graph_nodes node cross join issues issue where node.visibility = 'author';
+	update graph_nodes set project_key = 'RIGHT' where id in ('moved', 'lens/moved#finding')`
+
+// TestALinkIsReadByWhoReadsTheNodeAtEachEnd holds that no reader gets a link to a node that they can't read. A check of a node's own
+// visibility takes a node without a row as open (refs.VisibleNode), so a link that outlived its node for a reader would pass it.
+func TestALinkIsReadByWhoReadsTheNodeAtEachEnd(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	changeRow(t, database, projectsApart)
+	changeRow(t, database, reservedNodesApart)
+	for _, sees := range [][]string{{"LEFT", "RIGHT"}, {"LEFT"}, {"RIGHT"}, {}} {
+		for _, full := range []bool{true, false} {
+			for _, person := range []string{"alice", "reader"} {
+				t.Run(fmt.Sprintf("%s sees %v, full member %t", person, sees, full), func(t *testing.T) {
+					inRolledBack(t, database, func(tx pgx.Tx) {
+						if err := SetViewer(t.Context(), tx, Viewer{Person: person, Sees: sees, Open: full}); err != nil {
+							t.Fatal(err)
+						}
+						read := func(statement string) []string {
+							t.Helper()
+							var rows []string
+							if err := tx.QueryRow(t.Context(), `select coalesce(array_agg(held order by held collate "C"), '{}') from (`+statement+`) rows (held)`).Scan(&rows); err != nil {
+								t.Fatal(err)
+							}
+							return rows
+						}
+						const link = `link.from_kind || ' ' || link.from_id || ' ' || link.kind || ' ' || link.to_kind || ' ' || link.to_id`
+						const links = ` from graph_tuples link where link.kind in ('mentions', 'part_of')`
+						ownerExec(t, tx, "set local role "+RequestRole)
+						nodes := read(`select kind || ' ' || id from graph_nodes`)
+						got := read(`select ` + link + links)
+						ownerExec(t, tx, "reset role")
+						if err := tx.QueryRow(t.Context(), `select set_config('dispatch.nodes_read', array_to_json($1::text[])::text, true)`, nodes).Scan(new(string)); err != nil {
+							t.Fatal(err)
+						}
+						want := read(`select ` + link + links + `
+							and current_setting('dispatch.nodes_read')::jsonb ? (link.from_kind || ' ' || link.from_id)
+							and current_setting('dispatch.nodes_read')::jsonb ? (case link.to_kind when 'lens_block' then 'block' else link.to_kind end || ' ' || link.to_id)`)
+						for _, row := range got {
+							if !slices.Contains(want, row) {
+								t.Errorf("%s reads the link %q and not the node at each end", person, row)
+							}
+						}
+						if len(sees) == 2 && len(want) == 0 {
+							t.Error("no link stands between two nodes that the reader sees, so nothing was compared")
+						}
+					})
+				})
+			}
 		}
 	}
 }

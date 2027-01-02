@@ -120,7 +120,7 @@ func RespondedTo(kind, id, toKind, toID string, who model.Actor, at time.Time, e
 func RespondsToSQL(kind, id string) string {
 	return `select v.to_kind, v.to_id from (
 			select t.to_kind, t.to_id, t.asserted from graph_tuples t
-			where t.from_kind = ` + kind + ` and t.from_id = ` + id + ` and t.kind = '` + TupleRespondsTo + `'
+			where t.from_kind = ` + store.SearchValue(kind) + ` and t.from_id = ` + store.SearchValue(id) + ` and t.kind = '` + TupleRespondsTo + `'
 			order by t.seq desc limit 1
 		) v where v.asserted`
 }

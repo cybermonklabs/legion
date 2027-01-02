@@ -667,7 +667,7 @@ func conversationLinksFrom(linked string) string {
 			select o.to_id from graph_tuples o
 			where o.from_kind = linked.kind and o.from_id = linked.id and o.kind = '` + TupleOfIssue + `'
 			  and o.to_kind = '` + KindIssue + `' and o.asserted
-			order by o.seq desc limit 1)) as key
+			order by o.seq desc limit 1)) as key offset 0
 	) issue
 	where not coalesce(case
 		when linked.kind = '` + KindSupersession + `' then case

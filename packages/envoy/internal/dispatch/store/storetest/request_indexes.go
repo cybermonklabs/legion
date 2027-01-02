@@ -284,12 +284,18 @@ var statementsBeforeTheOwnerReads = map[string][]string{
 	"internal/dispatch/refs.writeWindows":                          {"embeddings"},
 	"internal/dispatch/sessionanswers.PositionAt":                  {"asks", "events", "session_owners"},
 	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "session_owners"},
+	"internal/dispatch/store.LockAdvisoriesAndRead":                {"pull_request_heads"},
+	"internal/dispatch/workflowstore.ReadTaskPullHead":             {"pull_request_heads"},
+	"internal/dispatch/workflowstore.readTaskRows":                 {"pull_request_heads"},
 	"internal/dispatch/workflowstore.readTaskWorkflowFacts":        {"artifact_reviews"},
 
 	"internal/dispatch/api/core/checkkit.ReadVerificationApproval":                 {"artifact_reviews"},
 	"internal/dispatch/api/issues/issuekit.LoadIssueForm":                          {"artifacts"},
 	"internal/dispatch/api/issues/results.(*Server).ResolveCheckRows":              {"artifact_reviews"},
 	"internal/dispatch/api/issues/results.indexedCheckBlock":                       {"artifact_reviews"},
+	"internal/dispatch/workflowstore.(*TaskWorkflow).readOpenPullsForClose":        {"pull_request_heads"},
+	"internal/dispatch/workflowstore.(*TaskWorkflow).readOtherPullObservations":    {"pull_request_heads"},
+	"internal/dispatch/workflowstore.(*TaskWorkflow).readTaskPulls":                {"pull_request_heads"},
 	"internal/dispatch/workflowstore.(*dependencyResultsReader).legacyReportBasis": {"events"},
 }
 

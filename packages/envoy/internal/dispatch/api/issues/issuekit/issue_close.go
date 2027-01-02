@@ -165,8 +165,11 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 		reason, named := core.CloseChildReason(before.Key, children, sees)
 		blocks = append(blocks, closeBlock{code: apicode.CloseChildOpen, keys: named, reason: reason, reasonDetails: children})
 	}
-	workflow, err := workflowstore.ReadTaskWorkflowForClose(ctx, q, before.Key, inclusions)
-	if err != nil {
+	var workflow *workflowstore.TaskWorkflow
+	if err := store.AsOwner(ctx, q, store.OwnerJudgesChecks, func(q pgx.Tx) (err error) {
+		workflow, err = workflowstore.ReadTaskWorkflowForClose(ctx, q, before.Key, inclusions)
+		return err
+	}); err != nil {
 		return nil, fmt.Errorf("read the delivery of %s: %w", before.Key, err)
 	}
 	var open, intermediate, unprotected []string
@@ -338,8 +341,11 @@ func readCloseJoinProjects(ctx context.Context, q core.Queryer, joins []core.Clo
 	}
 	rows, err := q.Query(ctx, `
 		select named.position, coalesce(i.project_key, '')
-		from unnest($1::text[]) with ordinality as named(pull, position)
-		join pull_request_heads h on h.repo = split_part(named.pull, '#', 1) and h.number = split_part(named.pull, '#', 2)::integer
+		from (
+			select split_part(listed.pull, '#', 1) as repo, split_part(listed.pull, '#', 2)::integer as number, listed.position
+			from unnest($1::text[]) with ordinality as listed(pull, position) offset 0
+		) named
+		join pull_request_heads h on h.repo = named.repo and h.number = named.number
 		left join issues i on i.key = h.issue_key`, names)
 	if err != nil {
 		return fmt.Errorf("read the projects of joining pull requests: %w", err)
@@ -745,8 +751,11 @@ func mergesJudging(check displaymodel.CheckBlock, merges []closeCheckMerge) []cl
 func (s *Server) readCloseCheckMerges(ctx context.Context, issueKey, selection string) ([]closeCheckMerge, error) {
 	var merges []closeCheckMerge
 	err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
-		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issueKey)
-		if err != nil {
+		var workflow *workflowstore.TaskWorkflow
+		if err := store.AsOwnerIn(ctx, tx, store.OwnerJudgesChecks, func(q store.Queryer) (err error) {
+			workflow, err = workflowstore.ReadTaskWorkflow(ctx, q, issueKey)
+			return err
+		}); err != nil {
 			return err
 		}
 		merges = selectedCloseCheckMerges(workflow, workflow.ExpectedTaskCloseMerge)
