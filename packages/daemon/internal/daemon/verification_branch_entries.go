@@ -73,7 +73,7 @@ func (q *taskIssueQueue) noticeVerificationBranchEntries(ctx context.Context, sn
 						scope != "" && !renames.Same(scope, task.repository) {
 						continue
 					}
-					key := fmt.Sprintf("%q %q %q %q %q", snapshot.Issue, approval.ArtifactID, block.ID, branch, task.id)
+					key := fmt.Sprintf("%q %q %q %q %q %d", snapshot.Issue, approval.ArtifactID, block.ID, branch, task.id, approval.Version)
 					fresh, err := w.records.MarkProcessed(ctx, tx, "verification-branch-entry-told", key)
 					if err != nil {
 						return err
