@@ -708,16 +708,22 @@ const stepOffCopyPauseKey = 7074
 // written comment (a trigger only the test installs waits there, under the copy's guard, for an
 // advisory key the test holds): while it holds, the message has no comment, the process has logged
 // no listening line, and a request to its port gets no answer within two seconds. Once the test
-// lets the copy go, the process serves, the message has its comment and the copy's record is done.
+// lets the copy go, the process serves, the message has its comment, the copy's record is done, and the message's waiting
+// attempt has its place in the queue.
 // Production change that fails it: a boot that listens before its copy pass, so a request reaches
-// the process while a moved message has no comment.
+// the process while a moved message has no comment, or one that copies the queue before the messages, so that nobody ever
+// sends a message that waited.
 func TestAStepOffBootRunsTheCopyPassBeforeItListens(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	db := copiedPostsBase(t)
 	message := migrateRead[string](t, db, `
-		insert into messages (issue_key, author, body) values ('REL-1', '{"kind":"user","id":"alice"}', 'A post the base wrote.')
+		insert into messages (issue_key, author, body, target) values ('REL-1', '{"kind":"user","id":"alice"}', 'A post the base wrote.', 'session:one')
 		returning id::text`)
+	migrateSQL(t, db, `insert into message_deliveries (message_id, attempt, delivery, session_id, state, requested_by)
+		values ($1, 1, 'aside', 'one', 'pending', '{"kind":"user","id":"alice"}')`, message)
+	migrateSQL(t, db, `insert into delivery_intents (post_kind, post_id, target, attempt, event_owner, addressee, reason, delivery, dedupe_id)
+		values ('message', $1, 'session:one', 1, 'issue:REL-1', 'one', 'direct', 'aside', 'key of the base')`, message)
 	migrateSQL(t, db, fmt.Sprintf(`
 		create function step_off_copy_pause() returns trigger language plpgsql set lock_timeout = 0 as $$
 		begin
@@ -767,6 +773,9 @@ func TestAStepOffBootRunsTheCopyPassBeforeItListens(t *testing.T) {
 	p.waitHealthy(t)
 	if !migrateRead[bool](t, db, `select exists (select from comments where id = $1)`, message) {
 		t.Error("the step-off process serves and the base's message has no comment")
+	}
+	if key := migrateRead[string](t, db, `select coalesce(min(send_key), '') from comment_deliveries where comment_id = $1`, message); key != "key of the base" {
+		t.Errorf("the step-off process serves, and the waiting attempt of the base's message holds the key %q, want %q", key, "key of the base")
 	}
 	if !migrateRead[bool](t, db, `select done from moved_posts_copy`) {
 		t.Error("the step-off process serves and the copy's record is not done")
