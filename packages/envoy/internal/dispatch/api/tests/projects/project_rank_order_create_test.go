@@ -69,7 +69,7 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 		if route.path == v2Route.Pattern {
 			contract.HoldStatusOrDefault(t, v2Route, response)
 		}
-		if refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response); response.Code != http.StatusConflict || refusal.Code != "PROJECT_EXISTS" {
+		if refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response); response.Code != http.StatusConflict || refusal.Code != "PROJECT_EXISTS" {
 			t.Errorf("create %s at %s over a stored row: status=%d body=%s, want 409 PROJECT_EXISTS", key, route.path, response.Code, response.Body.String())
 		}
 		var projects, events int

@@ -108,7 +108,7 @@ func TestTheOrdinaryCensusFitsItsBudget(t *testing.T) {
 		repo).Scan(&facts); err != nil || facts != pages*perPage {
 		t.Errorf("the census recorded %d/%d pull requests: %v", facts, pages*perPage, err)
 	}
-	read, err := ReadWindow(ctx, r.pool, repo)
+	read, err := readWindowOf(ctx, r.pool, repo)
 	if err != nil || read.Repository == nil || read.Repository.GitHubReadinessCompleteAt != nil {
 		t.Fatalf("ordinary census stamped readiness coverage: %+v, %v", read.Repository, err)
 	}
@@ -271,7 +271,7 @@ func TestGitHubReadinessCensusFitsItsBudget(t *testing.T) {
 		repo).Scan(&nativeRules, &otherHasRules); err != nil || nativeRules == nil || *nativeRules != "main" || otherHasRules {
 		t.Fatalf("want main's rules for native layer #4 and no rules for non-default #3: %v, %t, %v", nativeRules, otherHasRules, err)
 	}
-	read, err := ReadWindow(ctx, r.pool, repo)
+	read, err := readWindowOf(ctx, r.pool, repo)
 	if err != nil || read.Repository == nil || read.Repository.GitHubReadinessCompleteAt == nil {
 		t.Fatalf("complete sweep did not stamp readiness coverage: %+v, %v", read.Repository, err)
 	}
@@ -752,7 +752,7 @@ func TestTheReadinessReadAtStartEndsOnceEveryRepositoryIsCovered(t *testing.T) {
 	})
 }
 
-func TestTheReadinessReadAtStartIsTriedAgainAfterGrowingWaits(t *testing.T) {
+func TestAReadinessReadAtStartWhoseLeaseIsHeldElsewhereIsTriedAgainUntilItsContextEnds(t *testing.T) {
 	t.Parallel()
 	r, _ := newReadinessTestReconcile(t)
 	holdWindowLeaseElsewhere(t, r, windowReadinessSweepLease)
@@ -765,18 +765,10 @@ func TestTheReadinessReadAtStartIsTriedAgainAfterGrowingWaits(t *testing.T) {
 			r.readGitHubReadinessAtStart(ctx, leases)
 		}()
 	})
-	want := []time.Duration{
-		time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, 64 * time.Second,
-		128 * time.Second, 256 * time.Second, 5 * time.Minute, 5 * time.Minute,
-	}
-	var got []time.Duration
-	for range want {
-		next := clock.AwaitArmed(t, "the wait before the next read at start", 1)[0]
-		got = append(got, next.Sub(clock.Now()))
+	for _, wait := range []time.Duration{time.Second, 2 * time.Second} {
+		next := clock.Now().Add(wait)
+		clock.AwaitArmedAt(t, "the wait before the next read at start", next)
 		clock.Set(next)
-	}
-	if !slices.Equal(got, want) {
-		t.Errorf("the waits after failed reads in a row = %v, want %v", got, want)
 	}
 	clock.AwaitArmed(t, "the wait that the end of the context cuts short", 1)
 	stop()

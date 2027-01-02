@@ -3,6 +3,7 @@ import { type InfiniteData, type QueryClient, QueryClientProvider } from "@tanst
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
+import { useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { comeBackFromAnotherPage } from "../../__tests__/came-back";
 import { displayTree } from "../../__tests__/display-trees";
@@ -16,7 +17,7 @@ import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap } from "../shell/keymap";
+import { appKeymap, useKeymap, useKeymapScope } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -82,7 +83,6 @@ interface Server {
   asks?: IssueAskRow[];
   refuseRead?: Error;
   refuseAsks?: boolean;
-  asksHeld?: Promise<void>;
 }
 
 function server(page: ConversationPage = samplePage()): Server {
@@ -149,15 +149,14 @@ async function withTree(
   });
   const asks = () => given.asks ?? sampleAsks(given.page.nodes);
   answerRequests(
-    http.get("/api/v1/issues/:key/asks", async () => {
-      await given.asksHeld;
-      return given.refuseAsks === true
+    http.get("/api/v1/issues/:key/asks", () =>
+      given.refuseAsks === true
         ? Response.json(
             { code: "INTERNAL", error: "the questions could not be read" },
             { status: 500 }
           )
-        : Response.json(asks());
-    }),
+        : Response.json(asks())
+    ),
     http.get("/api/v1/asks/:id", ({ params }) => {
       const read = askReadOf(asks(), String(params.id));
       return read === undefined
@@ -404,30 +403,6 @@ test("Contents marks an open question as waiting for the person until the person
   );
   await withTree(given, async () => {
     await waitFor(() => expect(marked()).toBeNull());
-  });
-});
-
-test("the questions' answer that says a question waits for the agent clears its mark in Contents and leaves the current row where the tree opened", async () => {
-  const page = samplePage();
-  const answered = Promise.withResolvers<void>();
-  const given = server({
-    ...page,
-    nodes: page.nodes.filter((node) => node.id === IDS.q2 || node.id === IDS.post),
-  });
-  given.asks = sampleAsks(given.page.nodes).map((ask) =>
-    ask.id === IDS.q2 ? { ...ask, waiting_on: "agent" } : ask
-  );
-  given.asksHeld = answered.promise;
-  const waits = () => entry(Q2).querySelector(`[role=img][aria-label="${TREE_WORDS.waits}"]`);
-  await withTree(given, async ({ row }) => {
-    await waitFor(() => expect(document.activeElement).toBe(row(Q2)));
-    expect(markedEntry()).toBe(Q2);
-    expect(waits()).not.toBeNull();
-    await act(async () => answered.resolve());
-    await waitFor(() => expect(waits()).toBeNull());
-    expect(markedEntry(), "the current row moved when the questions arrived").toBe(Q2);
-    expect(row(Q2).getAttribute("aria-selected")).toBe("true");
-    expect(document.activeElement).toBe(row(Q2));
   });
 });
 
@@ -1212,6 +1187,53 @@ test("j and k move the selection, a accepts and r rejects the selected proposal"
   });
 });
 
+function PageKeys() {
+  const [tab, setTab] = useState("conversation");
+  const [labels, setLabels] = useState(0);
+  useKeymapScope("issue");
+  useKeymap("issue", [
+    {
+      effect: "moves the reader",
+      id: "page-spec-tab",
+      keys: "t s",
+      label: "Spec tab",
+      run: () => setTab("spec"),
+    },
+    {
+      effect: "moves nothing",
+      id: "page-labels",
+      keys: "l",
+      label: "Edit labels",
+      run: () => setLabels((count) => count + 1),
+    },
+  ]);
+  return <output data-page-labels={labels} data-page-tab={tab} />;
+}
+
+test("on a focused row a page chord runs: t s opens its tab; after t, a page key that continues no chord does nothing, and j still moves to the next row", async () => {
+  const page = render(<PageKeys />);
+  const shown = (name: string) =>
+    page.container.querySelector("output")?.getAttribute(`data-page-${name}`);
+  try {
+    const given = server();
+    await withTree(given, async ({ row, user }) => {
+      await pick(user, row(R1));
+      await user.keyboard("tl");
+      expect(appKeymap.pending()).toBe("");
+      expect(document.activeElement).toBe(row(R1));
+      expect([shown("tab"), shown("labels")]).toEqual(["conversation", "0"]);
+      await user.keyboard("tj");
+      expect(row(C1).getAttribute("aria-selected")).toBe("true");
+      await user.keyboard("ts");
+      await waitFor(() => expect(shown("tab")).toBe("spec"));
+      expect(shown("labels")).toBe("0");
+      expect(given.sent).toEqual([]);
+    });
+  } finally {
+    page.unmount();
+  }
+});
+
 test("r on a row that is not a proposal opens a new row under it, as Enter and Write under it do; where nothing may stand under the row, and in the new row's field, r opens nothing", async () => {
   const given = server();
   await withTree(given, async ({ row, user }) => {
@@ -1296,7 +1318,7 @@ test("a reader who may not settle sees the proposals and their state, and no act
     const menu = await screen.findByRole("menu");
     expect(
       [...menu.querySelectorAll("[data-tree-menu-act]")].map((each) => each.textContent)
-    ).toEqual([`${TREE_WORDS.menu.fold}←`, `${TREE_WORDS.menu.zoom}.`]);
+    ).toEqual([`${TREE_WORDS.menu.fold}←`, TREE_WORDS.menu.copy, `${TREE_WORDS.menu.zoom}.`]);
   });
 });
 
@@ -1734,14 +1756,18 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
   const given = server();
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.menu.label));
-    await waitFor(() => expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom"]));
+    await waitFor(() =>
+      expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "copy", "zoom"])
+    );
     expect(document.activeElement?.getAttribute("data-tree-menu-act")).toBe("write");
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(row(R1)));
 
     await user.click(button(row(R1), TREE_WORDS.menu.label));
-    await waitFor(() => expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "zoom"]));
+    await waitFor(() =>
+      expect(menuActs()).toEqual(["write", "edit", "indent", "fold", "copy", "zoom"])
+    );
     await user.click(screen.getByRole("menuitem", { name: /^Fold/ }));
     await waitFor(() => expect(drawnRows()).not.toContain(C1));
     expect(screen.queryByRole("menu")).toBeNull();
@@ -1765,6 +1791,42 @@ test("a press on a row's bullet opens its menu: write under it, edit a proposal,
     await user.click(await screen.findByRole("menuitem", { name: /^Write under it/ }));
     await waitFor(() => expect(document.querySelector("[data-tree-line]")).not.toBeNull());
     expect(document.querySelector("[data-tree-line]")?.getAttribute("data-tree-parent")).toBe(R1);
+  });
+});
+
+test("Copy reference in a row's menu copies the row's reference, gives the row the focus and says Copied; a copy the browser refuses says Copy failed on the row", async () => {
+  const given = server();
+  await withTree(given, async ({ row, user }) => {
+    for (const [id, reference] of [
+      [R1, R1_ADDRESS],
+      [POST, `dispatch://${KEY}/comment/${IDS.post}`],
+    ] as const) {
+      await user.click(button(row(id), TREE_WORDS.menu.label));
+      await user.click(await screen.findByRole("menuitem", { name: TREE_WORDS.menu.copy }));
+      await waitFor(async () => expect(await navigator.clipboard.readText()).toBe(reference));
+      await waitFor(() => expect(document.activeElement).toBe(row(id)));
+      await waitFor(() =>
+        expect(document.querySelector("[data-tree-copied]")?.textContent).toBe(
+          TREE_WORDS.notes.copied
+        )
+      );
+    }
+
+    const writeText = spyOn(navigator.clipboard, "writeText").mockRejectedValue(new Error("no"));
+    const execCommand = spyOn(document, "execCommand").mockReturnValue(false);
+    try {
+      await user.click(button(row(R1), TREE_WORDS.menu.label));
+      await user.click(await screen.findByRole("menuitem", { name: TREE_WORDS.menu.copy }));
+      await waitFor(() =>
+        expect(row(R1).querySelector("[data-tree-refusal]")?.textContent).toBe(
+          TREE_WORDS.notes.copyFailed
+        )
+      );
+      expect(document.querySelector("[data-tree-copied]")?.textContent).toBe("");
+    } finally {
+      writeText.mockRestore();
+      execCommand.mockRestore();
+    }
   });
 });
 

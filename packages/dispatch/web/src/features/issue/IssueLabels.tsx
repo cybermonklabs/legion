@@ -7,16 +7,9 @@ import type { ExternalLink } from "../../api/types";
 import { EditorLabels, type LabelChipShape } from "../../components/list/labels";
 import { MultiSelect } from "../../components/MultiSelect";
 import { type PageWords, usePageWords, withoutEllipsis } from "../../components/tooltips";
-import { pagePaperBg } from "../../theme/classes";
-import {
-  pageLineBorder,
-  pageMutedText,
-  secondaryButtonBorder,
-  secondaryButtonDisabledText,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
-} from "../../theme/shell-classes";
+import { pageMutedText } from "../../theme/shell-classes";
 
+const QUIET_TRIGGER = `min-h-11 shrink-0 rounded-md px-1 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 ${pageMutedText} refused:text-page-quiet`;
 const maxLabelLength = 40;
 const maxLabels = 20;
 
@@ -230,15 +223,7 @@ export function IssueLabels({
         searchLabel={removeOnly ? "Search labels" : "Search or create label"}
         selected={selected}
         triggerAriaLabel={triggerName}
-        triggerClassName={
-          variant === "rail"
-            ? `min-h-11 shrink-0 rounded-md px-1 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 ${pageMutedText} refused:text-page-quiet`
-            : `min-h-11 shrink-0 rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 ${
-                page === null
-                  ? `${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder} ${secondaryButtonDisabledText}`
-                  : `${pageLineBorder} ${pagePaperBg} ${pageMutedText} refused:text-page-quiet`
-              }`
-        }
+        {...(variant === "rail" ? { triggerClassName: QUIET_TRIGGER } : { triggerLook: "compact" })}
       >
         {page === null ? triggerText : <span {...page.pageChrome}>{triggerText}</span>}
       </MultiSelect>

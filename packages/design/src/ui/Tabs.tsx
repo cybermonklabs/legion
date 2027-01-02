@@ -214,7 +214,7 @@ export function Tab({
 
 export type TabPanelProps = ComponentPropsWithRef<"div"> & { readonly value: string };
 
-export function TabPanel({ className, id, tabIndex = 0, value, ...props }: TabPanelProps) {
+export function TabPanel({ className, id, value, ...props }: TabPanelProps) {
   const { selected, setPanelId, tabId } = useTabs();
   const paletteMark = usePaletteMark();
   const ownId = useId();
@@ -231,7 +231,6 @@ export function TabPanel({ className, id, tabIndex = 0, value, ...props }: TabPa
       data-design-focus=""
       id={panelId}
       role="tabpanel"
-      tabIndex={tabIndex}
     />
   );
 }

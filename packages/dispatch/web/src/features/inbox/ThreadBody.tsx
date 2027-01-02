@@ -1,28 +1,3 @@
-import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
-import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import {
-  type QueryClient,
-  type UseQueryResult,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import {
-  type ComponentProps,
-  createContext,
-  memo,
-  type ReactNode,
-  useContext,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
-
-import { askRefusals } from "../../api/ask-refusals";
-import { api } from "../../api/client";
-import { agentMessagesQuery } from "../../api/queries";
-import { useFailedRead } from "../../api/query-client";
 import type {
   Actor,
   Artifact,
@@ -34,7 +9,34 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
   OpenAskOwner,
-} from "../../api/types";
+} from "@legion/contracts";
+import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import {
+  type QueryClient,
+  type UseQueryResult,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
+import {
+  type ComponentProps,
+  createContext,
+  lazy,
+  memo,
+  type ReactNode,
+  Suspense,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { askRefusals } from "../../api/ask-refusals";
+import { issueCheckInQuery, threadRemindersQuery } from "../../api/check-ins";
+import { api } from "../../api/client";
+import { agentMessagesQuery } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import { afterComponents } from "../../components/after-components";
 import { dsMinHeight } from "../../components/design-controls";
 import { ownStopOf } from "../../components/focus-place";
@@ -121,6 +123,11 @@ import { ReadHoldContext, ReadLandingContext } from "../writes/read-hold";
 import { AskCard, type AskCardHead } from "./AskCard";
 import { AskCardHeadFrame } from "./AskCardHeadFrame";
 import { answerDraft } from "./answer-drafts";
+import {
+  type CheckInLines,
+  checkInLinesByTurn,
+  NO_CHECK_IN_LINES,
+} from "./check-ins/check-in-lines";
 import { type FirstRead, firstRead, firstReadOfItem } from "./first-read";
 import { useInboxAskRead, useInboxOpenRead, useInboxOpenResult } from "./inbox-open-timing";
 import { INBOX_THREAD_SEND } from "./inbox-row";
@@ -136,23 +143,33 @@ import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
 import { TurnLanding } from "./turn-landing";
 import { UnreadDot } from "./UnreadDot";
 
-type TurnNote =
-  | { readonly live: ComponentProps<typeof LiveTurnNote> }
-  | ComponentProps<typeof CommentTurnNote>;
+const CheckInDivider = lazy(() =>
+  import("./check-ins/CheckInDivider").then((module) => ({ default: module.CheckInDivider }))
+);
 
-export interface ThreadTurn {
+const CheckInFoot = lazy(() =>
+  import("./check-ins/CheckInFoot").then((module) => ({ default: module.CheckInFoot }))
+);
+
+interface TurnFacts {
   readonly id: string;
   readonly author: Actor;
   readonly body: string;
   readonly created_at: string;
-  readonly kind: "comment" | "message";
   readonly issue: string | null;
   readonly questionDocument: string | null | undefined;
   readonly deleted: PostDeletion | null;
   readonly edited: string | null;
   readonly tree?: DisplayTree;
-  readonly note?: TurnNote;
 }
+
+type LiveNote = ComponentProps<typeof LiveTurnNote>;
+
+export type ThreadTurn = TurnFacts &
+  (
+    | { readonly kind: "comment"; readonly note?: ComponentProps<typeof CommentTurnNote> }
+    | { readonly kind: "message"; readonly note?: LiveNote }
+  );
 
 export type TurnActions = (turn: ThreadTurn) => ReactNode;
 
@@ -295,12 +312,11 @@ const ThreadTurnView = memo(function ThreadTurnView({
   }, [landing]);
   const read = isRead(turn);
   const actions = read ? turnActions?.(turn) : undefined;
-  const note = read ? turn.note : undefined;
   const drawnNote =
-    note === undefined ? undefined : "live" in note ? (
-      <LiveTurnNote {...note.live} />
+    !read || turn.note === undefined ? undefined : turn.kind === "message" ? (
+      <LiveTurnNote {...turn.note} />
     ) : (
-      <CommentTurnNote {...note} />
+      <CommentTurnNote {...turn.note} />
     );
   const whole = read || !turn.piece;
   const framed = useContext(FramedThread);
@@ -447,7 +463,8 @@ function ThreadEarlierReplies({
       framed={framed}
       onToggle={() => setDrawn((current) => (current === null ? 0 : null))}
       open={drawn !== null}
-      replies={(id) => (
+    >
+      {(id) => (
         <ReadTogether interactive waiting={false}>
           <div
             aria-busy={(drawn ?? 0) < total}
@@ -463,7 +480,7 @@ function ThreadEarlierReplies({
           </div>
         </ReadTogether>
       )}
-    />
+    </EarlierReplies>
   );
 }
 
@@ -505,6 +522,8 @@ const BOX_BEFORE_READ = "data-reply-box-before-read";
 
 function ThreadTurns({
   boxBeforeRead = false,
+  checkInFoot,
+  checkInLines = NO_CHECK_IN_LINES,
   children,
   marked,
   opening,
@@ -517,6 +536,8 @@ function ThreadTurns({
   unread,
 }: {
   boxBeforeRead?: boolean;
+  checkInFoot?: ComponentProps<typeof CheckInFoot> | undefined;
+  checkInLines?: CheckInLines;
   children?: ReactNode;
   marked?: { readonly id: string | undefined; readonly ref: DwellRef };
   opening: FirstRead | undefined;
@@ -563,26 +584,39 @@ function ThreadTurns({
     if (unreadFrom !== null) placeInView(unreadFrom, { block: "start" });
   }, [openAt]);
   const firstUnreadId = [root, ...shown].find((turn) => unread.has(turn.id))?.id;
-  const turnView = (turn: RootTurn): ReactNode => (
-    <div
-      data-inbox-reply={turn.id}
-      key={turn.id}
-      ref={turn.id === firstUnreadId ? firstUnread : undefined}
-    >
-      <div ref={marked !== undefined && turn.id === marked.id ? marked.ref : undefined}>
-        <ThreadTurnView
-          elementTiming={turn === root ? mark : undefined}
-          first={turn.id === firstUnreadId}
-          landing={turn.id === landOn}
-          root={turn === root}
-          threadOn={threadOn}
-          turn={turn}
-          turnActions={turnActions}
-          unread={unread.has(turn.id)}
-        />
+  const turnView = (turn: RootTurn): ReactNode => {
+    const after = checkInLines.get(turn.id);
+    const above = composerFirst && turn !== root;
+    const newest = marked !== undefined && turn.id === marked.id;
+    const lines =
+      after === undefined ? null : (
+        <Suspense fallback={null}>
+          <CheckInDivider reminders={after} unanswered={newest} />
+        </Suspense>
+      );
+    return (
+      <div
+        data-inbox-reply={turn.id}
+        key={turn.id}
+        ref={turn.id === firstUnreadId ? firstUnread : undefined}
+      >
+        {above ? lines : null}
+        <div ref={newest ? marked.ref : undefined}>
+          <ThreadTurnView
+            elementTiming={turn === root ? mark : undefined}
+            first={turn.id === firstUnreadId}
+            landing={turn.id === landOn}
+            root={turn === root}
+            threadOn={threadOn}
+            turn={turn}
+            turnActions={turnActions}
+            unread={unread.has(turn.id)}
+          />
+        </div>
+        {above ? null : lines}
       </div>
-    </div>
-  );
+    );
+  };
   const fold = (
     <ThreadEarlierReplies folded={folded} key={`earlier-replies:${threadId}`}>
       {turnView}
@@ -597,6 +631,12 @@ function ThreadTurns({
       >
         {composer}
       </div>
+    );
+  const foot =
+    checkInFoot === undefined ? null : (
+      <Suspense fallback={null}>
+        <CheckInFoot {...checkInFoot} />
+      </Suspense>
     );
   const inFlow = held ? null : box;
   const awaitsReplyBox = columnThread && opening?.failed === false && root.deleted === null;
@@ -634,9 +674,11 @@ function ThreadTurns({
         </div>
       )}
       {composerFirst ? inFlow : fold}
+      {composerFirst ? foot : null}
       {shown.length === 0 ? null : (
         <div className={framed ? "space-y-4" : "space-y-2"}>{shown.map(turnView)}</div>
       )}
+      {composerFirst ? null : foot}
       {composerFirst ? fold : inFlow}
       {held && (box !== null || awaitsReplyBox) ? (
         <HeldFoot held>{box ?? <div aria-hidden="true" className={REPLY_BOX_ROOM} />}</HeldFoot>
@@ -715,6 +757,8 @@ function useAgentThreadRead(
 }
 
 function QuotableReplyThread({
+  checkInFoot,
+  checkInLines,
   children,
   opening,
   openAtFirstUnread,
@@ -726,6 +770,8 @@ function QuotableReplyThread({
   thread,
   turnActions,
 }: {
+  checkInFoot?: ComponentProps<typeof CheckInFoot> | undefined;
+  checkInLines?: CheckInLines;
   children: ReactNode;
   opening: FirstRead | undefined;
   openAtFirstUnread: boolean;
@@ -757,6 +803,8 @@ function QuotableReplyThread({
     >
       <ThreadTurns
         boxBeforeRead={root === undefined}
+        checkInFoot={checkInFoot}
+        checkInLines={checkInLines}
         marked={{ id: newest?.id, ref: markNewest }}
         opening={opening}
         stale={stale}
@@ -812,8 +860,30 @@ function CommentThreadBody({
   );
   const root = read?.comment;
   const known = root ?? (gone ? undefined : rootOfRow(thread));
+  const checkIn = useQuery({
+    ...issueCheckInQuery(issueKey ?? ""),
+    enabled: issueKey !== undefined && thread.check_in !== undefined,
+  }).data?.check_in;
+  const hereCheckIn = checkIn?.thread_id === thread.thread_id ? checkIn : undefined;
+  const reminders = useQuery({
+    ...threadRemindersQuery(issueKey ?? "", thread.thread_id),
+    enabled: issueKey !== undefined && hereCheckIn !== undefined,
+  }).data;
+  const checkInLines = useMemo(
+    () =>
+      root === undefined || hereCheckIn === undefined || reminders === undefined
+        ? NO_CHECK_IN_LINES
+        : checkInLinesByTurn([root, ...(read?.replies ?? [])], reminders),
+    [hereCheckIn, read?.replies, reminders, root]
+  );
   return (
     <QuotableReplyThread
+      checkInFoot={
+        issueKey === undefined || hereCheckIn === undefined
+          ? undefined
+          : { checkIn: hereCheckIn, issueKey }
+      }
+      checkInLines={checkInLines}
       opening={opening}
       openAtFirstUnread={openAtFirstUnread}
       owner={owner}
@@ -912,7 +982,7 @@ function commentTurn(comment: CommentWithTrees, threadId: string): ThreadTurn {
   };
 }
 
-function messageTurn(message: MessageWithTrees, note?: TurnNote): ThreadTurn {
+function messageTurn(message: MessageWithTrees, note?: LiveNote): ThreadTurn {
   return {
     author: message.author,
     body: message.body,
@@ -1220,10 +1290,7 @@ function AgentThreadBody({
           reply.author.kind === "session" &&
           reply.author.id === sessionId
       );
-    return messageTurn(
-      message,
-      noted ? { live: { answered, refused, sessionId, withdrawn } } : undefined
-    );
+    return messageTurn(message, noted ? { answered, refused, sessionId, withdrawn } : undefined);
   };
   const turns = read === undefined ? [] : [read.message, ...(read.replies ?? [])].map(turn);
   const noDelivery = noDeliveryLine(agent === undefined ? [] : deliveryCapabilities(agent));

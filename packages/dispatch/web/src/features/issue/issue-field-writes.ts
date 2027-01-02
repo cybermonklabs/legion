@@ -24,14 +24,9 @@ import { placeInNewLanes } from "../project/board-lanes";
 import type { BoardMoveVariables } from "../project/board-moves";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { KeyedPress } from "../writes/useKeyedWrite";
-import {
-  defineWriteKind,
-  isLive,
-  type Write,
-  type WriteOutcome,
-  type Writes,
-  writesOf,
-} from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { isLive, type Write, type WriteOutcome } from "../writes/write-rows";
+import { defineWriteKind, type Writes } from "../writes/write-store";
 import {
   answeredLooks,
   answeredMoments,

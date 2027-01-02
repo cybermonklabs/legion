@@ -8,6 +8,7 @@ import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import type { IssueFrameProps, IssuePageFrame } from "../issue/issue-frame";
 import { openedOnNewPage } from "../refs/page-routes";
 import { useSelectionBarKeys } from "../threads/quote-reply";
+import { DecisionsPartsPanel } from "./DecisionsPartsPanel";
 import { DrawerDock } from "./DrawerDock";
 import { useDrawerPage } from "./drawer-page";
 import { ChildrenSection } from "./IssueChildrenSection";
@@ -42,6 +43,7 @@ function NewIssueFrame({ beside, head, over, route }: IssueFrameProps): ReactNod
 }
 
 export const NEW_FRAME: IssuePageFrame = {
+  Decisions: DecisionsPartsPanel,
   Frame: NewIssueFrame,
   OverPanels: ChildrenSection,
   TabRow: NewIssueTabs,

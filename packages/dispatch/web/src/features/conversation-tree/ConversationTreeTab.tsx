@@ -19,9 +19,10 @@ import { api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { askThreadQuery, issueAsksQuery, whoAmIQuery } from "../../api/queries";
 import { KeptSelection } from "../../components/KeptSelection";
 import { QueryError } from "../../components/QueryError";
+import { copyText } from "../../lib/clipboard";
 import { useNearCards } from "../../lib/near-cards";
 import { mayChangeAnswer } from "../ask-body/answer-change";
-import { whatScrolls } from "../doc/readers-place";
+import { whatScrollsAt } from "../doc/readers-place";
 import { askOptionForKey } from "../inbox/option-digits";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { KEY_REPORTS } from "../issue-page/page-structure";
@@ -68,6 +69,7 @@ import { type LineHands, TreeLineItem } from "./TreeLine";
 import { TreeMap } from "./TreeMap";
 import { TreeRefreshLine } from "./TreeRefreshLine";
 import { READING_PAPER, type RowAct, type RowHands, rowDomId, TreeRowItem } from "./TreeRow";
+import { useReaderFirst, useTreeAfterAsks } from "./tree-first-paint";
 import {
   drawnItems,
   editedRow,
@@ -97,14 +99,16 @@ import {
 } from "./tree-lines";
 import { TreeTitlesProvider, useTreeTitles } from "./tree-names";
 import { useTreePoint } from "./tree-point";
+import { rowReference } from "./tree-reference";
 import { askAgain, commentAgain } from "./tree-remake";
 import { useOfferTreeReply, useTreeReplyPending } from "./tree-reply";
 import { keepStanding } from "./tree-standing";
+import { treeThreadMarks } from "./tree-thread-read";
 import { type TreeTurn, useTurnLanding } from "./tree-turn";
 import { TREE_WORDS } from "./tree-words";
 import { crumbTrail, crumbWords, zoomedItems } from "./tree-zoom";
 import { useClosedIssueLines } from "./useClosedIssueLines";
-import { treeReadError, useConversationTree } from "./useConversationTree";
+import { treeReadError } from "./useConversationTree";
 import { type NodePlace, useNodeActs } from "./useNodeActs";
 import { useTreeKeys } from "./useTreeKeys";
 import { useTreeLines } from "./useTreeLines";
@@ -113,7 +117,7 @@ const TAP_TWICE = "(max-width: 79.99rem)";
 const TOUCH_FIRST = "(pointer: coarse)";
 
 function scrollerOf(element: HTMLElement): HTMLElement | null {
-  const box = whatScrolls(element);
+  const box = whatScrollsAt(element);
   if (box !== null) return box;
   const page = document.scrollingElement;
   return page instanceof HTMLElement && page.scrollHeight > page.clientHeight ? page : null;
@@ -155,7 +159,8 @@ function ReadersTree({
   contentsInSheet = false,
   reader,
 }: TreeTabProps & { readonly reader: string }): ReactNode {
-  const read = useConversationTree(issueKey, visible);
+  const read = useTreeAfterAsks(issueKey, visible);
+  const first = useReaderFirst(read.first !== undefined, scrollerOf);
   const titles = useTreeTitles(issueKey, read.nodes);
   const maySettle = !isClosed && read.first?.may_settle === true;
   const mayWrite = !isClosed && read.first?.may_write === true;
@@ -231,6 +236,7 @@ function ReadersTree({
   standing.current = nodes;
   const tree = useMemo(() => assembleTree(nodes), [nodes]);
   treeNow.current = tree;
+  const threadMarks = useMemo(() => treeThreadMarks(tree), [tree]);
   const [selected, setSelected] = useState<string | null>(null);
   const [told, setTold] = useState<string | null>(null);
   if (told !== null && told !== selected) setTold(null);
@@ -238,6 +244,7 @@ function ReadersTree({
   const [answering, setAnswering] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
   const [menuRow, setMenuRow] = useState<string | null>(null);
+  const [copySaid, setCopySaid] = useState("");
   const liveNow = useRef(lines.live);
   liveNow.current = lines.live;
   const editingRow = lines.live === null ? undefined : rowOfLineKey(lines.live);
@@ -367,13 +374,13 @@ function ReadersTree({
     if (element === null) return;
     setShowing(null);
     if (!showing.into) {
-      focusRow(showing.id, true);
+      focusRow(showing.id, !first.scrolled(element));
       return;
     }
     element.focus({ preventScroll: true });
     (tab?.querySelector("[data-tree-crumbs]") ?? element).scrollIntoView({ block: "start" });
     afterOwnScroll.current();
-  }, [focusRow, itemOf, showing, tab]);
+  }, [first, focusRow, itemOf, showing, tab]);
 
   useLayoutEffect(() => {
     if (cameBack === null || !itemOf.has(cameBack)) return;
@@ -463,11 +470,12 @@ function ReadersTree({
           : (turnRow ?? hereOf(tree, reader, maySettle));
       if (id !== undefined) {
         setSelected(id);
-        focusRowSoon(id, !theReaderCameBack());
+        first.focusSoon(rowDomId(id), (scroll) => focusRow(id, scroll && !theReaderCameBack()));
       }
     }
   }, [
-    focusRowSoon,
+    first,
+    focusRow,
     lines,
     maySettle,
     mayWrite,
@@ -489,8 +497,8 @@ function ReadersTree({
     }
     if (!visible || target === shownTarget.current || !tree.rows.has(target)) return;
     shownTarget.current = target;
-    if (!theReaderCameBack()) showRow(target);
-  }, [showRow, target, tree.rows, visible]);
+    if (!theReaderCameBack() && !first.chose()) showRow(target);
+  }, [first, showRow, target, tree.rows, visible]);
 
   const shownTurn = useRef<string | undefined>(undefined);
   const turnId = turn?.id;
@@ -1079,6 +1087,17 @@ function ReadersTree({
           zoomTo(id);
           return;
         }
+        if (act === "copy") {
+          select(id, false);
+          const reference = rowReference(row.node, issueKey);
+          if (reference === undefined) return;
+          setCopySaid("");
+          void copyText(reference).then((copied) => {
+            acts.say(id, copied ? undefined : TREE_WORDS.notes.copyFailed);
+            setCopySaid(copied ? TREE_WORDS.notes.copied : "");
+          });
+          return;
+        }
         if (act === "edit") {
           startEdit(row);
           return;
@@ -1116,6 +1135,7 @@ function ReadersTree({
       acts,
       deleteRow,
       focusRowSoon,
+      issueKey,
       leaveRow,
       moveRow,
       openBeside,
@@ -1461,6 +1481,9 @@ function ReadersTree({
         words: folded.has(row.id) ? TREE_WORDS.menu.unfold : TREE_WORDS.menu.fold,
       });
     }
+    if (rowReference(row.node, issueKey) !== undefined) {
+      items.push({ act: "copy", words: TREE_WORDS.menu.copy });
+    }
     items.push({ act: "zoom", keys: ".", words: TREE_WORDS.menu.zoom });
     return items;
   };
@@ -1588,6 +1611,7 @@ function ReadersTree({
                             serves={serves.get(row.id) ?? NO_SERVES}
                             siblings={siblings.length}
                             tabStop={tabStop === item.id}
+                            threadRead={threadMarks.get(row.id)}
                             told={told === item.id ? KEY_REPORTS.agents_thread : undefined}
                             unsaved={unsavedRows.has(row.id)}
                           />
@@ -1600,6 +1624,9 @@ function ReadersTree({
                 </div>
               </div>
             </div>
+            <span className="sr-only" data-tree-copied="" role="status">
+              {copySaid}
+            </span>
           </div>
         </TreeTitlesProvider>
       </TreeRowWordsHeld>

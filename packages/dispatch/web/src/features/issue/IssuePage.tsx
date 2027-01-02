@@ -24,6 +24,7 @@ import { useFailedRead } from "../../api/query-client";
 import type { Artifact, IssueDetails } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { KeptPanel } from "../../components/KeptPanel";
+import { LoadingLine } from "../../components/LoadingLine";
 import { asksForDocument } from "../../components/list-pane/row-pane-keys";
 import { QueryError } from "../../components/QueryError";
 import { useKeptElement } from "../../components/useKeptElement";
@@ -75,7 +76,7 @@ import {
 import { DecisionsPanel } from "./DecisionsPanel";
 import { useDocumentsDrawn } from "./documents-drawn";
 import { ItemMatchList } from "./ItemMatchList";
-import type { IssueHead, IssuePageFrame } from "./issue-frame";
+import type { DecisionsParts, IssueHead, IssuePageFrame } from "./issue-frame";
 import { stateForIssue } from "./pins";
 import { SpecToolbar } from "./SpecToolbar";
 import { type TabChord, tabBindings } from "./tab-chords";
@@ -328,6 +329,7 @@ function useBodyUnderDetails(address: IssueRoute, detailsHoldHistory: boolean): 
 }
 
 function IssueDetail({
+  Decisions,
   Frame,
   OverPanels,
   TabRow,
@@ -535,7 +537,7 @@ function IssueDetail({
     );
   }
   if (issue.isPending || state.isPending || landing?.kind === "pending" || waitsOnThreads) {
-    return framed(<p className={textMutedOnCanvas}>Loading issue…</p>);
+    return framed(<LoadingLine>Loading issue…</LoadingLine>);
   }
   if (issue.data === undefined) {
     return framed(
@@ -619,6 +621,15 @@ function IssueDetail({
     ) : null;
 
   const decisionsInTree = treeView("decisions");
+  const decisionsPanel = (parts?: DecisionsParts) => (
+    <DecisionsPanel
+      besideTree={treeViews !== "today"}
+      artifacts={issue.data?.artifacts ?? []}
+      isClosed={isClosed}
+      issueKey={issueKey}
+      parts={parts}
+    />
+  );
 
   return framed(
     <>
@@ -785,12 +796,11 @@ function IssueDetail({
       >
         {decisionsInTree}
         {activatedTabs.decisions && treeViews !== "wait" ? (
-          <DecisionsPanel
-            besideTree={treeViews !== "today"}
-            artifacts={issue.data?.artifacts ?? []}
-            isClosed={isClosed}
-            issueKey={issueKey}
-          />
+          Decisions === undefined ? (
+            decisionsPanel()
+          ) : (
+            <Decisions issueKey={issueKey}>{decisionsPanel}</Decisions>
+          )
         ) : null}
       </KeptPanel>
       {activatedTabs.threads ? (

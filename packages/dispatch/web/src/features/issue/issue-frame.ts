@@ -1,8 +1,36 @@
-import type { Artifact, IssueDetails, UserIssueState } from "@legion/contracts";
-import type { ComponentType } from "react";
+import type { Artifact, DecisionEntry, IssueDetails, UserIssueState } from "@legion/contracts";
+import type { ComponentType, ReactNode } from "react";
 import type { DashboardPage } from "../dashboard/WaitingList";
 import type { IssueRoute, IssueTab } from "../refs/page-routes";
+import type { DecisionPartRules } from "./decision-parts";
 import type { IssueTabRowProps } from "./issue-tab-list";
+
+export type { DecisionChangeBy, DecisionPartRules } from "./decision-parts";
+
+export interface DecisionsPartsWords {
+  readonly agents: (count: number) => string;
+  readonly open_questions: string;
+  readonly others: string;
+  readonly review: string;
+  readonly yours: string;
+}
+
+export interface DecisionBesideProps {
+  readonly children: ReactNode;
+  readonly entry: DecisionEntry;
+}
+
+export interface DecisionsParts {
+  readonly Beside: ComponentType<DecisionBesideProps>;
+  readonly ready: boolean;
+  readonly rules: DecisionPartRules;
+  readonly words: DecisionsPartsWords;
+}
+
+export interface DecisionsPartsSourceProps {
+  readonly children: (parts: DecisionsParts) => ReactNode;
+  readonly issueKey: string;
+}
 
 export interface IssueHead {
   readonly issue: IssueDetails;
@@ -31,6 +59,7 @@ export interface IssueFrameProps {
  * page gives it, and holds no panel, so a change of frame leaves the panels mounted.
  */
 export interface IssuePageFrame {
+  readonly Decisions?: ComponentType<DecisionsPartsSourceProps>;
   readonly Frame: ComponentType<IssueFrameProps>;
   /** What stands between the tabs and the panels. */
   readonly OverPanels?: ComponentType<IssueOverPanelsProps>;

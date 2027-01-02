@@ -1,4 +1,5 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
+import type { Comment, MyReplyRow } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the roving-focus case dispatches a keydown in the same act as the blur, and the narrow page's history Back is a bare click with no pointer press, as the browser's own Back is to the page.
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -12,7 +13,6 @@ import { endWindowScroll } from "../../__tests__/scroll-box";
 import { answerInboxDismisses } from "../../__tests__/send-answers";
 import { api } from "../../api/client";
 import { dismissedThreadsQuery } from "../../api/queries";
-import type { Comment, MyReplyRow } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { DIALOG_SCOPE } from "../shell/keymap";

@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -78,6 +79,7 @@ type handoffRecordsLive struct {
 	recoveredWork                               string
 	tested                                      report.Receipt
 	testPull, roundsPull                        handoffRecordsPull
+	roundsObservation                           atomic.Pointer[handoffRecordsPull]
 }
 
 //nolint:paralleltest // it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
@@ -325,7 +327,8 @@ func (r *handoffRecordsLive) seed() {
 		head: headCommit(r.a7, "test round"), base: headCommit(r.a7, "base tip")}
 	r.roundsPull = handoffRecordsPull{number: r.testPull.number + 1, branch: claim.IssueBranch(r.renew),
 		head: headCommit(r.renew, "round 1"), base: r.testPull.base}
-	r.github = handoffRecordsDaemonGitHub(t, "", 0, nil, r.testPull)
+	r.roundsObservation.Store(&r.roundsPull)
+	r.github = handoffRecordsDaemonGitHub(t, "", 0, nil, r.testPull, r.roundsObservation.Load)
 	r.seedLegacyWorker(r.a3, phase.Planning, claim.RolePlanner)
 	r.seedLegacyWorker(r.a10, phase.Planning, claim.RolePlanner)
 	r.seedLegacyWorker(r.a7, phase.Testing, claim.RoleTester)
@@ -347,12 +350,15 @@ func (d *handoffDispatch) seedCheckPull(ctx context.Context, project, issue stri
 	tag, err := db.Exec(ctx, `insert into pull_request_heads
 		(repo, number, head_sha, head_ref, base_ref, base_sha, state, issue_key, title, url,
 		 attribution_source, attribution_complete, event_at, checked_at, verified_head_repository,
-		 verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id)
+		 verified_repository_head_sha, verified_repository_event_at, pull_repository_id, pull_request_id,
+		 verified_repository_pull_repository_id, verified_repository_pull_request_id)
 		values ($1, $2, $3, $4, 'main', $5, 'open', $6, $7, $8, 'title_body', true, now(), now(),
-		 $1, $3, now(), 3570, $9)
+		 $1, $3, now(), 3570, $9, 3570, $9)
 		on conflict (repo, number) do update set head_sha = excluded.head_sha, event_at = excluded.event_at,
 		 checked_at = excluded.checked_at, verified_repository_head_sha = excluded.verified_repository_head_sha,
-		 verified_repository_event_at = excluded.verified_repository_event_at
+		 verified_repository_event_at = excluded.verified_repository_event_at,
+		 verified_repository_pull_repository_id = excluded.verified_repository_pull_repository_id,
+		 verified_repository_pull_request_id = excluded.verified_repository_pull_request_id
 		where pull_request_heads.issue_key = excluded.issue_key`, liveRepo, pull.number, pull.head, pull.branch, pull.base, issue,
 		issue+" handoff fixture", fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull.number), int64(pull.number))
 	if err != nil || tag.RowsAffected() != 1 {
@@ -360,6 +366,23 @@ func (d *handoffDispatch) seedCheckPull(ctx context.Context, project, issue stri
 	}
 	if _, err := db.Exec(ctx, `select check_states_owe($1)`, issue); err != nil {
 		t.Fatalf("queue the check projection of the scratch GitHub head: %v", err)
+	}
+}
+
+func (d *handoffDispatch) seedTaskPullBinding(ctx context.Context, issue, task string, number int) {
+	d.t.Helper()
+	db, err := pgx.Connect(ctx, d.database)
+	if err != nil {
+		d.t.Fatal(err)
+	}
+	defer db.Close(ctx)
+	tag, err := db.Exec(ctx, `insert into workflow_task_pull_requests
+		(repo, number, issue_key, task_key, original_branch, original_repository_id, original_pull_request_id)
+		select repo, number, issue_key, $4, head_ref, pull_repository_id, pull_request_id
+		from pull_request_heads where repo = $1 and number = $2 and issue_key = $3`,
+		liveRepo, number, issue, task)
+	if err != nil || tag.RowsAffected() != 1 {
+		d.t.Fatalf("bind the scratch GitHub pull #%d to %s on %s: %d rows, %v", number, task, issue, tag.RowsAffected(), err)
 	}
 }
 
@@ -674,6 +697,7 @@ func (r *handoffRecordsLive) rounds() {
 	check := dispatch.WorkflowTask{ID: "test", Role: "tester", Agent: "tester", Type: "testing",
 		Merges: new(false), Needs: []string{"work"}, Attests: []string{"work"}}
 	first := r.importHandoffWorker(firstWorker, work, check)
+	r.dispatch.seedTaskPullBinding(t.Context(), r.renew, first.Task, pull.number)
 	r.awaitImportedHandoffPrompt(firstWorker, first)
 	facts := report.Facts{Summary: "Implemented round 1.", Commit: firstHead, Body: string(headBody(r.renew, "implement", firstHead))}
 	r.stageImportedReport(firstWorker, facts)
@@ -695,6 +719,7 @@ func (r *handoffRecordsLive) rounds() {
 	}
 	secondHead := headCommit(r.renew, "round 2")
 	pull.head = secondHead
+	r.roundsObservation.Store(new(pull))
 	r.dispatch.seedCheckPull(t.Context(), r.cfg.Project, r.renew, pull)
 	two := r.submitNativeHandoff(second, "implement", 2, report.Facts{
 		Summary: "Implemented round 2.", Commit: secondHead, Body: string(headBody(r.renew, "implement", secondHead)),
@@ -2062,7 +2087,7 @@ func (d *handoffDispatch) latest(key, word string) handoffRecord {
 	return page.Items[0]
 }
 
-func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *handoffRecordsHead, reviewed handoffRecordsPull) string {
+func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *handoffRecordsHead, reviewed handoffRecordsPull, additional ...func() *handoffRecordsPull) string {
 	t.Helper()
 	repository := "/repos/" + liveRepo
 	core := newRigGitHubCore(t, reviewed.base)
@@ -2071,10 +2096,29 @@ func handoffRecordsDaemonGitHub(t *testing.T, branch string, number int, head *h
 	routes := http.NewServeMux()
 	core.registerRoutes(routes, repository)
 	return githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if head == nil && r.Method == http.MethodGet {
+			for _, read := range additional {
+				pull := read()
+				path := repository + "/pulls/" + strconv.Itoa(pull.number)
+				switch r.URL.Path {
+				case path:
+					issue := strings.ToUpper(strings.TrimPrefix(pull.branch, "legion/"))
+					_, _ = fmt.Fprintf(w, `{"id":%d,"number":%d,"state":"open","title":%q,"body":%q,"html_url":%q,"updated_at":%q,"user":{"login":"worker"},"head":{"ref":%q,"sha":%q,"repo":{"id":3570,"full_name":%q}},"base":{"ref":"main","sha":%q,"repo":{"id":3570,"full_name":%q}},"mergeable":true,"mergeable_state":"clean"}`,
+						pull.number, pull.number, issue, "Dispatch: "+issue, fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull.number), time.Now().UTC().Format(time.RFC3339Nano),
+						pull.branch, pull.head, liveRepo, pull.base, liveRepo)
+					return
+				case path + "/commits":
+					_, _ = fmt.Fprintf(w, `[{"sha":%q}]`, pull.head)
+					return
+				}
+			}
+		}
 		rest, isRepository := strings.CutPrefix(r.URL.Path, "/repos/")
 		switch parts := strings.Split(rest, "/"); {
 		case head == nil && r.Method == http.MethodGet && r.URL.Path == "/app":
 			_, _ = io.WriteString(w, `{"id":77,"slug":"dispatch-scratch"}`)
+		case head == nil && r.Method == http.MethodGet && r.URL.Path == "/app/hook/deliveries":
+			_, _ = io.WriteString(w, "[]")
 		case head == nil && r.Method == http.MethodGet && r.URL.Path == repository+"/actions/workflows":
 			_, _ = io.WriteString(w, `{"total_count":0,"workflows":[]}`)
 		case r.Method == http.MethodGet && isRepository && len(parts) == 2:

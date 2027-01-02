@@ -2,6 +2,8 @@ import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
 import {
   buttonControlLook,
   buttonLook,
+  COMPACT_SECONDARY,
+  HELD,
   hasSharedLook,
   type SharedLook,
   type StandardButtonVariant,
@@ -19,11 +21,6 @@ type OwnLookVariant = "secondary-compact" | "secondary-small" | LinkVariant;
 export type ButtonVariant = SharedLook | OwnLookVariant | "inline";
 export type TextVariant = "text" | "text-muted" | "text-inherit";
 export type TextCorner = "lg" | "full";
-
-const HELD =
-  "aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled";
-
-const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent ${HELD}`;
 
 const SMALL_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-6 items-center justify-center gap-1.5 rounded-[7px] border text-xs leading-5 font-medium md:min-h-0 md:py-px border-border bg-surface text-text-muted ${HELD}`;
 
@@ -159,7 +156,7 @@ const INLINE_RETRY = {
 function pressButtonLook(all: PressButtonProps): string {
   if (all.variant === "inline") {
     return all.presentation === "show-more"
-      ? "text-xs font-medium underline text-page-muted aria-disabled:opacity-50"
+      ? `${CONTROL_TARGET} text-xs font-medium underline text-page-muted aria-disabled:opacity-50`
       : INLINE_RETRY[all.surface];
   }
   const look = pressLook(
