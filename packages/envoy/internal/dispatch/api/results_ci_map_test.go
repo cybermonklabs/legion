@@ -14,7 +14,9 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -27,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const (
@@ -666,11 +669,15 @@ func storeUndecodableCIChecksMap(t *testing.T, database *store.Store) {
 // of acme/widgets and #9 of acme/infra, where GitHub lists a pass of go-checks at each and the
 // listener's record holds the facts of its suite. Where the version of acme/widgets's map its head
 // row names does not decode, c1 is unread for read_failed at each head, naming the map's error,
-// GitHub is asked for neither head's check runs, and the read answers.
+// GitHub is asked for neither head's check runs, and the read answers. The one statement that read
+// every repository's map failed once, so each read writes one cause line for it, naming no head.
 func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecksInLegacyMode(t *testing.T) {
 	t.Parallel()
 	github := newLegacyEachHeadGitHub()
-	handler, database, _ := resultsLegacyOfHeads(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, github)
+	logged := &logtest.Buffer{}
+	options := resultsGitHubOfHeadsOptions(t, map[string]bool{"acme/widgets": true, "acme/infra": true}, github)
+	options.logger = slog.New(slog.NewJSONHandler(logged, nil))
+	handler, database, _, _ := newRegisteredTestServer(t, options)
 	issue := issueInRepository(t, handler, "RESMD", "acme/widgets", "A map that does not decode")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciEachHeadVerification)
 	writeHead(t, database, "acme/widgets", 70, ciEachHeadH1, "open", issue.Key)
@@ -695,6 +702,27 @@ func TestAStoredMapThatDoesNotDecodeIsAFailedReadOfEveryHeadsChecksInLegacyMode(
 	for _, head := range []struct{ repo, sha string }{{"acme/widgets", ciEachHeadH1}, {"acme/infra", ciEachHeadH3}} {
 		if asked := github.requests(head.repo, head.sha); asked != 0 {
 			t.Errorf("GitHub was asked %d times for the check runs of %s at %s, want never: no map was read", asked, head.repo, head.sha)
+		}
+	}
+	lines := map[string]int{}
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		if line["msg"] != resultsCauseMessage || line["dependency"] != dependencyCIMaps {
+			continue
+		}
+		id, _ := line["log_id"].(string)
+		lines[id]++
+		_, repo := line["repo"]
+		_, commit := line["commit"]
+		if repo || commit || !slices.Equal(causeChecks(line), []string{"c1"}) {
+			t.Errorf("the failed read of the CI checks maps wrote the line %v, want one naming c1 and no head", line)
+		}
+	}
+	if len(lines) == 0 {
+		t.Fatalf("no read wrote a line naming the failed read of the CI checks maps:\n%s", logged.String())
+	}
+	for id, count := range lines {
+		if count != 1 {
+			t.Errorf("the read %q wrote %d lines naming its one failed read of the CI checks maps, want one", id, count)
 		}
 	}
 }

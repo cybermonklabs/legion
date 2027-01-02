@@ -243,13 +243,13 @@ func eventBridgeCIAnswer(ctx context.Context, pool *store.Pool, verified bool, s
 func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords, check displaymodel.CheckBlock,
 	name string, at delivery.NewestHead, ciMap cichecks.Map, keepExpired, rememberCI bool, supersessions *ciSupersessionReads, words lineWords, unreadCase string,
 ) (checkStateCI, error) {
-	if bucket.readFailed {
+	if bucket.readFailed() {
 		unreadCase = ciCaseReadFailed
 	}
 	if cichecks.IsWholeSuiteJob(name) {
 		if bucket.problem != "" {
 			answer := bridgeUnreadCase(check, name, at, bucket.problem, words, unreadCase)
-			if !bucket.readFailed {
+			if !bucket.readFailed() {
 				answer.cannotDecide = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: bucket.problem}
 			}
 			return answer, nil
@@ -260,7 +260,7 @@ func bridgeCIAnswer(ctx context.Context, pool *store.Pool, bucket headCIRecords,
 	if problem != "" && (eventSelectionAbsent(selected) || selected.Case == cichecks.CaseReadFailed ||
 		selected.Case == "" && selected.Conclusion != "" && delivery.ProofOfCheckRun(selected.Conclusion).Verdict != model.CIStateFail) {
 		answer := bridgeUnreadCase(check, name, at, problem, words, unreadCase)
-		if !bucket.readFailed {
+		if !bucket.readFailed() {
 			answer.cannotDecide = cichecks.Answer{Case: cichecks.CaseReadFailed, Detail: problem, Missing: selected.Missing}
 		}
 		return answer, nil
@@ -348,10 +348,14 @@ func annotateBridgeCI(results []displaymodel.CheckResult, atHead map[ciHeadKey]*
 }
 
 type headCIRecords struct {
-	reads      []ciRecordRead
-	problem    string
-	settled    bool
-	readFailed bool
+	reads    []ciRecordRead
+	problem  string
+	settled  bool
+	failures []ciRecordFailure
+}
+
+func (b headCIRecords) readFailed() bool {
+	return len(b.failures) > 0
 }
 
 func readHeadCIRecords(ctx context.Context, records delivery.CIRecords, head checkStateHead) headCIRecords {
@@ -371,13 +375,16 @@ func readHeadCIRecords(ctx context.Context, records delivery.CIRecords, head che
 			numbers = append(numbers, pr.number)
 		}
 	}
-	reads, err := readCIRecords(ctx, records, owner, repo, numbers, head.sha)
-	return headCIRecordsOf(reads, err)
+	reads, failures := readCIRecords(ctx, records, owner, repo, numbers, head.sha)
+	return headCIRecordsOf(reads, failures, ciRecordFailureErr(failures))
 }
 
-func headCIRecordsOf(reads []ciRecordRead, err error) headCIRecords {
+func headCIRecordsOf(reads []ciRecordRead, failures []ciRecordFailure, err error) headCIRecords {
 	if err != nil {
-		return headCIRecords{problem: fmt.Sprintf("Dispatch could not read the listener's CI record: %v.", err), readFailed: true}
+		return headCIRecords{
+			problem:  fmt.Sprintf("Dispatch could not read the listener's CI record: %v.", err),
+			failures: failures,
+		}
 	}
 	bucket := headCIRecords{reads: reads, settled: listenerAbsenceVerified(reads)}
 	var held bool

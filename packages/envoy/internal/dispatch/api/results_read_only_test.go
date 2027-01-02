@@ -1301,20 +1301,24 @@ func newParityIdentity(t *testing.T, appKey string) *parityPair {
 	return pair
 }
 
-func (p *parityPair) stack(t *testing.T, who, token string) *parityStack {
+func (p *parityPair) stack(t *testing.T, who, token string, configure ...func(*testServerOptions)) *parityStack {
 	t.Helper()
 	stack := &parityStack{t: t, who: who, token: token, github: &parityGitHub{}, calls: &parityCalls{counts: map[string]int{}},
 		record: newCIRecordRig(t), documentClock: clocktest.New(time.Now())}
 	stack.counter = parityStandIn(t, stack.github, stack.calls)
 	pageWaits := clocktest.New(time.Now())
 	pageWaits.MoveAtEachArm(t)
-	stack.rig = newBrokerTokenRigOn(t, testServerOptions{
+	options := testServerOptions{
 		app:           &auth.AppConfig{ClientID: "Iv1.test", PEM: p.appKey},
 		githubAPIBase: stack.counter.URL(),
 		documentClock: stack.documentClock,
 		pageWaits:     pageWaits,
 		ciRecord:      stack.record,
-	})
+	}
+	for _, change := range configure {
+		change(&options)
+	}
+	stack.rig = newBrokerTokenRigOn(t, options)
 	stack.rig.served.resultsClock = p.clock.now
 	stack.rig.broker.Says(parityWriterToken, p.writing)
 	stack.rig.broker.Says(parityReadOnlyToken, p.narrowed)

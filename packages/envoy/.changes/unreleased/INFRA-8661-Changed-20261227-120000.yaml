@@ -1,0 +1,48 @@
+kind: Changed
+body: |-
+  Dispatch bounds concurrent GitHub calls from results reads (both API results reads and merge bot
+  gate reads) to a process-wide shared pool of 64 calls, capped at 32 concurrent calls per read;
+  a token mint and an installation lookup take no slot. Each call takes its per-read slot before
+  the shared pool and releases both before it waits to try again. Each results read at the present
+  time also bounds its GitHub calls, all but the installation lookup of a fork's parent, to a
+  40-second GitHub-only deadline counted from when it begins waiting for its results slot (and a
+  recorded result's read-through uses the same 40-second GitHub-only bound after checking stored
+  heads) without cancelling database reads or writes. Legacy CI check-run listings take slots from
+  the same pool and respect both the 40-second GitHub deadline and their own 10-second deadline. A
+  refusal such as a token refusal that a call answers stays that refusal even where the deadline
+  passes as it answers, while a 502 or 504 the deadline keeps from being tried again is a cut. A
+  commit-pulls discovery the deadline cut, in any of its GitHub calls or in a wait to try one
+  again, stores nothing, answers no read waiting on its fetch and releases its claim, unless a
+  failure the deadline did not cause failed it, which fails the claim as before and names that
+  failure; a recorded result's read-through the deadline cut stores nothing either. A cut of only
+  a closed, unmerged pull request's history leaves the commit's answer as a whole read gives it.
+
+  Writer results reads register planned commit-pulls fetches in a process-local flight map so
+  concurrent reads on the same server join the registered flight within their own context instead
+  of duplicating GitHub requests, each taking its own copy of the answer; read-only callers may
+  join an existing writer flight without leading one, separate processes do not join, waiters
+  never cancel the leader's work, and a fetch that lands no answer leaves the map as it lands.
+  Comparison paging in `githubapp.Client.CompareCommits` fetches pages past page 1 by page number
+  side by side using page 1's `total_commits` and page size, cancelling sibling page reads on the
+  first failure, and a pull request's commit read whose comparison runs past its pages is refused
+  for good, so the reconcile does not read that row again at every pass.
+
+  Results reads at the present time emit structured INFO cause lines
+  (`dispatch: a results read could not learn a fact its answer rests on`) for checks whose answer,
+  subject or CI reads `unknown` or `unread`, carrying exact dependency, row, CI-object
+  (`object_kind`, `object_name`, `object_id`, `attempt`), listener-record (`number`) and
+  process-local earlier-read (`earlier_log_id`, `earlier_at`, `earlier_error`) identities; a
+  failed read of the CI checks maps, one statement for every repository, writes one line.
+  Selection retains distinct failed CI object reads across mapped names, absence verification
+  includes status gaps alongside check gaps, legacy listener record reads keep a cause line for
+  every failed record read, including across bridge fallback, while a check's CI detail names the
+  first as before, merge failure causes attach only to checks they can affect, and linked
+  default-branch early read-failure exits check failed discoveries across repositories
+  consistently. Route descriptions document claim completion, settlement, failure and release
+  separately, preserve the legacy whole-CI-reread qualifier for a GitHub Actions run of a check's
+  asked or mapped name, and state where the 2,000-rune detail bound applies: an unread check-run
+  listing, a failed read of the CI checks maps or of a CI record, or a read_failed selection, but
+  not a failed listener record read that a recorded absence's fallback names.
+time: 2026-12-27T12:00:00Z
+custom:
+    Issue: INFRA-8661

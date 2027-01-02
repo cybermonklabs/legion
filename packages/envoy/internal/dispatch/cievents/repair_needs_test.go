@@ -168,7 +168,7 @@ func TestAQuietHeadsOpenRunIsReadOnADoublingWaitAndGivesUpAt24Hours(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Contains(head.Missing, Gap{SuiteID: 507, Name: "job 7", Reason: GapRepairGaveUp}) {
+	if !slices.Contains(head.Missing, Gap{SuiteID: 507, Name: "job 7", Reason: GapRepairGaveUp, ObjectKind: contracts.GithubCheckRun, ObjectID: 7}) {
 		t.Errorf("after the give-up the head's gaps are %+v, want the %s gap of job 7 of suite 507", head.Missing, GapRepairGaveUp)
 	}
 }

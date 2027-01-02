@@ -9,10 +9,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -236,5 +239,200 @@ func TestConcurrentResultsReadsShareTheProcessBound(t *testing.T) {
 	calls.exact(t, append(slices.Clone(commits[:8]), commits[9:]...))
 	if got := calls.maximum(); got != 8 {
 		t.Errorf("peak fetches = %d, want exactly 8", got)
+	}
+}
+
+type poolCalls struct {
+	mu         sync.Mutex
+	owner      map[string]int
+	asked      map[string]int
+	held, most [3]int
+	all, peak  int
+}
+
+func (c *poolCalls) begin(sha string) (first bool, end func()) {
+	c.mu.Lock()
+	read := c.owner[sha]
+	c.asked[sha]++
+	first = c.asked[sha] == 1
+	c.held[read]++
+	c.most[read] = max(c.most[read], c.held[read])
+	c.all++
+	c.peak = max(c.peak, c.all)
+	c.mu.Unlock()
+	return first, func() {
+		c.mu.Lock()
+		c.held[read]--
+		c.all--
+		c.mu.Unlock()
+	}
+}
+
+func (c *poolCalls) now() (held [3]int, all int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.held, c.all
+}
+
+func (c *poolCalls) peaks() (most [3]int, peak int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.most, c.peak
+}
+
+//nolint:paralleltest // its reads keep 64 fetches in flight, and each fetch holds a connection of the server's shared pool for its statements, more than one slot of the test connection budget (testdb.SlotConnections). A serial test holds every test slot its binary took.
+func TestALoneReadFillsItsCallCapAndThreeReadsShareTheProcessPool(t *testing.T) {
+	const readCap, processPool, commitsEach = 32, 64, 33
+	handler, _, served, github := readThroughGitHub(t, parityRepo)
+	standingResultsClock(served)
+	calls := &poolCalls{owner: map[string]int{}, asked: map[string]int{}}
+	var issues []string
+	for read := range 3 {
+		issue := issueInRepository(t, handler, fmt.Sprintf("POL%c", 'A'+read), parityRepo, "Reads that share the process's GitHub calls")
+		uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", parityBeforeMergeCheck)
+		for index := range commitsEach {
+			sha := fmt.Sprintf("%040x", 0xd000+read*0x100+index)
+			calls.owner[sha] = read
+			if response := recordResult(t, handler, issue.Key, resultBody("k1", "pass", sha, nil)); response.Code != http.StatusCreated {
+				t.Fatalf("record %s: status=%d body=%s", sha, response.Code, response.Body.String())
+			}
+		}
+		issues = append(issues, issue.Key)
+	}
+	awaitBackgroundWrites(t, served)
+	arrived := make(chan struct{}, 3*commitsEach)
+	release := make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, free)
+	github.waitsOn(func(r *http.Request, _, sha string) {
+		first, end := calls.begin(sha)
+		defer end()
+		if first {
+			arrived <- struct{}{}
+		}
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		case <-t.Context().Done():
+		}
+	})
+	responses := make(chan *httptest.ResponseRecorder, len(issues))
+	start := func(issue string) {
+		request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue+"/results", nil, "alice")
+		go func() { answer := httptest.NewRecorder(); handler.ServeHTTP(answer, request); responses <- answer }()
+	}
+	waiting := testwait.Context(t)
+	held := func(count int, whose string) {
+		for call := range count {
+			select {
+			case <-arrived:
+			case <-waiting.Done():
+				_, peak := calls.peaks()
+				t.Fatalf("GitHub received %d of the %d calls %s holds at once (at most %d in flight)", call, count, whose, peak)
+			}
+		}
+	}
+	const quiet = "a call the bound should have refused shows itself only by a network trip to the stand-in, which cannot run in a synctest bubble"
+	start(issues[0])
+	held(readCap, "a lone read's cap")
+	testwait.Span(t, 500*time.Millisecond, quiet)
+	if each, all := calls.now(); each[0] != readCap || all != readCap {
+		t.Errorf("a lone read of %d commits keeps %d GitHub calls in flight (%d in the process), want its cap of %d", commitsEach, each[0], all, readCap)
+	}
+	start(issues[1])
+	start(issues[2])
+	held(processPool-readCap, "the process pool's rest")
+	testwait.Span(t, 500*time.Millisecond, quiet)
+	if each, all := calls.now(); all != processPool {
+		t.Errorf("three reads of %d commits each keep %d GitHub calls in flight (each read %v), want the process pool's %d", commitsEach, all, each, processPool)
+	}
+	free()
+	for range issues {
+		response := testwait.Receive(t, "each read to answer once its calls are let go", responses)
+		if response.Code != http.StatusOK {
+			t.Fatalf("results status=%d body=%s", response.Code, response.Body.String())
+		}
+		comparedNothing(t, decodeBody[issueResults](t, response), "k1", model.ReasonNoPullRequestOrBranch, model.PassStandsNo)
+	}
+	most, peak := calls.peaks()
+	if peak != processPool || slices.Max(most[:]) != readCap {
+		t.Errorf("the reads kept at most %d GitHub calls in flight (each read at most %v), want the pool's %d with no read past its cap of %d", peak, most, processPool, readCap)
+	}
+	calls.mu.Lock()
+	defer calls.mu.Unlock()
+	for sha := range calls.owner {
+		if calls.asked[sha] != 1 {
+			t.Errorf("the reads asked GitHub about %s %d times, want once", sha, calls.asked[sha])
+		}
+	}
+}
+
+func TestLegacyCIListingTakesAPoolSlotAndEndsAtTheSharedDeadline(t *testing.T) {
+	t.Parallel()
+	clock := clocktest.New(time.Date(2026, 12, 27, 12, 0, 0, 0, time.UTC))
+	arrived, release := make(chan struct{}), make(chan struct{})
+	free := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, free)
+	var entered sync.Once
+	options, _ := resultsGitHubCountedOptions(t, map[string]bool{parityRepo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" },
+		gitHubRoute{
+			pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs",
+			handler: func(w http.ResponseWriter, r *http.Request) {
+				entered.Do(func() { close(arrived) })
+				select {
+				case <-release:
+					fmt.Fprint(w, `{"total_count":0,"check_runs":[]}`)
+				case <-r.Context().Done():
+				case <-t.Context().Done():
+				}
+			},
+		})
+	options.clock = clock
+	options.stagedCI = true
+	handler, database, _, served := newRegisteredTestServer(t, options)
+	served.ciReadHold = func(ctx context.Context) (context.Context, context.CancelFunc) {
+		return context.WithCancel(ctx)
+	}
+	issue := issueInRepository(t, handler, "CIPOOL", parityRepo, "Legacy CI takes a pool slot and ends at the shared deadline")
+	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
+	writeHead(t, database, parityRepo, 70, headCommit, "open", issue.Key)
+
+	request := newDispatchRequest(t, http.MethodGet, "/api/v1/issues/"+issue.Key+"/results", nil, "alice")
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, request)
+		done <- response
+	}()
+
+	testwait.Receive(t, "the legacy check-runs listing to reach GitHub", arrived)
+	if held := len(served.resultsCalls().calls); held != 1 {
+		t.Errorf("shared results call pool holds %d calls during legacy check-runs listing, want 1", held)
+	}
+	clock.Advance(resultsGitHubTimeout)
+	response := testwait.Receive(t, "the legacy CI read to end at the shared GitHub deadline", done)
+	if response.Code != http.StatusOK {
+		t.Fatalf("results status=%d body=%s", response.Code, response.Body.String())
+	}
+	check := checkOf(t, decodeBody[issueResults](t, response), "c1")
+	if check.CI == nil || check.CI.State != model.CIStateUnread || check.CI.Case != ciCaseUnreadable {
+		t.Fatalf("c1 CI after shared deadline = %+v, want unread/%s", check.CI, ciCaseUnreadable)
+	}
+	if !strings.Contains(check.CI.Detail, errResultsGitHubDeadline.Error()) {
+		t.Errorf("c1's detail %q does not name the read's GitHub deadline, which ended its listing", check.CI.Detail)
+	}
+	if held := len(served.resultsCalls().calls); held != 0 {
+		t.Errorf("shared results call pool still holds %d calls after legacy CI read ended, want 0", held)
+	}
+}
+
+func TestTheMergeGateTakesItsGitHubCallsFromTheAPIsPool(t *testing.T) {
+	t.Parallel()
+	options, _ := resultsGitHubCountedOptions(t, map[string]bool{parityRepo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" })
+	_, _, deps, served := newRegisteredTestServer(t, options)
+	if gate := NewGateReader(deps, nil).s.resultsCalls(); gate != served.resultsCalls() {
+		t.Error("the merge gate's reads take their GitHub calls from a pool of their own, want the pool the API's results reads take theirs from")
 	}
 }

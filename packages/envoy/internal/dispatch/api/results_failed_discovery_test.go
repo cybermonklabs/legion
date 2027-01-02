@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -15,10 +16,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -331,6 +334,7 @@ func TestAFailedDiscoveryLeavesTheCheckNotKnown(t *testing.T) {
 		t.Parallel()
 		forEachCaller(t, func(t *testing.T, caller discoveryCaller) {
 			rig, head := newDiscoveryIssue(t, appKey, false)
+			rig.served.resultsCallSlots = resultsReadConcurrency
 			commits := make([]string, resultsReadConcurrency+1)
 			for index := range commits {
 				commits[index] = fmt.Sprintf("%040x", 0xc100+index)
@@ -1082,6 +1086,64 @@ func TestAnUnreadDefaultBranchDoesNotHideAFailedLinkedMergeDiscovery(t *testing.
 	})
 }
 
+func TestLinkedDefaultBranchEarlyReadFailureChecksFailedDiscoveryElsewhere(t *testing.T) {
+	t.Parallel()
+	logged := &logtest.Buffer{}
+	rig := newDiscoveryRig(t, fixtureAppPEM(t), "FD5C", func(o *testServerOptions) {
+		o.logger = slog.New(slog.NewJSONHandler(logged, nil))
+	})
+	rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
+	rig.github.answer(parityRepository+" of "+parityLinkedRepo, discoveryAnswer{status: http.StatusNotFound, body: `{"message":"Not Found"}`})
+
+	ownRepo, linkedRepo := parityRepo, parityLinkedRepo
+	notMoved := false
+	checks := []displaymodel.CheckBlock{
+		{
+			BlockID:  "k1",
+			IssueKey: rig.issue,
+			When:     docs.CheckWhenBeforeMerge,
+			Results: []displaymodel.CheckResult{{
+				ID: "res-own", CheckIssueKey: rig.issue, CommitSHA: unheadedCommit,
+				Verdict: "pass", CheckWordsMoved: &notMoved,
+			}},
+		},
+		{
+			BlockID:  "d1",
+			IssueKey: rig.issue,
+			When:     "default_branch",
+			CIRepo:   linkedRepo,
+			Results: []displaymodel.CheckResult{{
+				ID: "res-linked", CheckIssueKey: rig.issue, CommitSHA: secondUnheadedCommit,
+				CommitRepo: &linkedRepo, Verdict: "pass", CheckWordsMoved: &notMoved,
+			}},
+		},
+	}
+
+	reader := newComparisonReader(rig.served, noCommitNamed, false,
+		map[string]repositoryAnswer{rig.issue: {repo: &ownRepo, answered: true}},
+		slog.New(slog.NewJSONHandler(logged, nil)))
+	reader.learn(t.Context(), checks)
+	reader.mergeSets[[2]string{rig.issue, ""}] = mergeSet{read: false}
+	if err := reader.answer(t.Context(), &checks[1]); err != nil {
+		t.Fatalf("answer linked default_branch check: %v", err)
+	}
+	reader.writeCauses()
+
+	stands := checks[1].Results[0].CommitStands
+	if stands == nil || stands.Answer != model.CommitUnknown || stands.Reason != model.ReasonRepositoryUnreadable || stands.Repo != linkedRepo {
+		t.Errorf("linked result commit_stands = %+v, want unknown/%s in %s", stands, model.ReasonRepositoryUnreadable, linkedRepo)
+	}
+	found := false
+	for _, line := range commitPullsCauseLines(t, logged) {
+		if slices.Contains(causeChecks(line), "d1") {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("linked early read-failure exit dropped failed discovery cause from own repository for d1:\n%s", logged.String())
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestAFailedDiscoveryReadsTheChecksThatNameTheirCIRepo(t *testing.T) {
 	t.Parallel()
@@ -1523,10 +1585,10 @@ type discoveryRig struct {
 	names  map[string]string
 }
 
-func newDiscoveryRig(t *testing.T, appKey, project string) *discoveryRig {
+func newDiscoveryRig(t *testing.T, appKey, project string, configure ...func(*testServerOptions)) *discoveryRig {
 	t.Helper()
 	identity := newParityIdentity(t, appKey)
-	stack := identity.stack(t, "the row's Dispatch", parityWriterToken)
+	stack := identity.stack(t, "the row's Dispatch", parityWriterToken, configure...)
 	github := &discoveryGitHub{asked: map[string]int{}, answers: map[string]discoveryAnswer{}}
 	stack.github.intercepts(github.intercept)
 	issue := issueInRepository(t, stack.rig.handler, project, parityRepo, "Work whose commits GitHub is asked about")
@@ -1536,9 +1598,9 @@ func newDiscoveryRig(t *testing.T, appKey, project string) *discoveryRig {
 	}
 }
 
-func newDiscoveryIssue(t *testing.T, appKey string, merged bool) (*discoveryRig, string) {
+func newDiscoveryIssue(t *testing.T, appKey string, merged bool, configure ...func(*testServerOptions)) (*discoveryRig, string) {
 	t.Helper()
-	rig := newDiscoveryRig(t, appKey, "FDQ")
+	rig := newDiscoveryRig(t, appKey, "FDQ", configure...)
 	rig.upload(t, siblingChecks)
 	head := fmt.Sprintf("pull request 41 at %.7s", headCommit)
 	if merged {

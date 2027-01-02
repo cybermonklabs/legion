@@ -124,7 +124,7 @@ func TestAFailedCommitPullReadAnswersFailedUntilItsSpanEnds(t *testing.T) {
 		if !reads.Claim("acme/widgets", sha, start) {
 			t.Fatalf("the first claim of %s was refused, want it granted", sha)
 		}
-		reads.Fail("acme/widgets", sha, start)
+		reads.Fail("acme/widgets", sha, start, EarlierRead{})
 	}
 	inside := start.Add(CommitPullReadStaleAfter - time.Nanosecond)
 	if held := reads.Held("acme/widgets", "abc", inside); held != CommitPullFailed {
@@ -195,7 +195,7 @@ func TestAClaimInFlightIsToldFromAFinishedOne(t *testing.T) {
 		{"no terminal call yet", func(*CommitPullReads) {}, CommitPullInFlight, CommitPullReadStaleAfter},
 		{"complete", func(reads *CommitPullReads) { reads.Complete("acme/widgets", "abc", start) }, CommitPullCompleted, CommitPullReadStaleAfter},
 		{"settle", func(reads *CommitPullReads) { reads.Settle("acme/widgets", "abc", start) }, CommitPullCompleted, CommitPullSettledFor},
-		{"fail", func(reads *CommitPullReads) { reads.Fail("acme/widgets", "abc", start) }, CommitPullFailed, CommitPullReadStaleAfter},
+		{"fail", func(reads *CommitPullReads) { reads.Fail("acme/widgets", "abc", start, EarlierRead{}) }, CommitPullFailed, CommitPullReadStaleAfter},
 		{"release", func(reads *CommitPullReads) { reads.Release("acme/widgets", "abc", start) }, CommitPullUnheld, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -244,7 +244,7 @@ func TestAClaimInFlightIsToldFromAFinishedOne(t *testing.T) {
 		for _, end := range []func(repoFull, sha string, claimed time.Time){
 			func(repoFull, sha string, claimed time.Time) { reads.Complete(repoFull, sha, claimed) },
 			func(repoFull, sha string, claimed time.Time) { reads.Settle(repoFull, sha, claimed) },
-			reads.Fail, reads.Release,
+			func(repoFull, sha string, claimed time.Time) { reads.Fail(repoFull, sha, claimed, EarlierRead{}) }, reads.Release,
 		} {
 			end("acme/widgets", "abc", start)
 			if held := reads.Held("acme/widgets", "abc", again); held != CommitPullInFlight {
@@ -275,7 +275,7 @@ func TestACompletionIsToldFromOneBeforeAMark(t *testing.T) {
 	reads.Complete("acme/widgets", "before", start)
 	counted("a completion", 1)
 	mark := reads.Completions()
-	reads.Fail("acme/widgets", "failed", start)
+	reads.Fail("acme/widgets", "failed", start, EarlierRead{})
 	reads.Release("acme/widgets", "released", start)
 	counted("a failed mark and a release", 1)
 
@@ -325,7 +325,9 @@ func TestALateSettleLeavesAFinishedReplacementClaimAlone(t *testing.T) {
 		end  func(*CommitPullReads, string, string, time.Time)
 	}{
 		{"completed", func(reads *CommitPullReads, repo, sha string, claimed time.Time) { reads.Complete(repo, sha, claimed) }},
-		{"failed", (*CommitPullReads).Fail},
+		{"failed", func(reads *CommitPullReads, repo, sha string, claimed time.Time) {
+			reads.Fail(repo, sha, claimed, EarlierRead{})
+		}},
 		{"settled", func(reads *CommitPullReads, repo, sha string, claimed time.Time) { reads.Settle(repo, sha, claimed) }},
 	} {
 		t.Run(finish.name, func(t *testing.T) {
@@ -355,7 +357,7 @@ func TestAnsweredCommitPullReadsKeepTheLaterBoundAndIgnoreRepositoryCase(t *test
 	now := time.Date(2026, 11, 5, 7, 15, 8, 0, time.UTC)
 	later := now.Add(CommitPullSettledFor)
 	for _, bound := range []time.Time{later, now.Add(CommitPullReadStaleAfter)} {
-		if err := RecordCommitPullAnswered(ctx, pool, "Acme/Widgets", "abc", bound, now, false); err != nil {
+		if err := RecordCommitPullAnswered(ctx, pool, Storable{}, "Acme/Widgets", "abc", bound, now, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -375,10 +377,10 @@ func TestAnsweredCommitPullReadsKeepTheLaterBoundAndIgnoreRepositoryCase(t *test
 		t.Errorf("the answer still stands at its expiration: %v", answered)
 	}
 
-	if err := RecordCommitPullAnswered(ctx, pool, "Acme/Widgets", "def", now.Add(CommitPullHeldMost), now, false); err != nil {
+	if err := RecordCommitPullAnswered(ctx, pool, Storable{}, "Acme/Widgets", "def", now.Add(CommitPullHeldMost), now, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := RecordCommitPullAnswered(ctx, pool, "acme/widgets", "def", now.Add(CommitPullReadStaleAfter), now, false); err != nil {
+	if err := RecordCommitPullAnswered(ctx, pool, Storable{}, "acme/widgets", "def", now.Add(CommitPullReadStaleAfter), now, false); err != nil {
 		t.Fatal(err)
 	}
 	for _, read := range []struct {
@@ -421,7 +423,7 @@ func TestOnlyAnAcceptedCompletionSuppliesAnAnsweredReadBound(t *testing.T) {
 			if !reads.Claim("acme/widgets", "replaced", start) || !reads.Claim("acme/widgets", "replaced", again) {
 				t.Fatal("the initial and replacement claims were not both granted")
 			}
-			reads.Fail("acme/widgets", "replaced", again)
+			reads.Fail("acme/widgets", "replaced", again, EarlierRead{})
 			until, accepted = finish.end(&reads, "acme/widgets", "replaced", start)
 			if accepted || !until.IsZero() {
 				t.Errorf("the rejected stale completion returned (%v, %t), want no recordable bound", until, accepted)

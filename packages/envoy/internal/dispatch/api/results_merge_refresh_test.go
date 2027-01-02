@@ -3,10 +3,13 @@ package api
 import (
 	"context"
 	"fmt"
+	"log/slog"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func mergeRefreshParityPair(t *testing.T) *parityPair {
@@ -91,5 +94,57 @@ func TestMergeRefreshReattributionChangesBothSubjectsAndCI(t *testing.T) {
 	if len(check.PassStands.Subjects) != 1 || check.PassStands.Subjects[0].Basis.PullRequest == nil ||
 		*check.PassStands.Subjects[0].Basis.PullRequest != 5 || check.PassStands.Answer != model.PassStandsYes {
 		t.Fatalf("subjects and successful CI disagree after reattribution: %+v; want a standing pass at pull request 5", check.PassStands)
+	}
+}
+
+func TestAMergeFailureAttachesOnlyToTheChecksItCanChange(t *testing.T) {
+	t.Parallel()
+	logged := &logtest.Buffer{}
+	rig := newDiscoveryRig(t, fixtureAppPEM(t), "MR6F", func(o *testServerOptions) {
+		o.logger = slog.New(slog.NewJSONHandler(logged, nil))
+	})
+	rig.upload(t, parityBeforeMergeCheck+"\n"+parityAfterMergeCheck)
+	now := rig.clock.now()
+	storeParityHead(t, rig.stack.rig.database, 62, headCommit, rig.issue, now.Add(-time.Hour))
+	writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 60, secondUnheadedCommit, rig.issue, "main", "")
+	writeKnownMergeOnBase(t, rig.stack.rig.database, parityRepo, 61, newHeadCommit, rig.issue, "main", "")
+	if _, err := rig.stack.rig.database.Pool.Exec(t.Context(), `
+		update pull_request_heads set merged_at = case number when 60 then $2::timestamptz else $3::timestamptz end
+		where repo = $1 and number in (60, 61)
+	`, parityRepo, now.Add(-2*time.Hour), now.Add(-time.Hour)); err != nil {
+		t.Fatalf("set distinct merge times for pull requests 60 and 61: %v", err)
+	}
+	rig.record(t, passAtUnheaded, "k1", "pass", unheadedCommit)
+	rig.github.answer(pullsKey(parityRepo, unheadedCommit), discoveryBadGateway)
+	rig.github.answer(parityPull+" of "+parityRepo, discoveryBadGateway)
+
+	read, _ := rig.read(t, discoveryWriter, "after-merge refresh failure beside an unrelated before-merge discovery failure")
+	if m1 := checkOf(t, read, "m1"); m1.PassStands.Answer != model.PassStandsUnknown {
+		t.Fatalf("m1 pass_stands = %+v, want unknown", m1.PassStands)
+	}
+	if k1 := checkOf(t, read, "k1"); k1.PassStands.Answer != model.PassStandsUnknown {
+		t.Fatalf("k1 pass_stands = %+v, want unknown", k1.PassStands)
+	}
+	var saw61, saw60 bool
+	for _, line := range logtest.JSONLines(t, logged.String()) {
+		if line["msg"] != resultsCauseMessage || line["dependency"] != dependencyPull {
+			continue
+		}
+		number, _ := line["number"].(float64)
+		switch number {
+		case 61:
+			saw61 = true
+			if checks := causeChecks(line); !slices.Equal(checks, []string{"m1"}) {
+				t.Errorf("pull 61 merge failure attached to checks %v, want only [m1]", checks)
+			}
+		case 60:
+			saw60 = true
+		}
+	}
+	if !saw61 {
+		t.Errorf("no cause line recorded the failed refresh of newest merged pull request 61:\n%s", logged.String())
+	}
+	if saw60 {
+		t.Errorf("cause lines named older unfollowed merged pull request 60:\n%s", logged.String())
 	}
 }

@@ -208,6 +208,7 @@ type Deps struct {
 	// fetches one project twice at once. The source row, not this sharing, orders every process's
 	// writes (architecture.Importer).
 	Architecture *architecture.Importer
+	resultsCalls *resultsCallPool
 	// Attributor attributes the pull requests a results read or a recorded result reads through
 	// for (delivery.Attributor.ReadThroughCommitPulls), owes the merge window the reads of the
 	// pull requests whose links an issue write changes (delivery.Attributor.QueueLinkedReads), and
@@ -907,6 +908,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		GitHubConnections:            connections,
 		GitHubOAuth:                  input.GitHubOAuth,
 		Architecture:                 architecture.NewImporter(input.Store, github, input.Events),
+		resultsCalls:                 newResultsCallPool(),
 		Attributor:                   delivery.NewAttributor().WithMergeWindow(input.MergeWindowRepos),
 		MergeWindowRepos:             input.MergeWindowRepos,
 		MergeWindowQueueCaps:         input.MergeWindowQueueCaps,

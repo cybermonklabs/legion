@@ -2026,7 +2026,7 @@ func TestAfterMergeResultStandsAtAStoredBranchAnswerWhileTheAppCannotReadTheRepo
 	resolved := stamps.Now()
 	served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets", resolved)
 	delete(repos, "acme/widgets")
-	branch, access := served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets",
+	branch, access, _ := served.branches.DefaultBranchOf(ctx, served.deps.GitHub, "acme/widgets",
 		resolved.Add(delivery.BranchCommitStaleAfter))
 	if branch != "main" || access != delivery.RepositoryUnseen {
 		t.Fatalf("the default branch after the App lost the repository = %q, read=%v; want main and %v",
@@ -2442,6 +2442,13 @@ type commitPullsFake struct {
 	gone          map[string]bool
 	servesCommits bool
 	commitReads   map[string]int
+	waits         func(r *http.Request, repo, sha string)
+}
+
+func (f *commitPullsFake) waitsOn(wait func(r *http.Request, repo, sha string)) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.waits = wait
 }
 
 func (f *commitPullsFake) fork(repo string) {
@@ -2554,8 +2561,11 @@ func (f *commitPullsFake) serveCommitPulls(w http.ResponseWriter, r *http.Reques
 	repo, sha := r.PathValue("owner")+"/"+r.PathValue("repo"), r.PathValue("sha")
 	f.mu.Lock()
 	f.asked[repo]++
-	answer, gone := f.answer, f.gone[sha]
+	answer, gone, waits := f.answer, f.gone[sha], f.waits
 	f.mu.Unlock()
+	if waits != nil {
+		waits(r, repo, sha)
+	}
 	switch {
 	case gone:
 		writeNoCommitFound(w, sha)

@@ -133,7 +133,8 @@ var _ = declareRow(func(s *server) routeRow {
 			"workflow file that give two outcomes, a re-run of the job in the newest workflow run or a new head. " +
 			"In legacy mode, where the listener's record lacks " +
 			"the facts of a GitHub Actions suite that the check needs, ci reads unread for read_failed, and " +
-			"at an open pull request's current head where GitHub lists a GitHub Actions run whose " +
+			"at an open pull request's current head where GitHub lists a GitHub Actions run of a check's name " +
+			"(any name a check asks for or maps through .dispatch/ci-checks.yaml) whose " +
 			"check suite holds no run in that record, a writer's read asks the CI reconcile for a whole read of " +
 			"the head (pull_request_heads.ci_read_whole_sha); a read-only caller's read asks none. In event mode, a name a gap of the " +
 			"record touches (two completed states of a run that no read of GitHub settled, a delivery the CI lane " +

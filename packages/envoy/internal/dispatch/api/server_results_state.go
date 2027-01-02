@@ -2,9 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/specresults"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -22,17 +27,72 @@ type serverResultsState struct {
 	resultsClaimed         func(ctx context.Context, repo, sha string)
 	resultsStored          func(ctx context.Context, repo, sha string)
 	storedHeadsReadContext func(ctx context.Context, repo, sha string) context.Context
+	resultsJoined          func(ctx context.Context, repo, sha string)
 	branches               delivery.Branches
 	commitPulls            delivery.CommitPullReads
 	checkStatesSchedule    checkStatesSchedule
 	checkStatesHooks       checkStatesHooks
 	resultsReads           chan struct{}
 	resultsReadsOnce       sync.Once
+	commitPullFlights      commitPullFlights
+	resultsCallSlots       int
+	ownResultsCalls        *resultsCallPool
+	ownResultsCallsOnce    sync.Once
 }
 
 const resultsReadConcurrency = ciHeadReadConcurrency
 
 const resultsComputationConcurrency = 8
+
+const resultsGitHubTimeout = 40 * time.Second
+const resultsReadCallCap = 32
+const resultsCallPoolSize = resultsComputationConcurrency * resultsReadConcurrency
+
+var errResultsGitHubDeadline = errors.New("the results read's GitHub deadline passed")
+
+type resultsCallPool struct {
+	calls chan struct{}
+}
+
+func newResultsCallPool() *resultsCallPool {
+	return &resultsCallPool{calls: make(chan struct{}, resultsCallPoolSize)}
+}
+
+func (s *server) resultsCalls() *resultsCallPool {
+	if s.deps.resultsCalls != nil {
+		return s.deps.resultsCalls
+	}
+	s.ownResultsCallsOnce.Do(func() { s.ownResultsCalls = newResultsCallPool() })
+	return s.ownResultsCalls
+}
+
+func (s *server) callSlots() int {
+	if s.resultsCallSlots > 0 {
+		return s.resultsCallSlots
+	}
+	return resultsReadCallCap
+}
+
+func (s *server) resultsLog(ctx context.Context) (context.Context, *slog.Logger) {
+	id := accesslog.LogID(ctx)
+	if id == "" {
+		id = uuid.NewString()
+	}
+	return delivery.WithReadID(ctx, id), s.log().With("log_id", id)
+}
+
+func (s *server) startResultsComputation(ctx context.Context) (context.Context, func(), error) {
+	stop, release := s.clock().WithTimeoutCause(context.WithoutCancel(ctx), resultsGitHubTimeout, errResultsGitHubDeadline)
+	if err := s.takeResultsRead(ctx); err != nil {
+		release()
+		return nil, nil, err
+	}
+	computation := delivery.WithCallSlots(ctx, s.resultsCalls().calls, s.callSlots())
+	return delivery.WithGitHubDeadline(computation, stop), func() {
+		<-s.resultsReads
+		release()
+	}, nil
+}
 
 func (s *server) takeResultsRead(ctx context.Context) error {
 	s.resultsReadsOnce.Do(func() {

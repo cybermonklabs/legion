@@ -56,10 +56,11 @@ type CommitPullReads struct {
 }
 
 type commitPullEntry struct {
-	hold    CommitPullHold
-	claimed time.Time
-	until   time.Time
-	ended   uint64
+	hold     CommitPullHold
+	claimed  time.Time
+	until    time.Time
+	ended    uint64
+	failedBy EarlierRead
 }
 
 const commitPullReadSweepAt = 1024
@@ -124,8 +125,28 @@ func (c *CommitPullReads) Complete(repoFull, sha string, claimed time.Time) (tim
 	return c.end(repoFull, sha, claimed, CommitPullCompleted)
 }
 
-func (c *CommitPullReads) Fail(repoFull, sha string, claimed time.Time) {
-	c.end(repoFull, sha, claimed, CommitPullFailed)
+// Fail marks the claim made at claimed as failed and records read for FailedBy.
+func (c *CommitPullReads) Fail(repoFull, sha string, claimed time.Time, read EarlierRead) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := commitPullKey{repo: repoFull, sha: sha}
+	entry, found := c.holds[key]
+	if !found || entry.hold != CommitPullInFlight || !entry.claimed.Equal(claimed) {
+		return
+	}
+	entry.hold, entry.failedBy = CommitPullFailed, read
+	c.holds[key] = entry
+}
+
+// FailedBy returns the read recorded by Fail while the failed claim holds at now.
+func (c *CommitPullReads) FailedBy(repoFull, sha string, now time.Time) (EarlierRead, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	key := commitPullKey{repo: repoFull, sha: sha}
+	if c.heldLocked(key, now) != CommitPullFailed {
+		return EarlierRead{}, false
+	}
+	return c.holds[key].failedBy, true
 }
 
 func (c *CommitPullReads) Release(repoFull, sha string, claimed time.Time) {
@@ -169,7 +190,10 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 	return until, true
 }
 
-func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, renamed bool) error {
+// RecordCommitPullAnswered records for every process that a read of repoFull at sha answered
+// whole, until notBefore: answered is that read (CommitPulls.Storable), so only a read the GitHub
+// deadline cut nowhere is recorded.
+func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, answered Storable, repoFull, sha string, notBefore, now time.Time, renamed bool) error {
 	if err := execDiscoveryWrite(ctx, pool, `
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
@@ -197,6 +221,21 @@ func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args 
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	if _, err := tx.Exec(ctx, sql, args...); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// EndCommitPullReads ends every answered hold of repoFull at sha, the repository compared without
+// case, in a transaction of its own: what a read the GitHub deadline cut writes, so the next read
+// asks GitHub again rather than taking a hold the cut read cannot answer for.
+func EndCommitPullReads(ctx context.Context, pool *store.Pool, repoFull, sha string) error {
+	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	if err != nil {
+		return fmt.Errorf("end the holds of %s at %s: %w", repoFull, sha, err)
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if err := endCommitPullReads(ctx, tx, repoFull, sha); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)

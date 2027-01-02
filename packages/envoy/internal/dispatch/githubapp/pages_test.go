@@ -240,10 +240,6 @@ func TestEveryListingReadsTheNextPageItsLinkNames(t *testing.T) {
 			list, err := c.PullRequestCommits(ctx, "acme", "widgets", 7, 5, 16<<20, func() (string, error) { return "token", nil }, nil)
 			return len(list.Messages), err
 		}},
-		{"compared commits", repoPath + "/compare/main...c0ffee", `{"commits":[{"commit":{"message":"one"}}]}`, `{"commits":[{"commit":{"message":"two"}}]}`, func(c *Client) (int, error) {
-			list, err := c.CompareCommits(ctx, "acme", "widgets", "main", "c0ffee", 5, 16<<20, func() (string, error) { return "token", nil }, nil)
-			return len(list.Messages), err
-		}},
 		{"branch rules", repoPath + "/rules/branches/main", `[{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"one"}]}}]`, `[{"type":"code_scanning","parameters":{"code_scanning_tools":[{"tool":"two"}]}}]`, func(c *Client) (int, error) {
 			result, err := c.BranchRuleChecks(ctx, "token", "acme", "widgets", "main", 10, "", nil, nil)
 			return len(result.Required), err
@@ -549,4 +545,62 @@ func pageTestClient(t *testing.T, base string, opts ...Option) *Client {
 		t.Fatal(err)
 	}
 	return client
+}
+
+func TestACompareListingAsksItsLaterPagesSideBySideAndAnswersOnlyWhole(t *testing.T) {
+	t.Parallel()
+	commits := func(from, to int) string {
+		var listed []string
+		for n := from; n <= to; n++ {
+			listed = append(listed, fmt.Sprintf(`{"sha":"%040d","commit":{"message":"commit %d"}}`, n, n))
+		}
+		return "[" + strings.Join(listed, ",") + "]"
+	}
+	for _, row := range []struct {
+		name      string
+		lastTotal int
+		wantErr   string
+	}{
+		{name: "every page counts page 1's total", lastTotal: 250},
+		{name: "page 3 counts another total", lastTotal: 251, wantErr: "counts 251 commits on page 3"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			third := make(chan struct{})
+			base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/repos/acme/widgets/compare/main...c0ffee" || r.URL.Query().Get("per_page") != "100" {
+					githubtest.Unexpected(t, w, r)
+					return
+				}
+				switch r.URL.Query().Get("page") {
+				case "1":
+					_, _ = fmt.Fprintf(w, `{"total_commits":250,"commits":%s}`, commits(1, 100))
+				case "2":
+					select {
+					case <-third:
+					case <-r.Context().Done():
+						return
+					}
+					_, _ = fmt.Fprintf(w, `{"total_commits":250,"commits":%s}`, commits(101, 200))
+				case "3":
+					close(third)
+					_, _ = fmt.Fprintf(w, `{"total_commits":%d,"commits":%s}`, row.lastTotal, commits(201, 250))
+				default:
+					githubtest.Unexpected(t, w, r)
+				}
+			}})
+			list, err := pageTestClient(t, base).CompareCommits(t.Context(), "acme", "widgets", "main", "c0ffee", 5, 4, 16<<20,
+				func() (string, error) { return "token", nil }, nil)
+			if row.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), row.wantErr) || len(list.Messages) != 0 {
+					t.Fatalf("CompareCommits answered %d commits and %v, want no commit and an error naming %q", len(list.Messages), err, row.wantErr)
+				}
+				return
+			}
+			if err != nil || len(list.Messages) != 250 || list.Messages[0] != "commit 1" ||
+				list.Messages[249] != "commit 250" || list.Last != fmt.Sprintf("%040d", 250) || list.Pages != 3 {
+				t.Fatalf("CompareCommits answered %d commits, last %q, %d pages and %v; want 250 commits in order from 3 pages", len(list.Messages), list.Last, list.Pages, err)
+			}
+		})
+	}
 }
