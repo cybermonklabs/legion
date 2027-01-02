@@ -13,12 +13,9 @@ file ed82-new-documents-filtered.sql 3d4a979a23e62a3ceecf62ef4578ccdd461b2643fcc
 file ed82-base-words-documents.sql ad5d4722b70fd65841ac3a6dd7c5bdc80903205435a41657b7ab1058678b45ba
 file ed82-base-documents-list.sql cc71798ed3b63cbee50fa3e6b9a9af4d6d0746c6bfaed91ebb530835e82c88be
 file ed82-base-documents-filtered.sql a4be2a7aba11a9375f54ff24185ff5b4ed866f16d7c110e0c4992fdbf5381295
-file a543-new-words-documents.sql 83d6841c0371ad78012dab67cdcd6d222d87f2124ef97c07017bcc439e79d7dc
-file a543-new-documents-list.sql 74f0c9284ff4366406282d0bb8c2ac2e134f69191753940c82ee873ec59074f8
-file a543-new-documents-filtered.sql a991efd290c5a086e1bf0928a3041f784f0ad1384a669cbca191c096ebc4a219
 step script jitoff.py jit turn=off
 step script prepare-a.py prepare db=z_own_ends
 step script made-level.py level db=z_own_ends
 step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
 step script server187.py is is=18.7 db=z_own_ends
-step script words2.py common db=z_own_ends places=yes table=z_places.documents rule=three final=b more=VFHGP forms=BF skip=lists,made aims=1 five=1 early=words-hits18.py head=ed82- part=commonrule limit=300 load=F passes=1 opens=2:40,10:120,30:248,60:344,180:568,360:760,720:920,1080:1104,1440:1328
+step script words2.py halfempty db=z_own_ends places=yes table=z_places.documents rule=three final=b more=VFHGP forms=BF skip=lists,made aims=1 five=1 early=words-hits18.py head=ed82- part=speed limit=300 load=F passes=3 opens=2:40,10:120,30:248,60:344,180:568,360:760,720:920,1080:1104,1440:1328 sides=SVHB sets=none,projects,filters
