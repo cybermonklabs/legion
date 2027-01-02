@@ -113,12 +113,11 @@ func (r *roomRendering) settleArrival(note *commitNote, guarded []byte, ranges, 
 
 func (r *roomRendering) dropRefused(items []crdt.ID) {
 	from := refusedClocks(items)
-	gone := refusedRanges(from)
 	r.messages.mu.Lock()
 	defer r.messages.mu.Unlock()
 	r.messages.waiting = slices.DeleteFunc(r.messages.waiting, func(message *waitingMessage) bool {
 		if anyRefused(from, message.ranges) {
-			message.ranges = withoutRanges(message.ranges, gone)
+			message.ranges = rangesBefore(from, message.ranges)
 		}
 		return len(message.ranges) == 0
 	})

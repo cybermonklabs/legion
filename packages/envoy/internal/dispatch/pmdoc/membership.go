@@ -135,7 +135,7 @@ func CheckMark(place, mark string, payload any) error {
 	if payload == nil {
 		return nil
 	}
-	typ := yattrToMarkName(mark)
+	typ := MarkTypeOf(mark)
 	if !active.Load().marks[typ] {
 		return unknownElement(fmt.Errorf("%w: node %q contains unknown mark %q", ErrSchema, place, typ), typ)
 	}

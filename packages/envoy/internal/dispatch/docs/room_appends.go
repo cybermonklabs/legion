@@ -73,6 +73,21 @@ func unplacedUpdate(ctx context.Context, update []byte) BrowserUpdate {
 	return BrowserUpdate{Update: update, othersMeasured: entry.othersMeasured, unmeasuredCredit: entry.credit}
 }
 
+func (admission *schemaAdmission) checkProject(ctx context.Context, q store.Queryer, room string, cursor *roomCursor) error {
+	if admission == nil || admission.canWrite == nil {
+		return nil
+	}
+	allowed, err := admission.canWrite(ctx, q, room)
+	if err == nil && allowed {
+		return nil
+	}
+	cursor.dropRefused()
+	if err != nil {
+		return fmt.Errorf("%w: check the append's project: %w", errSocketProjectAccess, err)
+	}
+	return errSocketProjectAccess
+}
+
 func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string, flush *RoomFlush, updates []BrowserUpdate) error {
 	var scratch [4]*schemaAdmission
 	checked := scratch[:0]
@@ -81,19 +96,11 @@ func checkSocketProjectAccess(ctx context.Context, q store.Queryer, room string,
 		cursor = flush.cursor
 	}
 	check := func(admission *schemaAdmission) error {
-		if admission == nil || admission.canWrite == nil || slices.Contains(checked, admission) {
+		if admission == nil || slices.Contains(checked, admission) {
 			return nil
 		}
-		allowed, err := admission.canWrite(ctx, q, room)
-		if err != nil || !allowed {
-			cursor.dropRefused()
-			if err != nil {
-				return fmt.Errorf("%w: check the append's project: %w", errSocketProjectAccess, err)
-			}
-			return errSocketProjectAccess
-		}
 		checked = append(checked, admission)
-		return nil
+		return admission.checkProject(ctx, q, room, cursor)
 	}
 	if parked, ok := ctx.Value(parkedEntryKey{}).(*carriedEntry); ok {
 		return check(parked.admission)

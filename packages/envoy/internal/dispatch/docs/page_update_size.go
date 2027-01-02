@@ -136,6 +136,16 @@ func (r *roomRendering) judgeText(view *crdt.ApplyView, landing bool) error {
 	return err
 }
 
+func typedNearTheLimit(text, shown int64) bool {
+	return shown <= maxTypedInsertBytes && text < pmdoc.MaxDocumentBytes+typingHeadroomBytes
+}
+
+func (r *roomRendering) textFits(view *crdt.ApplyView, landing *insertedIDs, earlier, shown int64) bool {
+	before, after := r.textAround(view, landing.gone)
+	prior := int64(before) - earlier
+	return int64(after-landing.withheld) <= max(pmdoc.MaxDocumentBytes, prior) || typedNearTheLimit(prior, shown)
+}
+
 func (r *roomRendering) judgeArrival(view *crdt.ApplyView) error {
 	before := r.textBytes()
 	edit := r.insertedItems(view, nil)
@@ -152,7 +162,7 @@ func (r *roomRendering) judgeArrival(view *crdt.ApplyView) error {
 	case inserted.overflows():
 	case inserted.shown == 0,
 		before+inserted.shown <= pmdoc.MaxDocumentBytes,
-		before < pmdoc.MaxDocumentBytes+typingHeadroomBytes && inserted.shown <= maxTypedInsertBytes:
+		typedNearTheLimit(int64(before), int64(inserted.shown)):
 		return nil
 	default:
 		if !measured {
@@ -161,8 +171,8 @@ func (r *roomRendering) judgeArrival(view *crdt.ApplyView) error {
 		facts = inserted.facts()
 		if !inserted.overflows() &&
 			(inserted.shown == 0 ||
-				before < pmdoc.MaxDocumentBytes+typingHeadroomBytes && inserted.shown <= maxTypedInsertBytes ||
-				r.textAfter(view, nil) <= max(pmdoc.MaxDocumentBytes, before)) {
+				typedNearTheLimit(int64(before), int64(inserted.shown)) ||
+				r.textFits(view, &insertedIDs{}, 0, int64(inserted.shown))) {
 			return nil
 		}
 	}
@@ -320,8 +330,8 @@ func (r *roomRendering) judgeMessage(view *crdt.ApplyView, ids *crdt.IDSet, mess
 	}
 	if !size.overflows() &&
 		(size.visible == 0 || text+int64(measured.visible) <= pmdoc.MaxDocumentBytes ||
-			size.visible <= maxTypedInsertBytes && prior < pmdoc.MaxDocumentBytes+typingHeadroomBytes ||
-			int64(r.textAfter(view, landing.gone)-landing.withheld) <= max(pmdoc.MaxDocumentBytes, prior)) {
+			typedNearTheLimit(prior, size.visible) ||
+			r.textFits(view, landing, text-prior, size.visible)) {
 		r.acceptLanding(messages, landing)
 		return nil
 	}

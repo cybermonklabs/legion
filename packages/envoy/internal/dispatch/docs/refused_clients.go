@@ -8,6 +8,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/provider/websocket"
@@ -29,6 +30,26 @@ func (instance *roomInstance) beginRefusal(items []crdt.ID) *refusalWrite {
 		instance.refusing = append(instance.refusing, write)
 	}
 	return write
+}
+
+func (write *refusalWrite) previous() *refusalWrite {
+	write.instance.refusingMu.Lock()
+	defer write.instance.refusingMu.Unlock()
+	if at := slices.Index(write.instance.refusing, write); at > 0 {
+		return write.instance.refusing[at-1]
+	}
+	return nil
+}
+
+func (write *refusalWrite) awaitCause(cause error) error {
+	var again *refusedSuffixError
+	if write.instance == nil || !errors.As(cause, &again) {
+		return nil
+	}
+	for earlier := write.previous(); earlier != nil; earlier = write.previous() {
+		<-earlier.ended
+	}
+	return write.instance.deliveryFailure()
 }
 
 func (write *refusalWrite) end() {
@@ -77,9 +98,20 @@ func (s *Service) storeRefusal(room string, write *refusalWrite, decision refusa
 	}
 	go func() {
 		defer s.refusals.Done()
+		if err := write.awaitCause(decision.cause); err != nil {
+			s.log().Info("dispatch: stored no refusal that follows from one that was not stored", "room", room, "error", LoggedFault(err))
+			write.end()
+			done <- err
+			s.serviceSeams.runAfterGuardedRefusal(room, nil, err)
+			return
+		}
 		s.serviceSeams.runBeforeGuardedRefusal(room, decision.items)
 		stored, err := s.persistence.pgVersioned().refuseDecided(context.Background(), room, decision)
-		if err != nil {
+		switch {
+		case errors.Is(err, errSocketProjectAccess):
+			s.closeRefusedAppend(room, write.instance, appendCloseAccess, err, time.Time{})
+			s.log().Info("dispatch: stored no refusal for a page that no longer has the document's project", "room", room, "error", LoggedFault(err))
+		case err != nil:
 			s.failRefusal(room, write.instance, err)
 			s.log().Error("dispatch: store the refusal of a parked part of a page's document update", "room", room, "error", LoggedFault(err))
 		}
@@ -236,6 +268,20 @@ func anyRefused(from map[crdt.ClientID]uint64, ranges []guardedRange) bool {
 		clock, refused := from[span.client]
 		return refused && span.clock+span.length > clock
 	})
+}
+
+func rangesBefore(from map[crdt.ClientID]uint64, ranges []guardedRange) []guardedRange {
+	var left []guardedRange
+	for _, span := range ranges {
+		if clock, refused := from[span.client]; refused {
+			if clock <= span.clock {
+				continue
+			}
+			span.length = min(span.length, clock-span.clock)
+		}
+		left = append(left, span)
+	}
+	return left
 }
 
 func refusedSuffixesIn(refused map[crdt.ClientID]uint64, ranges []guardedRange) [][2]uint64 {
