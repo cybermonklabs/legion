@@ -111,6 +111,7 @@ approval_policy = "never"
 sandbox_mode = "read-only"
 [features]
 code_mode = true
+shell_snapshot = false
 [features.multi_agent_v2]
 enabled = true
 wait_agent_enabled = true
