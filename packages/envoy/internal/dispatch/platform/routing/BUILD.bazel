@@ -18,6 +18,7 @@ go_library(
         "mount.go",
         "mount_nohooks.go",
         "mount_testhooks.go",
+        "nullable_request.go",
         "operation.go",
         "operation_diff.go",
         "parameters.go",
