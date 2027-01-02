@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  When a person stops an issue while no daemon runs, the next daemon ends the agents of that issue during its start.
+  Before, it read the stop only after its start, and the agents worked on for more than a second.
+time: 2027-01-02T09:38:34Z
+custom:
+  Issue: INFRA-8609

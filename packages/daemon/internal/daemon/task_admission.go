@@ -30,6 +30,9 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 	if _, err := w.catchUpListedOwnWrites(ctx, listed); err != nil {
 		return err
 	}
+	if w.stopsAtBoot != nil {
+		w.stopsAtBoot(ctx, listed)
+	}
 	if err := w.reconcileTaskAdmission(ctx, listed, true); err != nil {
 		return err
 	}
