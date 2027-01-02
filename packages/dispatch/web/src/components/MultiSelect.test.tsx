@@ -811,7 +811,7 @@ test("with onCreate, a search that matches no option offers a Create row that En
 });
 
 function CreatingHost() {
-  const [options, setOptions] = useState<readonly string[]>(["docs", "later"]);
+  const [options, setOptions] = useState(["docs", "later"]);
   return <Host onCreate={(value) => setOptions((was) => [...was, value])} options={options} />;
 }
 

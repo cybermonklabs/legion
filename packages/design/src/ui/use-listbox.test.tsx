@@ -224,6 +224,63 @@ test.each([
   expect(says("Left")).toBe("");
 });
 
+function Plain() {
+  const [picked, setPicked] = useState("");
+  const list = useListbox({
+    id: "plain",
+    labelOf: (option) => option,
+    normalize: (words) => words.toLowerCase(),
+    onPick: setPicked,
+    options: FRUIT,
+  });
+  return (
+    <div data-testid="panel" style={{ overflowY: "auto" }}>
+      <input aria-label="Words" {...list.searchProps} />
+      <div aria-label="Fruit" id={list.optionsId} role="listbox">
+        {list.visible.map((row) => (
+          <div aria-selected={false} id={list.rowId(row)} key={row} role="option" tabIndex={-1}>
+            {row}
+          </div>
+        ))}
+      </div>
+      <output aria-label="Picked">{picked}</output>
+    </div>
+  );
+}
+
+test("the search box takes its id, its words, its keys and the names of the list and the marked row from the hook", () => {
+  render(<Plain />);
+  const box = words();
+  expect(box.id).toBe("plain-search");
+  expect(box.getAttribute("aria-controls")).toBe(screen.getByRole("listbox").id);
+  const marked = () => box.getAttribute("aria-activedescendant");
+  expect(marked()).toBe(screen.getByRole("option", { name: "Apple" }).id);
+  expect(press("ArrowDown")).toBe(false);
+  expect(marked()).toBe(screen.getByRole("option", { name: "Banana" }).id);
+  type("ch");
+  expect((box as HTMLInputElement).value).toBe("ch");
+  expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(["Cherry"]);
+  press("Enter");
+  expect(says("Picked")).toBe("Cherry");
+  type("q");
+  expect(marked()).toBeNull();
+});
+
+test("where the caller shows no row itself, the panel scrolls until the marked row is in it", () => {
+  render(<Plain />);
+  const panel = screen.getByTestId("panel");
+  Object.defineProperty(panel, "clientHeight", { value: 30 });
+  panel.getBoundingClientRect = () => new DOMRect(0, 0, 100, 30);
+  screen.getAllByRole("option").forEach((row, at) => {
+    row.getBoundingClientRect = () => new DOMRect(0, at * 20 - panel.scrollTop, 100, 20);
+  });
+  const shown = ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp"].map((key) => {
+    press(key);
+    return panel.scrollTop;
+  });
+  expect(shown, "Banana, Cherry, Apple, Cherry").toEqual([10, 30, 0, 30]);
+});
+
 function Ready({
   hold,
   marksFirst,

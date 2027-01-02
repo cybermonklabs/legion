@@ -5,6 +5,7 @@ import {
   ListboxNote,
   ListboxSearch,
   type ListboxSearchProps,
+  listboxOpeningWords,
   PickerTrigger,
   type PickerTriggerLook,
   type PickerTriggerProps,
@@ -223,10 +224,8 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const id = useId();
   const panelId = `${id}-panel`;
   const tooltips = useTooltips();
-  const listboxId = `${id}-options`;
   const errorId = `${id}-error`;
   const nameId = `${id}-name`;
-  const searchId = `${id}-search`;
   const shownId = `${id}-shown`;
   const ownTriggerRef = useRef<HTMLButtonElement>(null);
   const triggerRef = props.triggerRef ?? ownTriggerRef;
@@ -256,14 +255,15 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   };
   const {
     active: activeRow,
-    activeId,
     extra: createValue,
     keys,
     matches,
+    optionsId,
     query,
     rowId,
     rows,
     search: searchFor,
+    searchProps,
     setActive: setActiveValue,
     setQuery,
     visible: visibleOptions,
@@ -396,18 +396,17 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   };
 
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
-    if (disabled || ariaDisabled || event.ctrlKey || event.metaKey) return;
-    const arrow = event.key === "ArrowDown" || event.key === "ArrowUp";
-    const typed = !event.altKey && event.key.length === 1 && event.key !== " ";
-    if (open || (!arrow && !typed)) return;
+    const words = listboxOpeningWords(event);
+    if (disabled || ariaDisabled || open || words === undefined) return;
+    const typed = words !== "";
     if (menuKeys && typed && appKeymap.effectOf(event.nativeEvent) !== undefined) return;
     event.preventDefault();
     const keyed = typed ? optionOfKey(event.key) : undefined;
     if (keyed !== undefined) {
       opensAt.current = keyed;
     } else if (typed) {
-      opensWith.current = event.key;
-      onQueryChange?.(event.key);
+      opensWith.current = words;
+      onQueryChange?.(words);
     }
     onOpenChange(true);
     setAsked((times) => times + 1);
@@ -534,9 +533,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   };
 
   const searchBox: ListboxSearchProps = {
-    id: searchId,
-    "aria-activedescendant": activeId,
-    "aria-controls": listboxId,
+    ...searchProps,
     "aria-describedby": error === null ? undefined : errorId,
     "aria-invalid": searchInvalid || undefined,
     "aria-label": searchLabel,
@@ -546,7 +543,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     onKeyDown: handleKeyDown,
     placeholder: searchPlaceholder,
     ref: inputRef,
-    value: query,
   };
 
   const pickedLabel = single && selected[0] !== undefined ? labelOf(selected[0]) : undefined;
@@ -639,7 +635,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           returnFocusRef={anchorRef === undefined ? triggerRef : openerRef}
           staysPut={staysPut}
         >
-          <ListboxHead htmlFor={searchId} ref={setHead}>
+          <ListboxHead htmlFor={searchProps.id} ref={setHead}>
             <ListboxSearch {...searchBox} />
           </ListboxHead>
           <ChoiceRows
@@ -655,7 +651,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
                   }
             }
             labelOf={labelOf}
-            list={{ "aria-label": `${label} options`, id: listboxId, multiple: !single }}
+            list={{ "aria-label": `${label} options`, id: optionsId, multiple: !single }}
             mark={single ? "check" : "box"}
             note={note}
             onChoose={(option, event) => choose(option, event.detail > 0)}

@@ -74,7 +74,7 @@ export function NewMessageThread({
         <SearchBox
           combobox={{
             activeId: list.activeId,
-            controls: listId,
+            controls: list.optionsId,
             expanded: true,
           }}
           label={MESSAGE_WORDS.agent_filter}
@@ -90,7 +90,7 @@ export function NewMessageThread({
           <Listbox
             aria-labelledby={`${listId}-name`}
             className="max-h-72 min-w-0 scroll-p-1 overflow-y-auto p-1"
-            id={listId}
+            id={list.optionsId}
           >
             {list.visible.map((target) => {
               const option = parties.get(target)?.option;

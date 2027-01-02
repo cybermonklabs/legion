@@ -118,9 +118,11 @@ export function FieldChoices({
     active,
     activeId,
     keys: walk,
+    optionsId,
     query,
     rowId,
     search,
+    searchProps,
     setActive,
     visible,
   } = useListbox({
@@ -204,13 +206,11 @@ export function FieldChoices({
   return (
     <div className="pb-1" id={listId}>
       {searchable ? (
-        <ListboxHead htmlFor={`${listId}-search`} inline ref={head}>
+        <ListboxHead htmlFor={searchProps.id} inline ref={head}>
           <ListboxSearch
-            aria-activedescendant={activeId}
-            aria-controls={`${listId}-options`}
+            {...searchProps}
             aria-describedby={listed.error === null ? undefined : errorId}
             aria-label={field.searchLabel ?? field.label}
-            id={`${listId}-search`}
             onChange={(event) => {
               search(event.target.value);
               if (field.kind === "many") field.onQueryChange?.(event.target.value);
@@ -218,7 +218,6 @@ export function FieldChoices({
             onKeyDown={keys}
             placeholder={field.searchLabel}
             ref={input}
-            value={query}
           />
         </ListboxHead>
       ) : null}
@@ -230,7 +229,7 @@ export function FieldChoices({
           "aria-activedescendant": searchable ? undefined : activeId,
           "aria-label": `${field.label} options`,
           className: "outline-none",
-          id: `${listId}-options`,
+          id: optionsId,
           multiple: many,
           onFocus: noteFocus,
           onKeyDown: searchable ? undefined : keys,
