@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 )
 
 // Recovery answers the repeat of a write that was committed under the same Idempotency-Key, from the point
@@ -24,30 +25,33 @@ type Recovered struct {
 	Body   any
 }
 
-// Replays says which repeats a Recovery answers, and what becomes of the first answer where the server
-// still keeps it.
+// Replays says which repeats of a write that kept a point its Recovery answers, and what becomes of the
+// first answer where the server still keeps it. A Recovery answers no repeat of a write that kept no point:
+// such a repeat gets the kept answer as it was kept.
 type Replays int
 
 const (
 	// ReplaysLost is a repeat whose first answer was lost. A kept answer goes back as it was kept.
 	ReplaysLost Replays = iota + 1
-	// ReplaysEach is each repeat of a success, which is always answered by the Recovery.
+	// ReplaysEach is each repeat: the Recovery's answer takes the place of a kept one.
 	ReplaysEach
-	// ReplaysMerged is each repeat, and the server adds two things to the Recovery's answer: the members
-	// that only the kept answer has, such as its advice, and the recipients of the comment or the message
-	// that the answer is.
+	// ReplaysMerged is each repeat, and the server adds two things to the Recovery's answer, which is a JSON
+	// object: each member of wirekit.ReplayKeptMembers that the kept answer has and the Recovery's lacks, and
+	// the recipients of the comment or the message that the answer is.
 	ReplaysMerged
 )
 
 // Recover is the Recovery of an operation that answers an O and whose write keeps a P. replay reads what the
 // write made and answers it as the write did: the server sends the Body of the O at its Status, or at the
-// status that the operation declares, and none of its headers. It writes nothing again, and its error refuses
-// the repeat. Huma does not read the repeat: it is the request that the first one was, and request holds what
-// the chain read of it.
+// status that the operation declares, and none of its headers. It does not make the write a second time, and
+// may finish what the first request left undone. Its error refuses the repeat. Huma does not read the repeat:
+// it is the request that the first one was, and request holds what the chain read of it.
 //
-// P is a type of core.RecoveryPoint, whose core.RecoveryHandle keeps the point. A write with a point of its
-// own adds the type there, and to keptPoint in the test of the projects that a request key names.
+// P is the type whose JSON the write kept as its point.
 func Recover[P, O any](replay func(ctx context.Context, request *Request, point P) (*O, error), replays Replays) *Recovery {
+	if replay == nil {
+		return &Recovery{Replays: replays, output: reflect.TypeFor[O]()}
+	}
 	return &Recovery{Replays: replays, output: reflect.TypeFor[O](), Answer: func(ctx context.Context, request *Request, kept []byte) (Recovered, error) {
 		var point P
 		if err := json.Unmarshal(kept, &point); err != nil {
@@ -70,14 +74,29 @@ func Recover[P, O any](replay func(ctx context.Context, request *Request, point 
 }
 
 func (recovery *Recovery) fits(binding Binding) error {
-	body, has := binding.output.FieldByName("Body")
+	answer, err := answerType(binding.output)
 	switch {
+	case err != nil:
+		return err
+	case recovery.Answer == nil:
+		return errors.New("its Recovery has no replay")
+	case recovery.Replays < ReplaysLost || recovery.Replays > ReplaysMerged:
+		return fmt.Errorf("its Recovery says %d of the repeats that it answers, which is no Replays", recovery.Replays)
 	case binding.hooks.AuthorizeStoredSuccess != nil:
 		return errors.New("its binding gives a Recovery and AuthorizeStoredSuccess, and only one of them can answer a repeat")
 	case recovery.output != binding.output:
 		return fmt.Errorf("its Recovery answers a %s, and the operation a %s", recovery.output, binding.output)
-	case !has || body.Type.Kind() == reflect.Func:
+	case answer == nil:
 		return fmt.Errorf("its Recovery answers the Body of a %s, which has no JSON there", binding.output)
+	case recovery.Replays == ReplaysMerged && !writesObject(answer):
+		return fmt.Errorf("its Recovery merges members into the Body of a %s, which is no JSON object", binding.output)
 	}
 	return nil
+}
+
+func writesObject(typ reflect.Type) bool {
+	for typ.Kind() == reflect.Pointer {
+		typ = typ.Elem()
+	}
+	return slices.Contains([]reflect.Kind{reflect.Struct, reflect.Map, reflect.Interface}, typ.Kind())
 }

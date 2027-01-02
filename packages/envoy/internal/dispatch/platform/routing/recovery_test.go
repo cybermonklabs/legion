@@ -17,6 +17,8 @@ type recoveredPaintAtStatus struct {
 	Body   string
 }
 
+func recoverNothing[O any](context.Context, *Request, keptPoint) (*O, error) { return nil, nil }
+
 func TestARecoveryAnswersFromThePointThatTheWriteKept(t *testing.T) {
 	refused := errors.New("the caller reads it no more")
 	runs := 0
