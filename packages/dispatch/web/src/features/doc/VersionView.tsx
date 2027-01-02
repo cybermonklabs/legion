@@ -7,6 +7,7 @@ import { isText } from "../../api/artifact-version";
 import { api, isReadRefusal } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { Timestamp } from "../../components/list/age";
+import { useKeymap } from "../../hooks/keymap";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { DefinePopover } from "../inbox/DefinePopover";
 import { useLinkOpener } from "../refs/link-open";
@@ -15,7 +16,6 @@ import { ReadTogether, usePageReadsPending } from "../refs/reference-reads-toget
 import { watchPicturePath } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import { documentSourceOf } from "../refs/text-references";
-import { useKeymap } from "../shell/keymap";
 import { theReaderCameBack } from "../shell/PlaceAfterBack";
 import { AskBlockCard } from "./AskBlockCard";
 import { type ChangeBaseline, changeMarksAgainst } from "./change-marks";
@@ -26,6 +26,7 @@ import { classifyIssueQueryParagraph, DocumentParagraphs } from "./document-para
 import { type DocumentQuoteReply, documentQuoteKey } from "./document-quote";
 import { DocumentReferences } from "./document-references";
 import { createDoc, type EditorHandle } from "./editor";
+import { EditorTableControls, useEditorTableFrames } from "./editor-table-frames";
 import { useFollowedHash } from "./followed-hash";
 import type { Highlight } from "./highlight";
 import { embedHighlight } from "./highlight";
@@ -93,6 +94,7 @@ export function VersionView({
   const tree = (isText(versionQuery.data) ? versionQuery.data.markdown_tree : undefined) as
     | DocumentJSON
     | undefined;
+  const { openTableFrames, tables } = useEditorTableFrames(artifactId, version, tree !== undefined);
   const markdown = isText(versionQuery.data) ? versionQuery.data.markdown : undefined;
   const textSource = useMemo(() => documentSourceOf(artifactId, issueKey), [artifactId, issueKey]);
   const openLink = useLinkOpener();
@@ -143,6 +145,7 @@ export function VersionView({
         openLink,
         onDefine: definable ? define : undefined,
         onQuoteReply,
+        tableFrames: openTableFrames(),
         user: { color: colorForLogin(login), name: login },
         watchPicture: (route, onPicture) => watchPicturePath(queryClient, route, onPicture),
         ydoc: doc,
@@ -205,6 +208,7 @@ export function VersionView({
     markdown,
     onQuoteReply,
     openLink,
+    openTableFrames,
     queryClient,
     tree,
   ]);
@@ -260,6 +264,7 @@ export function VersionView({
         <div ref={root} />
         {}
         <ReadTogether waiting={renderError === undefined}>
+          <EditorTableControls tables={tables} />
           <DocumentReferences editor={editorHandle} source={textSource} />
           <DocumentParagraphs
             classifier={classifyIssueQueryParagraph}

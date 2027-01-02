@@ -139,8 +139,10 @@ func newRunner(settings Settings, kept *journal.Journal) *runner {
 		inserted: make(map[string]bool),
 		gave:     make(map[string]*turn),
 		messages: make(map[string]*message),
+		late:     make(map[string]bool),
 		copies:   make(map[string]*acpclient.Session),
 		writers:  make(map[part]written),
+		texts:    make(map[string]written),
 		saved:    make(map[string]bool),
 		gotAt:    make(map[string]time.Time),
 		newest:   make(map[string]uint64),
@@ -176,7 +178,17 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 	if err := r.readShells(); err != nil {
 		return fmt.Errorf("read which shell commands ran: %w", err)
 	}
+	if taking := kept.Taking(); len(taking) > 0 {
+		r.items = r.unsaidAfter(taking)
+		if err := r.takeBack(taking); err != nil {
+			return fmt.Errorf("save which messages were being taken back: %w", err)
+		}
+		r.items = nil
+	}
 	if err := r.completeProofs(); err != nil {
+		return err
+	}
+	if err := r.cutTurn(); err != nil {
 		return err
 	}
 	if err := r.newWorkspace(); err != nil {
@@ -235,16 +247,22 @@ type runner struct {
 	work         *turn
 	unread       []*turn
 	deaf         bool
+	steering     int
+	rewinding    bool
 	failed       *turn
 	ended        []journal.End
 	unshown      map[string]*turn
 	writers      map[part]written
+	texts        map[string]written
 	saved        map[string]bool
 	played       part
+	unnamed      []acpclient.Update // one message of the saved conversation, until the next update says which one it is
+	sentAt       map[string]string  // what Renamer.SentAt gave, which only the program's updates read
 	items        []*item
 	inserted     map[string]bool
 	commands     map[string]bool
 	messages     map[string]*message
+	late         map[string]bool // the messages of the program's queue that came into the conversation after their turn
 	copies       map[string]*acpclient.Session
 	shells       []*shellRun
 	shell        *shellRun
@@ -410,13 +428,15 @@ func (r *runner) failure(err error) error {
 }
 
 func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan error, error) {
-	kind, directory := r.program.Skills()
-	if err := r.host.Run(ctx, Command{
-		Argv:        []string{r.settings.SkillInstaller, "--role", r.settings.RoleType, "--host", kind, "--target", directory},
-		Environment: r.settings.Environment,
-		Directory:   r.settings.Directory,
-	}); err != nil {
-		return nil, nil, nil, fmt.Errorf("install the skills of the role: %w", err)
+	if r.settings.SkillInstaller != "" {
+		kind, directory := r.program.Skills()
+		if err := r.host.Run(ctx, Command{
+			Argv:        []string{r.settings.SkillInstaller, "--role", r.settings.RoleType, "--host", kind, "--target", directory},
+			Environment: r.settings.Environment,
+			Directory:   r.settings.Directory,
+		}); err != nil {
+			return nil, nil, nil, fmt.Errorf("install the skills of the role: %w", err)
+		}
 	}
 	process, err := r.host.Start(ctx, r.program.Command())
 	if err != nil {
@@ -430,6 +450,7 @@ func (r *runner) start(ctx context.Context) (Process, *acpclient.Conn, <-chan er
 	conn, err := acpclient.Connect(ctx, process, acpclient.Options{
 		Client:       acp.Implementation{Name: "legion", Version: "1"},
 		Capabilities: capabilities,
+		Cursors:      true,
 		Handler:      handler{r},
 		Log:          r.log,
 	})
@@ -462,6 +483,7 @@ func (r *runner) open(ctx context.Context, conn *acpclient.Conn) error {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.playUnnamed("")
 	r.session, r.conversation, r.reopened = session, opened.ID, true
 	r.addCancelled()
 	r.daemon.Opened(r)
@@ -562,6 +584,7 @@ func (r *runner) announce() {
 	if r.turn != nil {
 		open, _ := r.journal.OpenTurn()
 		state.Turn, state.Compacting, state.Unasked = r.turn.id, r.turn.kind == journal.KindCompact, open.Unasked
+		state.Stopped = r.turn.stopped
 	}
 	r.daemon.Changed(state)
 }

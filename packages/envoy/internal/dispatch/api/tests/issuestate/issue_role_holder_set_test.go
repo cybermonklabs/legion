@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -131,7 +132,7 @@ func TestRoleHolderSetClearsASessionTheFoldHides(t *testing.T) {
 	if response.Code != http.StatusOK {
 		t.Fatalf("role-holder-set of the fold: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if answer := apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, response); !testserver.SameRoleHolderAnswer(answer, before) {
+	if answer := apitest.DecodeBody[plans.IssueRoleHoldersForTest](t, response); !testserver.SameRoleHolderAnswer(answer, before) {
 		t.Fatalf("the lossy publication answered %+v, want the unchanged visible fold %+v", answer, before)
 	}
 	testserver.RequireHeldRole(t, database, issue, "ses-a", "")
@@ -188,7 +189,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 		`, issue); err != nil {
 			t.Fatalf("make ses-z the older holder: %v", err)
 		}
-		want := issues.IssueRoleHoldersForTest{Issue: issue, Holders: []model.IssueRoleHolderRecord{
+		want := plans.IssueRoleHoldersForTest{Issue: issue, Holders: []model.IssueRoleHolderRecord{
 			{Role: "tester", Session: "ses-a", RecordedAt: published.Holders[0].RecordedAt},
 		}}
 		contract := testserver.NewTourContract(t)
@@ -203,7 +204,7 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			if strings.HasPrefix(path, "/api/v2/") {
 				contract.Hold(t, testserver.TableRoute(t, "GET /api/v2/issues/{key}/role-holder-set"), response)
 			}
-			answer := apitest.DecodeStrict[issues.IssueRoleHoldersForTest](t, response)
+			answer := apitest.DecodeStrict[plans.IssueRoleHoldersForTest](t, response)
 			if !testserver.SameRoleHolderAnswer(answer, want) {
 				t.Errorf("GET %s answered %+v, want the authoritative fold %+v", path, answer, want)
 			}
@@ -224,13 +225,13 @@ func TestTheRoleHolderReadsUseTheTableBySession(t *testing.T) {
 			t.Fatalf("the two changing publications appended %d events, want two: %+v", len(changes), changes)
 		}
 		change := changes[1]
-		wantPrevious := issues.IssueRoleHoldersForTest{Issue: issue, Holders: []model.IssueRoleHolderRecord{
+		wantPrevious := plans.IssueRoleHoldersForTest{Issue: issue, Holders: []model.IssueRoleHolderRecord{
 			{Role: "tester", Session: "ses-a", RecordedAt: before.Holders[0].RecordedAt},
 		}}
-		if previous := (issues.IssueRoleHoldersForTest{Issue: change.Payload.Key, Holders: change.Payload.PreviousHolders}); !testserver.SameRoleHolderAnswer(previous, wantPrevious) {
+		if previous := (plans.IssueRoleHoldersForTest{Issue: change.Payload.Key, Holders: change.Payload.PreviousHolders}); !testserver.SameRoleHolderAnswer(previous, wantPrevious) {
 			t.Errorf("the event's previous fold is %+v, want the authoritative before set's fold %+v", previous, wantPrevious)
 		}
-		if current := (issues.IssueRoleHoldersForTest{Issue: change.Payload.Key, Holders: change.Payload.Holders}); !testserver.SameRoleHolderAnswer(current, after) {
+		if current := (plans.IssueRoleHoldersForTest{Issue: change.Payload.Key, Holders: change.Payload.Holders}); !testserver.SameRoleHolderAnswer(current, after) {
 			t.Errorf("the event's current fold is %+v, want the publication's answer %+v", current, after)
 		}
 		if read := testserver.ReadRoleHolders(t, handler, issue); !testserver.SameRoleHolderAnswer(read, after) {
@@ -337,7 +338,7 @@ func TestTheRoleHolderRoutesUseTheTableBySessionAlone(t *testing.T) {
 					answers = append(answers, read)
 				}
 				for _, answer := range answers {
-					if pairs := sortedPairs(apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, answer).Holders); !slices.Equal(pairs, publication.holders) {
+					if pairs := sortedPairs(apitest.DecodeBody[plans.IssueRoleHoldersForTest](t, answer).Holders); !slices.Equal(pairs, publication.holders) {
 						t.Errorf("after the PUT of %s a route answered %v, want %v", publication.what, pairs, publication.holders)
 					}
 				}

@@ -35,9 +35,9 @@ import {
   prioritiesBody,
   projectBody,
   reviewBody,
-  runsBody,
   SESSION,
   specSourceBody,
+  stepsBody,
   UUID,
   versionBody,
 } from "./dispatch-command-surface-responses";
@@ -157,7 +157,7 @@ function answerFor(
       return response({ items: [deployBody()], total: 1, limit: 200, offset: 0 });
     case "GET /api/v2/merge-bot/staging":
       return response({ stagings: [] });
-    case "GET /api/v2/merge-bot/shadow":
+    case "GET /api/internal/merge-bot/shadow":
       return response({
         groups: [],
         queue_reads: [],
@@ -317,7 +317,9 @@ function answerFor(
     if (rest === "asks" && query.has("dry_run")) return response({ id: UUID, outcome: "passed" });
     if (rest === "asks" && method === "POST") return response(askBody(), 201);
     if (rest === "asks") return response([]);
-    if (rest === "comments" && method === "POST") return response(commentBody(), 201);
+    if (segments[1] === "v2" && rest === "comments" && method === "POST") {
+      return response(commentBody(), 201);
+    }
     if (rest === "comments") return response([]);
     if (segments[1] === "v2" && rest === "messages" && method === "POST") {
       return response(messageBody(), 201);
@@ -345,7 +347,10 @@ function answerFor(
       return response({ items: [handoffBody()], total: 1, limit: 1, offset: 0 });
     }
     if (rest === "handoffs") return response({ items: [], total: 0, limit: 200, offset: 0 });
-    if (rest === "runs") return response(runsBody());
+    if (rest === "step-tasks") {
+      const items = stepsBody().tasks;
+      return response({ items, limit: 200, offset: 0, total: items.length });
+    }
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
     if (segments[1] === "v2" && rest === "" && method === "GET")
@@ -438,12 +443,17 @@ function answerFor(
     }
   }
   if (segments[2] === "comments" && segments.length >= 4) {
-    if (rest === "" || rest === "resolve" || rest === "reopen" || rest === "reject") {
-      return response(commentBody());
+    if (rest === "") return response(commentBody());
+    if (rest === "state" && method === "PUT") {
+      const { state } = JSON.parse(String(body)) as { state: string };
+      return response({ ...commentBody(), ...(state === "accepted" ? { lost: false } : {}) });
     }
-    if (rest === "accept") return response({ ...commentBody(), lost: false });
     if (rest === "followers" && method === "GET") return response(commentFollowersBody());
-    if (rest.startsWith("followers")) return new Response(null, { status: 204 });
+    if (rest.startsWith("followers")) {
+      return method === "PUT"
+        ? response({ session_id: SESSION, how: "explicit" })
+        : new Response(null, { status: 204 });
+    }
   }
   if (segments[2] === "messages" && segments.length >= 4) {
     if (rest === "reply" && method === "POST") {
