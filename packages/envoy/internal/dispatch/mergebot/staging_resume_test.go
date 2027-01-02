@@ -40,11 +40,11 @@ func (s *stoppingStagingStore) StartStaging(ctx context.Context, st mergebot.Sta
 	}
 	return ok, err
 }
-func (s *stoppingStagingStore) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error) {
+func (s *stoppingStagingStore) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string, left ...mergebot.StagingLeft) (bool, error) {
 	if err := s.stop.check("after_build_answer"); err != nil {
 		return false, err
 	}
-	ok, err := s.StagingStore.RecordStagingBuild(ctx, repo, id, sha, tree, commits)
+	ok, err := s.StagingStore.RecordStagingBuild(ctx, repo, id, sha, tree, commits, left...)
 	if err == nil && ok {
 		err = s.stop.check("after_record_build")
 	}

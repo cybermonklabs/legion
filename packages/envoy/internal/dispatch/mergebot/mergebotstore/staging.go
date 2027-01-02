@@ -3,6 +3,7 @@ package mergebotstore
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 
@@ -287,13 +288,43 @@ func (s *Store) transition(ctx context.Context, repo string, id uuid.UUID, n int
 	}
 	return true, nil
 }
-func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error) {
+
+// RecordStagingBuild records the staging commit of staging id, which has none yet, with left, the
+// departures of the members that the build left out: in the same transaction each of them leaves
+// the staging's members and its departure is recorded, so the staging holds exactly the members of
+// its commit. A departure of a number that is no member of the staging is an error.
+func (s *Store) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string, left ...mergebot.StagingLeft) (bool, error) {
 	if sha == "" || tree == "" || len(commits) == 0 {
 		return false, errors.New("empty staging build")
 	}
+	numbers := make([]int, len(left))
+	for i, l := range left {
+		numbers[i] = l.Number
+	}
 	return s.transition(ctx, repo, id, 0, 0, func(tx pgx.Tx) (bool, error) {
-		tag, err := tx.Exec(ctx, `update merge_bot_stagings set sha=$3,tree=$4,commits=$5 where repo=$1 and id=$2 and sha is null`, repo, id, sha, tree, commits)
-		return tag.RowsAffected() == 1, err
+		if len(numbers) > 0 {
+			var held int
+			if err := tx.QueryRow(ctx, `select count(distinct (m->>'number')::int) from merge_bot_stagings s cross join lateral jsonb_array_elements(s.members) m
+				where s.repo=$1 and s.id=$2 and (m->>'number')::int = any($3::int[])`, repo, id, numbers).Scan(&held); err != nil {
+				return false, err
+			}
+			if held != len(numbers) {
+				return false, fmt.Errorf("the build of staging %s leaves out %v, and the staging holds only %d of them", id, numbers, held)
+			}
+		}
+		tag, err := tx.Exec(ctx, `update merge_bot_stagings set sha=$3,tree=$4,commits=$5,
+			members=(select coalesce(jsonb_agg(m order by ord),'[]'::jsonb) from jsonb_array_elements(members) with ordinality x(m,ord)
+				where (m->>'number')::int <> all($6::int[]))
+			where repo=$1 and id=$2 and sha is null`, repo, id, sha, tree, commits, numbers)
+		if err != nil || tag.RowsAffected() != 1 {
+			return false, err
+		}
+		for _, l := range left {
+			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, stagingLeftRow(repo, id, l)...); err != nil {
+				return false, err
+			}
+		}
+		return true, nil
 	})
 }
 

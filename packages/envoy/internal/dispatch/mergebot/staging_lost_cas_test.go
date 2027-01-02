@@ -14,15 +14,15 @@ type competingStagingBuild struct {
 	stallAttempts     int
 }
 
-func (s *competingStagingBuild) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error) {
+func (s *competingStagingBuild) RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string, left ...mergebot.StagingLeft) (bool, error) {
 	if s.inject && !s.committed {
-		ok, err := s.StagingStore.RecordStagingBuild(ctx, repo, id, sha, tree, commits)
+		ok, err := s.StagingStore.RecordStagingBuild(ctx, repo, id, sha, tree, commits, left...)
 		if err != nil || !ok {
 			return ok, err
 		}
 		s.committed = true
 	}
-	return s.StagingStore.RecordStagingBuild(ctx, repo, id, sha, tree, commits)
+	return s.StagingStore.RecordStagingBuild(ctx, repo, id, sha, tree, commits, left...)
 }
 
 func (s *competingStagingBuild) EndStalledStaging(ctx context.Context, repo string, id uuid.UUID, expected mergebot.StagingProgress, reason, mode string, issues map[int]string) (bool, error) {

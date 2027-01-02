@@ -175,7 +175,7 @@ func TestMergeBotStagingIndependentAdjacentLineEditsNameTheConflict(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ans.Conflict == nil || ans.Conflict.Number != 12 || !slices.Equal(ans.Conflict.Files, []string{"a.txt"}) || ans.SHA != "" || ans.Pushed {
+	if ans.Conflict == nil || ans.Conflict.Number != 12 || !slices.Equal(ans.Conflict.Files, []string{"a.txt"}) || len(ans.Conflicts) != 1 || len(ans.Commits) != 2 || !ans.Changed || ans.Pushed {
 		t.Fatalf("adjacent-line conflict = %+v", ans)
 	}
 	r.assertNoRefs(t)
@@ -190,7 +190,8 @@ func TestMergeBotStagingNamesTheConflictingMemberAndPushesNothing(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ans.Conflict == nil || ans.Conflict.Number != 12 || !slices.Equal(ans.Conflict.Files, []string{"a.txt"}) || ans.Conflict.FileCount != 1 || ans.SHA != "" || ans.Pushed {
+	if ans.Conflict == nil || ans.Conflict.Number != 12 || !slices.Equal(ans.Conflict.Files, []string{"a.txt"}) || ans.Conflict.FileCount != 1 || len(ans.Conflicts) != 1 ||
+		len(ans.Commits) != 2 || !ans.Changed || ans.Pushed {
 		t.Fatalf("conflicting staging = %+v", ans)
 	}
 	r.assertNoRefs(t)

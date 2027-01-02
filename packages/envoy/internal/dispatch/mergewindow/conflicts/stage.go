@@ -39,6 +39,11 @@ type StageConflict struct {
 	FileCount int      `json:"file_count"`
 }
 
+// StageAnswer is the staging commit of a StageRequest (repository.stage). Commits holds one commit
+// for each member that merged, in order, SHA the last of them and Tree its tree; each is empty where
+// no member merged. Conflicts names each member that did not merge, in order, with its files; the
+// stack layers above such a member are left out with it and named nowhere. Conflict is the first of
+// Conflicts, for a bot of the release before, which ends its staging on it.
 type StageAnswer struct {
 	Commits   []string        `json:"commits"`
 	SHA       string          `json:"sha"`
@@ -160,6 +165,14 @@ func (h *handler) stage(w http.ResponseWriter, request *http.Request) {
 	respond(w, answer)
 }
 
+// stage builds the staging commit of req's members on req.Base: one squash commit for each member,
+// in order, each on the one before it. A member whose change does not merge onto the commit before
+// it is left out, with each stack layer above it (a member whose Below is the head of one left
+// out), and the members after them still go in. The answer names each member that did not merge,
+// in order (Conflicts), and the first of them again (Conflict), which a bot of the release before
+// reads as the end of its staging. Where no member merges, the answer holds no commit. A push
+// carries the members of a commit the bot recorded, so where one of them no longer merges it
+// pushes nothing and answers that the staging changed.
 func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, error) {
 	shas := make([]string, 0, 1+2*len(req.Members))
 	shas = append(shas, req.Base)
@@ -183,7 +196,12 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 	g := &gitRunner{repo: r, dir: dir, via: req.remote(), shared: true}
 	answer := StageAnswer{Method: MethodVersion, Commits: make([]string, 0, len(req.Members))}
 	tip := req.Base
+	leftOut := make(map[string]bool)
 	for _, member := range req.Members {
+		if member.Below != "" && leftOut[member.Below] {
+			leftOut[member.Head] = true
+			continue
+		}
 		var options []string
 		if member.Below != "" {
 			ancestor, err := g.isAncestor(ctx, member.Below, member.Head)
@@ -201,8 +219,9 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 		}
 		if merged.conflicted {
 			files, count := capFiles(normalNames(merged.paths))
-			answer.Conflict = &StageConflict{Number: member.Number, Files: files, FileCount: count}
-			return answer, nil
+			answer.Conflicts = append(answer.Conflicts, StageConflict{Number: member.Number, Files: files, FileCount: count})
+			leftOut[member.Head] = true
+			continue
 		}
 		message := fmt.Sprintf("merge bot staging: %s (#%d)\n", member.Head, member.Number)
 		tip, err = g.squashMessage(ctx, tip, merged.tree, message)
@@ -212,21 +231,28 @@ func (r *repository) stage(ctx context.Context, req StageRequest) (StageAnswer, 
 		answer.Commits = append(answer.Commits, tip)
 		answer.Tree = merged.tree
 	}
-	answer.SHA = tip
-	if req.Push {
-		if tip != req.ExpectSHA {
-			answer.Changed = true
-			return answer, nil
-		}
-		ref := "refs/heads/" + req.Ref
-		if _, err := g.run(ctx, nil, "push", "--force-with-lease="+ref+":", "--", "origin", tip+":"+ref); err != nil {
-			refs, readErr := g.remoteStagingRefs(ctx, []string{ref})
-			if readErr != nil || refs[ref] != tip {
-				return StageAnswer{}, fmt.Errorf("push staging ref %s: %w", req.Ref, err)
-			}
-		}
-		answer.Pushed = true
+	if len(answer.Conflicts) > 0 {
+		first := answer.Conflicts[0]
+		answer.Conflict = &first
 	}
+	if len(answer.Commits) > 0 {
+		answer.SHA = tip
+	}
+	if !req.Push {
+		return answer, nil
+	}
+	if len(answer.Conflicts) > 0 || answer.SHA != req.ExpectSHA {
+		answer.Changed = true
+		return answer, nil
+	}
+	ref := "refs/heads/" + req.Ref
+	if _, err := g.run(ctx, nil, "push", "--force-with-lease="+ref+":", "--", "origin", tip+":"+ref); err != nil {
+		refs, readErr := g.remoteStagingRefs(ctx, []string{ref})
+		if readErr != nil || refs[ref] != tip {
+			return StageAnswer{}, fmt.Errorf("push staging ref %s: %w", req.Ref, err)
+		}
+	}
+	answer.Pushed = true
 	return answer, nil
 }
 

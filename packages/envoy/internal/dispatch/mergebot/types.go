@@ -359,6 +359,10 @@ const (
 
 // Staging keeps the built chain, pushes, recovery and verdict of one selected group.
 //
+// Members are the pull requests the staging started with until its build is recorded, and from
+// then on exactly the members of its commit: the build takes out each member that did not merge
+// and each stack layer above one, with a departure for each (StagingStore.RecordStagingBuild).
+//
 // TestRecordedAt is merge_bot_stagings.tested_at as stored: the database time at which the bot
 // stored a passed or lands verdict, zero where it stored none. TestedAt is when the run passed:
 // TestRecordedAt, or EndedAt for a passing staging that an earlier build ended without it.

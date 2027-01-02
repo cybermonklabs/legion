@@ -37,7 +37,11 @@ type StagingStore interface {
 	// departures of its split in the same transaction (StagingDrop). A start of no half takes none.
 	StartStaging(ctx context.Context, s Staging, drops []StagingDrop) (bool, error)
 	InFlightStaging(ctx context.Context, repo string) (s Staging, dbNow time.Time, ok bool, err error)
-	RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string) (bool, error)
+	// RecordStagingBuild records the staging commit of staging id: sha, its tree and one commit for
+	// each member. With left, the members that the build left out, it also takes each of them out of
+	// the staging's members and records its departure, in the same transaction, so the staging holds
+	// exactly the members of its commit.
+	RecordStagingBuild(ctx context.Context, repo string, id uuid.UUID, sha, tree string, commits []string, left ...StagingLeft) (bool, error)
 	IntendPush(ctx context.Context, repo string, id uuid.UUID, after int, expectRun int64, push StagingPush) (bool, error)
 	MarkPushSent(ctx context.Context, repo string, id uuid.UUID, n int) (bool, error)
 	RecordStagingRun(ctx context.Context, repo string, id uuid.UUID, n int, run int64) (bool, error)

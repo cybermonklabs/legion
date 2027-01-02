@@ -432,6 +432,16 @@ and `merge-group-entries.sh` reads the number at the subject's end. For a stacke
 checks that the upper head contains its recorded lower head, then merges using that lower head as
 the merge base.
 
+A member whose change does not merge onto the commit before it is left out of the chain, with
+each stack layer above it, and the members after them still go in. The worker names each member
+that did not merge, with its files. The bot records each of them as a `conflict` departure, and
+each layer above one as a `layer_below_left` departure, in the same transaction that records the
+build, and takes them out of the staging's members: the staging holds exactly the members of its
+commit, and goes on to its push and run. A `conflict` departure keeps that head out of later
+stagings until the head changes. The staging ends `conflict` only where no member merges. A worker
+of the release before stops at the first member that does not merge and builds nothing; the bot
+then ends the staging `conflict` with that member, and the next staging takes the others.
+
 The bot writes each numbered push intent before sending it. A contents-write installation token
 is used for the worker's fetch/build, push and later ref deletion; it is not persisted in staging
 rows. The ref is `<prefix><lowercase UUIDv7>/<positive push number>`, numbered from 1, with one
@@ -441,8 +451,9 @@ prefix for each tester: `automation/merge-bot/` for the GitHub tester and
 under the same prefix, and the store refuses an intent whose ref has another number or another
 tester's prefix. No ref is the bare `<prefix><UUIDv7>`, which Git cannot hold beside the
 numbered refs. Only the GitHub tester's prefix is under the push trigger of `ci.yaml`, so only its
-push starts a run of GitHub Actions. On a send, the
-worker rebuilds the chain and refuses to push if it no longer matches the persisted staging SHA.
+push starts a run of GitHub Actions. On a send, the worker rebuilds the chain and refuses to push
+if a member no longer merges or the chain no longer matches the persisted staging SHA; the bot
+then ends the staging `build_changed`.
 Its create-only push accepts a retry only when the remote ref already points at that exact SHA.
 The worker does not consult the CI workflow-dispatch journal to recover a staging push.
 
