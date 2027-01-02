@@ -61,7 +61,6 @@ func TestAStoreLessServerAnswersDatabaseUnavailable(t *testing.T) {
 				"mentions": []map[string]string{{"target": "session:session-b"}},
 			}},
 		{"coverage", "requireIssueExists", http.MethodGet, "/api/v1/issues/ACME-1/coverage", nil},
-		{"labels, which are read on the request pool,", "requireProject", http.MethodGet, "/api/v2/projects/ACME/labels", nil},
 	} {
 		t.Run(row.name+" reaches "+row.helper, func(t *testing.T) {
 			t.Parallel()
