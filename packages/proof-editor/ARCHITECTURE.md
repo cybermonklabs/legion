@@ -26,6 +26,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - The headless engine (`./headless`): parse and serialize with no DOM, for the web app's Markdown rendering and the Go parser's fixture generator.
   It builds a prosemirror-model schema from plain specs and parses and writes through `@milkdown/transformer`, and loads neither `@milkdown/core`, `@milkdown/utils` nor a Milkdown preset, so a page that draws Markdown takes no prosemirror-view.
 
+- The engine's file (`src/engine-bundle.ts`): the headless engine as one script for a bare JavaScript engine inside another process, such as V8 in a Go server.
+  It needs no global of a browser or of Node, and no program in this repository runs it.
+  It sets the global `dispatchEngine`, whose `install` takes the block schema, whose `ready` says when the engine is built, and whose `call` takes one request and gives its answer, both as JSON.
+  The operations come from the modules that it lists in `MODULES`; `src/engine-host.ts` reads, writes and changes blocks.
+
 - The undo history of a native text box (`./textarea-history`), which the web app's textareas keep in place of the browser's: prosemirror-history over a state that mirrors the box's text, and the key rule by which both a box and the editor read Undo and Redo.
   It loads neither prosemirror-view nor Milkdown nor Yjs, which `.` loads, so a textarea takes it with no editor and no collaboration library.
 
@@ -42,6 +47,24 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - The Go parser's fixtures (`packages/envoy/internal/dispatch/pmdoc/gen`) are made with the headless engine so the server reads a document as the browser does.
   The two parsers enforce the same block nesting bound, so `maxBlockNesting` (`src/block-nesting.ts`) and `maxNesting` (`packages/envoy/internal/dispatch/pmdoc/nesting.go`) change together.
+
+- The engine's file makes no block id.
+  A typed block's Markdown holds its id, so a typed block that brings none takes the next of the request's `ids`, and a call whose list is too short fails.
+  Every other block without an id comes back without one.
+
+- A change inside a block can come with one paragraph of it, or with a stretch of a long paragraph, instead of the block (`inside` in `src/engine-host.ts`), and gives what the whole block gives.
+  No sign pairs across the ends of a paragraph, so a whole paragraph needs only its place (`seat`), the footnotes that it calls, and a stored text that reads there as its stored tree.
+  The caller cuts a stretch only out of a block whose text the engine reads and writes with the same bytes: there the engine has escaped each sign that could pair, so no sign outside the stretch waits for a partner in it.
+  A stretch ends at blanks, also inside one run of bold, italic, struck or linked words, or at the edge of a table cell, and its letters stand once in the block.
+  The engine refuses a piece where its stored text does not read as its stored tree, with the same blanks and line breaks at its ends, and a stretch where its first word could open a block.
+  It refuses a whole paragraph where its new text begins with a sign that can reach beyond the paragraph: a colon can end a typed block, and a tag can open HTML.
+  It refuses one that begins with U+FEFF too, because the writer writes that sign as a reference only at the start of a document.
+  It refuses a stretch where the new text leaves a sign bare that the engine would escape, or could close the mark that the stretch ends in.
+  After a refusal, the caller asks for another piece or for the whole block.
+  `tests/engine-stretch.test.ts` holds the two against each other.
+
+- The engine's host (`src/engine-host.ts`) writes only through `EngineWriting` (`src/engine-writing.ts`), which has the editor and its spelling.
+  So another writer for the server takes the place of that one module.
 
 - The block-id plugin and the Go document service keep a duplicated block id by one rule, which the shared corpus (`packages/envoy/internal/dispatch/pmdoc/testdata/block-id-corpus.json`) holds: `tests/block-id-corpus.test.ts` runs each of its browser forms as real editor transactions, and Go's docs package runs its Go forms, each side making the change with its own edits and reading the same answer.
   A change to the rule changes the corpus and both runners in one change.
@@ -201,7 +224,8 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 ## Build and deploy
 
-There is no build step: `exports` serves `src/*.ts`, which Bun runs and Vite bundles into the web app.
+The entries have no build step: `exports` serves `src/*.ts`, which Bun runs and Vite bundles into the web app.
+`bun run build-engine-bundle --out <path>` builds the engine's file, which `exports` does not serve.
 The package is private.
 
 ## Where to start
