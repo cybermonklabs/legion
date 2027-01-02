@@ -208,12 +208,18 @@ func (f *ListFollowers) read(ctx context.Context, before *listReading) (begun *l
 	if err != nil {
 		return nil, err
 	}
-	from := time.Unix(0, 0)
-	if !state.LastTime.IsZero() {
-		from = state.LastTime.Add(-listReaderLead)
+	from := state.LastSeq + 1
+	if state.Msgs > 0 {
+		first, err := bus.AskLeader(ctx, func(ctx context.Context) (bus.StreamValue, error) {
+			return bus.FirstValueSince(ctx, f.reads(), bus.Stream, state.LastTime.Add(-listReaderLead))
+		})
+		if err != nil && first.Seq == 0 {
+			return nil, fmt.Errorf("find where the last minute of the log begins: %w", err)
+		}
+		from = first.Seq
 	}
 	consumer, err := js.CreateConsumer(ctx, bus.Stream, jetstream.ConsumerConfig{
-		FilterSubject: everySessionList, DeliverPolicy: jetstream.DeliverByStartTimePolicy, OptStartTime: &from,
+		FilterSubject: everySessionList, DeliverPolicy: jetstream.DeliverByStartSequencePolicy, OptStartSeq: from,
 		AckPolicy: jetstream.AckNonePolicy, MemoryStorage: true, InactiveThreshold: listReaderIdle,
 	})
 	if err != nil {

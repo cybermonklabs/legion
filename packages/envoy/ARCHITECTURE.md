@@ -3294,6 +3294,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - `store.ListFollowers` reads the newest list of every session at each start, each time its reader has to begin anew, and after the log was replaced or went back.
   It asks the log's leader for the sessions that have a list, and then for the newest list of each one by itself, eight at a time, so that no request makes the server load the blocks of all lists in one piece under the log's lock.
   Its reader begins a minute before the log's last message, because a server that has lost the others can answer as the leader for about 20 seconds more: the reader brings the lists that such an answer lacks.
+  The index asks the leader for the first message of that minute without a subject, and begins at its number, so the server reads only that minute for it, however old the lists are and however close together they were written.
+  Where the leader gives no such message, the reading begins anew, as after any start that fails.
   An earlier list that comes after a later one of the same session does not count.
   All lists are read once each session has an answer and the reader has brought each list that waited for it when it was made.
   Until then `Follows` says yes at once, and the other questions wait their second.
