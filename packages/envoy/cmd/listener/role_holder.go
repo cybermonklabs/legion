@@ -11,6 +11,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -58,10 +59,11 @@ func (d *listenerDeps) holderEntry(ctx context.Context, sessionID string) (entry
 	if !errors.Is(err, nats.ErrKeyNotFound) {
 		return entry, false, err
 	}
-	if d.delivery == nil {
+	found := d.recipientOf(ctx, sessionID, session.SessionEntry{}, err)
+	if found.last != nil && found.last.Kind() != listentry.OwnList {
 		return session.SessionEntry{}, false, nil
 	}
-	return d.delivery.recipients.listedEntry(ctx, sessionID)
+	return found.entry, found.entry.SessionID != "", nil
 }
 
 func resolveRoleHolderFromLeaders(ctx context.Context, d *listenerDeps, role string) (roles.Resolution, error) {
