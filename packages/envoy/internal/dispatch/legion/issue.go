@@ -186,16 +186,16 @@ func AdmissionOf(value []byte) *Admission {
 	return &admission
 }
 
-// HoldReasonOf is the daemon's reason for keeping key from its waiting line.
-func (a *Admission) HoldReasonOf(key string) string {
+// HoldOf is the daemon's hold that keeps key from its waiting line, or the zero HeldIssue where it keeps none.
+func (a *Admission) HoldOf(key string) HeldIssue {
 	if a != nil {
 		for _, hold := range a.Held {
 			if hold.Issue == key {
-				return hold.Reason
+				return hold
 			}
 		}
 	}
-	return ""
+	return HeldIssue{}
 }
 
 const personOrControllerEventSQL = `(
