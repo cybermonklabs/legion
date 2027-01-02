@@ -241,7 +241,7 @@ func searchBM25StatementArguments(arguments []any, read searchBM25Read, addedIss
 	addIssue := addedIssues && !read.broadened && read.engine.conditions == ""
 	arguments = append(arguments, read.engine.ranked, read.engine.conditions, lists, kinds, ids, written, addIssue)
 	if read.matched != nil {
-		arguments = append(arguments, *read.matched)
+		arguments = append(arguments, *read.matched+1)
 	}
 	return arguments
 }
