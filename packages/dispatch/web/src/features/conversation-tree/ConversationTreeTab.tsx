@@ -597,7 +597,6 @@ function ReadersTree({
       record();
     };
     watch.observe(list);
-    if (above !== null) watch.observe(above);
     window.addEventListener("scroll", scrolled, { capture: true, passive: true });
     return () => {
       watch.disconnect();
