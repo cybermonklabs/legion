@@ -403,14 +403,6 @@ func storedOfLeader(stream, subject string, revision uint64, answer *nats.Msg) (
 	if err != nil {
 		return nil, err
 	}
-	if revision != 0 && message.Sequence != revision {
-		return nil, otherSequence(stream, revision, message.Sequence)
-	}
-	if revision == 0 {
-		if err := RefuseOutside(subject, message.Subject); err != nil {
-			return nil, err
-		}
-	}
 	return message, nil
 }
 
