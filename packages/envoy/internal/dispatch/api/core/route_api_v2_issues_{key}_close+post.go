@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"net/http"
 	"strings"
 	"unicode"
 
@@ -23,23 +22,15 @@ type AdmittedIssueClose struct {
 	Prepared bool              `json:"-" dispatch:"private"`
 }
 
-func (s *Server) PrepareIssueClose(w http.ResponseWriter, r *http.Request, key string, input IssueCloseInput, writer IssueWriter) *IssueCloseRequest {
-	ctx := r.Context()
+func (s *Server) PrepareIssueClose(ctx context.Context, key string, input IssueCloseInput, writer IssueWriter) (*IssueCloseRequest, error) {
 	if access.HidesIssue(ctx, key) {
-		WriteError(w, r, apicode.IssueNotFound, "issue not found")
-		return nil
+		return nil, Errorf(apicode.IssueNotFound, "issue not found")
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil
+		return nil, err
 	}
-	request, err := AdmitIssueClose(ctx, pool, key, input, writer)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return nil
-	}
-	return request
+	return AdmitIssueClose(ctx, pool, key, input, writer)
 }
 
 func AdmitIssueClose(ctx context.Context, q Queryer, key string, input IssueCloseInput, writer IssueWriter) (*IssueCloseRequest, error) {

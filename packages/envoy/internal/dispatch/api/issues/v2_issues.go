@@ -1,10 +1,12 @@
 package issues
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"slices"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -252,28 +254,32 @@ func (s *Server) createIssueV2(w http.ResponseWriter, r *http.Request) {
 	issuekit.Of(s.Server).CreateIssueFrom(w, r, core.V2Body[issuekit.CreateIssueInput](r), nil)
 }
 
-func (s *Server) patchIssueStatusV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.StatusChangeRecovery]) {
-	input, err := statusChangeInputOf(core.V2Body[PatchIssueV2Input](r))
+func (s *Server) patchIssueStatusV2(ctx context.Context, in *ops.ChangeInput) (any, error) {
+	input, err := statusChangeInputOf(in.Body)
 	if err != nil {
-		s.WriteStatusChangeRefusal(w, r, err, nil)
-		return
+		return nil, &statusChangeRefused{err: err}
 	}
-	s.changeIssueStatusFrom(w, r, input, recovery)
+	writer, err := issueWriterOf(in.Callers(), input.Actor)
+	if err != nil {
+		return nil, &statusChangeRefused{err: err}
+	}
+	answer, err := s.changedIssueStatus(ctx, in.Key, writer, input, core.RecoveryHandle[core.StatusChangeRecovery]{})
+	if err != nil {
+		return nil, &statusChangeRefused{err: err, changed: answer.Changed}
+	}
+	return s.statusChangeAnswer(ctx, answer, in.Body), nil
 }
 
-func (s *Server) patchIssueFieldsV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.IssueAdmissionRecovery]) {
-	body := core.V2Body[PatchIssueV2Input](r)
-	gates, err := checkedDesignGates(body, apiform.LoneCRWarner(r.Context()))
+func (s *Server) patchIssueFieldsV2(ctx context.Context, in *ops.ChangeInput) (any, error) {
+	gates, err := checkedDesignGates(in.Body, apiform.LoneCRWarner(ctx))
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	open, err := checkedGatesOpen(body)
+	open, err := checkedGatesOpen(in.Body)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	s.answerIssueChange(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates, GatesOpen: open, Admission: recovery})
+	return s.changeFields(ctx, in, core.IssueWriteCall{Fields: in.Body.UpdateIssueInput, Gates: gates, GatesOpen: open})
 }
 
 func (s *Server) releaseIssueClaimV2(w http.ResponseWriter, r *http.Request) {

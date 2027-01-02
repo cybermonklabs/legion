@@ -55,3 +55,15 @@ func (s *Server) UnderDecodedWriteSchema(w http.ResponseWriter, r *http.Request,
 		return struct{}{}
 	})
 }
+
+// ReturnedUnderWriteSchema is UnderDecodedWriteSchema for a step that returns its answer and its refusal.
+func ReturnedUnderWriteSchema[T any](ctx context.Context, s *Server, step func(context.Context) (T, error)) (T, error) {
+	return docs.UnderTransactionSchema(withFirstAnswers(ctx), func(ctx context.Context) (T, error) {
+		made, err := step(ctx)
+		s.Hooks.afterDecodedWriteStep()
+		if refused := FenceRefusal(ctx); err != nil && refused != nil {
+			err = refused
+		}
+		return made, err
+	})
+}

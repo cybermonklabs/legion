@@ -26,7 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -36,7 +35,6 @@ import (
 type issueStateWrite struct {
 	change issuekit.StatusChangeInput
 	reason *string
-	answer func(core.StatusChangeAnswer) any
 }
 
 func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.IssueStateRecovery]) {
@@ -45,52 +43,52 @@ func (s *Server) putIssueStateV2(w http.ResponseWriter, r *http.Request, recover
 		s.WriteHandlerError(w, r, issueStateUnknown())
 		return
 	}
-	s.writeIssueState(w, r, issueStateWrite{
+	actor := requestkit.IssueStateActor(input.Actor)
+	writer, err := s.RequestWriter(r, actor)
+	if err != nil {
+		s.WriteAuthenticationError(w, r, err)
+		return
+	}
+	answer, err := s.changedIssueState(r.Context(), r.PathValue("key"), writer, issueStateWrite{
 		change: issuekit.StatusChangeInput{
 			Status: input.State, IncludeChildren: input.IncludeChildren, UnlinkChildren: input.UnlinkChildren,
-			IncludeParent: input.IncludeParent, DryRun: input.DryRun, ExpectedSeq: input.ExpectedSeq, Actor: requestkit.IssueStateActor(input.Actor),
+			IncludeParent: input.IncludeParent, DryRun: input.DryRun, ExpectedSeq: input.ExpectedSeq, Actor: actor,
 		},
 		reason: input.Reason,
-		answer: func(answer core.StatusChangeAnswer) any { return s.statusChangeAnswer(r.Context(), answer, input) },
 	}, recovery)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.WriteStatusChangeAnswer(w, r, answer)
 }
 
 func issueStateUnknown() error {
 	return core.InputErrorf("state", apicode.StateInvalid, "state must be one of %s", strings.Join(model.IssueStatuses, ", "))
 }
 
-func (s *Server) writeIssueState(w http.ResponseWriter, r *http.Request, input issueStateWrite, recovery core.RecoveryHandle[core.IssueStateRecovery]) {
-	writer, err := s.RequestWriter(r, input.change.Actor)
-	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
-	}
+func (s *Server) changedIssueState(
+	ctx context.Context, key string, writer core.IssueWriter, input issueStateWrite, recovery core.RecoveryHandle[core.IssueStateRecovery],
+) (core.StatusChangeAnswer, error) {
 	change, err := issuekit.ParseStatusChange(input.change)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return core.StatusChangeAnswer{}, err
 	}
 	run := issueStateRun{
-		server: s.Server, key: r.PathValue("key"), change: change, writer: writer,
+		server: s.Server, key: key, change: change, writer: writer,
 		callerName:  StatusChangeCallerName(writer.Actor),
-		outliving:   core.OutlivingTheClient(r),
-		adviceRoute: core.RouteName(r.Context()),
+		outliving:   core.OutlivingTheClientIn(ctx),
+		adviceRoute: core.RouteName(ctx),
 		recovery:    recovery,
 		facts:       checkkit.IssueGitHubFacts{},
 	}
-	s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+	return core.ReturnedUnderWriteSchema(ctx, s.Server, func(ctx context.Context) (core.StatusChangeAnswer, error) {
 		attempt := run
 		var err error
 		if attempt.reason, err = checkedIssueStateReason(input.reason); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return core.StatusChangeAnswer{}, err
 		}
-		answer, err := attempt.write(r.Context())
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		routing.WriteJSON(w, http.StatusOK, input.answer(answer))
+		return attempt.write(ctx)
 	})
 }
 

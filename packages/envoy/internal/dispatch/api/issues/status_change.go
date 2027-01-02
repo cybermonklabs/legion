@@ -27,38 +27,41 @@ import (
 func (s *Server) ChangeIssueStatus(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.StatusChangeRecovery]) {
 	var input issuekit.StatusChangeInput
 	if err := core.DecodeJSON(r, &input); err != nil {
-		s.WriteStatusChangeRefusal(w, r, err, []core.StatusChangeEntry{})
+		s.WriteStatusChangeRefusal(w, r, err, nil)
 		return
 	}
-	s.changeIssueStatusFrom(w, r, input, recovery)
-}
-
-func (s *Server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, input issuekit.StatusChangeInput, recovery core.RecoveryHandle[core.StatusChangeRecovery]) {
-	none := []core.StatusChangeEntry{}
 	writer, err := s.RequestWriter(r, input.Actor)
 	if err != nil {
-		s.WriteStatusChangeRefusal(w, r, err, none)
+		s.WriteStatusChangeRefusal(w, r, err, nil)
 		return
 	}
+	answer, err := s.changedIssueStatus(r.Context(), r.PathValue("key"), writer, input, recovery)
+	if err != nil {
+		s.WriteStatusChangeRefusal(w, r, err, answer.Changed)
+		return
+	}
+	s.WriteStatusChangeAnswer(w, r, answer)
+}
+
+func (s *Server) changedIssueStatus(
+	ctx context.Context, key string, writer core.IssueWriter, input issuekit.StatusChangeInput, recovery core.RecoveryHandle[core.StatusChangeRecovery],
+) (core.StatusChangeAnswer, error) {
 	change, err := issuekit.ParseStatusChange(input)
 	if err != nil {
-		s.WriteStatusChangeRefusal(w, r, err, none)
-		return
+		return core.StatusChangeAnswer{}, err
 	}
-	ctx, key := r.Context(), r.PathValue("key")
 	point := core.StatusChangePoint{RecoveryHandle: recovery}
 	resumed, err := point.Resumed(ctx, s.Server)
 	if err != nil {
-		s.WriteStatusChangeRefusal(w, r, err, none)
-		return
+		return core.StatusChangeAnswer{}, err
 	}
 	if resumed != nil {
 		conversationkit.PartialWriteRecipients(ctx)
 	}
 	run := &StatusChangeRun{
 		Server: s.Server, Key: key, Change: change, Writer: writer, CallerName: StatusChangeCallerName(writer.Actor),
-		Outliving: core.OutlivingTheClient(r), point: point, Resumed: resumed, pointed: resumed != nil,
-		AdviceRoute: core.RouteName(r.Context()),
+		Outliving: core.OutlivingTheClientIn(ctx), point: point, Resumed: resumed, pointed: resumed != nil,
+		AdviceRoute: core.RouteName(ctx),
 	}
 	plan, err := s.planStatusChange(ctx, key, change, writer, resumed)
 	reads := store.WithBackgroundPass(ctx)
@@ -72,14 +75,13 @@ func (s *Server) changeIssueStatusFrom(w http.ResponseWriter, r *http.Request, i
 		err = run.settleClosingChecks(reads, plan.Steps)
 	}
 	if err == nil && change.DryRun {
-		s.WriteStatusChangeAnswer(w, r, plan.DryRunAnswer())
-		return
+		return plan.DryRunAnswer(), nil
 	}
 	var ran []core.StatusChangeEntry
 	if err == nil {
 		ran, err = run.steps(ctx, plan.Steps)
 	}
-	run.answer(w, r, ran, err)
+	return run.answer(ran, err)
 }
 
 type StatusChangePlan struct {
@@ -317,26 +319,19 @@ func (run *StatusChangeRun) steps(ctx context.Context, steps []core.StatusChange
 	return ran, nil
 }
 
-func (run *StatusChangeRun) answer(w http.ResponseWriter, r *http.Request, ran []core.StatusChangeEntry, err error) {
-	s := run.Server
-	var issue model.Issue
+func (run *StatusChangeRun) answer(ran []core.StatusChangeEntry, err error) (core.StatusChangeAnswer, error) {
+	answer := core.StatusChangeAnswer{Changed: []core.StatusChangeEntry{}}
 	if err == nil {
-		issue, err = run.namedIssue()
+		answer.Issue, err = run.namedIssue()
 	}
 	if err == nil {
-		err = run.finish(issue)
+		err = run.finish(answer.Issue)
 	}
-	r = r.WithContext(core.WithFenceRefusalSoFar(r.Context()))
-	changed := []core.StatusChangeEntry{}
 	if run.Resumed != nil {
-		changed = append(changed, run.Resumed.Changed...)
+		answer.Changed = append(answer.Changed, run.Resumed.Changed...)
 	}
-	changed = append(changed, ran...)
-	if err != nil {
-		(&Server{Server: s}).WriteStatusChangeRefusal(w, r, err, changed)
-		return
-	}
-	(&Server{Server: s}).WriteStatusChangeAnswer(w, r, core.StatusChangeAnswer{Issue: issue, Changed: changed})
+	answer.Changed = append(answer.Changed, ran...)
+	return answer, err
 }
 
 func (run *StatusChangeRun) namedIssue() (model.Issue, error) {

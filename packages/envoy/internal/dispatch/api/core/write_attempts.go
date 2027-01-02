@@ -30,7 +30,12 @@ type AnsweredConflict struct {
 // conflict that the attempt itself met in Postgres. Such an answer may be no request's: the attempts of a
 // write (writeAttempts) log it, and run the handler again or answer 503 WRITE_CONFLICT.
 func AnswersConflict(r *http.Request, err error) bool {
-	answered := answeredConflictOf(r)
+	return r != nil && AnswersConflictIn(r.Context(), err)
+}
+
+// AnswersConflictIn is AnswersConflict for the request of ctx.
+func AnswersConflictIn(ctx context.Context, err error) bool {
+	answered := answeredConflictOf(ctx)
 	if answered == nil {
 		return false
 	}
@@ -56,11 +61,8 @@ func (answered *AnsweredConflict) refusal() error {
 	return answered.Err
 }
 
-func answeredConflictOf(r *http.Request) *AnsweredConflict {
-	if r == nil {
-		return nil
-	}
-	answered, _ := r.Context().Value(AnsweredConflictKey{}).(*AnsweredConflict)
+func answeredConflictOf(ctx context.Context) *AnsweredConflict {
+	answered, _ := ctx.Value(AnsweredConflictKey{}).(*AnsweredConflict)
 	return answered
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
@@ -19,7 +18,14 @@ import (
 // IssueOperations binds the operations of the issues to handlers that run on the server that server answers.
 func IssueOperations(server func() *core.Server) []routing.Binding {
 	at := func() *Server { return &Server{Server: server()} }
-	return []routing.Binding{routing.BindHandler(ops.Change, func(w http.ResponseWriter, r *http.Request) { at().changeIssue(w, r) }, routing.Hooks{
+	change := func(ctx context.Context, in *ops.ChangeInput) (*ops.ChangeAnswer, error) {
+		answer, err := at().changeIssue(ctx, in)
+		if err != nil {
+			return nil, err
+		}
+		return &ops.ChangeAnswer{Body: answer}, nil
+	}
+	return []routing.Binding{routing.Bind(ops.Change, change, routing.Hooks{
 		Project: func(ctx context.Context, path routing.PathValues) (string, bool, error) {
 			return core.IssueProject(ctx, server().Database(), path.PathValue("key"))
 		},
@@ -110,7 +116,7 @@ func (s *Server) recoverStatusChange(ctx context.Context, request *routing.Reque
 }
 
 func (s *Server) recoverIssueAdmission(ctx context.Context, request *routing.Request, point core.IssueAdmissionRecovery) (*admissionOutput, error) {
-	writer, err := issueWriterOf(request, nil)
+	writer, err := issueWriterOf(request.Callers, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -145,15 +151,15 @@ func (s *Server) mayRepeatIssuePart(ctx context.Context, request *routing.Reques
 }
 
 func (s *Server) mayRepeatDesignGates(ctx context.Context, request *routing.Request) error {
-	writer, err := issueWriterOf(request, request.Body.(PatchIssueV2Input).Actor)
+	writer, err := issueWriterOf(request.Callers, request.Body.(PatchIssueV2Input).Actor)
 	if err != nil {
 		return err
 	}
 	return issuekit.RefuseDesignGateWriter(ctx, s.Deps.Store.Pool, writer, request.PathValue("key"))
 }
 
-func issueWriterOf(request *routing.Request, supplied *model.Actor) (core.IssueWriter, error) {
-	writer, err := request.Callers.Writer(supplied)
+func issueWriterOf(callers routing.Callers, supplied *model.Actor) (core.IssueWriter, error) {
+	writer, err := callers.Writer(supplied)
 	if err != nil {
 		return core.IssueWriter{}, err
 	}

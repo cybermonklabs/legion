@@ -21,7 +21,7 @@ var Operations = routing.NewSet("issues", routing.Policy{})
 
 // Change is the one write of an issue: its fields, its status, its state, its close, its check-in and its
 // milestones.
-var Change = routing.Declare(Operations, routing.Generated(routing.Operation[ChangeInput, ChangeAnswer]{
+var Change = routing.Declare(Operations, routing.Operation[ChangeInput, ChangeAnswer]{
 	Huma: huma.Operation{
 		Method: http.MethodPatch,
 		Path:   "/issues/{key}",
@@ -189,7 +189,7 @@ var Change = routing.Declare(Operations, routing.Generated(routing.Operation[Cha
 			{Status: http.StatusServiceUnavailable, Body: model.StatusChangeRefusal{}},
 		},
 	},
-}))
+})
 
 func partRefusals() []apicode.Refusal {
 	return []apicode.Refusal{

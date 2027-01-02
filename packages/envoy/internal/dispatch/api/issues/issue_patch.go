@@ -30,36 +30,32 @@ func (s *Server) patchIssue(w http.ResponseWriter, r *http.Request, recovery cor
 	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: input, Admission: recovery})
 }
 
-func (s *Server) runIssueWrite(w http.ResponseWriter, r *http.Request, call *core.IssueWriteCall) (issuekit.IssueWriteResult, bool) {
-	writer, err := s.RequestWriter(r, call.Fields.Actor)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return issuekit.IssueWriteResult{}, false
-	}
+func (s *Server) runIssueWrite(ctx context.Context, writer core.IssueWriter, key string, call *core.IssueWriteCall) (issuekit.IssueWriteResult, error) {
 	if call.Fields.Labels != nil {
-		apiform.WarnLoneCR(r.Context(), "labels", (*call.Fields.Labels)...)
+		apiform.WarnLoneCR(ctx, "labels", (*call.Fields.Labels)...)
 	}
 	if call.Fields.LabelsAdd != nil {
-		apiform.WarnLoneCR(r.Context(), "labels_add", (*call.Fields.LabelsAdd)...)
+		apiform.WarnLoneCR(ctx, "labels_add", (*call.Fields.LabelsAdd)...)
 	}
 	if call.Fields.ExternalLinks != nil {
 		for _, link := range *call.Fields.ExternalLinks {
-			apiform.WarnLoneCR(r.Context(), "external_links.url", link.URL)
+			apiform.WarnLoneCR(ctx, "external_links.url", link.URL)
 		}
 	}
-	call.Writer, call.Key = writer, r.PathValue("key")
-	call.Outliving, call.AdviceRoute = core.OutlivingTheClient(r), core.RouteName(r.Context())
-	written, err := issuekit.Of(s.Server).WriteIssue(r.Context(), *call)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return issuekit.IssueWriteResult{}, false
-	}
-	return written, true
+	call.Writer, call.Key = writer, key
+	call.Outliving, call.AdviceRoute = core.OutlivingTheClientIn(ctx), core.RouteName(ctx)
+	return issuekit.Of(s.Server).WriteIssue(ctx, *call)
 }
 
 func (s *Server) answerIssueWrite(w http.ResponseWriter, r *http.Request, call core.IssueWriteCall) {
-	written, ok := s.runIssueWrite(w, r, &call)
-	if !ok {
+	writer, err := s.RequestWriter(r, call.Fields.Actor)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	written, err := s.runIssueWrite(r.Context(), writer, r.PathValue("key"), &call)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if written.AdmissionReply != nil {

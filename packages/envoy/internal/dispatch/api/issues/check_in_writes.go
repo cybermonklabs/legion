@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -21,13 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 type issuePart struct {
 	member       string
 	caller       func(model.Actor) error
-	write        func(*Server, http.ResponseWriter, *http.Request, json.RawMessage)
+	write        func(*Server, context.Context, *ops.ChangeInput, json.RawMessage) (any, error)
 	judgeSuccess func(*Server, context.Context, []byte) ([]byte, error)
 }
 
@@ -92,14 +93,6 @@ func issuePartIn(members map[string]json.RawMessage) (issuePart, json.RawMessage
 	return issuePart{}, nil, false
 }
 
-func issuePartOf(r *http.Request) (issuePart, json.RawMessage, bool) {
-	decoded, ok := core.DecodedV2(r)
-	if !ok {
-		return issuePart{}, nil, false
-	}
-	return issuePartIn(decoded.Members)
-}
-
 // RefuseIssuePartSiblings checks a part that has no additional caller rule before decoding its siblings.
 func RefuseIssuePartSiblings(members map[string]json.RawMessage) error {
 	if part, _, ok := issuePartIn(members); ok && part.caller == nil {
@@ -122,11 +115,6 @@ func issuePartAlone(members map[string]json.RawMessage, part string) error {
 		}
 	}
 	return nil
-}
-
-func requireIssuePartAlone(r *http.Request, part string) error {
-	decoded, _ := core.DecodedV2(r)
-	return issuePartAlone(decoded.Members, part)
 }
 
 func checkInInputError(format string, args ...any) error {
@@ -165,12 +153,13 @@ func validateCheckIn(input CheckInInput) error {
 	return nil
 }
 
-func (s *Server) requireKnownSession(ctx context.Context, w http.ResponseWriter, issueKey string, input CheckInInput) error {
+func (s *Server) requireKnownSession(ctx context.Context, issueKey string, input CheckInInput) error {
 	if input.SessionID == nil {
 		return nil
 	}
 	sessionID := *input.SessionID
-	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, []string{sessionID}, nil)
+	request, _ := routing.RequestOf(ctx)
+	ctx, visibility, err := s.AgentRosterVisibility(ctx, request.Writer(), []string{sessionID}, nil)
 	if err != nil {
 		return err
 	}
@@ -208,12 +197,12 @@ func (s *Server) requireKnownSession(ctx context.Context, w http.ResponseWriter,
 	return unknown
 }
 
-func (s *Server) checkInTx(r *http.Request, issueKey string, actor model.Actor) (pgx.Tx, error) {
-	credential, err := core.CredentialArgumentIn(r.Context())
+func (s *Server) checkInTx(ctx context.Context, issueKey string, actor model.Actor) (pgx.Tx, error) {
+	credential, err := core.CredentialArgumentIn(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
+	return s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		if err := s.Deps.Events.LockOwners(ctx, tx, core.IssueOwner(issueKey).Event(actor)); err != nil {
 			return err
 		}
@@ -265,15 +254,15 @@ func (s *Server) checkInThread(ctx context.Context, q core.Queryer, issueKey, co
 	return root, nil
 }
 
-func (s *Server) patchCheckIn(w http.ResponseWriter, r *http.Request, raw json.RawMessage) {
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
+func (s *Server) patchCheckIn(ctx context.Context, in *ops.ChangeInput, raw json.RawMessage) (any, error) {
+	person, err := in.Callers().Person()
+	if err != nil {
+		return nil, err
 	}
-	key, ctx := r.PathValue("key"), r.Context()
+	actor, key := person.(model.Actor), in.Key
 	var input CheckInInput
 	removal := string(raw) == "null"
-	err := requireIssuePartAlone(r, "check_in")
+	err = issuePartAlone(in.Members(), "check_in")
 	if err == nil && !removal {
 		err = decodeIssuePart(raw, &input)
 	}
@@ -281,16 +270,14 @@ func (s *Server) patchCheckIn(w http.ResponseWriter, r *http.Request, raw json.R
 		err = validateCheckIn(input)
 	}
 	if err == nil && !removal {
-		err = s.requireKnownSession(ctx, w, key, input)
+		err = s.requireKnownSession(ctx, key, input)
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	tx, err := s.checkInTx(r, key, actor)
+	tx, err := s.checkInTx(ctx, key, actor)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	defer tx.Rollback(ctx)
 	core.MarkReadCheckPassed(ctx)
@@ -317,8 +304,7 @@ func (s *Server) patchCheckIn(w http.ResponseWriter, r *http.Request, raw json.R
 		changes, err = changeCheckIn(ctx, tx, &row, input, now)
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	events, err := s.AppendCheckInChanges(ctx, tx, actor, key, changes...)
 	var checkIn json.RawMessage
@@ -329,11 +315,10 @@ func (s *Server) patchCheckIn(w http.ResponseWriter, r *http.Request, raw json.R
 		err = tx.Commit(ctx)
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	s.Publish(ctx, events...)
-	s.answerCheckInWrite(w, r, key, checkIn)
+	return s.checkInAnswer(ctx, key, checkIn)
 }
 
 func applyCheckInInput(row *checkins.Row, input CheckInInput) {
@@ -443,14 +428,14 @@ func changeCheckIn(ctx context.Context, tx pgx.Tx, row *checkins.Row, input Chec
 	return changes, nil
 }
 
-func (s *Server) answerCheckInWrite(w http.ResponseWriter, r *http.Request, key string, checkIn json.RawMessage) {
-	parts, err := s.ReadIssueParts(r.Context(), s.RequestReader(r), key, IssueReadParts{Artifacts: IssueArtifactsUnread})
+func (s *Server) checkInAnswer(ctx context.Context, key string, checkIn json.RawMessage) (any, error) {
+	reader, _, _ := core.AdmittedCallerIn(ctx)
+	parts, err := s.ReadIssueParts(ctx, reader, key, IssueReadParts{Artifacts: IssueArtifactsUnread})
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = core.IssueNotFoundV2(key)
 	}
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	core.WriteJSON(w, http.StatusOK, IssueCheckInAnswer{Issue: parts.Issue, CheckIn: checkIn})
+	return IssueCheckInAnswer{Issue: parts.Issue, CheckIn: checkIn}, nil
 }

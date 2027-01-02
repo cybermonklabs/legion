@@ -2,14 +2,14 @@ package issues
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
-	"fmt"
 	"maps"
-	"net/http"
 	"reflect"
 	"slices"
 	"strings"
 
+	ops "github.com/sjawhar/envoy/dispatchops/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
@@ -111,98 +111,108 @@ func asksNothing(member string, value json.RawMessage) bool {
 	return false
 }
 
-func (s *Server) changeIssue(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireIssueV2(w, r, r.PathValue("key")) {
-		return
+func (s *Server) changeIssue(ctx context.Context, in *ops.ChangeInput) (any, error) {
+	if err := s.RefuseAbsentIssue(ctx, in.Key); err != nil {
+		return nil, err
 	}
-	if part, raw, ok := issuePartOf(r); ok {
-		part.write(s, w, r, raw)
-		return
+	members := in.Members()
+	if part, raw, ok := issuePartIn(members); ok {
+		return part.write(s, ctx, in, raw)
 	}
-	decoded, ok := core.DecodedV2(r)
-	if !ok {
-		s.WriteHandlerError(w, r, fmt.Errorf("the change of an issue holds no decoded request"))
-		return
-	}
-	body := core.V2Body[PatchIssueV2Input](r)
-	write, err := chosenWrite(body, decoded.Members)
+	write, err := chosenWrite(in.Body, members)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	switch write {
 	case setsIssueState:
-		s.patchIssueState(w, r, body)
+		return s.patchIssueState(ctx, in)
 	case closesIssue:
-		s.patchIssueClose(w, r, body)
+		return s.patchIssueClose(ctx, in)
 	case marksIssueStatus:
-		s.patchMarkedStatus(w, r, body)
+		return s.patchMarkedStatus(ctx, in)
 	case changesIssueStatus:
-		s.patchIssueStatusV2(w, r, core.RecoveryHandle[core.StatusChangeRecovery]{})
-	default:
-		s.patchIssueFieldsV2(w, r, core.RecoveryHandle[core.IssueAdmissionRecovery]{})
+		return s.patchIssueStatusV2(ctx, in)
 	}
+	return s.patchIssueFieldsV2(ctx, in)
 }
 
-func (s *Server) patchIssueState(w http.ResponseWriter, r *http.Request, body PatchIssueV2Input) {
+func (s *Server) patchIssueState(ctx context.Context, in *ops.ChangeInput) (any, error) {
+	body := in.Body
 	if !slices.Contains(model.IssueStatuses, *body.State) {
-		s.WriteHandlerError(w, r, issueStateUnknown())
-		return
+		return nil, issueStateUnknown()
+	}
+	writer, err := issueWriterOf(in.Callers(), body.Actor)
+	if err != nil {
+		return nil, err
 	}
 	asked := func(option *bool) bool { return option != nil && *option }
-	s.writeIssueState(w, r, issueStateWrite{
+	answer, err := s.changedIssueState(ctx, in.Key, writer, issueStateWrite{
 		change: issuekit.StatusChangeInput{
 			Status: *body.State, IncludeChildren: asked(body.IncludeChildren), UnlinkChildren: asked(body.UnlinkChildren),
 			IncludeParent: asked(body.IncludeParent), DryRun: asked(body.DryRun), ExpectedSeq: body.ExpectedSeq, Actor: body.Actor,
 		},
 		reason: body.Reason,
-		answer: func(answer core.StatusChangeAnswer) any { return s.issueStateChange(r.Context(), answer, body) },
 	}, core.RecoveryHandle[core.IssueStateRecovery]{})
-}
-
-func (s *Server) patchMarkedStatus(w http.ResponseWriter, r *http.Request, body PatchIssueV2Input) {
-	if err := refuseLimitedMarker(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	input := issueStatusWriteInput{Status: body.Status, ExpectedSeq: body.ExpectedSeq, WriteID: *body.WriteID, Actor: body.Actor}
-	call, err := input.call()
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
-	s.answerIssueChange(w, r, call)
+	return s.issueStateChange(ctx, answer, body), nil
 }
 
-func (s *Server) patchIssueClose(w http.ResponseWriter, r *http.Request, body PatchIssueV2Input) {
-	ctx, key := r.Context(), r.PathValue("key")
+func (s *Server) patchMarkedStatus(ctx context.Context, in *ops.ChangeInput) (any, error) {
+	if err := refuseLimitedMarker(ctx); err != nil {
+		return nil, err
+	}
+	body := in.Body
+	call, err := issueStatusWriteInput{Status: body.Status, ExpectedSeq: body.ExpectedSeq, WriteID: *body.WriteID, Actor: body.Actor}.call()
+	if err != nil {
+		return nil, err
+	}
+	return s.changeFields(ctx, in, call)
+}
+
+func (s *Server) patchIssueClose(ctx context.Context, in *ops.ChangeInput) (any, error) {
+	body, callers := in.Body, in.Callers()
 	input := core.IssueCloseInput{ExpectedRevision: body.ExpectedRevision, Reason: body.CancelReason, ReasonMember: closeReasonMember}
 	if body.RequestID != nil {
 		input.RequestID = *body.RequestID
 	}
-	admission, ok := s.AdmitIssueCloser(w, r, key, input)
-	if !ok {
-		return
+	admitted, human, err := callers.Admitted()
+	if err != nil {
+		return nil, err
 	}
-	record, written, ok := s.runIssueClose(w, r, input, admission)
+	caller := admitted.(model.Actor)
+	admission, err := s.AdmitIssueCloser(ctx, caller, in.Key, input, func() (core.IssueWriter, error) {
+		if !core.ClosesAsItsPerson(human, caller) {
+			return issueWriterOf(callers, nil)
+		}
+		person, err := callers.Person()
+		if err != nil {
+			return core.IssueWriter{}, err
+		}
+		return core.IssueWriter{
+			Actor: person.(model.Actor).Recorded(), Credential: caller.Credential, Caller: caller, CallerProject: core.TieOf(caller),
+		}, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	record, written, err := s.runIssueClose(ctx, in.Key, input, admission)
 	switch {
-	case !ok:
-		return
+	case err != nil:
+		return nil, err
 	case record.Code != nil:
-		s.writeCloseRecord(w, r, record)
-		return
+		return nil, &closeRefused{record}
 	}
 	if !written.Wrote {
 		pool, err := s.ReadyPool()
-		if err == nil {
-			written.Issue, err = issuekit.Of(s.Server).LoadIssue(ctx, pool, key)
-		}
 		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
+			return nil, err
+		}
+		if written.Issue, err = issuekit.Of(s.Server).LoadIssue(ctx, pool, in.Key); err != nil {
+			return nil, err
 		}
 	}
-	s.writeIssueChange(w, r, written.Change(ctx, core.IssueWriteCall{
-		Writer: admission.Writer, Fields: core.UpdateIssueInput{Status: body.State},
-	}), written.Advice)
+	change := written.Change(ctx, core.IssueWriteCall{Writer: admission.Writer, Fields: core.UpdateIssueInput{Status: body.State}})
+	return s.issueChangeAnswer(ctx, change, written.Advice, body), nil
 }
