@@ -358,7 +358,7 @@ type VersionBefore struct {
 func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replaceWith string, actor model.Actor) (AcceptedSuggestion, error) {
 	var accepted AcceptedSuggestion
 	if _, err := s.applySuggestion(ctx, artifactID, commentID, markID, replaceWith, actor, &accepted); err != nil {
-		return AcceptedSuggestion{}, err
+		return accepted, err
 	}
 	return accepted, nil
 }
