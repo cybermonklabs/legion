@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -62,15 +63,15 @@ type reachStand struct {
 
 func newReachStand(t *testing.T, onNewServers bool) *reachStand {
 	t.Helper()
-	s := newReachServers(t, onNewServers)
+	s := newReachServers(t, cmdtest.Command{Name: "broker"}, onNewServers)
 	s.makesReachStores(t)
-	s.letsIn(t)
+	s.letsIn(t, startsOnNative)
 	s.startsPrograms(t)
 	return s
 }
 
-// newReachServers starts the servers, and no program yet.
-func newReachServers(t *testing.T, onNewServers bool) *reachStand {
+// newReachServers starts the servers, and no program yet. Login is the build of the auth service.
+func newReachServers(t *testing.T, login cmdtest.Command, onNewServers bool) *reachStand {
 	t.Helper()
 	keys := testnats.NewCalloutKeys(t)
 	seed, key := testnats.User(t)
@@ -78,7 +79,7 @@ func newReachServers(t *testing.T, onNewServers bool) *reachStand {
 	hubs := testnats.StartCalloutHubProcesses(t, binary, keys, func(_, address string) string { return address },
 		testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}})
 	s := &reachStand{
-		setsStand: &setsStand{pathStand: newPathStandAt(t, storetest.URL(t), cmdtest.Command{Name: "broker"}, keys, hubs[0].URL()), makerSeed: seed},
+		setsStand: &setsStand{pathStand: newPathStandAt(t, storetest.URL(t), login, keys, hubs[0].URL()), makerSeed: seed},
 		makers:    map[string]*nats.Conn{}, passes: make(chan native.RolePassRequest, 8),
 		transports: map[string]string{"TCP": hubs[0].URL(), "WebSocket": hubs[0].WebSocketURL()},
 	}
@@ -95,10 +96,10 @@ func newReachServers(t *testing.T, onNewServers bool) *reachStand {
 	return s
 }
 
-// letsIn starts the auth service, which has each session start on native.
-func (s *reachStand) letsIn(t *testing.T) {
+// letsIn starts the auth service.
+func (s *reachStand) letsIn(t *testing.T, settings ...string) {
 	t.Helper()
-	settings := []string{offersNative, startsOnNative}
+	settings = append(settings, offersNative)
 	if s.native != nil {
 		settings = append(settings, "BROKER_NATIVE_NATS_URLS="+strings.Join(s.sessions, ","), todayLetsInLegacy)
 	}
@@ -197,7 +198,11 @@ func (s *reachStand) makesReachStores(t *testing.T) {
 		made = append(made, declared)
 	}
 	for _, stream := range made {
-		testnats.CreateStreamOn(t, s.maker(stream.Name), stream)
+		if _, err := jetStreamOf(t, s.maker(stream.Name)).StreamInfo(stream.Name); errors.Is(err, nats.ErrStreamNotFound) {
+			testnats.CreateStreamOn(t, s.maker(stream.Name), stream)
+		} else if err != nil {
+			t.Fatalf("read the stream %s: %v", stream.Name, err)
+		}
 	}
 
 	log, err := bus.ConnectOwningStream(s.todays, bus.WithReplicas(3), bus.WithCredential(testnats.SeedOption(t, s.makerSeed), nil))
@@ -383,8 +388,8 @@ type reachSession struct {
 	// instance is the client's own name among the clients of its session.
 	instance string
 	confirms bool
-	mail      chan nativeclient.SessionMessage
-	topics    chan []string
+	mail     chan nativeclient.SessionMessage
+	topics   chan []string
 }
 
 func (p *reachSession) Give(_ context.Context, item nativeclient.Item, answer func(nativeclient.Answer) uint64) error {
@@ -412,8 +417,14 @@ func (p *reachSession) WholeList(_ context.Context, answer func([]nativeclient.T
 
 func (s *reachStand) joins(t *testing.T, name, address string, confirms bool) *reachSession {
 	t.Helper()
+	return s.joinsAs(t, s.session(t, name), address, confirms)
+}
+
+func (s *reachStand) joinsAs(t *testing.T, as pathSession, address string, confirms bool) *reachSession {
+	t.Helper()
+	name := as.name
 	p := &reachSession{
-		pathSession: s.session(t, name), stand: s, confirms: confirms, instance: id.New(),
+		pathSession: as, stand: s, confirms: confirms, instance: id.New(),
 		mail: make(chan nativeclient.SessionMessage, 16), topics: make(chan []string, 16),
 	}
 	pod := filepath.Join(t.TempDir(), "pod")

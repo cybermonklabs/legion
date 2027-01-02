@@ -62,11 +62,14 @@ type moveStand struct {
 func newMoveStand(t *testing.T) *moveStand {
 	t.Helper()
 	seed, key := testnats.User(t)
-	s := &moveStand{movers: map[string]*realMover{}}
-	s.pathStand = newPathStandOn(t, storetest.URL(t), pathBuild("7s"), testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}})
+	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"), testnats.StaticUser{NKey: key, Publish: []string{">"}, Subscribe: []string{">"}})
 	s.start(t, []string{offersNative}, []string{offersNative})
-	s.oldSide = s.startOldSide(t, seed, listenertest.Options{})
+	return s.movesSessions(t, s.startOldSide(t, seed, listenertest.Options{}))
+}
 
+func (p *pathStand) movesSessions(t *testing.T, old oldSide) *moveStand {
+	t.Helper()
+	s := &moveStand{pathStand: p, oldSide: old, movers: map[string]*realMover{}}
 	service := httptest.NewServer(http.HandlerFunc(s.carry))
 	t.Cleanup(service.Close)
 	s.signIn, s.token = service.URL, filepath.Join(t.TempDir(), "token")
@@ -332,10 +335,10 @@ type realRun struct {
 	out, errout bytes.Buffer
 }
 
-func (m *realMover) run(t *testing.T) *realRun {
+func (m *realMover) run(t *testing.T, args ...string) *realRun {
 	t.Helper()
 	r := &realRun{mover: m, command: exec.CommandContext(t.Context(), cmdtest.BuildCommand(t, cmdtest.Command{Name: "envoy-admin", Dir: "../envoy-admin"}),
-		"session", "move", m.id, "--to", "native", "--servers", m.servers, "--sign-in-url", m.signIn, "--token-file", m.token)}
+		append([]string{"session", "move", m.id, "--to", "native", "--servers", m.servers, "--sign-in-url", m.signIn, "--token-file", m.token}, args...)...)}
 	r.command.Stdout, r.command.Stderr = &r.out, &r.errout
 	if err := r.command.Start(); err != nil {
 		t.Fatal(err)

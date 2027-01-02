@@ -30,28 +30,31 @@ import (
 // has its program on today's servers alone: it takes one list of servers, and its groups stand beside the log.
 func newWorkStand(t *testing.T, onNewServers bool) *reachStand {
 	t.Helper()
-	for _, name := range []string{"fanout", "catchup", "role-service"} {
-		t.Cleanup(cmdtest.StartBuild(builtProgram(name)))
-	}
-	s := newReachServers(t, onNewServers)
+	s := newReachServers(t, cmdtest.Command{Name: "broker"}, onNewServers)
 	s.makesReachStores(t)
-	s.letsIn(t)
-	todays, sessions := strings.Join(s.todays, ","), strings.Join(s.sessions, ",")
-	fanout := []string{"NATS_URLS=" + todays, "ENVOY_FANOUT_NATS_TOKEN_FILE=" + s.tokenOf(t, config.NATSFanout)}
-	reads := []string{"ENVOY_CATCHUP_NATS_URLS=" + todays, "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + s.tokenOf(t, config.NATSCatchupStore)}
-	if onNewServers {
-		fanout, reads = append(fanout, "NATIVE_NATS_URLS="+sessions), append(reads, "ENVOY_CATCHUP_NATIVE_NATS_URLS="+sessions)
-	}
-	startsProgram(t, "fanout", "ENVOY_FANOUT_HEALTH_PORT=", fanout...)
-	s.comparesLists(t)
-	startsProgram(t, "catchup", "ENVOY_CATCHUP_HEALTH_PORT=", reads...)
+	s.letsIn(t, startsOnNative)
+	s.startsMailPrograms(t)
 	if onNewServers {
 		s.servesRoles(t, slog.New(slog.DiscardHandler))
 		return s
 	}
 	s.makesRoleStores(t)
-	startsProgram(t, "role-service", "ENVOY_ROLE_LISTEN_ADDR=:", "NATS_URLS="+todays, "NATS_SERVICE_TOKEN_FILE="+s.tokenOf(t, config.NATSRoleService))
+	startsProgram(t, "role-service", "ENVOY_ROLE_LISTEN_ADDR=:", "NATS_URLS="+strings.Join(s.todays, ","), "NATS_SERVICE_TOKEN_FILE="+s.tokenOf(t, config.NATSRoleService))
 	return s
+}
+
+// startsMailPrograms runs the built programs of fan-out and the read service.
+func (s *reachStand) startsMailPrograms(t *testing.T) {
+	t.Helper()
+	todays, sessions := strings.Join(s.todays, ","), strings.Join(s.sessions, ",")
+	fanout := []string{"NATS_URLS=" + todays, "ENVOY_FANOUT_NATS_TOKEN_FILE=" + s.tokenOf(t, config.NATSFanout)}
+	reads := []string{"ENVOY_CATCHUP_NATS_URLS=" + todays, "ENVOY_CATCHUP_NATS_TOKEN_FILE=" + s.tokenOf(t, config.NATSCatchupStore)}
+	if s.native != nil {
+		fanout, reads = append(fanout, "NATIVE_NATS_URLS="+sessions), append(reads, "ENVOY_CATCHUP_NATIVE_NATS_URLS="+sessions)
+	}
+	startsProgram(t, "fanout", "ENVOY_FANOUT_HEALTH_PORT=", fanout...)
+	s.comparesLists(t)
+	startsProgram(t, "catchup", "ENVOY_CATCHUP_HEALTH_PORT=", reads...)
 }
 
 func builtProgram(name string) cmdtest.Command { return cmdtest.Command{Name: name, Dir: "../" + name} }
