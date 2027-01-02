@@ -372,9 +372,12 @@ func TestDelayedChildTodoCannotResumeAfterCommittedAncestorStop(t *testing.T) {
 				t.Log("INJECT stale snapshot and history at revision 2 for the redelivery while stop 3 remains committed")
 				committed := b.logs[writeChild]
 				b.logs[writeChild] = committed[:len(committed)-1]
+				before := parent
+				before.Status, before.LastSeq = "in_progress", 7
+				b.issues[writeRoot] = before
 				b.show(t, 2, 2, "todo", person)
 				checkedDelivery(todo2)
-				b.logs[writeChild] = committed
+				b.logs[writeChild], b.issues[writeRoot] = committed, parent
 				b.show(t, 3, 2, "todo", person)
 			} else {
 				checkedDelivery(todo2)
@@ -420,6 +423,8 @@ func TestDelayedChildTodoCannotResumeAfterCommittedAncestorStop(t *testing.T) {
 			}
 			b.logs[writeChild] = append(b.logs[writeChild], nativeStatusMove(writeChild, 5, person, "todo",
 				map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}}))
+			parent.Status, parent.LastSeq = "in_progress", 9
+			b.issues[writeRoot] = parent
 			b.show(t, 5, 5, "todo", person)
 			checkedDelivery(todo5)
 			after := checkpoint("after lawful Todo 5")

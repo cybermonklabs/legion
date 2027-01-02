@@ -134,14 +134,18 @@ func (r *replayRig) mustDeliverBy(by string, bySeq int64) {
 // stop reaches again, so a replay after it can only be held back by the fence.
 func (r *replayRig) resume() {
 	r.t.Helper()
-	r.seq++
 	r.facts++
-	applyFacts(r.t, r.pool, r.engine)(fmt.Sprintf("member-todo-%d", r.facts), intake.DispatchIssue{Key: replayMember, Seq: r.seq,
-		Type: "issue.updated", Status: "todo", Title: replayMember, Parent: xprojRoot, Rank: "V", PersonActor: "smoke", StatusChanged: true})
+	applyFacts(r.t, r.pool, r.engine)(fmt.Sprintf("member-todo-%d", r.facts), r.todo())
 	if got := issueRecord(r.t, r.pool, replayMember); got.StoppedBy != "" || got.Phase == phase.Done {
 		r.t.Fatalf("%s after its person's todo stands at %s, stopped by %q; want it back in the workflow with no stop",
 			replayMember, got.Phase, got.StoppedBy)
 	}
+}
+
+func (r *replayRig) todo() intake.DispatchIssue {
+	r.seq++
+	return intake.DispatchIssue{Key: replayMember, Seq: r.seq, Type: "issue.updated", Status: "todo", Title: replayMember,
+		Parent: xprojRoot, Rank: "V", PersonActor: "smoke", StatusChanged: true}
 }
 
 // applied checks what the stop did: whether the member stands stopped, how many times the stop
@@ -190,6 +194,18 @@ func (r *replayRig) fenceAnswered(want ...stopAnswer) {
 	if got := r.fence.asked(); !slices.Equal(got, want) {
 		r.t.Fatalf("the fence answered %+v, want %+v", got, want)
 	}
+}
+
+// resumedMeanwhile stores the member's todo between the first check of a stop and the workflow's own, as
+// a start does that commits while the stop waits for it.
+type resumedMeanwhile struct{ *replayRig }
+
+func (r resumedMeanwhile) Apply(ctx context.Context, tx pgx.Tx, _ intake.Fact) (intake.Result, error) {
+	todo := r.todo()
+	if _, err := (custodyResume{r.engine.store}).Apply(ctx, tx, todo); err != nil {
+		return intake.Result{}, err
+	}
+	return r.engine.Apply(ctx, tx, todo)
 }
 
 func TestAStopFromAnotherProjectAppliesOnceAcrossReplay(t *testing.T) {
@@ -269,6 +285,18 @@ func TestAStopFromAnotherProjectAppliesOnceAcrossReplay(t *testing.T) {
 		r.mustDeliverBy(replayOther, 4)
 		r.stands("after another source's stop of the recipient Dispatch now shows done", replaySource,
 			map[string]int{replaySource: 1, replayOther: 0}, map[string]int64{replaySource: 3})
+	})
+	t.Run("a stop older than the issue's own todo, which is stored while the stop waits", func(t *testing.T) {
+		t.Parallel()
+		r := newReplayRig(t)
+		r.mustDeliver(3)
+		r.seq++
+		if _, err := intake.ApplyFact(t.Context(), testpg.ForProject(r.pool), "dispatch", "stop-that-waits",
+			intake.StopReached{Issue: replayMember, By: replayOther, Cause: record.StopBacklog, BySeq: 4, Seq: r.seq},
+			resumedMeanwhile{r}, r.engine); err != nil {
+			t.Fatalf("deliver the stop that waits: %v", err)
+		}
+		r.stands("after the stop that waited for its todo", "", map[string]int{replaySource: 1, replayOther: 0}, map[string]int64{replaySource: 3})
 	})
 	t.Run("a stop with no source sequence", func(t *testing.T) {
 		t.Parallel()

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -48,8 +49,10 @@ func (r *xpRig) daemonEvent(status string) intake.IssueHint {
 
 func (r *xpRig) closeVerified() {
 	r.t.Helper()
-	r.exec(`update issues set phase = 'done', status = 'done', dispatch_status = 'done', closed_on_checks_at = $3, last_dispatch_seq = $2 where key = $1`,
-		xpRoot, r.daemonEvent(record.DoneStatus).Revision, xpClosedAt)
+	closed := r.issue()
+	closed.Status, closed.DispatchStatus, closed.ClosedOnChecksAt = record.DoneStatus, record.DoneStatus, &xpClosedAt
+	closed.LastDispatchSeq = r.daemonEvent(record.DoneStatus).Revision
+	recordtest.Seed(r.t, r.pool, closed, phase.Done)
 	r.exec(`delete from slots where issue = $1`, xpRoot)
 }
 

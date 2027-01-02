@@ -175,6 +175,7 @@ type workflowRuntime struct {
 	recoveryReclaimOwed                                     bool
 	issueReconcileWake                                      chan struct{}
 	issueReconcileMu                                        sync.Mutex
+	firstTodos                                              map[string]firstTodo
 	issueReconcileOwed                                      issueReconcileOwed
 	issueReconcileReading                                   issueReconcileOwed
 	issueReconcileFresh                                     freshWork
@@ -514,6 +515,7 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 	}
 	listed := make([]intake.DispatchIssue, 0, len(scope))
 	leftOut := map[string]listedWriteOwed{}
+	below := map[string]string{}
 	reconcile := watch != nil
 	for _, summary := range scope {
 		fact := intake.ListedIssue(summary)
@@ -554,6 +556,8 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 				}
 				fact.TodoMoveSeq, fact.FirstLabelSeq = todo.move, todo.label
 				attributeListedChange(&fact, change)
+			} else if w.taskIssues != nil && w.stopHoldsListedTodo(ctx, records, walk, nil, &fact, below) {
+				continue
 			}
 		case labelledTriageRoot:
 			fact.LabelSetter, err = w.labelSetter(ctx, summary.Key)
@@ -565,6 +569,9 @@ func (w *workflowRuntime) reconcileListingWithOptions(parent context.Context, is
 			}
 		}
 		listed = append(listed, fact)
+	}
+	if err := w.oweTodosBelow(ctx, below, walk, boot); err != nil {
+		return nil, nil, err
 	}
 	var recoveryGeneration int64
 	if options.repositoryRecovery {
