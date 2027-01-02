@@ -45,7 +45,7 @@ import {
   WIDTH_KEY,
   watchBoxes,
 } from "./issue-page-drawer";
-import { focusRow } from "./issue-page-g";
+import { focusRow, nodeRow } from "./issue-page-g";
 import { composer } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { actionsControl, actionsMenu } from "./issue-page-p";
@@ -157,6 +157,14 @@ function replyField(page: Page): Locator {
   return page.getByRole("textbox", { exact: true, name: "Reply" }).filter({ visible: true });
 }
 
+async function gotoThread(page: Page, scene: ConversationScene): Promise<void> {
+  await gotoIssue(page, scene.path);
+  await expect(
+    nodeRow(page, scene.comment).first(),
+    "the thread's address did not land on its comment's row"
+  ).toBeFocused();
+}
+
 async function openThreadWithDraft(page: Page, scene: ConversationScene): Promise<void> {
   const card = drawer(page).locator(`[data-margin-item="${scene.comment}"]`);
   if (!(await card.isVisible())) {
@@ -207,7 +215,7 @@ test(`${ROWS.conversation} at 1440 px and across 1280, 1024, 768, 767, 761 and 7
   test.setTimeout(180_000);
   const scene = await seedConversation();
   await page.setViewportSize(viewportAt(1440));
-  await gotoIssue(page, scene.path);
+  await gotoThread(page, scene);
   await openThreadWithDraft(page, scene);
   await closeDetails(page);
   await openAgain(page);
@@ -239,7 +247,7 @@ test(`${ROWS.conversation} at 1440 px and across 1280, 1024, 768, 767, 761 and 7
 test(`${ROWS.conversation}: at 1024 px an unsent draft survives 1023 px`, async ({ page }) => {
   const scene = await seedConversation();
   await page.setViewportSize(viewportAt(1024));
-  await gotoIssue(page, scene.path);
+  await gotoThread(page, scene);
   await expect(drawer(page), "the thread's address did not open the drawer").toBeVisible();
   await openThreadWithDraft(page, scene);
   for (const width of [1023, 1024]) {
@@ -253,7 +261,7 @@ test(`${ROWS.conversation}: at 1024 px an unsent draft survives 1023 px`, async 
 test(`${ROWS.conversation}: at 1280x720 with the comments open`, async ({ page }) => {
   const scene = await seedConversation();
   await page.setViewportSize({ height: 720, width: 1280 });
-  await gotoIssue(page, scene.path);
+  await gotoThread(page, scene);
   await expect(page.getByText(COMMENTED_WORDS.split(" ").slice(0, 3).join(" "))).toBeVisible();
   await openThreadWithDraft(page, scene);
   await marginResizeHandle(page).focus();
@@ -576,7 +584,7 @@ test(ROWS.addressOpens, async ({ page }) => {
   await gotoIssue(page, `/issues/${scene.issue}`);
   await expect(detailsControl(page)).toBeVisible();
   await expect(drawer(page), "the stored shut choice was not followed").toBeHidden();
-  await gotoIssue(page, scene.path);
+  await gotoThread(page, scene);
   await expect(drawer(page), "the thread's address did not open the drawer").toBeVisible();
   await openThreadWithDraft(page, scene);
   expect(await storedChoice(page), "the address overwrote the stored choice").toBe("shut");
