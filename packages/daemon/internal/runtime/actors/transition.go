@@ -185,7 +185,8 @@ func (r *Runtime) suspend(ctx context.Context, records SleepRecords, owner Owner
 }
 
 // resume resumes the owner's actor and returns the launcher link that its connection serves. The record takes the
-// resume before the call, unless prior is that record already; the call goes until Agent Substrate answers; the
+// resume before the call, unless prior is that record already, and keeps what prior held of a suspend, the timer
+// deadline among it, until the resume is confirmed; the call goes until Agent Substrate answers; the
 // record takes what the answer said of the actor (recordAnswer), its new activation and its volumes, before the
 // launcher's link; a link that comes while the record holds no activation, as after a refused resume of an actor that
 // ran already, has the resume sent again for it (resumeForActivation); and the record says the actor runs only once its
@@ -195,7 +196,10 @@ func (r *Runtime) suspend(ctx context.Context, records SleepRecords, owner Owner
 // recorded, so the next settle sends the resume again.
 func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner, prior Sleep) (*launcherconn.Link, Owner, error) {
 	if prior.Phase != SleepResuming {
-		recorded, err := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{Transition: transitionID("resume"), Phase: SleepResuming})
+		// A refused resume puts back what the record held before it, also when a later daemon finishes it from the
+		// record: so the resume's record keeps that.
+		begun := Sleep{Suspended: prior.Suspended, Deadline: prior.Deadline, Transition: transitionID("resume"), Phase: SleepResuming}
+		recorded, err := records.RecordSleep(ctx, owner.UID, owner.Revision, begun)
 		if err != nil {
 			return nil, owner, fmt.Errorf("record the resume of actor %s: %w", owner.Name, err)
 		}
@@ -234,7 +238,8 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 		return nil, owner, fmt.Errorf("wait for the launcher of actor %s: %w", owner.Name, err)
 	case err != nil:
 		refused := fmt.Errorf("resume actor %s (uid %s): %w: %w", owner.Name, owner.UID, actorrequests.ErrRefused, resumeErr)
-		back, recordErr := records.RecordSleep(ctx, owner.UID, owner.Revision, Sleep{Suspended: prior.Suspended, Deadline: prior.Deadline})
+		// Agent Substrate answered, so the record takes the refusal even once the caller's bound has ended.
+		back, recordErr := records.RecordSleep(context.WithoutCancel(ctx), owner.UID, owner.Revision, Sleep{Suspended: prior.Suspended, Deadline: prior.Deadline})
 		if recordErr != nil {
 			return nil, owner, errors.Join(refused, fmt.Errorf("record the end of the resume of actor %s: %w", owner.Name, recordErr))
 		}
@@ -389,11 +394,13 @@ func (r *Runtime) dropLinks(uid string) {
 	}
 }
 
-// ReplayTransitions finishes, at the daemon's start, each create and each transition that an earlier daemon recorded
-// and did not end: a create that got no response is sent again, with its recorded request ID, until Agent Substrate
-// answers (createRecorded); a suspend or a resume is sent again until Agent Substrate answers; and a rescue ends once
-// its pod's removal is confirmed. Each record takes its actor's lock and at most bound. A create or a transition left
-// is logged and returned; every later step of its actor settles it first.
+// ReplayTransitions finishes, at the daemon's start, each create, delete and transition that an earlier daemon
+// recorded and did not end: a create that got no response is sent again, with its recorded request ID, until Agent
+// Substrate answers (createRecorded); the delete of a record intended deleted is sent again, guarded by the record's
+// UID, until Agent Substrate answers, and the record closes once it succeeded or answered NotFound for that UID; a
+// suspend or a resume is sent again until Agent Substrate answers; and a rescue ends once its pod's removal is
+// confirmed. Each record takes its actor's lock and at most bound. A create, delete or transition left is logged and
+// returned; every later step of its actor settles it first.
 func (r *Runtime) ReplayTransitions(ctx context.Context, bound time.Duration) error {
 	records, err := r.sleepRecords()
 	if err != nil {
@@ -405,13 +412,19 @@ func (r *Runtime) ReplayTransitions(ctx context.Context, bound time.Duration) er
 	}
 	var errs []error
 	for _, owner := range owners {
-		if owner.UID != "" || owner.Deleting() {
-			continue
-		}
-		if err := r.replayCreate(ctx, owner, bound); err != nil {
-			r.log.Warn("actor runtime: a create an earlier daemon sent got no response; the actor's next step sends it again",
-				"key", owner.Key, "actor", owner.Name, "requestID", owner.RequestID, "error", err)
-			errs = append(errs, err)
+		switch {
+		case owner.UID != "" && owner.Deleting():
+			if err := r.replayDelete(ctx, owner, bound); err != nil {
+				r.log.Warn("actor runtime: a delete an earlier daemon recorded is not finished; the actor's next delete sends it again",
+					"key", owner.Key, "actor", owner.Name, "uid", owner.UID, "error", err)
+				errs = append(errs, err)
+			}
+		case owner.UID == "" && !owner.Deleting():
+			if err := r.replayCreate(ctx, owner, bound); err != nil {
+				r.log.Warn("actor runtime: a create an earlier daemon sent got no response; the actor's next step sends it again",
+					"key", owner.Key, "actor", owner.Name, "requestID", owner.RequestID, "error", err)
+				errs = append(errs, err)
+			}
 		}
 	}
 	sleeps, err := records.Sleeps(ctx)
@@ -471,4 +484,23 @@ func (r *Runtime) replayCreate(ctx context.Context, owner Owner, bound time.Dura
 	}
 	r.keep(created)
 	return nil
+}
+
+// replayDelete sends again, under the owner's key lock, the delete of a live record intended deleted, guarded by the
+// record's UID, until Agent Substrate answers, and closes the record once the delete succeeded or answered NotFound
+// for that UID. The record was intended deleted before the earlier daemon sent DeleteActor, so that call may have
+// started: only the same call again settles it.
+func (r *Runtime) replayDelete(ctx context.Context, owner Owner, bound time.Duration) error {
+	defer r.lock(owner.Key)()
+	current, ok, err := r.owners.Live(ctx, owner.Kind, owner.Key)
+	switch {
+	case err != nil:
+		return fmt.Errorf("read the owner record of %s: %w", owner.Key, err)
+	case !ok || current.UID != owner.UID || !current.Deleting():
+		// Closed meanwhile, as by a delete of the actor's own.
+		return nil
+	}
+	bounded, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	return r.finishDelete(bounded, current, true)
 }

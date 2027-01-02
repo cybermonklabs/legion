@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"google.golang.org/grpc/codes"
+
 	"github.com/sjawhar/legion/daemon/internal/actorrequests"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
@@ -325,7 +327,8 @@ func TestASuspendAndAResumeRecordEachPhaseAndWhatAgentSubstrateAnswered(t *testi
 		phases = append(phases, fmt.Sprintf("%t/%s/%t", sleep.Suspended, sleep.Phase, sleep.Transition != ""))
 	}
 	// The spawn's resume, then the suspend, then the resume.
-	want := []string{"false/resuming/true", "false//false", "true/suspending/true", "true//false", "false/resuming/true", "false//false"}
+	// The resume of the suspended actor keeps the suspend in its record until the resume is confirmed.
+	want := []string{"false/resuming/true", "false//false", "true/suspending/true", "true//false", "true/resuming/true", "false//false"}
 	if !slices.Equal(phases, want) {
 		t.Fatalf("the record took the transitions %q, want %q", phases, want)
 	}
@@ -355,6 +358,46 @@ func TestAnAnswerThatNamesNoVolumeKeepsTheRecordedVolumes(t *testing.T) {
 	replaced, err := g.r.recordAnswer(g.ctx, same, substrate.Actor{Ref: substrate.Ref{UID: owner.UID}, Volumes: []string{"volume-2"}, WorkerPool: "mvm-8g-b"})
 	if err != nil || !slices.Equal(replaced.Volumes, []string{"volume-2"}) || replaced.WorkerPool != "mvm-8g-b" {
 		t.Fatalf("control: an answer that names volume-2 and the pool mvm-8g-b left the volumes %q and the pool %q, %v; want both", replaced.Volumes, replaced.WorkerPool, err)
+	}
+}
+
+// A resume records its phase and keeps what the record held of the suspend, the timer deadline among
+// it, until the resume is confirmed. A daemon that stops after the resume's record, before Agent
+// Substrate answers, so leaves the next daemon what a refusal puts back: the replay sends the resume
+// again, Agent Substrate refuses it and no launcher connects, and the record holds the actor
+// suspended with the same timer. Control: TestReplayTransitionsFinishesWhatAnEarlierDaemonRecorded,
+// whose replayed resume Agent Substrate answers, records the actor running.
+func TestARefusedResumeThatTheNextDaemonFinishesKeepsTheSuspendAndItsTimer(t *testing.T) {
+	t.Parallel()
+	g, owner, _ := idle(t)
+	if _, err := g.r.Serve(g.ctx, actorrequests.OpSuspend, owner.Atespace, owner.UID, nil); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(time.Hour).UTC().Truncate(time.Second)
+	g.owners.setSleep(owner.UID, Sleep{Suspended: true, Deadline: deadline})
+
+	// The daemon stops after the resume's record: its ResumeActor gets no answer before the daemon ends.
+	g.ate.FailNext("ResumeActor", codes.Aborted)
+	stopping, stop := context.WithTimeout(g.ctx, 300*time.Millisecond)
+	_, err := g.r.ensureRunning(stopping, g.owner(testIssue))
+	stop()
+	if !errors.Is(err, errNoAnswer) {
+		t.Fatalf("a resume whose call got no answer before the daemon stopped = %v, want errNoAnswer", err)
+	}
+	if sleep := g.owners.sleepOf(owner.UID); sleep.Phase != SleepResuming || !sleep.Suspended || !sleep.Deadline.Equal(deadline) {
+		t.Fatalf("the record the stopped daemon left holds %+v, want the resume's phase beside the suspend and its timer %s", sleep, deadline)
+	}
+
+	// The next daemon's replay: Agent Substrate refuses the resume, and no launcher connects.
+	g.ate.FailNext("ResumeActor", codes.FailedPrecondition)
+	if err := g.r.ReplayTransitions(g.ctx, 2*time.Second); !errors.Is(err, actorrequests.ErrRefused) {
+		t.Fatalf("the replay of a resume that Agent Substrate refuses = %v, want the refusal", err)
+	}
+	if actor, held := g.actorState(owner); !held || actor.State != substrate.StateSuspended {
+		t.Fatalf("Agent Substrate's actor after the refused resume = %+v (held %t), want it SUSPENDED", actor, held)
+	}
+	if sleep := g.owners.sleepOf(owner.UID); !sleep.Suspended || sleep.Transition != "" || sleep.Phase != "" || !sleep.Deadline.Equal(deadline) {
+		t.Fatalf("the record after the refused resume holds %+v, want the actor suspended with no transition and the timer %s", sleep, deadline)
 	}
 }
 

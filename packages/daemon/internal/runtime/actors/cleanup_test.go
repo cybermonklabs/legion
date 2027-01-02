@@ -295,6 +295,33 @@ func TestARescuedDeleteClosesTheRecordWhenDeleteActorFindsTheActorGone(t *testin
 	}
 }
 
+// A delete whose reply was lost leaves the record intended deleted. The next daemon's replay at its
+// start sends that delete again, guarded by the record's UID, before any later delete request: Agent
+// Substrate answers NotFound for the UID, the replay closes the record, and the issue's next spawn
+// reserves a new actor. Control: TestARescuedDeleteClosesTheRecordWhenDeleteActorFindsTheActorGone,
+// which sends the second delete itself.
+func TestTheReplayAtStartFinishesADeleteWhoseReplyWasLost(t *testing.T) {
+	t.Parallel()
+	g, owner, paths := idle(t)
+	g.loseDelete.Store(true)
+	if err := g.r.DeleteRescuedIssueActor(g.ctx, testIssue); err == nil || !strings.Contains(err.Error(), "reply of DeleteActor was lost") {
+		t.Fatalf("DeleteRescuedIssueActor whose delete lost its reply = %v, want that error", err)
+	}
+	if record, live, err := g.owners.Live(g.ctx, OwnerIssue, testIssue); err != nil || !live || !record.Deleting() {
+		t.Fatalf("the record of %s after the lost reply = %+v (live %t, %v), want it live and intended deleted", testIssue, record, live, err)
+	}
+	if err := g.r.ReplayTransitions(g.ctx, time.Minute); err != nil {
+		t.Fatalf("the replay at the daemon's start of a delete whose reply was lost = %v, want the record closed", err)
+	}
+	g.requireDeleted(owner, paths, DeleteRescued)
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatalf("spawn of the issue's next actor after the replay = %v, want its record reserved and the actor started", err)
+	}
+	if next := g.owner(testIssue); next.UID == "" || next.UID == owner.UID || next.Deleting() {
+		t.Fatalf("the issue's next record = %+v, want the live record of a new actor (the old uid was %s)", next, owner.UID)
+	}
+}
+
 // A record whose CreateActor got no response holds the request ID of that create. Cleanup sends
 // the same create, with the same ID, again: Agent Substrate answers with the actor that the first
 // create made, so the record binds its UID, and cleanup deletes the actor, which never ran, with

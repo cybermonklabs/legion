@@ -116,8 +116,23 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 			return err
 		}
 	}
+	return r.finishDelete(ctx, owner, false)
+}
+
+// finishDelete sends the DeleteActor of the owner's record, which is intended deleted, guarded by the record's UID,
+// and closes the record once Agent Substrate answered that the delete succeeded or found no actor of that UID. With
+// resend, a call that got no response goes again until Agent Substrate answers or ctx ends. The caller holds the
+// actor's key lock.
+func (r *Runtime) finishDelete(ctx context.Context, owner Owner, resend bool) error {
 	ref := substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}
-	if err := r.substrate.DeleteActor(ctx, ref); err != nil && !errors.Is(err, substrate.ErrGone) {
+	send := func(ctx context.Context) error { return r.substrate.DeleteActor(ctx, ref) }
+	var err error
+	if resend {
+		err = r.resend(ctx, owner, "DeleteActor", send)
+	} else {
+		err = send(ctx)
+	}
+	if err != nil && !errors.Is(err, substrate.ErrGone) {
 		return fmt.Errorf("delete actor %s (uid %s): %w", owner.Name, owner.UID, err)
 	}
 	r.dropLinks(owner.UID)
@@ -128,7 +143,7 @@ func (r *Runtime) deleteIssueActor(ctx context.Context, owner Owner, reason Dele
 	delete(r.repos, owner.Key)
 	delete(r.known, owner.Key)
 	r.mu.Unlock()
-	r.log.Info("actor runtime: deleted an issue's actor and its volume", "issue", owner.Key, "actor", owner.Name, "uid", owner.UID, "reason", reason)
+	r.log.Info("actor runtime: deleted an actor and its volume", "key", owner.Key, "actor", owner.Name, "uid", owner.UID, "reason", owner.DeleteReason)
 	return nil
 }
 
