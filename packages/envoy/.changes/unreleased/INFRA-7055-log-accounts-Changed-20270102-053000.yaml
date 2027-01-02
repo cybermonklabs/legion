@@ -1,0 +1,11 @@
+kind: Changed
+body: |-
+  The message servers that start with accounts (accountLayout: native) have a place for the message log
+  and for each store beside it, and for the programs that read and write them: Dispatch, the listeners,
+  the daemon, ClickHouse, the readers that watch sessions, captures, consumers and wakes, and the audit's
+  drill. The broker signs them in there. Dispatch and the listeners get there only what they still need
+  without the old way of delivery. Today's servers and every sign-in on them stay as they are. Servers
+  that already run with accounts get the new ones with a restart, not with a reload.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-7055

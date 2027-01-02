@@ -168,8 +168,9 @@ func WakeAdvisories(jetStreamWord string, readers []string) (Permissions, error)
 
 // WakeReaderAdvisories are the two consumer advisories of every consumer of the notification stream,
 // MSG_TERMINATED and MAX_DELIVERIES, which nats-server publishes in the account that holds the
-// stream. The account layout carries them into CLIENTS, where WakeAdvisories subscribes those of
-// each enrolled reader by its full name.
+// stream. The account layout carries them into the account where the wake-advisories login signs in,
+// CLIENTS on the servers of the move and WAKES at native, and WakeAdvisories subscribes those of each
+// enrolled reader there by its full name.
 func WakeReaderAdvisories() []string {
 	return []string{consumerTerminatedAdvisory + bus.Stream + ".*", consumerMaxDeliveriesAdvisory + bus.Stream + ".*"}
 }

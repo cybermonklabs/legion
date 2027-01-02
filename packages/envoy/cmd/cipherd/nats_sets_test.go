@@ -18,46 +18,52 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 func programsOnNewServers() []program {
 	roleMail := []string{"ENVOY_ROLE_MAILBOXES_0", "ENVOY_ROLE_MAILBOXES_1", "ENVOY_ROLE_MAILBOXES_2", "ENVOY_ROLE_MAILBOXES_3"}
-	readService := []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout"}
-	roleService := []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_outcomes"}
-	fanout := []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness"}
-	moveTool := []string{"KV_envoy_session_records", "KV_envoy_fanout"}
+	readService := []string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_presence",
+		"KV_envoy_private_projects", "KV_envoy_transfers"}
+	roleService := []string{"KV_envoy_role_leases", "KV_envoy_role_succession", "KV_envoy_role_outcomes", "KV_envoy_role_groups",
+		"KV_envoy_role_groups_copy", "KV_envoy_presence", "KV_envoy_private_projects"}
+	dispatch := []string{"ENVOY_NOTIFICATIONS", "KV_envoy_ci_state", "KV_envoy_merge_state", "KV_envoy_private_projects",
+		"KV_envoy_webhook_redelivery", "KV_envoy_presence", "KV_envoy_transfers"}
+	besideDispatch := []string{"ENVOY_NOTIFICATIONS", "KV_legion_agents", "KV_envoy_private_projects", "KV_envoy_presence", "KV_envoy_transfers"}
+	fanout := []string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness",
+		"KV_envoy_presence", "KV_envoy_private_projects", "KV_legion_agents"}
+	moveTool := []string{"ENVOY_NOTIFICATIONS", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_transfers"}
 	programs := []program{
 		{kind: config.NATSCatchupStore, user: "catchup-store", account: "CATCHUP_STORE", inbox: natsgrant.CatchupStoreInbox,
-			right: natsgrant.CatchupStore(), describes: readService, reads: readService},
+			right: natsgrant.CatchupStore(), describes: readService, reads: append(slices.Clone(readService), "ENVOY_CI_COPIES")},
 		{kind: config.NATSCatchupAnswer, user: "catchup-answer", account: "CLIENTS", inbox: natsgrant.CatchupAnswerInbox, right: natsgrant.CatchupAnswer()},
 		{kind: config.NATSRoleStorage, user: "role-storage", account: "ROLE", inbox: natsgrant.RoleStorageInbox,
-			right: natsgrant.RoleStorage(), describes: roleService, reads: roleService, unsaid: roleMail},
+			right: natsgrant.RoleStorage(), describes: append(slices.Clone(roleService), "ENVOY_NOTIFICATIONS"), reads: roleService, unsaid: roleMail},
 		{kind: config.NATSRoleService, user: "role-service", account: "CLIENTS", inbox: natsgrant.RoleServiceInbox, right: natsgrant.RoleService()},
-		{kind: config.NATSDispatch, user: "service", account: "CLIENTS", inbox: "_INBOX_envoy.dispatch.example-hub"},
+		{kind: config.NATSDispatch, user: "service", account: "CLIENTS", inbox: "_INBOX_envoy.dispatch.example-hub",
+			describes: append(slices.Clone(dispatch), "ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS"), reads: dispatch},
+		{kind: config.NATSDispatchListener, user: "service", account: "CLIENTS", inbox: "_INBOX",
+			describes: append(slices.Clone(besideDispatch), "KV_envoy_listener", "KV_envoy_ci_state", "KV_envoy_merge_state", "KV_envoy_dpop_proofs"), reads: besideDispatch},
 		{kind: config.NATSSessionMove, user: "service", account: "MOVETOOL", inbox: natsgrant.SessionMoveInbox,
 			right: natsgrant.SessionMove(), describes: moveTool, reads: moveTool},
 		{kind: config.NATSTopology, user: "service", account: "TOPOLOGY", inbox: natsgrant.TopologyInbox,
-			right: natsgrant.Topology(), describes: []string{"ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness"}},
+			right: natsgrant.Topology(), describes: []string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS", "ENVOY_CI_EVENTS",
+				"KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_presence", "KV_envoy_private_projects",
+				"KV_envoy_merge_state", "KV_envoy_webhook_redelivery", "KV_envoy_webhook_handled", "KV_envoy_listener"}},
 		{kind: config.NATSFanout, user: natscred.FanoutUser, account: "FANOUT", inbox: natsgrant.FanoutInbox,
 			right: natsgrant.Fanout(), describes: fanout, reads: fanout},
 		{kind: config.NATSFanoutAnswer, user: natscred.FanoutAnswerUser, account: "CLIENTS", inbox: "_INBOX_test", right: natsgrant.FanoutAnswer()},
 		{kind: config.NATSStepDown, user: "stepdown", account: "STEPDOWN", inbox: natsgrant.StepDownInbox, right: natsgrant.StepDown()},
 		{kind: config.NATSOperator, user: "service", account: "CLIENTS", inbox: natsgrant.OperatorInbox,
-			right: operatorWithoutLeadMoves(), reads: []string{"ENVOY_MAILBOXES"}},
+			right: natslayout.OperatorAtNative(), describes: []string{"ENVOY_NOTIFICATIONS", "ENVOY_CI_COPIES", "KV_envoy_ci_state"}, reads: []string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES"}},
 	}
 	for _, account := range storeAccounts() {
-		word := strings.ToLower(account)
+		word := natslayout.AccountWord(account)
 		programs = append(programs,
 			program{kind: config.NATSJSRead, user: natscred.ReaderUserPrefix + word, account: "READER_" + account, inbox: natsgrant.JSReadInbox, describes: storesOf(account)},
 			program{kind: config.NATSOperator, user: natscred.OperatorUserPrefix + word, account: account, inbox: natsgrant.OperatorInbox, describes: storesOf(account)})
 	}
 	return programs
-}
-
-func operatorWithoutLeadMoves() natsgrant.Permissions {
-	right, moves := natsgrant.HeldClientsOperator(), natsgrant.StepDown().Publish
-	right.Publish = slices.DeleteFunc(right.Publish, func(call string) bool { return slices.Contains(moves, call) })
-	return right
 }
 
 func storeAccounts() []string {
@@ -153,7 +159,7 @@ func TestProgramsSignInOnBothSets(t *testing.T) {
 				heard[(<-reports).Subject] = true
 			}
 			return slices.Sorted(maps.Keys(heard)), slices.Equal(slices.Sorted(maps.Keys(heard)),
-				[]string{"envoy.audit.mailboxes", "envoy.audit.roleleases", "envoy.audit.rolesuccession", "envoy.audit.store"})
+				[]string{"envoy.audit.cistate", "envoy.audit.mailboxes", "envoy.audit.notifications", "envoy.audit.roleleases", "envoy.audit.rolesuccession", "envoy.audit.store"})
 		})
 	})
 	s.requireOnlyTheAuthServiceInG(t)
@@ -169,35 +175,23 @@ func userOnTodaysServers(p program) string {
 	return p.user
 }
 
-// placedOnNewServers are the programs that have an account on the new servers.
-func placedOnNewServers() map[string]bool {
-	placed := map[string]bool{}
-	for _, p := range append(programsOnNewServers(), program{kind: config.NATSAuditRead, user: "service"}) {
-		placed[p.String()] = true
-	}
-	return placed
-}
-
 func TestAKindWithoutAnAccountIsRefusedOnTheNewServersAlone(t *testing.T) {
 	t.Parallel()
 	s := newSetsStand(t)
 	s.native.start(t)
 	s.start(t, s.onBothSets())
 	s.awaitIn(t, s.native.url(), program{kind: config.NATSRoleService, user: "role-service", inbox: natsgrant.RoleServiceInbox})
-	placed, refused := placedOnNewServers(), []config.NATSServiceKind{}
+	without := []config.NATSServiceKind{
+		config.NATSBrokerWake, config.NATSEdgeListener, config.NATSIntakeReceiver, config.NATSJSRead,
+		config.NATSMeasure, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
+	}
 	for _, p := range everyProgramAs() {
-		if placed[p.String()] {
+		if !slices.Contains(without, p.kind) {
 			s.requireIn(t, s.native.url(), p)
 			continue
 		}
-		refused = append(refused, p.kind)
 		s.requireRefusedOnNewServers(t, p, "no_account")
 		s.requireIn(t, s.hub, p)
-	}
-	for _, kind := range []config.NATSServiceKind{config.NATSListener, config.NATSDaemon, config.NATSJSRead, config.NATSSessionWatch} {
-		if !slices.Contains(refused, kind) {
-			t.Errorf("no %s was refused, so this test says nothing about it", kind)
-		}
 	}
 	s.requireOnlyTheAuthServiceInG(t)
 }

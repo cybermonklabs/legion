@@ -3,16 +3,16 @@
 # must fail: TestEachProgramReachesItsStoresAtNative/role-storage-role-storage
 --- a/packages/envoy/natslayout/native.go
 +++ b/packages/envoy/natslayout/native.go
-@@ -233,7 +233,11 @@
+@@ -378,7 +378,11 @@
  			if err != nil {
  				n.fail(err)
  			}
--			n.service(n.account(stream), to, entry, response)
+-			n.crossing(n.account(stream), to, entry, response)
 +			from := n.account(stream)
 +			if from == RoleSuccessionAccount {
 +				from = RoleLeasesAccount
 +			}
-+			n.service(from, to, entry, response)
++			n.crossing(from, to, entry, response)
  			takesInfo = takesInfo || strings.HasPrefix(entry, jsAPI)
- 		case entry != infoOfTheRemovedPrivacyAnswer && !standsOnTodaysServers(stream):
- 			n.fail(fmt.Errorf("natslayout: %s is to call %s, and no server keeps the store %q", to, entry, stream))
+ 		case stream == natsgrant.AuditDrillStream:
+ 			n.service(StoreAccount, to, entry, Response{})

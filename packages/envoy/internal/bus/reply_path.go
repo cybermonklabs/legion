@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nuid"
 
 	"github.com/sjawhar/envoy/clock"
 )
@@ -150,6 +151,16 @@ type probeSub interface {
 
 // SharedInbox is a fresh inbox under _INBOX., where the grant of every session publishes.
 func SharedInbox() string { return nats.NewInbox() }
+
+const logInbox = nats.InboxPrefix + "notifications."
+
+// LogInboxes are the addresses on which the notification stream delivers to the readers of other accounts.
+// They are not plain inboxes: on servers with several accounts the buckets that programs watch deliver on those,
+// and one address must not take the messages of two accounts.
+const LogInboxes = logInbox + "*"
+
+// NewLogInbox is a fresh address of LogInboxes, for a consumer of the notification stream that delivers by itself.
+func NewLogInbox() string { return logInbox + nuid.Next() }
 
 // DialReplyPath connects the outbox's own connection under inbox, with
 // nats.PermissionErrOnSubscribe in the client's connection settings, so every redial carries it.

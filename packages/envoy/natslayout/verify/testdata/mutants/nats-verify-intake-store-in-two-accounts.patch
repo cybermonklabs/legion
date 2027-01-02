@@ -1,9 +1,10 @@
 # nats-verify-intake-store-in-two-accounts: store-placed refuses only a stream that no account holds, so a store two accounts hold passes.
 # package: ./natslayout/verify/
 # must fail: TestTheVerifierRefuses/intake-store-in-two-accounts
+# must fail: TestTheVerifierRefusesEachHoleAtNative/the-log
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -1156,7 +1156,7 @@
+@@ -1190,7 +1190,7 @@
  				holders = append(holders, a.Name)
  			}
  		}

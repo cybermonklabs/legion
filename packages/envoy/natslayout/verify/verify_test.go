@@ -65,6 +65,9 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = proof
 		case natsgrant.KindStepDown:
 			grant = natsgrant.StepDown()
+			if l.Step == natslayout.StepNative {
+				grant = natslayout.AtNative(p.Kind, grant)
+			}
 		case natsgrant.KindOSSVFind:
 			grant = natsgrant.OSSVFind()
 		case natsgrant.KindOSSVFindConsumers:
@@ -389,7 +392,7 @@ var (
 
 func TestNoIdentityDeletesOrPurgesTheNotificationStream(t *testing.T) {
 	t.Parallel()
-	for _, step := range []natslayout.Step{firstHold, containment} {
+	for _, step := range []natslayout.Step{firstHold, containment, natslayout.StepNative} {
 		in := productionInput(t, step)
 		require.NotEmpty(t, in.Grants, "the census reads no grant at %s", step)
 		for _, grants := range []Grants{in.Grants, in.CutWriters} {
