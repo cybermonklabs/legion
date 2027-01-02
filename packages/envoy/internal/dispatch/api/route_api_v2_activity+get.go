@@ -54,7 +54,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			fmt.Sprintf("%g hours", activity.HoursNowSpan.Hours()) + " before the cut by role, and the merges, closes " +
 			"and asks of the issue in the window as marks. hours.scope gives the same agent figures for the whole " +
 			"scope, each session counted once, with the agent hours of each role. The agent figures come from the " +
-			"event store; an issue with no agent data there has each of them null beside the reason no_agent_data, " +
+			"event store. A session counts on an issue through a span tie of the store, or through a claim of the " +
+			"issue that Dispatch's records show the session held: Dispatch passes the claims of the scope's issues " +
+			"with their periods, and a claim counts only the part of each hour inside it. Each (issue, session, hour) " +
+			"and each (session, hour) of the scope counts once however many ties and claims cover it, in proportion " +
+			"to the part of the hour they cover together. One store read passes at most " +
+			fmt.Sprintf("%d", activity.MaxClaimsPerRead) + " claims; a part of the window with more is read again in " +
+			"halves like a part the store refuses for its size, never with a part of its claims, and one hour with " +
+			"more is named in hours.missing_hours. An issue with no agent data there has each of them null beside the reason no_agent_data, " +
 			"and a private project, a store the deployment lacks or a store that refused a read makes every one " +
 			"null beside its reason. A part of the window whose answer passes the store's limit on result rows is " +
 			"read again in halves, down to one hour, with at most 48 store reads in all, the newest hours first; an " +

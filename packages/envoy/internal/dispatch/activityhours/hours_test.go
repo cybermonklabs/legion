@@ -60,17 +60,20 @@ func (s seeded) merged(repo string, number int, issue string, at time.Time) {
 type storeRead struct {
 	project string
 	window  activity.Window
+	claims  []activity.HoursClaim
 }
 
 type fakeStore struct {
 	rows     []activity.IssueHour
+	claimed  []activity.IssueHour
 	err      error
 	reads    []storeRead
 	tooLarge func(window activity.Window) bool
 }
 
-func (f *fakeStore) ProjectHours(_ context.Context, scope activity.Scope, window activity.Window) ([]activity.IssueHour, error) {
-	f.reads = append(f.reads, storeRead{project: scope.Project, window: window})
+func (f *fakeStore) ProjectHours(_ context.Context, scope activity.Scope, window activity.Window,
+	claims []activity.HoursClaim) ([]activity.IssueHour, error) {
+	f.reads = append(f.reads, storeRead{project: scope.Project, window: window, claims: claims})
 	if f.err != nil {
 		return nil, f.err
 	}
@@ -83,7 +86,31 @@ func (f *fakeStore) ProjectHours(_ context.Context, scope activity.Scope, window
 			rows = append(rows, row)
 		}
 	}
+	for _, claim := range claims {
+		for _, row := range f.claimed {
+			if row.SessionID != claim.SessionID || row.Hour.Before(window.From.Truncate(time.Hour)) || !row.Hour.Before(window.To) ||
+				!claim.From.Before(row.Hour.Add(time.Hour)) || !claim.To.After(row.Hour) {
+				continue
+			}
+			row.IssueKey, row.CoverFrom, row.CoverTo = claim.IssueKey, later(row.Hour, claim.From), earlier(row.Hour.Add(time.Hour), claim.To)
+			rows = append(rows, row)
+		}
+	}
 	return rows, nil
+}
+
+func later(a, b time.Time) time.Time {
+	if a.After(b) {
+		return a
+	}
+	return b
+}
+
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
 }
 
 var (
@@ -102,7 +129,7 @@ func known(values ...float64) []*float64 {
 
 func hourRow(issue, session, role, agent string, h int, states map[string]int64) activity.IssueHour {
 	return activity.IssueHour{IssueKey: issue, SessionID: session, WorkerRole: role, AgentName: agent, Hour: chartAt(h, 0),
-		States: states, PublishedAt: wrote}
+		States: states, PublishedAt: wrote, CoverFrom: chartAt(h, 0), CoverTo: chartAt(h+1, 0)}
 }
 
 func exampleRows() []activity.IssueHour {
@@ -543,5 +570,133 @@ func TestTheChartStopsAtItsLimitOfStoreReadsAndLeavesOutTheOldestHours(t *testin
 		hours.Scope.Now == nil || hours.Scope.Now.Agents != 3 || hours.Scope.LastWorkAt == nil || !hours.Scope.LastWorkAt.Equal(chartNow) {
 		t.Errorf("scope %s, want the oldest hour null and the newest hours, now and the last work as the hand count gives them",
 			show(hours.Scope))
+	}
+}
+
+func (s seeded) claim(issue, session string, from, to time.Time) {
+	s.t.Helper()
+	s.event(issue, "issue.claimed", `{"claim": {"actor": {"kind": "session", "id": "`+session+`"}, "at": "`+from.Format(time.RFC3339)+`"}}`, from)
+	s.event(issue, "issue.released", `{"claim": null}`, to)
+}
+
+func claimedRow(session string, h int, states map[string]int64) activity.IssueHour {
+	return activity.IssueHour{SessionID: session, Hour: chartAt(h, 0), States: states, PublishedAt: wrote}
+}
+
+type claimsDropped struct{ store activity.HoursStore }
+
+func (d claimsDropped) ProjectHours(ctx context.Context, scope activity.Scope, window activity.Window,
+	_ []activity.HoursClaim) ([]activity.IssueHour, error) {
+	return d.store.ProjectHours(ctx, scope, window, nil)
+}
+
+func TestTheChartCountsAClaimingSessionsTimeOnItsIssueInsideTheClaimAndEachHourOnce(t *testing.T) {
+	s, read := seedExample(t)
+	s.claim("HRS-2", "pod", chartAt(4, 20), chartAt(5, 40))
+	s.claim("HRS-1", "s1", chartAt(8, 0), chartAt(8, 30))
+	s.claim("HRS-2", "s1", chartAt(8, 0), chartAt(8, 30))
+	s.event("HRS-4", "issue.claimed", `{"claim": {"actor": {"kind": "user", "id": "reader@example.test"}}}`, chartAt(3, 0))
+	claimed := []activity.IssueHour{
+		claimedRow("pod", 3, map[string]int64{"model": 3_600_000}),
+		claimedRow("pod", 4, map[string]int64{"model": 3_600_000}),
+		claimedRow("pod", 5, map[string]int64{"model": 2_700_000, "message_wait": 900_000}),
+		claimedRow("pod", 6, map[string]int64{"model": 3_600_000}),
+		claimedRow("s1", 8, map[string]int64{"model": 2_400_000, "tool_work": 1_200_000}),
+	}
+	baseline, err := Reader(&fakeStore{rows: exampleRows()})(context.Background(), read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fake := &fakeStore{rows: exampleRows(), claimed: claimed}
+	page, err := Reader(fake)(context.Background(), read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantClaims := []activity.HoursClaim{
+		{IssueKey: "HRS-1", SessionID: "s1", From: chartAt(8, 0), To: chartAt(8, 30)},
+		{IssueKey: "HRS-2", SessionID: "pod", From: chartAt(4, 20), To: chartAt(5, 40)},
+		{IssueKey: "HRS-2", SessionID: "s1", From: chartAt(8, 0), To: chartAt(8, 30)},
+	}
+	if len(fake.reads) != 1 || !reflect.DeepEqual(fake.reads[0].claims, wantClaims) {
+		t.Errorf("the store was read %+v, want one read that passes the sessions' claims of the scope's issues %+v", fake.reads, wantClaims)
+	}
+	rows := map[string]*activity.HoursRow{}
+	for _, item := range page.Items {
+		rows[item.Key] = item.Hours
+	}
+	for _, item := range baseline.Items {
+		if item.Key == "HRS-1" && show(rows["HRS-1"]) != show(item.Hours) {
+			t.Errorf("HRS-1 with its span session's claim shows %s, want the same as without it, %s: one hour counts once",
+				show(rows["HRS-1"]), show(item.Hours))
+		}
+	}
+	two := rows["HRS-2"]
+	if two == nil || two.Unknown != nil || show(two.Agents) != show(known(0, 0, 0.67, 0.5, 0, 0, 0.5, 0, 0)) ||
+		show(two.WaitingAgents) != show(known(0, 0, 0, 0.17, 0, 0, 0, 0, 0)) || two.AgentHours == nil || *two.AgentHours != 1.667 {
+		t.Errorf("HRS-2 shows %s, want pod's time inside its claim alone (40 minutes of each of two hours, a quarter of the "+
+			"second one waiting) and half of s1's hour at 08:00", show(two))
+	}
+	if four := rows["HRS-4"]; four != nil {
+		t.Errorf("HRS-4, done and claimed by a person, shows %s, want no row", show(four))
+	}
+	scope, base := page.Hours.Scope, baseline.Hours.Scope
+	wantAgents := show(known(0, 0.5, 0.67, 0.5, 0, 0, 1.42, 0, 0.25))
+	if show(scope.Agents) != wantAgents || *base.AgentHours != 2.042 || *scope.AgentHours != 3.208 {
+		t.Errorf("the scope shows agents %s and %v agent hours (%v without claims), want %s and 3.208 (2.042): pod's 70 "+
+			"minutes added once, and s1's hour at 08:00 counted once across its tie and its two claims", show(scope.Agents),
+			*scope.AgentHours, *base.AgentHours, wantAgents)
+	}
+
+	dropped, err := Reader(claimsDropped{store: &fakeStore{rows: exampleRows(), claimed: claimed}})(context.Background(), read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range dropped.Items {
+		if item.Key == "HRS-2" && (item.Hours.Unknown == nil || item.Hours.Unknown.Reason != activity.ReasonNoAgentData) {
+			t.Errorf("control: with no claim passed, HRS-2 shows %s, want no agent data", show(item.Hours))
+		}
+	}
+}
+
+func TestTheChartReadsAPartWithMoreClaimsThanOneReadCarriesInHalvesAndNamesAnHourWithTooManyAlone(t *testing.T) {
+	s, read := seedExample(t)
+	s.exec("many claims in the hour at 09:00", `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select 'HRS-2', 1000 + g * 2 + k, case k when 0 then 'issue.claimed' else 'issue.released' end,
+			'{"kind":"user","id":"seed"}'::jsonb,
+			case k when 0 then jsonb_build_object('claim', jsonb_build_object('actor', jsonb_build_object('kind', 'session', 'id', 'c' || g)))
+				else '{"claim": null}'::jsonb end,
+			false, $1::timestamptz + make_interval(secs => g * 2 + k)
+		from generate_series(0, $2::int - 1) g, generate_series(0, 1) k`, chartAt(9, 0), activity.MaxClaimsPerRead+1)
+	s.claim("HRS-2", "pod", chartAt(4, 20), chartAt(5, 40))
+	fake := &fakeStore{rows: exampleRows(), claimed: []activity.IssueHour{claimedRow("pod", 4, map[string]int64{"model": 3_600_000})}}
+	page, err := Reader(fake)(context.Background(), read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []time.Time{chartAt(9, 0)}; !reflect.DeepEqual(page.Hours.MissingHours, want) {
+		t.Errorf("missing hours %v, want %v: the one hour with more claims than a read carries", page.Hours.MissingHours, want)
+	}
+	for _, r := range fake.reads {
+		if len(r.claims) > activity.MaxClaimsPerRead || (!r.window.To.Before(chartAt(9, 0)) && r.window.From.Before(chartAt(10, 0)) &&
+			!r.window.From.Before(chartAt(9, 0))) {
+			t.Errorf("the store was read %v with %d claims, want no read of the hour at 09:00 and none with more than %d claims",
+				r.window, len(r.claims), activity.MaxClaimsPerRead)
+		}
+	}
+	for _, item := range page.Items {
+		if item.Key == "HRS-2" && (item.Hours.Agents[2] == nil || *item.Hours.Agents[2] != 0.67) {
+			t.Errorf("HRS-2 shows %s, want pod's claimed time in the hour at 04:00 from a read the split made", show(item.Hours))
+		}
+	}
+	if page.Telemetry.Note == nil || !strings.Contains(*page.Telemetry.Note, "claims touch the hour") {
+		t.Errorf("the note %v does not say why the hour is missing", page.Telemetry.Note)
+	}
+
+	s.exec("two claims fewer", `delete from events where issue_key = 'HRS-2' and seq between 1000 and 1003`)
+	fake = &fakeStore{rows: exampleRows()}
+	if page, err := Reader(fake)(context.Background(), read); err != nil || len(page.Hours.MissingHours) != 0 || len(fake.reads) != 1 ||
+		len(fake.reads[0].claims) != activity.MaxClaimsPerRead {
+		t.Errorf("control: with %d claims in the chart, it misses %v after reads %d (%v), want every hour from one read of them all",
+			activity.MaxClaimsPerRead, page.Hours.MissingHours, len(fake.reads), err)
 	}
 }
