@@ -473,7 +473,11 @@ describe("dispatchToolSpecs", () => {
   test("dispatch_verification takes repo, a positive whole pr, and a positive whole revision or live, and no other argument", () => {
     const schema = schemaFor("dispatch_verification");
 
-    expect(specFor("dispatch_verification").example).toEqual({ repo: "acme/widgets", pr: 12 });
+    expect(specFor("dispatch_verification").example).toEqual({
+      repo: "acme/widgets",
+      pr: 12,
+      revision: 7,
+    });
     for (const call of [
       { repo: "acme/widgets", pr: 12 },
       { repo: "acme/widgets", pr: 12, revision: 7 },

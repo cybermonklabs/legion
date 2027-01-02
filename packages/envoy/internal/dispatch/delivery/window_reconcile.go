@@ -52,6 +52,7 @@ type WindowReconcile struct {
 	legacyCI            CIRecords
 	repos               []string
 	every               []string
+	recoverHeads        []string
 	readiness           []string
 	logger              *slog.Logger
 	attributor          *Attributor
@@ -142,6 +143,13 @@ func (r *WindowReconcile) WithApprovalCheck(check mergewindow.ApprovalCheck) *Wi
 // for its head, draft flag, mergeable answer or stack.
 func (r *WindowReconcile) WithEveryPullRequest(repos []string) *WindowReconcile {
 	r.every = slices.Clone(repos)
+	return r
+}
+
+// WithOpenHeadRecovery recovers every open head of these repositories in a complete read at
+// startup. Complete reads also reconcile heads the window's review selection skips.
+func (r *WindowReconcile) WithOpenHeadRecovery(repos []string) *WindowReconcile {
+	r.recoverHeads = slices.Clone(repos)
 	return r
 }
 
@@ -320,8 +328,12 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 		go r.runGitHubReadinessSweep(ctx, sweepLeases, r.clock.Now().Add(windowReadinessSweepInterval))
 	}
 	var refreshAfterPass bool
+	pendingHeadRecovery := make(map[string]bool, len(r.recoverHeads))
+	for _, repo := range r.recoverHeads {
+		pendingHeadRecovery[repo] = true
+	}
 	pass := func(ctx context.Context) {
-		whole, err := r.sweep(ctx, r.events == nil)
+		whole, err := r.sweep(ctx, r.events == nil, pendingHeadRecovery)
 		refreshAfterPass = err != nil || !whole
 		if err != nil {
 			r.logger.Error("dispatch: merge window reconcile", "error", err)
@@ -642,7 +654,7 @@ func (r *WindowReconcile) markApprovalsUnread(ctx context.Context, cost *windowP
 // counts the repositories read completely (complete); every call is counted under the window
 // caller.
 func (r *WindowReconcile) Pass(ctx context.Context) error {
-	_, err := r.sweep(ctx, true)
+	_, err := r.sweep(ctx, true, nil)
 	return err
 }
 
@@ -1310,6 +1322,7 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 	}
 	seen = map[int]bool{}
 	every := slices.Contains(r.every, repo.full)
+	recoverHeads := slices.Contains(r.recoverHeads, repo.full)
 	var failed []error
 	defer func() {
 		if len(failed) > 0 {
@@ -1376,6 +1389,14 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 						failed = append(failed, fmt.Errorf("store #%d's mergeability: %w", pull.Number, err))
 					} else {
 						repairs.record(answered, pull, started)
+					}
+				}
+				if recoverHeads {
+					if err := r.headRow(ctx, answered, pull, true, true, cost); err != nil {
+						if _, limited := githubapp.AsRateLimit(err); limited || ctx.Err() != nil {
+							return seen, err
+						}
+						failed = append(failed, fmt.Errorf("recover #%d's head: %w", pull.Number, err))
 					}
 				}
 				continue
@@ -1884,8 +1905,8 @@ func (r *WindowReconcile) headRow(ctx context.Context, repo windowRepo, p window
 				cost.leftUnread(repo.full, p.Number, cause, mergewindow.UnreadState)
 			}
 		}
-		if _, limited := githubapp.AsRateLimit(err); limited {
-			return err
+		if _, limited := githubapp.AsRateLimit(err); limited || slices.Contains(r.recoverHeads, repo.full) {
+			return failure
 		}
 		if marked {
 			return nil

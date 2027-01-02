@@ -23,14 +23,16 @@ An entry does not change the merge window's approval settings.
 With no other key, the answer is the newest decision that the verification writer stored of the pull request, the one of the highest `revision`, as it was stored: its `head` is the head it was decided at, which can be an earlier head than the pull request's head now until the writer decides the new one.
 Where the writer stored no decision of the pull request, the route makes a decision for the read at the head that Dispatch stores for the pull request, and its `revision` is 0.
 `revision=<r>` (`--revision <r>`) answers the stored decision of that revision whatever the pull request's state is now, closed included, so the link that a posted check run gives to it keeps answering.
-It answers `404 NOT_FOUND` only where no stored decision of this pull request has that revision, and it shows the stored decision as the caller may see that decision's own issue.
+With `DISPATCH_VERIFICATION` on, a revision lookup answers `404 NOT_FOUND` only when Dispatch has no stored decision of this pull request at that revision.
+The answer shows the decision as the caller may see the issue it was stored with.
 `live=true` (`--live`) answers a decision made for the read, with `revision` 0, whatever the writer stored.
 A `revision` below 1, or `revision` beside `live=true`, answers `400 INVALID_QUERY`, and the command refuses both before it sends a request.
 Each read of a decision made for the read is its own statement, so one answer can join records read at two moments, such as a pass read before it was retracted and an acceptance read after it arrived; the route stores nothing of it, so its next read decides again.
 The writer takes no lock on the evidence of a decision: it decides each pull request at a head twice, in two separate reads, and where the two decisions differ it stores and posts nothing at that head.
 It keeps the marks of the head's issues and tries again later, after a wait that doubles with each failed try, up to five minutes.
 A request with no `number`, or a number below 1 or above 2147483647, answers `400 INVALID_QUERY` before the setting below is read.
-The setting `DISPATCH_VERIFICATION` turns the route on: `on` serves it, and while the setting is unset, empty or `off` the route answers `404 FEATURE_OFF` and reads no pull request, check or workflow record, and no writer runs.
+The setting `DISPATCH_VERIFICATION` turns the route on.
+While it is unset, empty or `off`, the route answers `404 FEATURE_OFF` before any decision lookup, including a revision lookup, and no writer runs.
 Any other value refuses startup.
 The Dispatch component renders `DISPATCH_VERIFICATION=on` from its `verification` input.
 
@@ -69,8 +71,9 @@ A decision that fails to read answers that caller `500 INTERNAL` and no detail o
 A worker process runs the verification writer where `DISPATCH_VERIFICATION` is `on` and `DISPATCH_VERIFICATION_REPOS` names at least one repository.
 With the setting off, or no entry, it starts no writer and listens on no channel of it.
 The writer posts as the merge window's primary GitHub App, the one that `DISPATCH_APP_PEM_B64` and `DISPATCH_APP_ID` give, and keys each post it stores by that App's id.
-Where that App's private key or id is missing, the process logs `dispatch: verification writer off: <reason>` with the repositories and starts no writer.
-Otherwise it logs `dispatch: verification writer on` with the repositories, the check, the App's id and the `origin` on which its runs link each decision: Dispatch's canonical address (`DISPATCH_SERVER_URL`), or empty where that is unset.
+If the App's private key or numeric ID is missing, or the API has no canonical origin, the process logs `dispatch: verification writer off: <reason>` with the repositories and starts no writer.
+The writer uses the API's first configured origin for decision links, taking `DISPATCH_SERVER_URL` or `dispatch.serverUrl` from `envoy.json` first, then the served origins, then the former origins.
+When the writer starts, it logs `dispatch: verification writer on` with the repositories, the check, the App's ID and the origin it uses.
 
 The writer runs each pass under the `verification-writer` lease on a dedicated connection.
 It makes a pass at startup, on each `dispatch_verification_owed` notification, and when the earliest kept mark falls due.
@@ -96,9 +99,8 @@ Before rendering a post it re-reads the deciding pull requests, their owners and
 When any of those change, the head waits for a retry.
 Before sending a success, the publisher also checks that the deciding pull requests, owners, visibility, stored revisions and every deciding owner's owed mark still match.
 A confirmed run carrying the same conclusion, title, summary and revision needs no new post.
-Each run's summary has, for each deciding pull request that an issue owns, a line with its decision's revision and counts, then a line that reads that stored decision, `Read the decision: [<owner/name>#<n> at revision <r>](<DISPATCH_SERVER_URL>/api/v2/verification?repo=<owner%2Fname>&number=<n>&revision=<r>), or dispatch verification --repo <owner/name> --pr <n> --revision <r>`.
+Each run's summary has, for each deciding pull request that an issue owns, a line with its decision's revision and counts, then a line that reads that stored decision, `Read the decision: [<owner/name>#<n> at revision <r>](<origin>/api/v2/verification?repo=<owner%2Fname>&number=<n>&revision=<r>), or dispatch verification --repo <owner/name> --pr <n> --revision <r>`.
 The link opens the route's answer for that stored decision; Dispatch's web app has no page of its own for it.
-Where `DISPATCH_SERVER_URL` is unset, the line names the command alone, since GitHub would read a link with no address as one of its own pages.
 For a pull request whose issue is in a private project, neither the run nor the link names the issue or its items; the route names the items only to a reader who can see that project.
 An input write queues each affected issue in its transaction.
 At commit PostgreSQL advances each issue's `verification_owed` generation once in issue-key order and notifies the writer.
