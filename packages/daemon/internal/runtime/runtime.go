@@ -806,13 +806,16 @@ type SpawnSpec struct {
 	KeepIssueVolume bool
 	Role            claim.Role
 	RoleType        string
-	Generation      uint64
-	BootToken       string
-	Env             map[string]string
-	Secrets         map[string]string
-	Prompt          PromptParts
-	Repository      ghrepo.Repository
-	DefaultBranch   string
+	// ServesAs is the built-in role whose program and skills a role of a plan or a repository takes. It is
+	// empty for a built-in role, and for a role of a plan or a repository that runs on Oh My Pi.
+	ServesAs      claim.Role
+	Generation    uint64
+	BootToken     string
+	Env           map[string]string
+	Secrets       map[string]string
+	Prompt        PromptParts
+	Repository    ghrepo.Repository
+	DefaultBranch string
 	// CurrentRepository is GitHub's current name for Repository when Repository is a configured rename's old name:
 	// an issue's record holds it while the runtime keeps the issue's checkout under that name, and a task's placement
 	// holds it while Dispatch still names it. Telemetry names this one; the workspace stays under Repository.

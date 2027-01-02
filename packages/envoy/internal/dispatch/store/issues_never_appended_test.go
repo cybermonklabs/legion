@@ -93,25 +93,12 @@ func TestIssuesNeverAppendedHoldEveryIssueAtLastSeqZeroThroughEachWrite(t *testi
 		exact(write.name, write.want...)
 	}
 
-	tx, err := store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, statement := range []string{
-		`set local session_replication_role = replica`,
+	withoutTriggers(t, ctx, store,
 		`insert into issues (key, project_key, number, title, status, created_by, rank)
 			values ('MOVE-3', 'MOVE', 3, 'Replica write', 'todo', '{"kind":"user","id":"alice"}', '0000009')`,
 		`update issues set key = 'MOVE-1', project_key = 'MOVE', number = 1 where key = 'NEVR-4'`,
 		`update issues set key = 'MOVE-2', project_key = 'MOVE', number = 2 where key = 'NEVR-3'`,
-		`update issues set last_seq = 0 where key = 'NEVR-1'`,
-	} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
+		`update issues set last_seq = 0 where key = 'NEVR-1'`)
 	exact("an insert at 0, a change of key at 0 and above it and a write back to 0 under session_replication_role = replica, which no foreign key checks", "MOVE-1", "MOVE-3", "NEVR-1")
 
 	exec(`truncate table issues cascade`)
