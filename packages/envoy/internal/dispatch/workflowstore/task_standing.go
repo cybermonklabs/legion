@@ -184,6 +184,11 @@ func legacyProtectedProducer(attempt *TaskAttempt, pull *TaskPull) bool {
 
 func (w *TaskWorkflow) attemptPassStands(a *TaskAttempt) bool {
 	slot := w.Slot(a.TaskKey)
+	if slot != nil && slot.Cancelled {
+		live := *slot
+		live.Cancelled = false
+		slot = &live
+	}
 	if w.TaskResultAttempt(slot) != a || w.byTaskKey[slot.Key].failedWhenClosed || a.Report == nil || a.Decision != report.TaskPass {
 		return false
 	}
