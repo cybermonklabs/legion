@@ -2177,7 +2177,7 @@ The six share one module, which pins their dependency versions, and one image; t
   NATS refuses a send by its subject and names no request, so a refusal that can be another request's reads as one that the service can have taken.
 
 - `envoybus.DispatchSessions` asks the listeners' endpoints for Dispatch and reads who is present, on a NATS connection of its own.
-  No Dispatch process opens this client or `envoybus.Publisher` yet.
+  A process with the `api` or the `worker` role opens this client and `envoybus.Publisher` at `DISPATCH_SESSION_DELIVERY=envoy`, which is off by default: `api` reads sessions for its pages and sends the first try of a side question, and `worker` sends every message.
   It shares the role client's connection handling, reply probe and request (`internal/bus.EndpointRequester`), so both fail each request while the server refuses the reply prefix.
   Each operation ends at its caller's deadline or after five seconds, whichever comes first, and a read of named sessions has that one limit for all its groups.
   A failed read is an error and never an empty answer, and a resolve that went out without a readable answer says that the endpoint may have acted.
@@ -2190,8 +2190,7 @@ The six share one module, which pins their dependency versions, and one image; t
   It refuses a copy of Dispatch's that leaves less than 8 KiB of the server's max payload free, as the listener's send route does.
   It learns that limit from its first connection, so a publish waits for the connection before it measures the copy.
 
-- `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions and ends follows through `envoybus.DispatchSessions`, where `envoy.Client` reads the listener's routes.
-  No Dispatch process builds one yet, so only a build with the tag `testhooks` has it.
+- `envoy.Direct` (`internal/dispatch/envoy`) is the `envoy.Directory` that reads sessions, ends follows and sends to one session through `envoybus.DispatchSessions` and `envoybus.Publisher`, where `envoy.Client` uses the listener's routes.
   `TestBothDirectoriesGiveTheSameAnswers` asks a real listener both ways, and its two tables hold each call whose answers differ.
   Besides, `Session` and `SessionsByID` leave out the roles, and `SessionIncludingStopped` leaves out the roles, the directory and where the session runs.
   No caller acts on one of these differences.
@@ -2580,8 +2579,8 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - A list of `/api/v2` states its orders on its route's row (`Orders`), and which of them no change moves (`Fixed`).
   An address with cases states none: each case is paged in the orders of its own entry.
-  The decoder opens the page that the query names in such an order, and refuses a `page_token` of another list or other filters before the handler runs (`openPage` in `internal/dispatch/api/usecases`).
-  A list that Huma reads opens it in its handler, which refuses the same (`internal/dispatch/platform/resource`).
+  The server opens the page that the query names in such an order before the handler runs, whether its decoder or Huma read the query, and refuses a `page_token` of another list or other filters (`OpenPage` in `internal/dispatch/api/core`).
+  A list of an operation takes that page in its handler (`internal/dispatch/platform/resource`).
   The list's statement takes its `ORDER BY` and the condition of the rows behind a place from the same order (`internal/dispatch/platform/keyset`), so that the two cannot differ.
   `OwnPage` on the row names the queries whose page the list reads itself: an issue list's `changed_after`, and the token of a continued list.
 
@@ -2809,6 +2808,7 @@ The six share one module, which pins their dependency versions, and one image; t
   One function chooses the stored subject and envelope topic for every writer (`contracts.DispatchSessionCopyNames`).
   Dispatch's outbox, role forwards and queued messages call it through `subjectnames.SessionCopyForm`, and the listener calls it through `placeSessionCopy` for each send.
   Dispatch's Envoy client applies `SendProject` to each send, so an event with no project names `_` while the form is on and every send leaves the project out while it is off.
+  `envoy.Direct` stores each send on the form, whatever the setting says.
   The project is the event's own, never the session's.
   The copy's message id and its order stay those of the session's agent subject, so a copy sent again after the switch turned either way is stored once.
   A session whose id the form cannot name keeps its agent subject, with a WARN line that names the event.

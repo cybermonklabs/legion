@@ -77,7 +77,7 @@ func joinOpenAPIFailures(failures []string) string {
 
 func emitVersion(version core.ApiVersion, composed []core.Route) func() (*openAPIEmitter, *openapi31.Spec, error) {
 	return func() (*openAPIEmitter, *openapi31.Spec, error) {
-		return openAPIDocumentFor(version, openAPIRoutes(version, composed), operationRoutes(int(version), composed))
+		return openAPIDocumentFor(version, openAPIRoutes(version, composed), operationRoutes(version, composed))
 	}
 }
 
@@ -89,7 +89,7 @@ func emitInternalCalls(composed []core.Route) func() (*openAPIEmitter, *openapi3
 
 func renderV2OpenAPIDocument(composed []core.Route) func(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error) {
 	return func(routes []core.ApiRoute, invocationsDeclared bool) ([]byte, error) {
-		emitter, spec, err := openAPIDocumentFor(core.ApiV2, routes, operationRoutes(int(core.ApiV2), composed))
+		emitter, spec, err := openAPIDocumentFor(core.ApiV2, routes, operationRoutes(core.ApiV2, composed))
 		if err != nil {
 			return nil, err
 		}
