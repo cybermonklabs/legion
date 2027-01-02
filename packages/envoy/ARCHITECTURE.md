@@ -5999,7 +5999,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   Six more tables stand with them, and nothing uses them yet: `login_database` holds an id that tells one database from another, `login_contacts` is for the addresses at which a copy of the login has asked the broker, and the row of `old_path` is for the time at which the old mail path ends for every session.
   `signin_list_positions` is for how far the login has applied the list of ends that a sign-in service signs, and `signin_list_ends` is for each record that such a list has ended.
-  `signin_list_highest` is for the highest position that such a list has named, applied or not, so that a service whose database went back is found out.
+  `signin_list_seen` is for each position that such a list has named and that the login has not applied yet, so that a service whose database went back is found out.
   All of them leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
   The login's own pools (`logindb.OpenPool`) run with `enable_seqscan = off`: PostgreSQL can keep a plan from the time when a table was nearly empty, and would then read all of it at each login once it is full.

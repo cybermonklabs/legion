@@ -42,27 +42,28 @@ func TestTheSignInListKeepsItsFirstEndsAndItsStop(t *testing.T) {
 	require.Equal(t, 7, read[int](t, s, `select count(*) from signin_list_ends`))
 }
 
-func TestTheHighestPositionOfTheSignInListStandsWithoutAnAppliedOne(t *testing.T) {
+func TestTheSignInListKeepsEachPositionItHasSeen(t *testing.T) {
 	t.Parallel()
 	s := signingInTogether(t)
-	s.exec(t, `insert into signin_list_highest values ('example-signin', 'h1', 0, '')`)
-	s.exec(t, `update signin_list_highest set number = 9, entry = 'e9'`)
+	s.exec(t, `insert into signin_list_seen values ('example-signin', 'h1', 9, 'e9'), ('example-signin', 'h1', 12, 'e12'), ('example-signin', 'h2', 9, 'f9'), ('example-other', 'h1', 9, 'g9')`)
 	require.Equal(t, 0, read[int](t, s, `select count(*) from signin_list_positions`))
 
 	for name, statement := range map[string]string{
-		"a second position of one source": `insert into signin_list_highest values ('example-signin', 'h2', 1, 'e1')`,
-		"a position of no source":         `insert into signin_list_highest values ('', 'h1', 1, 'e1')`,
-		"a position of no history":        `update signin_list_highest set history = ''`,
-		"a negative position":             `update signin_list_highest set number = -1`,
-		"a position with no entry":        `update signin_list_highest set entry = ''`,
-		"an entry of an empty history":    `update signin_list_highest set number = 0`,
+		"another entry at a number that was seen": `insert into signin_list_seen values ('example-signin', 'h1', 9, 'other')`,
+		"a position of no source":                 `insert into signin_list_seen values ('', 'h1', 1, 'e1')`,
+		"a position of no history":                `insert into signin_list_seen values ('example-signin', '', 1, 'e1')`,
+		"a negative position":                     `insert into signin_list_seen values ('example-signin', 'h1', -1, 'e1')`,
+		"a position with no entry":                `insert into signin_list_seen values ('example-signin', 'h1', 1, '')`,
+		"an entry of an empty history":            `insert into signin_list_seen values ('example-signin', 'h1', 0, 'e0')`,
 	} {
 		_, err := s.login.Pool.Exec(testwait.Context(t), statement)
 		require.Error(t, err, name)
 	}
 
 	require.NoError(t, s.login.Migrate(testwait.Context(t)))
-	require.Equal(t, "h1 9 e9", read[string](t, s, `select history || ' ' || number || ' ' || entry from signin_list_highest`), "the highest position after the next start")
+	require.Equal(t, []string{"9 e9", "12 e12"},
+		read[[]string](t, s, `select array_agg(number || ' ' || entry order by number) from signin_list_seen where source = 'example-signin' and history = 'h1'`),
+		"both positions after the next start")
 }
 
 func TestFinishedRowsAreRemovedByTheirCause(t *testing.T) {

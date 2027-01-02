@@ -910,7 +910,7 @@ Six more tables stand beside them, and nothing uses them yet.
 `old_path` has one row, for the time at which the old mail path ends for every session.
 `signin_list_positions` is for how far the login has applied the list of ends that a sign-in service signs.
 `signin_list_ends` is for each record that such a list has ended, for good.
-`signin_list_highest` is for the highest position that such a list has named, also in a reply that the login could not apply.
+`signin_list_seen` is for each position that such a list has named and that the login has not applied yet.
 `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that all these tables stand in.
 Unset, they stand in the broker's own database, and rows that are there stay.
 
