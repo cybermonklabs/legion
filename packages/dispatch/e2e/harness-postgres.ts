@@ -1067,7 +1067,6 @@ export const restoreNotices: readonly RestoreNotice[] = [
       "merge_window_repositories",
       "pull_request_event_window_checks",
       "pull_request_reviews",
-      "pull_request_window_checks",
       "pull_request_window_facts",
     ],
   },

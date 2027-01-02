@@ -243,7 +243,6 @@ var writingSQLFunctions = map[string]struct{}{
 	"pull_request_event_window_checks_cause":               {},
 	"pull_request_former_heads_close":                      {},
 	"pull_request_moves_owe":                               {},
-	"pull_request_window_checks_cause":                     {},
 	"qualified_need_track_legacy_instance":                 {},
 	"question_document_bump":                               {},
 	"question_document_removal_proof":                      {},

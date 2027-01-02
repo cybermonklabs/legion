@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  Two tables and a view that no server reads or writes any more are gone: `pull_request_window_checks` with the view
+  `pull_request_serving_window_checks`, and `merge_window_readiness_check_runs`. Each held a copy of GitHub's checks,
+  which stand in `ci_check_runs`, `ci_commit_statuses` and `pull_request_event_window_checks`. Saved SQL that names
+  one of them fails.
+
+  Every Dispatch process has to run `legion-envoy-vREADERGONE` before this upgrade, and that release is the new
+  rollback floor: an older server reads and writes these tables.
+time: 2027-01-02T05:20:00Z
+custom:
+  Issue: INFRA-10510

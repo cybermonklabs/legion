@@ -26,7 +26,7 @@ var stillOpenToRequests = []string{
 	"merge_window_base_moves_owed",
 	"merge_window_decision_inputs", "merge_window_decisions", "merge_window_event_gaps", "merge_window_event_positions",
 	"merge_window_file_failures", "merge_window_mergeable_attempts", "merge_window_passes",
-	"merge_window_post_attempts", "merge_window_readiness_check_runs", "merge_window_readiness_policy_fences",
+	"merge_window_post_attempts", "merge_window_readiness_policy_fences",
 	"merge_window_reconcile_attempts", "merge_window_repairs", "merge_window_verdicts", "pull_request_closes",
 	"pull_request_texts", "refs_one_source_seed_cursor",
 }
