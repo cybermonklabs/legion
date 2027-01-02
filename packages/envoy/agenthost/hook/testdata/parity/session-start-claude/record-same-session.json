@@ -22,16 +22,7 @@
     "stdout": "",
     "stderr": "",
     "exit": 0,
-    "files": {
-      "pd/sessions/${PPID}": {
-        "mode": "0700",
-        "dir": true
-      },
-      "pd/sessions/${PPID}/session-id": {
-        "text": "s-1\n",
-        "mode": "0600"
-      }
-    },
+    "files": {},
     "requests": null
   }
 }

@@ -24,9 +24,9 @@
     "stderr": "",
     "exit": 0,
     "files": {
-      "pd/sessions/${PPID}": {
-        "mode": "0700",
-        "dir": true
+      "pd/sessions/${PPID}/forked-from": {
+        "text": "s-1\ns-0\n",
+        "mode": "0600"
       },
       "pd/sessions/${PPID}/session-id": {
         "text": "s-1\n",

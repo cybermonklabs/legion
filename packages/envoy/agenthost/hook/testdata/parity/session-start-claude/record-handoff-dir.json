@@ -19,18 +19,9 @@
   "note": "spec 2.2 step 2: the handoff path is a directory; the error is reported and the hook goes on",
   "recorded": {
     "stdout": "",
-    "stderr": "",
+    "stderr": "envoy: could not record the session id — Path is a directory: rm returned EISDIR (is a directory) ${ROOT}/pd/sessions/${PPID}/session-id\n",
     "exit": 0,
-    "files": {
-      "pd/sessions/${PPID}": {
-        "mode": "0700",
-        "dir": true
-      },
-      "pd/sessions/${PPID}/session-id": {
-        "text": "s-1\n",
-        "mode": "0600"
-      }
-    },
+    "files": {},
     "requests": null
   }
 }
