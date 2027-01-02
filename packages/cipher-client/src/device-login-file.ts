@@ -6,7 +6,6 @@ import {
   lstat,
   mkdir,
   open,
-  readFile,
   readlink,
   rename,
   rm,
@@ -16,6 +15,12 @@ import { userInfo } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { DISPATCH_SIGN_IN_SCOPES, type DispatchSignInScope } from "@legion/contracts";
 import { holdSecret } from "@legion/contracts/held-secrets";
+import {
+  FileTooLargeError,
+  NotARegularFileError,
+  readOpenedFile,
+  readSystemFile,
+} from "./bounded-file";
 import {
   DEVICE_LOGIN_MOST_BYTES,
   DEVICE_LOGIN_STALE_LOCK_MS,
@@ -114,32 +119,14 @@ const INITIAL_UID_MAP = "0 0 4294967295";
 
 const DEFAULT_OVERFLOW_UID = 65534;
 
-const systemFiles = new Map<string, { readonly status: string; readonly text: string }>();
-
-async function systemFile(file: string): Promise<string | null> {
-  let info: Stats;
-  try {
-    info = await stat(file);
-  } catch {
-    return null;
-  }
-  const status = [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(":");
-  const kept = systemFiles.get(file);
-  if (kept?.status === status) return kept.text;
-  const text = await readFile(file, "utf8").catch(() => null);
-  if (text === null) systemFiles.delete(file);
-  else systemFiles.set(file, { status, text });
-  return text;
-}
-
 async function safeOwner(uid: number, mine: number): Promise<boolean> {
   if (uid === mine || uid === 0) return true;
-  const map = ((await systemFile("/proc/self/uid_map")) ?? "")
+  const map = ((await readSystemFile("/proc/self/uid_map")) ?? "")
     .trim()
     .split("\n")
     .map((line) => line.trim().split(/\s+/).join(" "));
   if (map[0] === "" || (map.length === 1 && map[0] === INITIAL_UID_MAP)) return false;
-  const named = Number.parseInt((await systemFile("/proc/sys/kernel/overflowuid")) ?? "", 10);
+  const named = Number.parseInt((await readSystemFile("/proc/sys/kernel/overflowuid")) ?? "", 10);
   return uid === (Number.isNaN(named) ? DEFAULT_OVERFLOW_UID : named);
 }
 
@@ -148,7 +135,7 @@ async function records(
   fields: number,
   numbers: readonly number[]
 ): Promise<string[][] | null> {
-  const text = await systemFile(file);
+  const text = await readSystemFile(file);
   if (text === null) return null;
   const read: string[][] = [];
   for (const line of text.split("\n")) {
@@ -344,7 +331,8 @@ function notARegularFile(there: Stats | string): Error {
               ? "a device"
               : "something";
   return new SettingError(
-    `${DEVICE_LOGIN_FILE_NAMED} is ${what}, not a regular file, so no login can be kept in its place; remove it, or set ${DEVICE_LOGIN_FILE_VAR} to a file's path`
+    `${DEVICE_LOGIN_FILE_NAMED} is ${what}, not a regular file, so no login can be kept in its place; remove it, or set ${DEVICE_LOGIN_FILE_VAR} to a file's path`,
+    { cause: new NotARegularFileError() }
   );
 }
 
@@ -435,6 +423,11 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
     );
   const failed = (error: unknown) =>
     new SettingError(`read ${DEVICE_LOGIN_FILE_NAMED}: ${readErrorCode(error)}`);
+  const tooLarge = (cause = new FileTooLargeError(DEVICE_LOGIN_MOST_BYTES)) =>
+    new SettingError(
+      `${DEVICE_LOGIN_FILE_NAMED} is not a device login: it is over ${DEVICE_LOGIN_MOST_BYTES / 1024} KiB, many times a login's size; set ${DEVICE_LOGIN_FILE_VAR} to the login's own file, or log this machine in again with: ${DEVICE_LOGIN_COMMAND}`,
+      { cause }
+    );
   await checkLoginDirectory(dirname(path), absent);
   await checkLinkDirectories(path, absent);
   let handle: FileHandle;
@@ -458,14 +451,13 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
       "lets others read the login's key; run chmod 600 on it",
       `remove it and log in again with: ${DEVICE_LOGIN_COMMAND}`
     );
-    if (info.size > DEVICE_LOGIN_MOST_BYTES) {
-      throw new SettingError(
-        `${DEVICE_LOGIN_FILE_NAMED} is not a device login: it is over ${DEVICE_LOGIN_MOST_BYTES / 1024} KiB, many times a login's size; set ${DEVICE_LOGIN_FILE_VAR} to the login's own file, or log this machine in again with: ${DEVICE_LOGIN_COMMAND}`
-      );
-    }
-    data = await handle.readFile("utf8").catch((error: unknown) => {
-      throw failed(error);
-    });
+    if (info.size > DEVICE_LOGIN_MOST_BYTES) throw tooLarge();
+    data = await readOpenedFile(handle, DEVICE_LOGIN_MOST_BYTES).then(
+      (read) => read.toString("utf8"),
+      (error: unknown) => {
+        throw error instanceof FileTooLargeError ? tooLarge(error) : failed(error);
+      }
+    );
   } catch (error) {
     await handle.close().catch(() => {});
     throw error;
@@ -528,22 +520,31 @@ export async function readDeviceLogin(path: string): Promise<DeviceLogin> {
   };
 }
 
+export class DeviceLoginLockLostError extends Error {
+  constructor(then: string) {
+    super(
+      `the lock beside ${DEVICE_LOGIN_FILE_NAMED} is no longer this process's: it stopped for over ${DEVICE_LOGIN_STALE_LOCK_MS / 1000} s while it held it (a laptop asleep, a process stopped), and another process took it; ${then}`
+    );
+    this.name = "DeviceLoginLockLostError";
+  }
+}
+
 export function lockLost(
   then = "this trade refreshes and keeps nothing, and the next one reads the login again"
 ): Error {
-  return new Error(
-    `the lock beside ${DEVICE_LOGIN_FILE_NAMED} is no longer this process's: it stopped for over ${DEVICE_LOGIN_STALE_LOCK_MS / 1000} s while it held it (a laptop asleep, a process stopped), and another process took it; ${then}`
-  );
+  return new DeviceLoginLockLostError(then);
 }
 
 export class KeptCopyError extends Error {
   readonly suffix: string;
+  readonly failure: unknown;
 
   constructor(suffix: string, failed: unknown) {
     super(
       `${messageOf(failed)}; a copy of the new login is kept beside ${DEVICE_LOGIN_FILE_NAMED}, under that file's name with ${suffix} added: move the copy over the file to use the login`
     );
     this.suffix = suffix;
+    this.failure = failed;
   }
 }
 

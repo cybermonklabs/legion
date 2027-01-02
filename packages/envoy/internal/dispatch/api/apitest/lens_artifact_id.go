@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,7 +39,7 @@ func MovePartOf(t *testing.T, database *store.Store, issue, kind, id, toKind, to
 		}); err != nil {
 			return err
 		}
-		event, err := appendIssueEventDirectly(ctx, tx, issue, kind+".moved", model.Artifact{ID: id})
+		event, err := appendIssueEventDirectly(ctx, tx, issue, kind+".moved", model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: id}})
 		if err != nil {
 			return err
 		}

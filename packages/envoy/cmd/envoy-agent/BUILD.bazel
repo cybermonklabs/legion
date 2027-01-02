@@ -6,6 +6,7 @@ go_library(
     importpath = "github.com/sjawhar/envoy/cmd/envoy-agent",
     visibility = ["//visibility:private"],
     deps = [
+        "//packages/envoy/cipheraddr",
         "//packages/envoy/internal/beside",
         "//packages/envoy/internal/buildversion",
         "//packages/envoy/internal/bus",

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/googleidentity"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/redirects"
 )
 
 const (
@@ -144,7 +145,7 @@ func postGoogle(ctx context.Context, client *http.Client, endpoint, bearer strin
 	if client == nil {
 		client = http.DefaultClient
 	}
-	resp, err := client.Do(req)
+	resp, err := redirects.Refused(client).Do(req)
 	if err != nil {
 		return redact.Class(err)
 	}

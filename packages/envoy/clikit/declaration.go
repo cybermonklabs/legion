@@ -139,27 +139,43 @@ type ClientCheck struct {
 	Step        string `json:"step"`
 }
 
-var verbs = strings.Fields("list create record upload suggest import broadcast send publish view check update set delete edit claim release resolve reopen accept reject answer decline approve review revoke retract cancel restore retry follow unfollow reply pause resume suspend close compact forget prune renew sync replay discard redeliver rebuild transfer run serve start stop restart login register install sign tail merge render export measure plan finish pack unpack")
+var verbs = strings.Fields("list create record upload suggest import broadcast send publish view check update set delete edit claim release resolve reopen accept reject answer decline approve review revoke retract cancel restore retry follow unfollow reply pause resume suspend close compact forget prune renew sync replay discard redeliver rebuild transfer run serve start stop restart login register install sign tail merge render export measure plan finish pack unpack take wait report")
 
 var rootVerbs = map[string][]string{
-	"dispatch": {"read", "search", "related", "api"},
+	"dispatch": {"read", "search", "related", "api", "report"},
 	"cipher":   {"run"},
 }
 
-func validatePath(cmd *cobra.Command) error {
-	path := pathOf(cmd)
-	if len(path) == 1 && (slices.Contains(rootVerbs[cmd.Root().Name()], path[0]) ||
-		cmd.Root().Name() == "legion-vcs") {
+// CheckPath returns nil when path, the words of a command after the program's name, has the shape
+// of a command path: a grouping noun and a verb with an optional namespace before them, or one of
+// the program's root verbs alone. A word before the verb may itself be a verb only in a path of
+// two words, such as check in dispatch check create, and only when it is no root verb of the
+// program.
+func CheckPath(program string, path []string) error {
+	if len(path) == 1 && (slices.Contains(rootVerbs[program], path[0]) || program == "legion-vcs") {
 		return nil
 	}
-	if cmd.Root().Name() == "cipher" && slices.Equal(path, []string{"ci", "run"}) {
+	if program == "cipher" && slices.Equal(path, []string{"ci", "run"}) {
 		return nil
 	}
+	name := strings.Join(append([]string{program}, path...), " ")
 	if len(path) < 2 || len(path) > 3 || !slices.Contains(verbs, path[len(path)-1]) {
-		return fmt.Errorf("%s: want an entity and a verb, with an optional namespace", cmd.CommandPath())
+		return fmt.Errorf("%s: want an entity and a verb, with an optional namespace", name)
+	}
+	for _, word := range path[:len(path)-1] {
+		if slices.Contains(verbs, word) && (len(path) != 2 || slices.Contains(rootVerbs[program], word)) {
+			return fmt.Errorf("%s: %s must be a fixed grouping noun", name, word)
+		}
+	}
+	return nil
+}
+
+func validatePath(cmd *cobra.Command) error {
+	if err := CheckPath(cmd.Root().Name(), pathOf(cmd)); err != nil {
+		return err
 	}
 	for parent := cmd.Parent(); parent.HasParent(); parent = parent.Parent() {
-		if parent.Use != parent.Name() || slices.Contains(verbs, parent.Name()) {
+		if parent.Use != parent.Name() {
 			return fmt.Errorf("%s: %s must be a fixed grouping noun", cmd.CommandPath(), parent.Name())
 		}
 	}

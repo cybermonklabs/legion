@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -160,7 +161,7 @@ func OwnerStatus(ctx context.Context, owner Owner, read OwnerRead, deleted Delet
 		if err != nil {
 			return nil, false, fmt.Errorf("decode deleted mark of artifact %s: %w", *owner.ArtifactID, err)
 		}
-		if refusal := ArtifactDeletedError(model.Artifact{Slug: slug, Name: name, DeletedAt: at, DeletedBy: by}); refusal != nil {
+		if refusal := ArtifactDeletedError(model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{Slug: slug, Name: name, DeletedAt: at}, DeletedBy: by}); refusal != nil {
 			return nil, false, refusal
 		}
 	}

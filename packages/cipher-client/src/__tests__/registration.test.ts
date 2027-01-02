@@ -239,7 +239,12 @@ test("every other refusal stays permanent", () => {
     [429, "invalid_request", "too many token requests", false],
     [400, "invalid_dpop_proof", "", false],
     [400, "use_dpop_nonce", "", false],
-    [400, "invalid_grant", "no entry lists the account this token names", true],
+    [
+      400,
+      "invalid_request",
+      "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: no entry lists this identity: no entry lists the service account system:serviceaccount:legion:worker.",
+      true,
+    ],
     [400, "invalid_grant", `The session name '${SESSION}' belongs to another identity.`, true],
     [400, "invalid_grant", "ada@example.com revoked this machine's sign-in", true],
     [400, "invalid_request", UNREGISTERED, true],

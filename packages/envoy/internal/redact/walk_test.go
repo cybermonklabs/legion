@@ -46,30 +46,35 @@ func TestNoAccessorCopiesACallsURLIntoAnotherLine(t *testing.T) {
 	_, missing := os.ReadFile(filepath.Join(t.TempDir(), walkSecret))
 	typedRoute := base + "/v1/enrollments/" + walkTyped
 	query := base + "/v1/enrollments/self?token=" + walkSecret
+	brokerAnswered := dirty.Error(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusBadRequest}}).Error()
+	serverAnswered := redact.Answered(http.StatusBadRequest, nil)
+	if !strings.Contains(brokerAnswered, "400") || !strings.Contains(serverAnswered, "400") || brokerAnswered == serverAnswered {
+		t.Fatalf("a 400's class is %q beside the broker and %q beside another server; want each to name the status, and the two to differ", brokerAnswered, serverAnswered)
+	}
 
 	for _, row := range []walkRow{
 		{
 			name:  "Error's call line, a typed id in its route",
 			err:   addr.Error(&url.Error{Op: "Delete", URL: typedRoute, Err: brokenHTTP}),
-			class: "the request failed",
-			line:  `Delete "` + typedRoute + `": the request failed`,
+			class: redact.ClassRequestFailed,
+			line:  `Delete "` + typedRoute + `": ` + redact.ClassRequestFailed,
 		},
 		{
 			name:  "Error's call line, a credential in its query",
 			err:   addr.Error(&url.Error{Op: "Delete", URL: query, Err: brokenHTTP}),
-			class: "the request failed",
-			line:  `Delete "` + redact.NotPrinted + `": the request failed`,
+			class: redact.ClassRequestFailed,
+			line:  `Delete "` + redact.NotPrinted + `": ` + redact.ClassRequestFailed,
 		},
 		{
 			name:  "Error's call line beside an address that carries a credential",
 			err:   dirty.Error(&url.Error{Op: "Get", URL: dirty.Raw() + "/v1/enrollments/self", Err: refused}),
-			class: "connection refused",
-			line:  `Get "` + redact.NotPrinted + `": connection refused`,
+			class: redact.ClassRefused,
+			line:  `Get "` + redact.NotPrinted + `": ` + redact.ClassRefused,
 		},
 		{
 			name:  "Error's class, with no call",
 			err:   addr.Error(errors.New("the answer quoted " + walkSecret)),
-			class: "the request failed",
+			class: redact.ClassRequestFailed,
 		},
 		{
 			name: "Error's class, an OAuth answer with an error_uri",
@@ -77,7 +82,7 @@ func TestNoAccessorCopiesACallsURLIntoAnotherLine(t *testing.T) {
 				Response:  &http.Response{StatusCode: http.StatusBadRequest},
 				ErrorCode: "invalid_request", ErrorDescription: "see the link", ErrorURI: "https://errors.example/" + walkSecret,
 			}),
-			class: "the broker answered HTTP 400",
+			class: brokerAnswered,
 		},
 		{
 			name: "Error's code, an OAuth answer whose description holds a credential in a URL",
@@ -85,18 +90,18 @@ func TestNoAccessorCopiesACallsURLIntoAnotherLine(t *testing.T) {
 				Response:  &http.Response{StatusCode: http.StatusBadRequest},
 				ErrorCode: "invalid_request", ErrorDescription: "no answer from " + issuer,
 			}),
-			class: `oauth2: "invalid_request" (description not printed: it may hold a credential)`,
+			class: `oauth2: "invalid_request" ` + redact.Description("no answer from "+issuer),
 		},
 		{
 			name:  "Cause",
 			err:   addr.Cause(&url.Error{Op: "Delete", URL: query, Err: brokenHTTP}),
-			class: "the request failed",
+			class: redact.ClassRequestFailed,
 			op:    "Delete",
 		},
 		{
 			name:  "Class of a call to another server",
 			err:   redact.Class(&url.Error{Op: "Post", URL: issuer + "/token", Err: refused}),
-			class: "connection refused",
+			class: redact.ClassRefused,
 			op:    "Post",
 		},
 		{
@@ -105,7 +110,7 @@ func TestNoAccessorCopiesACallsURLIntoAnotherLine(t *testing.T) {
 				Response:  &http.Response{StatusCode: http.StatusBadRequest},
 				ErrorCode: "invalid_client", ErrorDescription: "echo of " + walkSecret,
 			}),
-			class: "the server answered HTTP 400 invalid_client",
+			class: serverAnswered + " invalid_client",
 		},
 		{
 			name:  "Masked",

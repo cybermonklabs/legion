@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "issuetext",
+    srcs = ["issuetext.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/issuetext",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatchcli",
+    ],
+)
+
+go_test(
+    name = "issuetext_test",
+    size = "small",
+    srcs = ["issuetext_test.go"],
+    deps = [
+        ":issuetext",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+    ],
+)

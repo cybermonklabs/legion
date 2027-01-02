@@ -1,0 +1,5 @@
+kind: Fixed
+body: The worker launcher resends saved reports and waits through the same Dispatch client as the command, using the saved HTTP method, path, idempotency key and body.
+time: 2027-01-02T06:46:22Z
+custom:
+    Issue: INFRA-3469

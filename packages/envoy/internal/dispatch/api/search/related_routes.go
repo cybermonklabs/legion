@@ -2,6 +2,7 @@ package search
 
 import (
 	"errors"
+	wiresearch "github.com/sjawhar/envoy/dispatchwire/search"
 
 	"net/http"
 	"slices"
@@ -128,18 +129,5 @@ func (s *Server) requireProjectIssues(r *http.Request, project string, keys []st
 	return nil
 }
 
-type RelatedRequest struct {
-	Title         string   `json:"title"`
-	Text          string   `json:"text"`
-	ExcludeIssue  string   `json:"exclude_issue"`
-	ExcludeIssues []string `json:"exclude_issues"`
-	KeywordsOnly  bool     `json:"keywords_only"`
-}
-
-func (request RelatedRequest) CheckText() string {
-	title, text := strings.TrimSpace(request.Title), strings.TrimSpace(request.Text)
-	if title == "" || text == "" {
-		return title + text
-	}
-	return title + "\n" + text
-}
+// RelatedRequest is the shared draft checked by both API versions.
+type RelatedRequest = wiresearch.RelatedRequest

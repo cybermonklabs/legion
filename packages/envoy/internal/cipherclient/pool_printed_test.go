@@ -41,7 +41,7 @@ func TestPoolIdentityPrintsItsSettingsOnlyWhereTheyAreWhatTheyNameElseItsVariabl
 		{"control: a plain audience, a provider's resource name and a service account's email", "https://aud.example", provider, account,
 			[]string{"https://aud.example", provider, account}},
 		{"control: a service account's numeric unique id", "https://aud.example", provider, "100000000000000000001",
-			[]string{"https://aud.example", provider, "as 100000000000000000001"}},
+			[]string{"https://aud.example", provider, "100000000000000000001"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			external := filepath.Join(t.TempDir(), "token")
@@ -81,8 +81,8 @@ func TestPoolIdentityPrintsItsSettingsOnlyWhereTheyAreWhatTheyNameElseItsVariabl
 				t.Fatalf("Token: %v", err)
 			}
 			line := logged.String()
-			if !strings.Contains(line, "traded an identity for one of the broker's access tokens") {
-				t.Fatalf("the trade logged %q, want its line", line)
+			if !strings.Contains(line, " identity=") || !strings.Contains(line, " broker="+broker.URL()) {
+				t.Fatalf("the trade logged %q, want its line, with the identity and the broker", line)
 			}
 			for _, leaked := range []string{secret, "tokuser9f3"} {
 				if strings.Contains(line, leaked) {
@@ -96,9 +96,9 @@ func TestPoolIdentityPrintsItsSettingsOnlyWhereTheyAreWhatTheyNameElseItsVariabl
 			}
 		})
 	}
-	for _, row := range []struct{ account, want string }{
-		{secret, PoolAccountVar},
-		{account, "for " + account},
+	for _, row := range []struct{ account, want, absent string }{
+		{secret, PoolAccountVar, secret},
+		{account, account, PoolAccountVar},
 	} {
 		t.Run("a refused mint for "+row.account, func(t *testing.T) {
 			pool := &PoolIdentity{
@@ -118,8 +118,8 @@ func TestPoolIdentityPrintsItsSettingsOnlyWhereTheyAreWhatTheyNameElseItsVariabl
 			if err == nil {
 				t.Fatal("the pool minted through a refusing IAM Credentials")
 			}
-			if strings.Contains(err.Error(), secret) {
-				t.Errorf("the refusal %q holds the account", err)
+			if strings.Contains(err.Error(), row.absent) {
+				t.Errorf("the refusal %q holds %q", err, row.absent)
 			}
 			for _, want := range []string{row.want, "HTTP 403 PERMISSION_DENIED"} {
 				if !strings.Contains(err.Error(), want) {

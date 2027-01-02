@@ -32,9 +32,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A launch on an issue that the session may not see is left out of all of this. " +
 			"The first read of a launch records its time, which says only that the worker asked.",
 		Handler: (&Server{Server: s}).readAgentTask, Resource: "task", Kind: routing.KindSingleton,
-		Query: agentTaskQuery{},
+		Query: report.AgentTaskQuery{},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: report.AgentTask{},
-			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: taskLaunchTaken{}}}},
+			Refusals: []routing.StatusBody{{Status: http.StatusConflict, Body: report.TaskLaunchTaken{}}}},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, legionkit.RunReportInputRefusal, legionkit.RunReportForbiddenRefusal, core.RunReportNoSessionRefusal, documentkit.IssueMissingRefusal,
 			{Condition: apicode.NoTaskIsReady, Code: apicode.NoTaskReady}, {Condition: apicode.NewestLaunchTaken, Code: apicode.TaskLaunchTaken},
 			core.ProjectNotCoveredRefusal},

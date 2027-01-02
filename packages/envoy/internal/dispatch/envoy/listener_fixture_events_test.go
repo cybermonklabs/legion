@@ -10,7 +10,9 @@ import (
 	"testing"
 	"time"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
+	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -133,7 +135,7 @@ func projectFrames(t *testing.T) map[string]string {
 				IssueEligibility: model.NewIssueEligibility(nil), Advances: []model.IssueAdvance{}, Assignee: &signedIn.ID,
 				Components: model.IssueComponents{Mode: "inherit", IDs: []string{}, Unknown: []string{}}, ExternalLinks: []model.ExternalLink{},
 				CreatedBy: &signedIn, CreatedAt: frameCreated, UpdatedAt: frameCreated, ClosedAt: &frameCreated,
-				PrimaryArtifactID: frameDocument, LastSeq: 7, RankRevision: new(int64(1)),
+				PrimaryArtifact: issuewire.PrimaryArtifact{PrimaryArtifactID: frameDocument}, LastSeq: 7, RankRevision: new(int64(1)),
 			},
 			Changed: []string{}, Ancestors: []string{"PRIV-2"}, ClosedByPerson: true,
 			Reason: new(reason), Cause: &model.IssueEventCause{Kind: model.IssueEventCauseStatus, Issue: "PRIV-2"},
@@ -163,7 +165,7 @@ func projectFrames(t *testing.T) map[string]string {
 	private, local := attributedWriters()
 	version := model.Version{Number: 7, Named: true, Authors: []model.Actor{private, local, framePerson}, CreatedAt: frameCreated}
 	artifact := model.Artifact{
-		ID: frameDocument, Name: "Readable document", Slug: "readable-document", Project: "PUB",
+		ArtifactLookup: documentwire.ArtifactLookup{ID: frameDocument, Name: "Readable document", Slug: "readable-document"}, Project: "PUB",
 		CreatedBy: private, CreatedAt: frameCreated, Versions: []model.Version{version},
 	}
 	document := map[string]any{"artifact": artifact, "previous_name": "Old title", "detail": "Readable detail"}

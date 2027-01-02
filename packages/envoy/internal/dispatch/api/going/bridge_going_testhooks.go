@@ -41,8 +41,6 @@ const GoingRunsPastTheHourForTest = goingRunsPastTheHour
 
 const GoingStreamPollForTest = goingStreamPoll
 
-var GoingToolsLeftOutForTest = GoingToolsLeftOut
-
 var ReadGoingTerminalEventForTest = readGoingTerminalEvent
 
 var ReleaseShortCardForTest = releaseShortCard

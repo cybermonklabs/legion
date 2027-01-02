@@ -1,0 +1,15 @@
+kind: Changed
+body: |-
+  The role prompts put each check that CI can run in a job or a `bazel://` target, and each check
+  after delivery in the default-branch or deploy job, whose observation is recorded once instead of
+  being run again by hand. The implementer and tester ask whether CI can prove a check before its
+  first hand result, and the tester signs in as a test person it creates instead of waiting for a
+  real person. The reviewer checks that Dispatch selects a qualifying result from a job
+  that ran the exact case. The pod prompt lets a check move to a smaller place where the same fault
+  still shows. The architect puts per-requirement code paths, tests and the detailed comparison of
+  alternatives in the plan, and a plan's length follows what its steps need. When Dispatch refuses
+  to close an issue for a check with no standing pass, the architect's notice names a CI job's
+  observation first and a hand run only where no job can run the check.
+time: 2027-01-02T07:07:11Z
+custom:
+  Issue: INFRA-10581
