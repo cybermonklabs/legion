@@ -9,12 +9,7 @@
         "items": {
           "type": "string"
         },
-        "maxItems": 2,
-        "minItems": 2,
-        "type": [
-          "array",
-          "null"
-        ]
+        "type": "array"
       },
       "type": [
         "array",
