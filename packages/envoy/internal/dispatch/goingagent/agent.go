@@ -81,6 +81,7 @@ type Agent struct {
 	giving  []agentwire.Lease
 	stuck   int
 	stopped bool
+	wake    context.CancelFunc
 }
 
 type attempt struct {
@@ -124,7 +125,8 @@ func (a *Agent) slots() int {
 // after its deadline, whose leases it gives up. An agent that gave up returns at once, without
 // waiting for the goroutines that ignored their context; Stuck then says so. A claim the server
 // answered with no run starts the next no sooner than claimPause after it was asked, and a failed
-// claim waits claimPause after its answer.
+// claim waits claimPause after its answer. Each run the agent holds wakes the waiting renewal, so
+// that the next renewal names the run and the server can tell the agent at once that it stopped.
 func (a *Agent) Run(ctx context.Context) error {
 	if a.Instance == "" {
 		a.Instance = uuid.NewString()
@@ -202,16 +204,20 @@ func (a *Agent) survive(doing, run string, then func()) {
 func (a *Agent) renewals(ctx context.Context, stop context.CancelFunc) {
 	defer a.survive("renew the command-bar leases", "", stop)
 	for ctx.Err() == nil {
+		call, woken := a.renewal(ctx)
 		leases, given := a.renewable()
 		if a.Stuck() {
+			woken()
 			a.giveUp(ctx, given)
 			stop()
 			return
 		}
-		answer, err := a.Wire.Renew(ctx, agentwire.RenewRequest{Instance: a.Instance, Leases: leases, Given: given, Health: a.health()})
+		answer, err := a.Wire.Renew(call, agentwire.RenewRequest{Instance: a.Instance, Leases: leases, Given: given, Health: a.health()})
+		woke := call.Err() != nil && ctx.Err() == nil
+		woken()
 		if err != nil {
 			a.giveLater(given)
-			if ctx.Err() != nil || a.clock().Sleep(ctx, claimPause) != nil {
+			if ctx.Err() != nil || !woke && a.clock().Sleep(ctx, claimPause) != nil {
 				return
 			}
 			continue
@@ -231,6 +237,14 @@ func (a *Agent) renewals(ctx context.Context, stop context.CancelFunc) {
 			}
 		}
 	}
+}
+
+func (a *Agent) renewal(ctx context.Context) (context.Context, context.CancelFunc) {
+	call, woken := context.WithCancel(ctx)
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.wake = woken
+	return call, woken
 }
 
 func (a *Agent) giveUp(ctx context.Context, given []agentwire.Lease) {
@@ -300,6 +314,9 @@ func (a *Agent) hold(run, token string, cancel context.CancelCauseFunc) {
 		a.held = make(map[attempt]*held)
 	}
 	a.held[attempt{run: run, token: token}] = &held{cancel: cancel}
+	if a.wake != nil {
+		a.wake()
+	}
 }
 
 func (a *Agent) give(run string, cause error) {
