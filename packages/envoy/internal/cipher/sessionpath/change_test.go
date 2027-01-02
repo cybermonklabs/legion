@@ -739,8 +739,7 @@ func TestWhatRefusesARestoresRequest(t *testing.T) {
 	connect(t, s, "example-moved", Legacy)
 	move(t, s, offered, change("example-elsewhere", 1, Legacy, Native))
 	move(t, s, offered, change("example-moved", 2, Legacy, Native))
-	tool := restore("example-session", 3, 1, Native)
-	tool.Operator = false
+	tool := byTheTool(restore("example-session", 3, 1, Native))
 	for _, row := range []struct {
 		name    string
 		rules   Rules

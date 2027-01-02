@@ -168,21 +168,17 @@ func TestDuringARestoreAMoveIsNeitherMadeNorRefused(t *testing.T) {
 	const session = "example-session"
 	there, back := change(session, 2, Legacy, Native), change(session, 1, Native, Legacy)
 	step := ChangeRequest{Session: session, From: FromNone, To: string(Legacy), By: "example-operator", Operator: true}
-	tool := func(r ChangeRequest) ChangeRequest {
-		r.By, r.Operator = "example-tool", false
-		return r
-	}
 	for _, row := range []struct {
 		name     string
 		path     Path
 		request  ChangeRequest
 		pathThen string
 	}{
-		{"the-tools-new-move", Legacy, tool(there), "native"},
-		{"the-tools-way-back", Native, tool(back), "legacy"},
-		{"the-tools-repeat", Native, tool(change(session, 1, Legacy, Native)), "native"},
+		{"the-tools-new-move", Legacy, byTheTool(there), "native"},
+		{"the-tools-way-back", Native, byTheTool(back), "legacy"},
+		{"the-tools-repeat", Native, byTheTool(change(session, 1, Legacy, Native)), "native"},
 		{"the-operators-new-move", Legacy, there, "native"},
-		{"the-tools-step", "", tool(step), "legacy"},
+		{"the-tools-step", "", byTheTool(step), "legacy"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			s := fixture(t)
@@ -211,7 +207,7 @@ func TestDuringARestoreAMoveIsNeitherMadeNorRefused(t *testing.T) {
 	t.Run("the-tools-request-from-any-path", func(t *testing.T) {
 		s := fixture(t)
 		connect(t, s, session, Legacy)
-		refuseChange(t, s, restoring, tool(restore(session, 3, 3, Native)), RefusedTryAgain)
+		refuseChange(t, s, restoring, byTheTool(restore(session, 3, 3, Native)), RefusedTryAgain)
 	})
 }
 

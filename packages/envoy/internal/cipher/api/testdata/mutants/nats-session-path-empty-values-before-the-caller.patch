@@ -10,6 +10,6 @@
 +	if r.Empty {
 +		return invalid(r.fault())
 +	}
- 	if r.By == "" || r.From == FromAny && !r.Operator && !restoring {
+ 	if r.By == "" || r.restores() && !r.Operator && !restoring {
  		return &ChangeRefused{Code: RefusedNotOperator}
  	}

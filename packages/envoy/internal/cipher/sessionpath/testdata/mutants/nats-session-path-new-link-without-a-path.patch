@@ -1,4 +1,4 @@
-# nats-session-path-new-link-without-a-path: a session without a path gets a row when the operator asks for a new link.
+# nats-session-path-new-link-without-a-path: a session without a path gets a row when a caller asks for a new link.
 # package: ./internal/cipher/sessionpath/
 # must fail: TestARequestThatMayNotBeMadeLeavesTheLink/a-new-link-for-a-session-without-a-path
 --- a/packages/envoy/internal/cipher/sessionpath/change.go
