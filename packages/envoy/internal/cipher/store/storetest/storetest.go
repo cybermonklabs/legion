@@ -245,7 +245,7 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) error {
 	if err := st.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the template build: %w", err)
 	}
-	if err := logindb.In(st, testSchema).Migrate(ctx); err != nil {
+	if err := logindb.In(st.DB, testSchema).Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the template build: %w", err)
 	}
 	return nil

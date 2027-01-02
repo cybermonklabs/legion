@@ -386,7 +386,7 @@ func TestAnAccessLossRefusesTheNextPodTradeDuringADispatchOutage(t *testing.T) {
 			form := exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, lostSession)
 			f.exchanged(t, form, key)
 			awaitKept(t, d)
-			kept := store.Store{Pool: f.pool}
+			kept := store.Over(f.pool)
 			member, found, err := kept.KeptMemberKind(t.Context(), person)
 			if err != nil || !found || member.Kind != projectaccess.MemberFull || member.AsOf.IsZero() {
 				t.Fatalf("the saved member kind before the loss = %+v (found %t, %v); want dated full", member, found, err)

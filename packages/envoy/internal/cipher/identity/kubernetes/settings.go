@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -492,7 +491,7 @@ func parseAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIss
 // BROKER_EXCHANGE_ACCOUNTS entry's are. It refuses, naming the setting and the entry: one with
 // fewer than three fields, a blank one or, beside named issuers, an empty issuer field; an account
 // that is not AccountForm, or a namespace's default account (podAccountRefusal); a service that is
-// not a service's name, or is policy.OwnerShared; an account listed twice, since one account reads
+// not a service's name, or is identity.OwnerShared; an account listed twice, since one account reads
 // as one identity; and what exchangeAccountIssuers refuses. An account BROKER_EXCHANGE_ACCOUNTS
 // lists too is listingRefusal's to refuse, since it reads both settings.
 func parseReadAccounts(setting, value string, issuers, exchangeTakes []oidc.NamedIssuer) ([]ReadEntry, error) {
@@ -507,8 +506,8 @@ func parseReadAccounts(setting, value string, issuers, exchangeTakes []oidc.Name
 		if err := podAccountRefusal(setting, text, account); err != nil {
 			return nil, err
 		}
-		if !record.ValidService(service) || service == policy.OwnerShared {
-			return nil, fmt.Errorf("%s must name services of lowercase letters, digits and hyphens, at most 64, not %s, got %q", setting, policy.OwnerShared, text)
+		if !record.ValidService(service) || service == identity.OwnerShared {
+			return nil, fmt.Errorf("%s must name services of lowercase letters, digits and hyphens, at most 64, not %s, got %q", setting, identity.OwnerShared, text)
 		}
 		if seen[account] {
 			return nil, fmt.Errorf("%s names the service account %s twice, got %q again; one account reads as one identity, so name it once", setting, account, text)
