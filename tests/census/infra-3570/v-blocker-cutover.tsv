@@ -1,4 +1,4 @@
 check_sha256	runner	target	test	subtests	role	fault_id	patch
 3634dae39f5eafaa6fe9d289926f88dfc14f18b7a2db4298f9d6d0dfa6181073	bazel	//packages/daemon/internal/daemon:composed_blocker_delivery_cutover_test	TestComposedBlockerDeliveryCutover	-	treatment	-	-
 3634dae39f5eafaa6fe9d289926f88dfc14f18b7a2db4298f9d6d0dfa6181073	bazel	//packages/daemon/internal/daemon:composed_blocker_delivery_cutover_test	TestComposedBlockerDeliveryCutover	-	control	1	tests/census/infra-3570/faults/v-blocker-cutover/1.patch
-3634dae39f5eafaa6fe9d289926f88dfc14f18b7a2db4298f9d6d0dfa6181073	bazel	//packages/daemon/internal/daemon:composed_blocker_delivery_cutover_test	TestComposedBlockerDeliveryCutover	-	control_case	2	-
+3634dae39f5eafaa6fe9d289926f88dfc14f18b7a2db4298f9d6d0dfa6181073	bazel	//packages/daemon/internal/daemon:composed_blocker_delivery_cutover_test	TestComposedBlockerDeliveryCutover	-	control	2	tests/census/infra-3570/faults/v-blocker-cutover/2.patch
