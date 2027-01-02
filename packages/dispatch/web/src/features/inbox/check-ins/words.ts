@@ -5,6 +5,14 @@ export type CheckInHours = IssueCheckIn["interval_hours"];
 export const DEFAULT_PROMPT =
   "What merged or reached production since the last check-in? Give links. How did the critical path move? What stands in the way of the next step, and what do you do about it? What do you need, and from whom?";
 
+export const STANDARD_FORM_NOTE =
+  "Left empty, the agent fills in the standard report form. Your own words come above the form.";
+
+export function ownPrompt(stored: string): string {
+  const trimmed = stored.trim();
+  return trimmed === DEFAULT_PROMPT ? "" : trimmed;
+}
+
 export const NEW_CHECK_IN_HOURS = 2;
 
 export const MORE_HOURS = [1, 2, 4, 24] as const;

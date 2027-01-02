@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "actor": {
+      "$ref": "#/components/schemas/Actor"
+    },
+    "check_in_id": {
+      "description": "The ID of the check-in of the issue in the path.",
+      "type": "string"
+    },
+    "due_at": {
+      "description": "The due time the report answers, as GET /api/v2/issues/{key}/check-in/report-form gave it. Where it is not the due time the report counts for, the report is 409 CHECK_IN_DUE_MOVED and nothing is written; where it is left out, the report counts for that due time whatever it is.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "fields": {
+      "$ref": "#/components/schemas/CheckInReportFields"
+    }
+  },
+  "required": [
+    "check_in_id",
+    "fields"
+  ],
+  "type": "object"
+}

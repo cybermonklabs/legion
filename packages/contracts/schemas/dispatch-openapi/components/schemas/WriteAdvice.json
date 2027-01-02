@@ -7,6 +7,13 @@
       },
       "type": "array"
     },
+    "check_in_report": {
+      "description": "What the check-in report could say better, one sentence for each point. The report stands as it was sent.",
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "decision_block_checks": {
       "items": {
         "$ref": "#/components/schemas/DecisionBlockCheck"

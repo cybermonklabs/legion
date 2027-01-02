@@ -59,6 +59,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
     commands: ["comment", "suggest", "issue-update"],
   },
   { method: "POST", pattern: "/api/v1/artifacts/{id}/comments", commands: ["comment", "suggest"] },
+  { method: "POST", pattern: "/api/v2/issues/{key}/check-in/reports", commands: ["check-in"] },
   { method: "POST", pattern: "/api/v2/artifacts/{id}/comments", commands: ["comment", "suggest"] },
   { method: "POST", pattern: "/api/v1/comments/{id}/resolve", commands: ["resolve-comment"] },
   { method: "POST", pattern: "/api/v1/comments/{id}/reopen", commands: ["reopen-comment"] },
