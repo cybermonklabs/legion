@@ -844,7 +844,10 @@ func (w *workflowRuntime) agentRunOrdered(token claim.Token, generation uint64) 
 
 func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRuntime, st *store.Store) error {
 	if p.agentRuns == nil {
-		return nil
+		if w == nil || st == nil {
+			return nil
+		}
+		return w.unsavedConversations(st).resume(pg.Track(ctx, pg.ClassBoot))
 	}
 	if sup == nil || w == nil || st == nil {
 		return errors.New("the daemon runs agent programs, and its supervision, workflow or store is missing")
@@ -902,6 +905,9 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
 	unsaved := w.unsavedConversations(st)
+	if err := unsaved.resume(pg.Track(ctx, pg.ClassBoot)); err != nil {
+		return err
+	}
 	p.agentRuns.tellsUnsaved(unsaved.tell, unsaved.recovered)
 	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))
 	p.agentRuns.registers(notices.registered)
