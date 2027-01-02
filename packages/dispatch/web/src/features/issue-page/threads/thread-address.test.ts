@@ -80,6 +80,20 @@ describe("the choice a record opens under", () => {
     expect(choiceOf({ ...note, moved: false, note: true })).toEqual(["all"]);
   });
 
+  test("a note that Dispatch left on the issue opens under All, whichever release wrote it", () => {
+    const note: CommentWithTrees = {
+      ...movedMessage(NOTE.message),
+      author: { id: "dispatch-outbox", kind: "system" },
+    };
+    const choiceOf = (comment: CommentWithTrees) =>
+      threadRecords({ comment, replies: [] }).map((record) => recordChoice(record, PROJECT));
+    expect(choiceOf(note)).toEqual(["all"]);
+    expect(choiceOf({ ...note, moved: false, note: true })).toEqual(["all"]);
+    expect(choiceOf({ ...note, moved: false }), "its comment on the issue's state").toEqual([
+      "agents",
+    ]);
+  });
+
   test("a thread a person wrote in opens under All", () => {
     expect(choicesOf(PERSON)).toEqual(["all"]);
   });

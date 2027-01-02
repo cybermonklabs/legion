@@ -3,8 +3,9 @@ import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts/agent-stream";
 import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts/dispatch-api-constants";
 import type { AgentComment } from "../../api/read-shapes";
 
-import { deliveryAttempts, failedSend, latestAttempt } from "../agents/attempts";
+import { deliveryAttempts, failedSend } from "../agents/attempts";
 import {
+  attemptsToSession,
   closedBeforeSeenText,
   deliveryMode,
   KEPT_FOR_ROLE_WINDOW_MS,
@@ -29,6 +30,7 @@ const BUSY_TURN = "The agent is busy in a turn";
 export type SessionHeld = NonNullable<AgentStateRow["held_messages"]>;
 
 export interface SendStatusContext {
+  readonly answered: boolean;
   readonly held?: SessionHeld | undefined;
   readonly listed: boolean | undefined;
   readonly now: number;
@@ -86,7 +88,7 @@ function unacceptedWait(source: AgentComment, latest: CommentDelivery): Unaccept
 }
 
 export function sendStatusTimes(source: AgentComment, sessionId: string): readonly number[] {
-  const latest = latestAttempt(source, sessionId);
+  const latest = attemptsToSession(source, sessionId).at(-1);
   if (latest === undefined) return [];
   const busy = Date.parse(latest.created_at) + BUSY_TURN_AFTER_MS;
   const waiting =
@@ -123,6 +125,7 @@ function isUnsaved(source: AgentComment, latest: CommentDelivery, sessionId: str
 export function sendStatusMarks(
   source: AgentComment,
   {
+    answered,
     held,
     listed,
     now,
@@ -135,7 +138,7 @@ export function sendStatusMarks(
     watched,
   }: SendStatusContext
 ): Pick<DispatchMarks, "sendAgainBody" | "sendStatus"> {
-  const latest = latestAttempt(source, sessionId);
+  const latest = attemptsToSession(source, sessionId).at(-1);
   if (latest?.withdrawn_at != null) return {};
   if (state !== undefined) return { sendStatus: sendStateText(state) };
   if (latest === undefined) return {};
@@ -150,8 +153,7 @@ export function sendStatusMarks(
   const [attempt] = deliveryAttempts([latest], THIS_SESSION);
   if (attempt === undefined) return {};
   const knownMode = deliveryMode(latest.delivery) !== undefined;
-  const recipient = attempt.keptForRole === true ? latest.target : THIS_SESSION;
-  const words = attemptParts(attempt, recipient).join("");
+  const words = attemptParts(attempt, THIS_SESSION).join("");
   const taken = attempt.acceptedAs === "user_turn";
   const busy = turnRunning === true && now >= Date.parse(latest.created_at) + BUSY_TURN_AFTER_MS;
   const why =
@@ -168,13 +170,13 @@ export function sendStatusMarks(
     const sent = attempt.state === "pending" ? "pending" : "sent";
     const waits = attempt.state === "sent" ? why : "";
     if (now < wait.start && waits === "") return {};
-    const waiting = attemptParts({ ...attempt, awaitsAccept: true, state: sent }, recipient);
+    const waiting = attemptParts({ ...attempt, awaitsAccept: true, state: sent }, THIS_SESSION);
     return { sendStatus: `${waiting.join("")}${waits}` };
   }
   if (latest.reply_id != null) {
     const reply = storedById.get(latest.reply_id);
     const moved = reply?.author.id === sessionId && reply.body === MOVED_ACCEPTED_SEND_REPLY;
-    if (!moved || listed !== false) return {};
+    if (answered || !moved || listed !== false) return {};
     return { sendAgainBody: source.body, sendStatus: closedBeforeSeenText };
   }
   const confirmed = turnConfirmed(latest.write_receipt);
@@ -183,6 +185,7 @@ export function sendStatusMarks(
   }
   if (reportsSaved) return {};
   if (listed === false) {
+    if (answered) return {};
     return seen
       ? { sendAgainBody: source.body, sendStatus: unknownReadText }
       : { sendStatus: unknownReadFact };
