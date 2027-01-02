@@ -368,7 +368,7 @@ func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string)
 		}
 		covered[operation] = true
 		method, path, _ := strings.Cut(operation, " ")
-		if _, ok := document.Paths[path][strings.ToLower(method)]; !ok {
+		if _, ok := document.Paths[path][strings.ToLower(method)]; !ok && !apitest.HasEnded(operation) {
 			t.Errorf("case %s has no committed contract", operation)
 		}
 	}
@@ -400,7 +400,7 @@ func v1MemberContractCoverage(t *testing.T, strict bool, reads, writes []string)
 	}
 	if strict {
 		for key := range covered {
-			if !found[key] {
+			if !found[key] && !apitest.HasEnded(key) {
 				t.Errorf("committed contract %s no longer reaches either document member", key)
 			}
 		}

@@ -70,11 +70,12 @@ func composedOperations(composed []core.Route) []core.ApiRoute {
 
 // StampRoutes gives each route of routes, everything a server serves, what the others decide for it: a
 // /api/v1 route stores nothing where its /api/v2 successor, which can be a module's operation, is a
-// computation. It answers each grant to a limited token that the token's gate cannot enforce, and each
-// policy field that a module's defaults state and may not.
+// computation. It answers each grant to a limited token that the token's gate cannot enforce, each
+// policy field that a module's defaults state and may not, and each end of a route at a version that does
+// not serve it.
 func StampRoutes(routes []core.Route) []string {
 	stamped := composedRoutes(routes, nil)
-	faults := slices.Concat(operationRefusals(routes), stampRoutes(stamped))
+	faults := slices.Concat(operationRefusals(routes), stampRoutes(stamped), requestkit.EndedFaults(stamped))
 	for index := range routes {
 		routes[index].Route = stamped[index]
 	}

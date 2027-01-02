@@ -642,6 +642,9 @@ func TestEachRouteThatWritesADocumentNamesTheOwedBlockIndex(t *testing.T) {
 		"/api/v1/projects/{key}/artifacts":              false,
 		"/api/v1/projects/{key}/artifacts/{slug}/edits": false,
 	} {
+		if apitest.HasEnded("POST " + path) {
+			continue
+		}
 		operation, described := v1.Paths[path]["post"]
 		if !described {
 			t.Errorf("POST %s is not described", path)
@@ -661,6 +664,9 @@ func TestEachRouteThatWritesADocumentNamesTheOwedBlockIndex(t *testing.T) {
 		{"post", "/api/v2/issues/{key}/artifacts", true},
 		{"post", "/api/v2/projects/{key}/artifacts", false},
 	} {
+		if apitest.HasEnded(strings.ToUpper(route.method) + " " + route.path) {
+			continue
+		}
 		operation, described := v2.Paths[route.path][route.method]
 		if !described {
 			t.Errorf("%s %s is not described", route.method, route.path)

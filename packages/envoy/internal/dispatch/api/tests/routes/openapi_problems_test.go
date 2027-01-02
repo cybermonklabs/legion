@@ -30,7 +30,7 @@ func TestEachV2OperationOffersItsRefusalsAsProblems(t *testing.T) {
 	t.Parallel()
 	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
 	document, _ := tree.(map[string]any)
-	bound, deleted := holdV2Problems(t, document, requestkit.ServedAtForTest(core.ApiV2ForTest, apptest.Table(false)))
+	bound, deleted := holdV2Problems(t, document, requestkit.ServedAtForTest(core.ApiV2ForTest, requestkit.Announced(apptest.Table(false))))
 	if bound == 0 || deleted == 0 {
 		t.Fatalf("the document held %d operations and %d that declare ARTIFACT_DELETED, want some of each", bound, deleted)
 	}

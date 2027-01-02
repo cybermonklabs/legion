@@ -1129,8 +1129,12 @@ func (e *openAPIEmitter) writeCodeList(spec *openapi31.Spec, codes []apicode.Cod
 		}
 		listed[code.Name()] = status
 	}
+	schemas := spec.ComponentsEns().Schemas
+	if schemas == nil {
+		schemas = map[string]map[string]any{}
+	}
 	spec.WithMapOfAnythingItem("components", map[string]any{
-		"schemas":         spec.ComponentsEns().Schemas,
+		"schemas":         schemas,
 		"x-refusal-codes": listed,
 	})
 	spec.Components = nil

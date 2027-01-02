@@ -837,7 +837,7 @@ func requireInvocationHeaders(t *testing.T, document map[string]any, routes []co
 
 func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, document map[string]any) {
 	t.Helper()
-	requireInvocationHeaders(t, document, requestkit.ServedAtForTest(version, apptest.Table(false)))
+	requireInvocationHeaders(t, document, requestkit.ServedAtForTest(version, requestkit.Announced(apptest.Table(false))))
 	if version != core.ApiV2ForTest {
 		return
 	}
@@ -938,7 +938,7 @@ func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 		return found
 	}
 	rows, members := 0, 0
-	for served, route := range testserver.ServedWithRows(apptest.Table(false)) {
+	for served, route := range testserver.ServedWithRows(requestkit.Announced(apptest.Table(false))) {
 		name := route.Method + " " + route.Pattern
 		if !core.ApiRouteDecodedForTest(route) || !testserver.RowAnswersAsOf(route) {
 			continue

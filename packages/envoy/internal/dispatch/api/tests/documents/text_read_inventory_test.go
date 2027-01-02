@@ -723,6 +723,9 @@ func requireScopedTreeCoverage(t *testing.T, reads []scopedRead) {
 	answers := map[string][]answertreetest.Object{}
 	walked := map[string]bool{}
 	for _, read := range reads {
+		if apitest.HasEnded(read.key()) {
+			continue
+		}
 		answer := read.key() + " " + strconv.Itoa(read.wantStatus())
 		for _, at := range read.texts {
 			cases[answertreetest.Case{Answer: answer, Path: at.Place(), Member: at.member()}] = true

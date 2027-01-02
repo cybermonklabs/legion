@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -295,6 +296,24 @@ func TestTheAPINamesNoEndedRoute(t *testing.T) {
 		}
 		if len(slices.DeleteFunc(today[list], left)) == 0 {
 			t.Errorf("%s names no route of the package today, so it cannot show that an ended one leaves it", list)
+		}
+	}
+}
+
+// TestNoRefusalOfAnEndedRouteAloneExplainsItsCode gives a made-up row a refusal that no other row has.
+// `envoy-dispatch problem-types` explains each code from these refusals.
+func TestNoRefusalOfAnEndedRouteAloneExplainsItsCode(t *testing.T) {
+	t.Parallel()
+	own := apicode.Refusal{Condition: apicode.InterruptTurnInvalid, Code: apicode.SessionIDInput}
+	for ended, want := range map[routing.Ended]bool{0: true, routing.EndedV1: true, routing.EndedV2: false} {
+		registries := testserver.RegistriesWithRows(func(s *core.Server) core.RouteRow {
+			row := probeRow("/probes", ended)(s)
+			row.Refusals = []apicode.Refusal{own}
+			return row
+		})
+		refusals := api.V2RowRefusals(routesOf(app.Build(app.ModulesForTest(registries), core.Deps{})))
+		if slices.Contains(refusals, own) != want {
+			t.Errorf("the refusals of a server name that of a row with Ended %d: %t, want %t", ended, !want, want)
 		}
 	}
 }
