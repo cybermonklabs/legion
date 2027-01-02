@@ -208,7 +208,9 @@ func (m *ownMail) carriesOut(due mailDue, now time.Time) (some bool) {
 	if h := due.lastHandled; h != nil {
 		some = true
 		m.tellHost(hostCall{do: func() {
-			m.s.callsHost("Tell", func() { m.host.Tell(Word{Kind: WordLastHandled, MessageID: h.MessageID}) })
+			m.s.callsHost("Tell", func() {
+				m.host.Tell(Word{Kind: WordLastHandled, MessageID: h.MessageID, LogID: h.LogID, LogSeq: h.LogSeq})
+			})
 		}})
 	}
 	if due.save != nil {

@@ -21,11 +21,12 @@ import (
 )
 
 // Settings are the message servers, a connection that may do everything on them, and the file with the token of each
-// service's account.
+// service's account. BeforeReading, if set, runs once fan-out is ready and before the read service starts.
 type Settings struct {
 	Servers                []string
 	Admin                  *nats.Conn
 	FanOutToken, ReadToken string
+	BeforeReading          func()
 }
 
 // Start makes the stores and starts both services on them, until the test ends, and the read service until stopReading is
@@ -48,7 +49,7 @@ func Start(t testing.TB, s Settings, private string) (stopReading func()) {
 	}
 
 	values := service.Values{LogURLs: s.Servers, TokenFile: s.FanOutToken, QuietCopies: 1}
-	fanout := service.New(values, logs(t, "fan-out"), clock.Real(), service.Copying(values))
+	fanout := service.New(values, slog.New(slog.NewJSONHandler(logged(t, "fan-out"), nil)), clock.Real(), service.Copying(values))
 	ownmail.Run(t, "fan-out", fanout.Run, fanout.Handler())
 	for slice := range native.FanoutSlices {
 		key, err := native.FanoutPlaceKey(slice)
@@ -62,22 +63,30 @@ func Start(t testing.TB, s Settings, private string) (stopReading func()) {
 	}
 
 	ownmail.CompareLists(t, s.Admin)
-	return Read(t, s, clock.Real())
+	if s.BeforeReading != nil {
+		s.BeforeReading()
+	}
+	return Read(t, s.Servers, s.ReadToken, clock.Real())
 }
 
 // Read starts the read service with the clock c, on the stores that Start made, until stop is called or the test ends.
-func Read(t testing.TB, s Settings, c clock.Clock) (stop func()) {
+// It returns once the service reads old mail, which one that follows another does after 10 seconds: a session that asks
+// before gets a wait of up to 30.
+func Read(t testing.TB, servers []string, tokenFile string, c clock.Clock) (stop func()) {
 	t.Helper()
-	reads := catchup.New(catchup.Values{NATSURLs: s.Servers, TokenFile: s.ReadToken, OldMailBytes: 1 << 30}, logs(t, "the read service"), c)
-	return ownmail.Run(t, "the read service", reads.Run, reads.Handler())
+	log := logged(t, "the read service")
+	reads := catchup.New(catchup.Values{NATSURLs: servers, TokenFile: tokenFile, OldMailBytes: 1 << 30}, slog.New(slog.NewJSONHandler(log, nil)), c)
+	stop = ownmail.Run(t, "the read service", reads.Run, reads.Handler())
+	logtest.AwaitLogged(t, log, "the read service to read old mail", `"duty":"backlog"`)
+	return stop
 }
 
-func logs(t testing.TB, who string) *slog.Logger {
+func logged(t testing.TB, who string) *logtest.Buffer {
 	log := &logtest.Buffer{}
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("%s logged:\n%s", who, log)
 		}
 	})
-	return slog.New(slog.NewJSONHandler(log, nil))
+	return log
 }

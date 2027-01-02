@@ -199,8 +199,8 @@ func TestSessionMail_RC8_TheHostHearsOfItsLastHandledMessage(t *testing.T) {
 			return &nativeclient.Handled
 		})
 		r.signedIn(topicOne)
-		if heard := r.host.hears(nativeclient.WordLastHandled); len(heard) != 0 {
-			t.Errorf("a session that has handled nothing hears %+v", heard)
+		if heard := r.host.hears(nativeclient.WordLastHandled); len(heard) != 1 || heard[0].MessageID != "" || heard[0].LogSeq != 0 {
+			t.Errorf("a session that has handled nothing hears %+v, want that once", heard)
 		}
 		for _, text := range []string{"one", "two", "three"} {
 			r.svc.stores(text)
@@ -212,11 +212,11 @@ func TestSessionMail_RC8_TheHostHearsOfItsLastHandledMessage(t *testing.T) {
 		r.start()
 		after(time.Second)
 		heard := r.host.hears(nativeclient.WordLastHandled)
-		if len(heard) != 1 || heard[0].MessageID != messageID(3) || heard[0].Role != (nativeclient.Role{}) {
-			t.Fatalf("the host hears %+v, want the message three once", heard)
+		if len(heard) != 2 || heard[1].MessageID != messageID(3) || heard[1].Role != (nativeclient.Role{}) {
+			t.Fatalf("the host hears %+v, want the message three once after the start", heard)
 		}
-		if first := r.host.nth(4); first.At.Before(heard[0].At) {
-			t.Errorf("the host gets %q at %s, before the word at %s", first.Text, first.At, heard[0].At)
+		if first := r.host.nth(4); first.At.Before(heard[1].At) {
+			t.Errorf("the host gets %q at %s, before the word at %s", first.Text, first.At, heard[1].At)
 		}
 		r.host.got("one", "two", "three", "two")
 	})
@@ -234,8 +234,8 @@ func TestSessionMail_RC9_TheWordComesOnceForEachStart(t *testing.T) {
 			after(20 * time.Second)
 		}
 		heard := r.host.hears(nativeclient.WordLastHandled)
-		if len(heard) != 1 || heard[0].MessageID != messageID(70) {
-			t.Fatalf("the host hears %+v over 4 connections, want the message 70 once", heard)
+		if len(heard) != 1 || heard[0].MessageID != messageID(70) || heard[0].LogID != "l1" || heard[0].LogSeq != 700 {
+			t.Fatalf("the host hears %+v over 4 connections, want the message 70 at its place in the log once", heard)
 		}
 	})
 }
@@ -367,6 +367,27 @@ func TestSessionMail_TheStart(t *testing.T) {
 			t.Errorf("%d lists went out, want the start twice", n)
 		}
 	})
+	for name, isElsewhere := range map[string]bool{"and the service then renews its list": false, "and another program then signs in on the same topics": true} {
+		playsMail(t, name, func(t *testing.T, r *mailRig) {
+			r.signedIn(topicOne)
+			_, before := r.host.stored()
+			r.svc.with(func() {
+				r.svc.lists++
+				l := *r.svc.list
+				l.SessionListBase = native.SessionListBase{LogID: r.svc.log, ListSeq: r.svc.lists, Write: fmt.Sprintf("%032x", r.svc.lists)}
+				if isElsewhere {
+					l.ListID = "another-sign-in"
+				}
+				r.svc.list, r.svc.lastWrite = &l, l.Write
+			})
+			after(2 * time.Minute)
+			_, news := r.host.stored()
+			news = slices.DeleteFunc(news, func(n nativeclient.SessionNews) bool { return n.List == nil })
+			if last := news[len(news)-1]; len(news) <= len(before) || last.SignedInElsewhere != isElsewhere || news[0].SignedInElsewhere {
+				t.Errorf("the host is to save %+v, want a new list with SignedInElsewhere %t, and the first one without it", news, isElsewhere)
+			}
+		})
+	}
 	playsMail(t, "with a lost record of projects", func(t *testing.T, r *mailRig) {
 		r.hasList(topicOne)
 		r.host.disk.ProjectRecordLost = true

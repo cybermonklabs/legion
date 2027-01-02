@@ -7,12 +7,34 @@
 //
 // It holds no rule on topics: what Envoy answers says which of them count.
 //
+// Each time a topic of its own comes onto the list, the program gets a gap after it: what was sent on the topic before
+// did not come, also while another copy of the program had taken the topic off. Where Envoy has no list of the program
+// and asks for the whole one, as at the first start, it brings that gap itself.
+//
+// The command keeps that gap nowhere. So a start brings it again where the program has handled no message since the run
+// before signed in or last changed the list, which Envoy's word on the last handled message shows. For that a handled
+// message has to prove that the gap of its list was taken: a message waits until the command knows the list under which
+// it came, and until that gap stands before it. It also waits while the list holds a topic of another copy. That copy
+// can come back until then, find its topic on the list, and never learn of a message that this one has confirmed. A gap
+// passes the messages that wait, since the library says nothing new of the list until the program has taken the gap.
+// Two lists with the same topics do not show a list between them that lacked one, so the first list after the sign-in
+// of another copy brings a gap too.
+//
 // One copy of a program does the work at a time: the one that started last. Each asks Envoy for a newer one before each
 // POST and before each change of the list, since what an older copy confirmed would never reach the newer one. A copy
 // that has heard of a newer one hands on nothing until it hears that the newer one has ended, and ends itself after ten
 // minutes, also while Envoy is silent. A copy that has heard of none hands on messages of its own topics without a fresh
-// word of Envoy. A gap, a message of another topic and a change of the list wait for that word, and so does each message
-// that stands behind such a gap or message.
+// word of Envoy, and the gaps that the command makes itself, since those confirm nothing to Envoy. A gap that Envoy
+// brings, a message of another topic and a change of the list wait for that word, and so does each message that stands
+// behind such a gap or message.
+//
+// The command holds no message back without an end, since a program that stands still is worse than a gap that is not
+// told. One that has waited for its list for 30 seconds goes on, and what comes behind it waits no more until the list is
+// right. What the library does not hand to the command, as where Envoy's read service is away, still waits. The
+// time in which a newer copy runs does not count, or the older one would go on before the newer one's topic is off the
+// list. A read service before release 104.0.0 never says whether a newer copy runs, so after 30 seconds without that word
+// all goes on too. The command says both. It still changes no list without that word, and gives none where Envoy asks for
+// the whole one.
 //
 // A program's rights name no project, so today the library never says to it that a project is gone
 // (nativeclient.WordProjectGone) or that mail of one can be missing (nativeclient.SessionNews.Missing). The host answers

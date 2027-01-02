@@ -22,6 +22,7 @@ const (
 	namedAfter       = 3
 	namedEvery       = 10 * time.Minute
 	mostAnswerRead   = 64 << 10
+	waitSaidAfter    = 15 * time.Second
 )
 
 type item struct {
@@ -30,6 +31,8 @@ type item struct {
 	putOffs                 uint64
 	isAlone                 bool
 	isOwn                   bool
+	isNext                  bool
+	held                    func() (why string)
 	handled                 func()
 	putOff                  func() uint64
 }
@@ -48,6 +51,11 @@ type handover struct {
 	say     func(line string)
 	mayPost func(ctx context.Context, isOwn bool) bool
 	news    chan struct{}
+	listIs  chan struct{}
+	wait    struct {
+		why, said string
+		since     time.Time
+	}
 
 	mu      sync.Mutex
 	queue   []*item
@@ -66,32 +74,62 @@ func newHandover(address string, transport http.RoundTripper, c clock.Clock, say
 		say:     say,
 		mayPost: mayPost,
 		news:    make(chan struct{}, 1),
+		listIs:  make(chan struct{}, 1),
 	}
 }
 
-func (h *handover) add(i *item) { h.insert(i, false) }
-
-func (h *handover) addNext(i *item) { h.insert(i, true) }
-
-func (h *handover) insert(i *item, isNext bool) {
+func (h *handover) add(i *item) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.isOver || !i.isAlone && i.putOffs < h.putOffs {
 		h.putsOff(i)
 		return
 	}
-	at := len(h.queue)
-	if isNext {
-		at = 0
-		if h.endTry != nil {
-			at = 1
+	h.insert(len(h.queue), i)
+}
+
+func (h *handover) addNext(gaps ...*item) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, gap := range gaps {
+		gap.isNext = true
+		if h.isOver {
+			h.putsOff(gap)
 		}
 	}
-	h.queue = slices.Insert(h.queue, at, i)
+	switch {
+	case h.isOver:
+	case h.endTry != nil:
+		h.insert(1, gaps...)
+	default:
+		h.insert(0, gaps...)
+	}
+}
+
+func (h *handover) insert(at int, items ...*item) {
+	h.queue = slices.Insert(h.queue, at, items...)
+	signals(h.news)
+}
+
+func signals(news chan struct{}) {
 	select {
-	case h.news <- struct{}{}:
+	case news <- struct{}{}:
 	default:
 	}
+}
+
+func (h *handover) looksAgain() { signals(h.listIs) }
+
+func (h *handover) letsAGapPass() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.endTry == nil || len(h.queue) < 2 || h.queue[0].isNext || !h.queue[1].isNext {
+		return false
+	}
+	h.endTry()
+	h.endTry = nil
+	h.queue[0], h.queue[1] = h.queue[1], h.queue[0]
+	return true
 }
 
 func (h *handover) putsOff(i *item) { h.putOffs = max(h.putOffs, i.putOff()) }
@@ -178,12 +216,7 @@ func (h *handover) close() {
 func (h *handover) handOver(ctx context.Context, i *item) (isTaken bool) {
 	pause, named := firstPause, time.Time{}
 	for tries := 1; ; tries++ {
-		for !h.mayPost(ctx, i.isOwn) {
-			if h.clock.Sleep(ctx, askedEvery) != nil {
-				return false
-			}
-		}
-		if ctx.Err() != nil {
+		if !h.isFree(ctx, i, tries == 1) {
 			return false
 		}
 		err := h.post(ctx, i)
@@ -201,6 +234,53 @@ func (h *handover) handOver(ctx context.Context, i *item) (isTaken bool) {
 			return false
 		}
 		pause = min(2*pause, longestPause)
+	}
+}
+
+func (h *handover) isFree(ctx context.Context, i *item, isNew bool) bool {
+	for {
+		select {
+		case <-h.listIs:
+		default:
+		}
+		mayPost, why := h.mayPost(ctx, i.isOwn), ""
+		if i.held != nil {
+			why = i.held()
+		}
+		if ctx.Err() != nil || (isNew || why != "") && h.letsAGapPass() {
+			return false
+		}
+		if mayPost {
+			if i.held != nil {
+				h.saysWhy(why)
+			}
+			if why == "" {
+				return true
+			}
+		}
+		again := h.clock.NewTimer(askedEvery)
+		select {
+		case <-again.C():
+		case <-h.listIs:
+		case <-ctx.Done():
+		}
+		again.Stop()
+	}
+}
+
+func (h *handover) saysWhy(why string) {
+	now, w := h.clock.Now(), &h.wait
+	if why != w.why {
+		w.why, w.since = why, now
+	}
+	switch {
+	case why == w.said:
+	case why == "":
+		w.said = ""
+		h.say("messages go on")
+	case now.Sub(w.since) >= waitSaidAfter:
+		w.said = why
+		h.say("no message is handed on: " + why)
 	}
 }
 

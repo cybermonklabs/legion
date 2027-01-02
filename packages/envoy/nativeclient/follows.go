@@ -99,24 +99,25 @@ type followAnswer struct {
 }
 
 type followNews struct {
-	number        uint64
-	answer        uint64
-	removals      []*followRemoval
-	gone          bool
-	stay          uint64
-	list          *followed
-	isAdopted     bool
-	takenOff      map[string]string
-	takenOn       map[string]string
-	answered      []followAnswer
-	changes       []followChange
-	gap           *native.SessionMailPageGap
-	followsSlept  bool
-	listWasAsked  bool
-	listAskIsOver bool
-	hasLosses     bool
-	replaced      []ReplacedSession
-	leavesOut     *LeftOutSessions
+	number            uint64
+	answer            uint64
+	removals          []*followRemoval
+	gone              bool
+	stay              uint64
+	list              *followed
+	isAdopted         bool
+	signedInElsewhere bool
+	takenOff          map[string]string
+	takenOn           map[string]string
+	answered          []followAnswer
+	changes           []followChange
+	gap               *native.SessionMailPageGap
+	followsSlept      bool
+	listWasAsked      bool
+	listAskIsOver     bool
+	hasLosses         bool
+	replaced          []ReplacedSession
+	leavesOut         *LeftOutSessions
 
 	lost     []string
 	brought  map[string]string
@@ -182,19 +183,20 @@ type follows struct {
 	limits  followLimits
 	online  bool
 
-	fresh     bool
-	first     listNumber
-	listID    string
-	log       string
-	left      map[string]bool
-	late      bool
-	signs     followNeed
-	owes      followNeed
-	isForLog  bool
-	reconcile followNeed
-	differs   native.SessionListBase
-	restate   followNeed
-	unsettled bool
+	fresh             bool
+	first             listNumber
+	listID            string
+	signedInElsewhere bool
+	log               string
+	left              map[string]bool
+	late              bool
+	signs             followNeed
+	owes              followNeed
+	isForLog          bool
+	reconcile         followNeed
+	differs           native.SessionListBase
+	restate           followNeed
+	unsettled         bool
 
 	asksHost     bool
 	asked        bool
@@ -656,7 +658,9 @@ func (f *follows) answered(number uint64, a *native.SessionCallAnswer[native.Ses
 		}
 	}
 	if a != nil && a.Result != nil && a.Result.List != nil && !(f.ending && f.handsOver && a.Result.Status == native.SessionListStatusChanged) {
-		f.listID = a.Result.List.ListID
+		id := a.Result.List.ListID
+		f.signedInElsewhere = f.signedInElsewhere || a.Result.Status == native.SessionListStatusChanged && f.listID != "" && f.listID != id
+		f.listID = id
 	}
 	state := f.state()
 	switch {
@@ -968,6 +972,7 @@ func (f *follows) tell(n followNews) {
 		old.settles(&n)
 		if n.list != nil {
 			old.list, old.isAdopted = n.list, old.isAdopted || n.isAdopted
+			old.signedInElsewhere = old.signedInElsewhere || n.signedInElsewhere
 			old.removals = append(old.removals, n.removals...)
 			old.answer = max(old.answer, n.answer)
 		}

@@ -146,8 +146,12 @@ func TestSessionMail_SU8_TheMailOfALiveSessionComesOnceItIsGone(t *testing.T) {
 			}
 		}
 		for kind, n := range r.wordsHeard() {
-			if n != 0 {
-				t.Errorf("the host hears the word %q %d times, want nothing", kind, n)
+			want := 0
+			if kind == nativeclient.WordLastHandled {
+				want = 1
+			}
+			if n != want {
+				t.Errorf("the host hears the word %q %d times, want %d", kind, n, want)
 			}
 		}
 	})

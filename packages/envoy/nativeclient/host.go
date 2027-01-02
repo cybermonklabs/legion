@@ -146,8 +146,9 @@ const (
 	// heartbeat. Word.Reason is the service's code.
 	WordHeartbeatRefused WordKind = "heartbeat_refused"
 	// WordLastHandled names in Word.MessageID the last message of the session's own mail that any host has
-	// handled, as the service has it. It comes once at most, before the first message. Where a message comes
-	// first, the service knows of none. A host whose record lacks that message has gone back to an older state.
+	// handled, as the service has it, and Word.LogSeq its number in the log Word.LogID, in which SavedList.At counts
+	// too. It comes once, before the first message. Word.MessageID is empty and Word.LogSeq 0 where the service
+	// knows of none. A host whose record lacks that message has gone back to an older state.
 	WordLastHandled WordKind = "last_handled"
 	// WordMailStill says that the session's own mail has stood still since Word.Since, two minutes ago or longer:
 	// a call has no answer or is told to wait, or the host puts an item off again and again.
@@ -193,7 +194,7 @@ const (
 // itself has the zero Role. Holder is the other session that has the role: it comes with WordLost where the session
 // may know it, and with WordPending where that session has handed the role back. Since comes with WordStill,
 // WordMailStill and WordTopicsWait, Reason with WordNotAllowed, WordHeartbeatRefused, WordCallRefused,
-// WordSignInRefused and WordPathUnknown, MessageID with WordLastHandled, Topics with WordTopicsWait and
+// WordSignInRefused and WordPathUnknown, MessageID, LogID and LogSeq with WordLastHandled, Topics with WordTopicsWait and
 // WordTopicsAnswered, and Project with WordProjectGone.
 type Word struct {
 	Kind      WordKind
@@ -202,6 +203,8 @@ type Word struct {
 	Since     time.Time
 	Reason    string
 	MessageID string
+	LogID     string
+	LogSeq    uint64
 	Topics    []string
 	Project   string
 }

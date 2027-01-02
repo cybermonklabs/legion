@@ -38,10 +38,15 @@ type host struct {
 	clock   clock.Clock
 	isDue   chan struct{}
 
-	mu    sync.Mutex
-	list  *topicList
-	shown string
-	asks  []func(changes []nativeclient.TopicChange, known bool, err error)
+	mu        sync.Mutex
+	list      *topicList
+	heldSince time.Time
+	heldFor   native.SessionMailCopy
+	goesOn    bool
+	gapAt     time.Time
+	gapBy     time.Time
+	shown     string
+	asks      []func(changes []nativeclient.TopicChange, known bool, err error)
 }
 
 func (h *host) Give(_ context.Context, given nativeclient.Item, answer func(nativeclient.Answer) uint64) error {
@@ -57,11 +62,15 @@ func (h *host) Give(_ context.Context, given nativeclient.Item, answer func(nati
 	i.topic, i.eventID, i.body = bodyOf(given.Mail)
 	switch m := given.Mail; {
 	case m.Message != nil:
-		mail := m.Message.Mail
-		i.project, i.isAlone, i.isOwn = mail.OriginProject, m.Message.GivenAt != 0, h.list.names(mail.OriginSubject)
+		i.isAlone = m.Message.GivenAt != 0
+		h.judges(i, m.Message.Mail)
 	case m.Unreadable != nil:
-		mail := m.Unreadable.Mail
-		i.project, i.isOwn = mail.OriginProject, h.list.names(mail.OriginSubject)
+		h.judges(i, m.Unreadable.Mail)
+	default:
+		h.mu.Lock()
+		h.list.gapComes()
+		h.mu.Unlock()
+		defer h.gapIsQueued()
 	}
 	if line := gapLine(given.Mail); line != "" {
 		h.say(line)
@@ -70,9 +79,75 @@ func (h *host) Give(_ context.Context, given nativeclient.Item, answer func(nati
 	return nil
 }
 
+func (h *host) judges(i *item, mail native.SessionMailCopy) {
+	i.project, i.isOwn = mail.OriginProject, h.list.names(mail.OriginSubject)
+	i.held = func() string { return h.holds(mail) }
+}
+
+func (h *host) holds(mail native.SessionMailCopy) (why string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	now := h.clock.Now()
+	if why = h.list.lacksFor(mail); why != "" {
+		h.heldFor = mail
+		if h.heldSince.IsZero() {
+			h.heldSince = now
+		}
+	}
+	switch {
+	case why == "":
+	case min(now.Sub(h.heldSince), now.Sub(h.newer.ranAt())) < goesOnAfter:
+		h.goesOn = false
+		return why
+	case !h.goesOn:
+		h.goesOn = true
+		h.say(fmt.Sprintf("the list of topics has not come right within %v, so messages go on without it. Until it does, messages can be missing without a gap", goesOnAfter))
+	}
+	if h.list.owesGap || h.list.gaps > 0 {
+		return "the program gets a gap first"
+	}
+	return ""
+}
+
+func (h *host) endsTheWaitWithTheList() {
+	if h.list.lacksFor(h.heldFor) == "" {
+		h.heldSince = time.Time{}
+	}
+}
+
+func (h *host) waitsWithTheGap(didOwe bool) {
+	if !didOwe && h.list.owesGap {
+		h.gapAt, h.gapBy = h.clock.Now().Add(askedEvery), time.Time{}
+	}
+}
+
+func (h *host) bringsTheGapThatIsOwed() {
+	h.mu.Lock()
+	now := h.clock.Now()
+	isDue := h.list.owesGap && (!now.Before(h.gapAt) || !h.gapBy.IsZero() && !now.Before(h.gapBy))
+	if isDue {
+		h.list.gapComes()
+	}
+	h.mu.Unlock()
+	if isDue {
+		h.handsOnGaps(nativeclient.SessionNews{Missing: []nativeclient.MissingMail{{}}}, func(error) {})
+		h.gapIsQueued()
+	}
+}
+
+func (h *host) gapIsQueued() {
+	h.mu.Lock()
+	h.list.gaps--
+	h.mu.Unlock()
+	h.out.looksAgain()
+}
+
 func (h *host) Save(_ context.Context, n nativeclient.SessionNews, stored func(error)) {
 	h.mu.Lock()
-	h.list.takes(n)
+	didOwe := h.list.owesGap
+	bringsAGap := h.list.takes(n)
+	h.endsTheWaitWithTheList()
+	h.waitsWithTheGap(didOwe)
 	report, isSettled, isEmpty, isDue := h.list.report(h.program), h.list.isSettled(), h.list.isEmpty(), h.list.isDue()
 	isNews := isSettled && report != h.shown
 	var refusals []string
@@ -94,20 +169,32 @@ func (h *host) Save(_ context.Context, n nativeclient.SessionNews, stored func(e
 	if isSettled && isEmpty {
 		h.fails(errNoTopic)
 	}
+	if bringsAGap {
+		n.Missing = append(slices.Clip(n.Missing), nativeclient.MissingMail{})
+	}
 	h.handsOnGaps(n, stored)
+	if bringsAGap || n.Gap != nil {
+		h.gapIsQueued()
+	} else {
+		h.out.looksAgain()
+	}
 }
 
 func (h *host) handsOnGaps(n nativeclient.SessionNews, stored func(error)) {
-	var gaps []*nativeclient.SessionGap
+	type told struct {
+		gap   *nativeclient.SessionGap
+		isOwn bool
+	}
+	var gaps []told
 	for _, missing := range n.Missing {
 		if missing.Project != "" && !missing.Since.IsZero() && missing.Until.IsZero() {
 			h.say("messages of a project that has become private do not come since " + missing.Since.UTC().Format(time.RFC3339))
 			continue
 		}
-		gaps = append(gaps, gapOf(missing))
+		gaps = append(gaps, told{gapOf(missing), missing == nativeclient.MissingMail{}})
 	}
 	if n.Gap != nil {
-		gaps = append(gaps, n.Gap)
+		gaps = append(gaps, told{gap: n.Gap})
 	}
 	if len(gaps) == 0 {
 		stored(nil)
@@ -117,10 +204,10 @@ func (h *host) handsOnGaps(n nativeclient.SessionNews, stored func(error)) {
 	var isAnswered sync.Once
 	left.Store(int64(len(gaps)))
 	items := make([]*item, len(gaps))
-	for at, gap := range gaps {
-		shown := &nativeclient.SessionItem{Gap: gap}
+	for at, one := range gaps {
+		shown := &nativeclient.SessionItem{Gap: one.gap}
 		h.say(gapLine(shown))
-		i := &item{isAlone: true}
+		i := &item{isAlone: true, isOwn: one.isOwn}
 		i.handled = func() {
 			if left.Add(-1) == 0 {
 				isAnswered.Do(func() { stored(nil) })
@@ -133,9 +220,7 @@ func (h *host) handsOnGaps(n nativeclient.SessionNews, stored func(error)) {
 		i.topic, i.eventID, i.body = bodyOf(shown)
 		items[at] = i
 	}
-	for _, i := range slices.Backward(items) {
-		h.out.addNext(i)
-	}
+	h.out.addNext(items...)
 }
 
 func gapOf(missing nativeclient.MissingMail) *nativeclient.SessionGap {
@@ -163,10 +248,13 @@ func (h *host) wakes() {
 
 func (h *host) watches(ctx context.Context) {
 	for ctx.Err() == nil {
-		if !h.owesChanges() {
+		if !h.needsTheWord() {
 			h.newer.watches(ctx)
-		} else if h.newer.isAbsent(ctx) {
-			h.changesTheList()
+		} else if isAbsent := h.newer.isAbsent(ctx); isAbsent || h.newer.isWithout.Load() {
+			if isAbsent {
+				h.changesTheList()
+			}
+			h.bringsTheGapThatIsOwed()
 		}
 		next := h.clock.NewTimer(askedEvery)
 		select {
@@ -178,10 +266,10 @@ func (h *host) watches(ctx context.Context) {
 	}
 }
 
-func (h *host) owesChanges() bool {
+func (h *host) needsTheWord() bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return len(h.asks) > 0 || h.list.isDue()
+	return len(h.asks) > 0 || h.list.isDue() || h.list.owesGap
 }
 
 func (h *host) changesTheList() {
@@ -191,8 +279,15 @@ func (h *host) changesTheList() {
 	var changes []nativeclient.TopicChange
 	if len(asks) > 0 {
 		changes = h.list.whole()
+		h.endsTheWaitWithTheList()
 	} else {
 		changes = h.list.changes()
+	}
+	if len(changes) > 0 {
+		h.gapAt = h.clock.Now().Add(askedEvery)
+		if h.gapBy.IsZero() {
+			h.gapBy = h.clock.Now().Add(goesOnAfter)
+		}
 	}
 	h.mu.Unlock()
 	for _, answer := range asks {
@@ -206,13 +301,20 @@ func (h *host) changesTheList() {
 func (h *host) Tell(w nativeclient.Word) {
 	since := w.Since.UTC().Format(time.RFC3339)
 	switch w.Kind {
+	case nativeclient.WordLastHandled:
+		h.mu.Lock()
+		didOwe := h.list.owesGap
+		h.list.handled = &w
+		h.list.judgesTheRunBefore()
+		h.waitsWithTheGap(didOwe)
+		h.mu.Unlock()
 	case nativeclient.WordRightsWanted:
 		h.session().SetRights(h.rights)
 	case nativeclient.WordProjectGone:
 		h.out.takeBack(w.Project)
 		h.say("a project has become private, so its messages do not come any more")
 	case nativeclient.WordMailStill:
-		h.say("Envoy has not answered since " + since + ", so no message comes")
+		h.say("Envoy has not answered since " + since + ", so messages can be late")
 	case nativeclient.WordMailMoves:
 		h.say("Envoy answers again")
 	case nativeclient.WordTopicsWait:
