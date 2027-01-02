@@ -12,6 +12,7 @@ import (
 
 	"github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -150,6 +151,12 @@ func (p *Pass) Read(ctx context.Context, caller Caller, ask native.RoleLeaseRead
 	}
 	p.logger.LogAttrs(ctx, slog.LevelWarn, "no listener said who holds a role", attrs...)
 	return unreadHolder(laterMs)
+}
+
+func (p *Pass) asksFor(caller Caller) roleservice.AtListener {
+	return func(ctx context.Context, ask native.RoleLeaseReadRequest) native.RoleLeaseRead {
+		return p.Read(ctx, caller, ask)
+	}
 }
 
 func (p *Pass) holder(ctx context.Context, question native.RolePassRead) (answer native.RoleLeaseRead, fault string, err error) {
