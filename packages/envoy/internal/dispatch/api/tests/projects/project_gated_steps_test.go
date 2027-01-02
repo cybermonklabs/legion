@@ -166,7 +166,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		if !found {
 			t.Fatalf("the %s step names no document of %s: %#v", step, issue.Key, documents)
 		}
-		answered := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID, nil, "alice")
+		answered := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID, nil, "alice")
 		if answered.Code != http.StatusOK {
 			t.Fatalf("read the %s step's document %s: status=%d body=%s", step, document.Name, answered.Code, answered.Body.String())
 		}

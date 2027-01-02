@@ -219,6 +219,7 @@ func (s Store) Move(ctx context.Context, expectedGen uint64, next Row, accept fu
 			}
 			return conflict
 		}
+		// arch: sends id=broker-pg-nats-login in="Secrets broker" to="Postgres" via="Postgres wire protocol" crosses="Connection labels and login, hold, ending and session-path state" direction="two-way"
 		moved, err = scanRow(tx.QueryRow(ctx, `with moved as (
 				update `+s.table("nats_hold")+` set gen = gen + 1, phase = $2, hold_id = $3, reason = $4, updated_at = now(),
 					updated_by = $5, signed_at = $6, sig = $7

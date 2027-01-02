@@ -72,7 +72,7 @@ func reopenWithAnInstallAt(t *testing.T, path string, at int) (installed bool) {
 	testcleanup.Add(t, func() { docs.OnTransactionSchemaCheckForTest(nil) })
 	if path == "the repair pass" {
 		testserver.RepairNow(t, repair)
-	} else if response := apitest.DispatchRequest(t, tree.Handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); response.Code != http.StatusOK {
+	} else if response := apitest.DispatchRequest(t, tree.Handler, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]string{"status": "todo"}, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("reopen %s: status=%d body=%s", issue.Key, response.Code, response.Body.String())
 	}
 	docs.OnTransactionSchemaCheckForTest(nil)

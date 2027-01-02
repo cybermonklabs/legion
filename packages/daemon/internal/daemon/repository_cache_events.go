@@ -37,6 +37,7 @@ func (w *workflowRuntime) watchRepositoryCache(conn *nats.Conn) {
 		return
 	}
 	subject := listenerwire.GitHubRepositoryCacheSubject
+	// arch: receives id=listener-daemon-repository-cache at="Legion daemon"
 	if _, err := conn.Subscribe(subject, w.repositoryCacheEvent); err != nil {
 		w.log.Warn("workflow: repository cache events unavailable; recheck on demand", "subject", subject, "error", err)
 	}

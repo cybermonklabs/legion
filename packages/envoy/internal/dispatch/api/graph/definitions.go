@@ -408,6 +408,7 @@ func (s *Server) listDefinitions(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) getDefinition(w http.ResponseWriter, r *http.Request) {
 	if draftstream.Asked(w, r) {
+		// arch: receives id=web-writing at="Dispatch server"
 		s.streamDefinition(w, r)
 		return
 	}

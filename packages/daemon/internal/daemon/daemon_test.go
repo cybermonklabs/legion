@@ -1849,10 +1849,10 @@ func (s *shim) serve(answer func()) {
 }
 
 func (s *shim) end() {
+	defer func() { _ = s.conn.Close() }()
 	close(s.stopping)
 	_ = s.conn.SetReadDeadline(time.Now())
 	testwait.Returns(s.t, "the shim's serving goroutines to return", s.serving.Wait)
-	_ = s.conn.Close()
 }
 
 func (s *shim) ending() bool {

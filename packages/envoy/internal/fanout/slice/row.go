@@ -2,6 +2,7 @@ package slice
 
 import (
 	"bytes"
+	"reflect"
 	"slices"
 
 	"github.com/sjawhar/envoy/internal/fanout/copywrite"
@@ -44,9 +45,15 @@ const (
 	standingOther
 )
 
+// compareRow says how found, the row that stands, counts beside the slice's own. Two rows are the same where they are
+// written the same, which writes each one out and reads it again. At a start nearly every row is its own equal, so that is
+// looked at first.
 func compareRow(found *native.FanoutRow, own native.FanoutRow, mailboxID string) standing {
 	if found == nil {
 		return standingOlder
+	}
+	if reflect.DeepEqual(*found, own) {
+		return standingOwn
 	}
 	stored, storedErr := found.Encode()
 	wanted, wantedErr := own.Encode()

@@ -164,7 +164,8 @@ func TestARerankedTextCutAtItsBoundKeepsNoPartOfAnAsk(t *testing.T) {
 // TestARerankedFileCutInsideAnAskAfterAMarkOrALoneCarriageReturnKeepsNoPartOfIt: an uploaded text
 // file keeps the byte order mark it starts with and its lone carriage returns, and an ask that opens
 // right after that mark or after such a line break, and that the bound cuts, sends the reranker
-// nothing of its attributes or question.
+// nothing of its attributes or question, and no search finds the file by them. The file with the mark
+// is found by its name alone.
 func TestARerankedFileCutInsideAnAskAfterAMarkOrALoneCarriageReturnKeepsNoPartOfIt(t *testing.T) {
 	t.Parallel()
 	const bound, word, asked = 65_536, "sapphirine", "quillwort"
@@ -175,7 +176,7 @@ func TestARerankedFileCutInsideAnAskAfterAMarkOrALoneCarriageReturnKeepsNoPartOf
 			strings.Repeat(asked+" ", bound/len(asked)) + "?" + lineEnd + ":::" + lineEnd
 	}
 	files := []struct{ name, text, keeps, id string }{
-		{name: "marked.txt", text: "\uFEFF" + ask("\n") + "\nThe " + word + " survey closes.\n"},
+		{name: word + ".txt", text: "\uFEFF" + ask("\n")},
 		{name: "carriage.txt", text: "The " + word + " survey opens.\r" + ask("\r"), keeps: "The " + word + " survey opens."},
 	}
 	for i, file := range files {
@@ -211,5 +212,8 @@ func TestARerankedFileCutInsideAnAskAfterAMarkOrALoneCarriageReturnKeepsNoPartOf
 				t.Errorf("the reranker's input of %s holds %q of its ask: %q", file.name, part, got)
 			}
 		}
+	}
+	if found := apitest.SearchResponse(t, handler, url.Values{"q": {asked}}.Encode()); len(found.Results) != 0 {
+		t.Errorf("a search for %s, which only the cut asks hold, answers %+v", asked, found.Results)
 	}
 }

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -23,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/testexec"
 	"github.com/sjawhar/envoy/testgo"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
+	"github.com/sjawhar/legion/daemon/internal/store/migrationtest"
 )
 
 func TestRollbackColumnReads(t *testing.T) {
@@ -225,7 +227,7 @@ func TestMigrationRollbackDDL(t *testing.T) {
 		{"default that a later statement sets after a CHECK", "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0); alter table issues alter column links_seq set default -1;", "changes the default of public.issues.links_seq, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table issues alter column links_seq set default -1;"},
 		{"default that a later statement drops after a CHECK", "alter table issues add column links_seq bigint not null default 0 check (links_seq >= 0); alter table issues alter column links_seq drop default;", "changes the default of public.issues.links_seq, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table issues alter column links_seq drop default;"},
 		{"default set after a CHECK on a column the migration renames", "alter table issues add column links_seq bigint default 0 check (links_seq >= 0); alter table issues rename column links_seq to seq; alter table issues alter column seq set default -1;", "changes the default of public.issues.seq, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table issues alter column seq set default -1;"},
-		{"default set after a CHECK on a table the migration moves to another schema", "create schema scratch; alter table public.issues add column x bigint default 0 check (x >= 0); alter table public.issues set schema scratch; alter table scratch.issues alter column x set default -1; alter table scratch.issues set schema public;", "changes the default of scratch.issues.x, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table scratch.issues alter column x set default -1;"},
+		{"default set after a CHECK on a table the migration moves to another schema", "alter table public.issues add column x bigint default 0 check (x >= 0); alter table public.issues set schema scratch; alter table scratch.issues alter column x set default -1; alter table scratch.issues set schema public;", "changes the default of scratch.issues.x, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table scratch.issues alter column x set default -1;"},
 		{"default set with a schema after a CHECK added without one", "alter table issues add column x bigint default 0 check (x >= 0); alter table tenant.issues alter column x set default -1;", "changes the default of tenant.issues.x, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table tenant.issues alter column x set default -1;"},
 		{"default set after a CHECK on a table the migration renames", "alter table issues add column x bigint default 0 check (x >= 0); alter table issues rename to issues_old; alter table issues_old alter column x set default -1;", "changes the default of public.issues_old.x, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table issues_old alter column x set default -1;"},
 		{"default set after a CHECK on a table whose name a renamed table of another schema had", "alter table public.issues add column x bigint default 0 check (x >= 0); alter table scratch.issues rename to other; alter table public.issues alter column x set default -1;", "changes the default of public.issues.x, and the rollback check read the CHECK that this migration adds to that column against the default it was added with, so no record can accept it: alter table public.issues alter column x set default -1;"},
@@ -2678,6 +2680,121 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 	}
 }
 
+// TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease prepares a previous release
+// as the replay does, below a candidate that adds a migration. The previous release's store
+// migrations differ from those this commit embeds: it holds one migration more, and another one's SQL
+// text differs. On the untouched and on the candidate-migrated schema, a stand-in test binary of the
+// store package prints the two variables that runReplayPackage gives it. migrationtest.LoadBase, which
+// the previous release's store tests call, reads the change base with exactly those values, with
+// GITHUB_ACTIONS true as on the release runner, and finds each migration of the previous release, with
+// its SQL text, and not the candidate's.
+func TestTheReplayGivesThePreviousStoreTestsTheChangeBaseOfThePreviousRelease(t *testing.T) {
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := daemon + "/internal/store/migrations/"
+	previous := map[string]string{
+		dir + "embed.go": "package migrations\n",
+		dir + "29991230000000_replay_previous_only.up.sql": "create table replay_previous_only (id integer);\n",
+	}
+	for name, source := range replayOverlayFixture(t) {
+		previous[daemon+"/"+name] = source
+	}
+	for _, m := range all {
+		previous[dir+m.Name] = m.SQL
+	}
+	previous[dir+all[0].Name] += "\n-- as the previous release holds it\n"
+	type migration struct {
+		version   int
+		name, sql string
+	}
+	var want []migration
+	for path, sql := range previous {
+		name, found := strings.CutPrefix(path, dir)
+		if !found || !strings.HasSuffix(name, ".up.sql") {
+			continue
+		}
+		digits, _, _ := strings.Cut(name, "_")
+		version, err := strconv.Atoi(digits)
+		if err != nil {
+			t.Fatalf("the fixture's migration %s has no version: %v", name, err)
+		}
+		want = append(want, migration{version, name, sql})
+	}
+	slices.SortFunc(want, func(a, b migration) int { return a.version - b.version })
+	gitRepository(t, previous, map[string]string{dir + "29991231000000_replay_probe.up.sql": "create table replay_probe (id integer);\n"})
+	build := t.TempDir()
+	tree, _, err := prepareReplayPrevious(build, commitAt(t, "HEAD~1"), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const test = "TestADatabaseMainMigratedTakesThisBranchsMigrationsLast"
+	store := replayModule + "internal/store"
+	script := "#!/bin/sh\necho '=== RUN   " + test + "'\n" +
+		`echo "    RUNFILES_DIR=$RUNFILES_DIR"` + "\n" +
+		`echo "    DAEMON_MIGRATION_BASE_STATE=$DAEMON_MIGRATION_BASE_STATE"` + "\n" +
+		"echo '--- PASS: " + test + " (0.00s)'\necho PASS\n"
+	if err := testexec.WriteFile(filepath.Join(build, "store.test"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GITHUB_ACTIONS", "true")
+	for _, schema := range []struct{ name, migrationsDir string }{
+		{"untouched schema", ""},
+		{"candidate-migrated schema", t.TempDir()},
+	} {
+		t.Run(schema.name, func(t *testing.T) {
+			var out bytes.Buffer
+			suite, err := runReplayPackage(&out, tree, build, "", schema.migrationsDir, store, 0, nil)
+			if err != nil || suite.cases[store+"/"+test] == nil || suite.cases[store+"/"+test].result != "pass" {
+				t.Fatalf("runReplayPackage = %v, with %s: %+v\n%s", err, test, suite.cases[store+"/"+test], out.String())
+			}
+			received := map[string]string{}
+			for line := range strings.Lines(out.String()) {
+				name, value, found := strings.Cut(strings.TrimSpace(line), "=")
+				if found && (name == "RUNFILES_DIR" || name == "DAEMON_MIGRATION_BASE_STATE") {
+					received[name] = value
+				}
+			}
+			if len(received) != 2 {
+				t.Fatalf("the stand-in printed %v, want RUNFILES_DIR and DAEMON_MIGRATION_BASE_STATE\n%s", received, out.String())
+			}
+			for name, value := range received {
+				t.Setenv(name, value)
+			}
+			got := migrationtest.LoadBase(t)
+			gotNames, wantNames := map[string]bool{}, map[string]bool{}
+			for _, m := range got {
+				gotNames[m.Name] = true
+			}
+			for _, m := range want {
+				wantNames[m.name] = true
+			}
+			for i := range max(len(got), len(want)) {
+				var differs string
+				switch {
+				case i < len(want) && !gotNames[want[i].name]:
+					differs = fmt.Sprintf("migration %d is missing; the previous release's is %s", i, want[i].name)
+				case i < len(got) && !wantNames[got[i].Name]:
+					differs = fmt.Sprintf("migration %d, %s, is not in the previous release", i, got[i].Name)
+				case i >= len(got):
+					differs = fmt.Sprintf("migration %d is missing; the previous release's is %s", i, want[i].name)
+				case i >= len(want):
+					differs = fmt.Sprintf("migration %d, %s, is not in the previous release", i, got[i].Name)
+				case got[i].Name != want[i].name:
+					differs = fmt.Sprintf("migration %d is %s; its name differs from the previous release's %s", i, got[i].Name, want[i].name)
+				case got[i].SQL != want[i].sql:
+					differs = fmt.Sprintf("migration %d, %s; its SQL differs from the previous release's", i, got[i].Name)
+				default:
+					continue
+				}
+				t.Errorf("LoadBase with %v read %d migrations, want the %d of the previous release; the first that differs: %s", received, len(got), len(want), differs)
+				break
+			}
+		})
+	}
+}
+
 func gitRepository(t *testing.T, commits ...map[string]string) {
 	t.Helper()
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
@@ -3144,12 +3261,15 @@ func TestARecordAcceptsOnlyTheFindingsItLists(t *testing.T) {
 }
 
 // TestEachShippedRecordAcceptsEachOfItsFindingsOnce runs check, with -replay, on a candidate that adds
-// a record's migration, with that record alone and a previous commit whose daemon reads claims and holds
-// each of the record's words. For a compiled-in record the migration is the one this commit embeds; for
-// the probe's record it is probeSQL.
-// The record accepts each finding it lists, each on a line of its own, and the check goes on to the
-// replay. The test runs for each compiled-in record and for the probe's record, whose two findings are
-// the probe's trigger and foreign key, so it still runs a record while accepted.go holds none.
+// a record's migration, with that record alone and a previous commit whose daemon reads claims and
+// that holds each of the record's words and the migrations before the record's own, whose names the
+// check reads (previousNames). For a compiled-in record the migrations are those this commit embeds;
+// for the probe's record the migration is probeSQL. The record accepts each finding it lists, each on
+// a line of its own, and the check goes on to the replay. The test runs for each compiled-in record
+// and for the probe's record, whose two findings are the probe's trigger and foreign key, so it still
+// runs a record while accepted.go holds none. It runs too for a record of a CREATE TABLE IF NOT
+// EXISTS claims that names no schema, whose finding comes only from the earlier migration that
+// creates claims.
 func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 	all, err := migrations.All()
 	if err != nil {
@@ -3164,11 +3284,14 @@ func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 		if record.path != path {
 			t.Fatalf("record %d names %s, want %s, its file in %s", record.version, record.path, path, from)
 		}
-		audited := maps.Clone(claimsReader)
-		if len(record.words) > 0 {
-			audited[daemon+"/store/words.go"] = "package store\n\n// " + strings.Join(record.words, "\n// ") + "\n"
+		before := maps.Clone(claimsReader)
+		for _, m := range list[:i] {
+			before[filepath.Dir(record.path)+"/"+m.Name] = m.SQL
 		}
-		gitRepository(t, audited, map[string]string{path: list[i].SQL})
+		if len(record.words) > 0 {
+			before[daemon+"/store/words.go"] = "package store\n\n// " + strings.Join(record.words, "\n// ") + "\n"
+		}
+		gitRepository(t, before, map[string]string{path: list[i].SQL})
 		record.previous = []string{commitAt(t, "HEAD~1")}
 		useRecords(t, record)
 		t.Setenv("LEGION_TEST_PG_DSN", "")
@@ -3186,6 +3309,15 @@ func TestEachShippedRecordAcceptsEachOfItsFindingsOnce(t *testing.T) {
 		t.Run(fmt.Sprintf("compiled-in record %d", record.version), func(t *testing.T) { run(t, thisCommit, all, record) })
 	}
 	t.Run("the probe record", func(t *testing.T) { run(t, probeOnly, probeMigrations, probeRecord(probeSQL)) })
+	const again = "create table if not exists claims (token text);"
+	claimsAgain := []migrations.Migration{
+		{Version: 20990101000000, Name: "20990101000000_probe_claims.up.sql", SQL: "create table claims (token text primary key);\n"},
+		{Version: 20990101000001, Name: "20990101000001_probe_claims_again.up.sql", SQL: again + "\n"},
+	}
+	t.Run("a record of an unqualified create of a name an earlier migration gives", func(t *testing.T) {
+		run(t, "claimsAgain", claimsAgain, acceptedMigration{version: 20990101000001, path: daemon + "/internal/store/migrations/20990101000001_probe_claims_again.up.sql",
+			fileSHA256: fileSum(again + "\n"), findings: []string{"CREATE sha256:" + fileSum(again)}, reason: "the probe's audit"})
+	})
 }
 
 // TestARecordDoesNotAcceptItsBytesUnderAnotherName runs check on a candidate that adds the recorded
@@ -4250,7 +4382,7 @@ func TestANewColumnWhoseNameAFunctionWritesWithoutATableNameRefuses(t *testing.T
 		{"a column added without a schema after a temporary table of the table's name, which the check counts as the table's", issuesTable + plpgsqlMark,
 			"create temp table issues (n integer); " + issueKey, sameName("public.issues.issue_key", "probe_mark(text)")},
 		{"control: CREATE TABLE IF NOT EXISTS, with a column of the function's name, of a table that the previous release creates", issuesTable + plpgsqlMark,
-			"create table if not exists issues (key text primary key, title text, issue_key text); alter table issues add column note text;", ""},
+			"create table if not exists public.issues (key text primary key, title text, issue_key text); alter table issues add column note text;", ""},
 		{"control: a temporary table of the table's name, with a column of the function's name", issuesTable + plpgsqlMark,
 			"create temp table issues (issue_key text); alter table public.issues add column note text;", ""},
 		{"a column added again after the previous release drops it", "create table probe_items (key text, issue_key text); alter table probe_items drop column issue_key; create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from probe_items i where i.key = issue_key; end $$;",

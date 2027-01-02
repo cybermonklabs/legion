@@ -549,6 +549,11 @@
       "name": "outbox_first_attempt",
       "sha256": "4c6f78a51e3acc4fa8ed50160f8fb5d82cb2621442822f44c5553afe1e2e4875",
       "effect": "adds"
+    },
+    {
+      "name": "claim_boot_tokens",
+      "sha256": "8582cb4428e1eecce880e28bdb71cd47fd0b1a2eb665bd65364911f675e8a3b6",
+      "effect": "adds"
     }
   ],
   "maps": {
