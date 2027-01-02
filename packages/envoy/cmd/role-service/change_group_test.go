@@ -32,6 +32,7 @@ func TestTheCommandSaysThatAStoreCanBeMadeOnlyAfterTheWait(t *testing.T) {
 		name     string
 		args     []string
 		refused  string
+		leftOut  []string
 		stop     time.Duration
 		code     int
 		took     time.Duration
@@ -44,6 +45,8 @@ func TestTheCommandSaysThatAStoreCanBeMadeOnlyAfterTheWait(t *testing.T) {
 		{name: "a group that is refused", args: []string{"--leases-lost"}, refused: bus.RoleGroupSmall, stop: never, code: 1,
 			out: []string{"group.rest: written: "}, err: []string{"group.small: ", "a spoiled record", "Do not make the store yet"}},
 		{name: "a side", args: []string{"--group", "rest", "--side", "service"}, stop: never, out: []string{"group.rest: written: "}},
+		{name: "a side, and void copies without room", args: []string{"--group", "rest", "--side", "listener"}, leftOut: []string{"id-1", "id-2"}, stop: never,
+			out: []string{"group.rest: written: ", "no room for 2 void copies", ": id-1 id-2\n"}},
 		{name: "a side that is refused", args: []string{"--group", "rest", "--side", "service"}, refused: bus.RoleGroupRest, stop: never, code: 1, err: []string{"group.rest: "}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -60,7 +63,7 @@ func TestTheCommandSaysThatAStoreCanBeMadeOnlyAfterTheWait(t *testing.T) {
 					if key == row.refused {
 						return rolestore.GroupWrite{}, errors.New("a spoiled record")
 					}
-					return rolestore.GroupWrite{Record: roles.Group{Side: roles.GroupListener, LeasesLostAt: asked.change.LeasesLostAt, Number: 7}}, nil
+					return rolestore.GroupWrite{Record: roles.Group{Side: roles.GroupListener, LeasesLostAt: asked.change.LeasesLostAt, Number: 7}, LeftOut: row.leftOut}, nil
 				}, &out, &errs)
 				require.Equal(t, row.code, code, errs.String())
 				require.Equal(t, row.took, time.Since(began))
