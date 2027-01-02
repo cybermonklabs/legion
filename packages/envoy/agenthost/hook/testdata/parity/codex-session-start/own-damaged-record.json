@@ -1,0 +1,50 @@
+{
+  "name": "own-damaged-record",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"01a2c32f-9b42-7360-9595-3af3bd55be90\",\"cwd\":\"/w\",\"transcript_path\":\"${ROOT}/t.json\",\"source\":\"startup\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "ENVOY_CONFIG_FILE": "${ROOT}/off.json",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "off.json",
+      "text": "{\"envoy\":{\"enabled\":false},\"dispatch\":{\"enabled\":false}}"
+    },
+    {
+      "path": "pd/codex-sessions/${PPID}.json",
+      "text": "{"
+    }
+  ],
+  "note": "a damaged served record counts as none: no .left",
+  "recorded": {
+    "stdout": "",
+    "stderr": "",
+    "exit": 0,
+    "files": {
+      "pd/codex-sessions/${PPID}.json": {
+        "text": "{\"codex_executable\":\"${SELF}\",\"codex_home\":\"${ROOT}/home/.codex\",\"codex_started\":\"${PARENT_START}\",\"cwd\":\"/w\",\"session_id\":\"01a2c32f-9b42-7360-9595-3af3bd55be90\",\"source\":\"startup\",\"transcript_path\":\"${ROOT}/t.json\"}",
+        "mode": "0600"
+      },
+      "pd/sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "01a2c32f-9b42-7360-9595-3af3bd55be90\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

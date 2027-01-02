@@ -1,0 +1,29 @@
+{
+  "name": "missing-fields",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "ENVOY_CONFIG_FILE": "${ROOT}/off.json",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "off.json",
+      "text": "{\"envoy\":{\"enabled\":false},\"dispatch\":{\"enabled\":false}}"
+    }
+  ],
+  "note": "spec-codex S4: zod dump for session_id and cwd",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: codex-hook: [\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"session_id\"\n    ],\n    \"message\": \"Invalid input: expected string, received undefined\"\n  },\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"cwd\"\n    ],\n    \"message\": \"Invalid input: expected string, received undefined\"\n  }\n]\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

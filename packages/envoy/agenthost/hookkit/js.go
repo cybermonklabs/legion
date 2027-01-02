@@ -162,19 +162,42 @@ func WriteAtomicStateFile(file string, contents []byte) error {
 }
 
 // MkdirAllMode makes dir and its missing parents with mode, as Node's mkdir with recursive does,
-// and reports a failure in Node's words.
+// and reports a failure in Node's words, naming the directory whose mkdir failed.
 func MkdirAllMode(dir string, mode fs.FileMode) error {
-	if info, err := os.Stat(dir); err == nil && !info.IsDir() {
-		return NodeError(syscall.EEXIST, "mkdir", dir, "")
-	}
-	if err := os.MkdirAll(dir, mode); err != nil {
-		var pathErr *fs.PathError
-		if errors.As(err, &pathErr) {
-			return NodeError(pathErr.Err, "mkdir", dir, "")
-		}
-		return err
+	if failed, err := mkdirRecursive(dir, uint32(mode.Perm())); err != nil {
+		return NodeError(err, "mkdir", failed, "")
 	}
 	return nil
+}
+
+func mkdirRecursive(dir string, mode uint32) (string, error) {
+	err := syscall.Mkdir(dir, mode)
+	switch {
+	case err == nil:
+		return "", nil
+	case errors.Is(err, syscall.EEXIST):
+		if info, statErr := os.Stat(dir); statErr == nil && info.IsDir() {
+			return "", nil
+		}
+		return dir, err
+	case errors.Is(err, syscall.ENOENT):
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return dir, err
+		}
+		if failed, err := mkdirRecursive(parent, mode); err != nil {
+			return failed, err
+		}
+		if err := syscall.Mkdir(dir, mode); err != nil {
+			if info, statErr := os.Stat(dir); errors.Is(err, syscall.EEXIST) && statErr == nil && info.IsDir() {
+				return "", nil
+			}
+			return dir, err
+		}
+		return "", nil
+	default:
+		return dir, err
+	}
 }
 
 func writeNew(path string, contents []byte, mode fs.FileMode) error {
