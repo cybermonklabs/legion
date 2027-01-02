@@ -367,10 +367,7 @@ func reportSubmitter(r *http.Request, writer core.IssueWriter, project string, i
 		}
 		return model.Actor{Kind: "session", ID: session, Act: &model.ActorAct{Session: writer.Actor.ID, SessionProven: true}}, nil
 	}
-	if writer.Caller.ID != session {
-		return model.Actor{}, core.ErrReportSession
-	}
-	if err := authorizeBoundWorker(writer, project, launch.WorkerKey); err != nil {
+	if err := core.AuthorizeTaskWorker(writer, project, session, launch.WorkerKey); err != nil {
 		return model.Actor{}, err
 	}
 	if decoded, ok := core.DecodedV2(r); ok {
@@ -381,13 +378,6 @@ func reportSubmitter(r *http.Request, writer core.IssueWriter, project string, i
 		}
 	}
 	return writer.Actor, nil
-}
-
-func authorizeBoundWorker(writer core.IssueWriter, project string, key *string) error {
-	if key != nil && !writer.CallerProject.Is(project) {
-		return core.ErrReportSession
-	}
-	return core.AuthorizeTaskWorkerKey(writer, key)
 }
 
 func (s *Server) authorizeRunReportKey(w http.ResponseWriter, r *http.Request) bool {

@@ -341,7 +341,7 @@ func authorizeReportReader(ctx context.Context, pool *store.Pool, writer core.Is
 	if err != nil {
 		return err
 	}
-	return authorizeBoundWorker(writer, project, launch.WorkerKey)
+	return core.AuthorizeTaskWorker(writer, project, receipt.Session, launch.WorkerKey)
 }
 
 func checkReportReplayBinding(r *http.Request, pool *store.Pool, writer core.IssueWriter, project string, receipt report.Receipt) error {

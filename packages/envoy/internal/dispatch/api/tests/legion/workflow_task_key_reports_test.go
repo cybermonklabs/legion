@@ -34,15 +34,20 @@ func laterKeyForTaskConversation(t *testing.T, rig testserver.TaskWorkflowRig, s
 
 func otherProjectForTaskWorker(t *testing.T, rig testserver.TaskWorkflowRig, worker testserver.TourCaller) (testserver.TourCaller, string) {
 	t.Helper()
-	claims, found := rig.BrokerAnswer(worker.Token)
 	project := core.LegionProjectOfForTest(rig.RouteTour.Issue(t).Key)
+	return taskWorkerForProject(t, rig, worker, project), project
+}
+
+func taskWorkerForProject(t *testing.T, rig testserver.TaskWorkflowRig, worker testserver.TourCaller, project string) testserver.TourCaller {
+	t.Helper()
+	claims, found := rig.BrokerAnswer(worker.Token)
 	if !found || project == core.LegionProjectOfForTest(rig.Issue.Key) {
 		t.Fatalf("the worker's claims were found = %t and the other project is %s, want known claims and a second project", found, project)
 	}
 	caller := testserver.TourCaller{Token: "other-project-" + uuid.NewString(), Broker: worker.Broker}
 	claims.Projects = []string{project}
 	rig.BrokerSays(caller.Token, claims)
-	return caller, project
+	return caller
 }
 
 func confirmTaskKeyReportLaunch(t *testing.T, rig testserver.TaskWorkflowRig, attempt, team, session string, launch int, worker testserver.TourCaller) (string, string) {
@@ -183,6 +188,8 @@ func TestAnUnboundLaunchStillServesItsWorkersLaterKey(t *testing.T) {
 	rig := testserver.NewTaskTextRig(t)
 	binding := rig.Confirm(t, rig.Attempt, rig.Team, rig.Bound)
 	later := laterKeyForTaskConversation(t, rig.TaskWorkflowRig, rig.Bound.Token)
+	apitest.WantStatus(t, "the worker of a launch without a key reads its launch",
+		rig.Call(t, http.MethodGet, "/runs/"+rig.Attempt+"/launches/1?task=work", later, nil), http.StatusOK)
 	accepted := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "the worker of a launch without a key reports", rig.Submit(t, rig.Attempt, binding, later,
 		report.Facts{Summary: "Completed", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK))
 	read := apitest.WantStatus(t, "the worker of a launch without a key reads its receipt",
@@ -214,6 +221,113 @@ func TestAWorkersCredentialForAnotherProjectIsRefused(t *testing.T) {
 	apitest.RequireRefused(t, refused, http.StatusForbidden, apicode.RunReportForbidden.Name())
 	apitest.RequireRefused(t, rig.AgentTask(t, rig.Bound.Token, elsewhere), http.StatusForbidden, apicode.RunReportForbidden.Name())
 	apitest.WantStatus(t, "the same report under the executing project", rig.Serve(rig.ReportRequest(t, rig.Attempt, rig.Bound, input, key)), http.StatusOK)
+}
+
+func TestOnlyTheBoundWorkerLearnsOfItsLaunch(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskTextRig(t)
+	binding, path := confirmTaskKeyReportLaunch(t, rig.TaskWorkflowRig, rig.Attempt, rig.Team, rig.Bound.Token, 1, rig.Bound)
+	rig.Binding = binding
+	elsewhere, _ := otherProjectForTaskWorker(t, rig.TaskWorkflowRig, rig.Bound)
+	others := []struct {
+		name string
+		as   testserver.TourCaller
+	}{{"a later key", laterKeyForTaskConversation(t, rig.TaskWorkflowRig, rig.Bound.Token)}, {"the key for another project", elsewhere}}
+	refuseOthers := func(when string) {
+		t.Helper()
+		for _, other := range others {
+			asDaemon := rig.RequestFor(t, http.MethodGet, path+"?task=work", other.as, nil)
+			asDaemon.Header.Set("X-Dispatch-Task-Session", rig.Bound.Token)
+			asDaemon.Header.Set("X-Dispatch-Task-Team", rig.Team)
+			asDaemon.Header.Set("X-Dispatch-Task-Binding", rig.Binding)
+			for _, read := range []struct {
+				name   string
+				answer *httptest.ResponseRecorder
+			}{
+				{"the launch", rig.Call(t, http.MethodGet, path+"?task=work", other.as, nil)},
+				{"the launch as its daemon", rig.Serve(asDaemon)},
+				{"the task", rig.AgentTask(t, rig.Bound.Token, other.as)},
+			} {
+				if read.answer.Code != http.StatusForbidden || strings.Contains(read.answer.Body.String(), rig.Attempt) {
+					t.Errorf("%s: %s read %s: %d %s, want 403 without the attempt", when, other.name, read.name, read.answer.Code, read.answer.Body)
+				}
+			}
+		}
+	}
+
+	refuseOthers("while the launch is open")
+	apitest.WantStatus(t, "the bound worker reads its launch", rig.Call(t, http.MethodGet, path+"?task=work", rig.Bound, nil), http.StatusOK)
+	if state := rig.Eligibility(t); !state.Eligible {
+		t.Fatal("the executing daemon finds the launch not eligible")
+	}
+
+	apitest.WantStatus(t, "end the launch", rig.Call(t, http.MethodDelete, path+"?cancel=true", rig.Daemon, nil), http.StatusOK)
+	refuseOthers("after the launch ended")
+	apitest.RequireRefused(t, rig.Call(t, http.MethodGet, path+"?task=work", rig.Bound, nil), http.StatusConflict, apicode.RunReportConflict.Name())
+	taken := rig.AgentTask(t, rig.Bound.Token, rig.Bound)
+	if taken.Code != http.StatusConflict || apitest.ResponseCode(t, taken) != apicode.TaskLaunchTaken.Name() || !strings.Contains(taken.Body.String(), rig.Attempt) {
+		t.Fatalf("the bound worker was told %d %s of its ended launch, want its attempt and %s", taken.Code, taken.Body, apicode.TaskLaunchTaken.Name())
+	}
+}
+
+func TestAWorkersTaskReadPassesOverALaunchOfAnotherProject(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskTextRig(t)
+	confirmTaskKeyReportLaunch(t, rig.TaskWorkflowRig, rig.Attempt, rig.Team, rig.Bound.Token, 1, rig.Bound)
+	second := rig.RouteTour.Issue(t)
+	testserver.SeedAgentTask(t, rig.RouteTour, second, rig.Bound.Token)
+	elsewhere := taskWorkerForProject(t, rig.TaskWorkflowRig, rig.Bound, core.LegionProjectOfForTest(second.Key))
+	for _, read := range []struct {
+		name, issue string
+		as          testserver.TourCaller
+	}{{"the first project", rig.Issue.Key, rig.Bound}, {"the second project", second.Key, elsewhere}} {
+		got := apitest.DecodeBody[report.AgentTask](t, apitest.WantStatus(t, "read the task of "+read.name, rig.AgentTask(t, rig.Bound.Token, read.as), http.StatusOK))
+		if got.Issue != read.issue {
+			t.Errorf("the credential for %s read the task of %s, want %s", read.name, got.Issue, read.issue)
+		}
+	}
+}
+
+func TestAReservedLaunchHasNoWorkerUntilItsKeyIsConfirmed(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewTaskTextRig(t)
+	path := "/runs/" + rig.Attempt + "/launches/1"
+	confirm := func(session string, key *string) *httptest.ResponseRecorder {
+		t.Helper()
+		return rig.Call(t, http.MethodPut, path+apitest.DurableReportBind, rig.Daemon, report.Binding{Session: session, TeamRun: rig.Team, BindingID: rig.Binding,
+			ReadinessRevision: rig.LaunchRevision(t, rig.Attempt), WorkerKey: key, TaskText: &report.TaskText{Text: "Build it.", PlanID: rig.PlanID(t)}})
+	}
+	apitest.WantStatus(t, "reserve the launch", confirm("", nil), http.StatusOK)
+	if got := apitest.CountRows(t, rig.Database, `select count(*) from workflow_run_launches
+		where issue_key = $1 and session = '' and durable_reports and worker_key_thumbprint is null`, rig.Issue.Key); got != 1 {
+		t.Fatalf("premise: %d launches are reserved without a session and a key, want 1", got)
+	}
+	input := report.Submission{Launch: 1, BindingID: rig.Binding, Facts: report.Facts{Summary: "Completed", Commit: apitest.TaskWorkflowHead, Body: "{}"}}
+	key := uuid.NewString()
+	refuseWorker := func(who string, as testserver.TourCaller) {
+		t.Helper()
+		if read := rig.Call(t, http.MethodGet, path+"?task=work", as, nil); read.Code != http.StatusForbidden {
+			t.Errorf("%s read the launch: %d %s, want 403", who, read.Code, read.Body)
+		}
+		if sent := rig.Serve(rig.ReportRequest(t, rig.Attempt, as, input, key)); sent.Code != http.StatusForbidden {
+			t.Errorf("%s reported: %d %s, want 403", who, sent.Code, sent.Body)
+		}
+		if got := apitest.CountRows(t, rig.Database, `select (select count(*) from request_keys where idempotency_key = $1) +
+			(select count(*) from workflow_run_reports where issue_key = $2)`, key, rig.Issue.Key); got != 0 {
+			t.Errorf("%s left %d request keys and reports, want none", who, got)
+		}
+	}
+
+	refuseWorker("the worker of a launch that is only reserved", rig.Bound)
+	apitest.RequireRefused(t, rig.AgentTask(t, rig.Bound.Token, rig.Bound), http.StatusNotFound, apicode.NoTaskReady.Name())
+
+	apitest.WantStatus(t, "confirm the worker and its key", confirm(rig.Bound.Token, &rig.Bound.Broker.Jkt), http.StatusOK)
+	later := laterKeyForTaskConversation(t, rig.TaskWorkflowRig, rig.Bound.Token)
+	refuseWorker("a later key", later)
+	apitest.RequireRefused(t, rig.AgentTask(t, rig.Bound.Token, later), http.StatusForbidden, apicode.RunReportForbidden.Name())
+	apitest.WantStatus(t, "the confirmed worker reads its launch", rig.Call(t, http.MethodGet, path+"?task=work", rig.Bound, nil), http.StatusOK)
+	apitest.WantStatus(t, "the confirmed worker reads its task", rig.AgentTask(t, rig.Bound.Token, rig.Bound), http.StatusOK)
+	apitest.WantStatus(t, "the confirmed worker reports", rig.Serve(rig.ReportRequest(t, rig.Attempt, rig.Bound, input, key)), http.StatusOK)
 }
 
 func TestAWorkersReportIsHeldToTheExecutingProjectAtItsCommit(t *testing.T) {
