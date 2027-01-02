@@ -1,5 +1,5 @@
 Fault: the child's steps read (GET /api/v1 and /api/v2 issues/{key}/steps, the Plan view's runs) renders from the old independent positional step records alone and drops the canonical work's task attempts.
-Expect: both launched attempts must appear before the historical runs are written|the issue page gives bob the runs and sessions
+Expect: both launched attempts must appear before the historical runs are written|the issue page gives bob the runs and sessions|the parent's task list and the child's steps page disagree on the child's attempts|"inspect attempt 1 in ses_vws_inspect_[^"]* failed from 
 diff --git a/packages/envoy/internal/dispatch/api/issues/steps.go b/packages/envoy/internal/dispatch/api/issues/steps.go
 index e3348db32d36..79f62da49a20 100644
 --- a/packages/envoy/internal/dispatch/api/issues/steps.go
