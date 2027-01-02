@@ -238,6 +238,8 @@ go_library(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/doctext",
+        "//packages/envoy/internal/dispatch/doctext/compare",
+        "//packages/envoy/internal/dispatch/doctext/compare/stored",
         "//packages/envoy/internal/dispatch/doctext/editorcode",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/editorengine",
@@ -2193,6 +2195,119 @@ _CURRENT_DECLARE = {
     "DISPATCH_NEXT_RELEASE_BUILDS": ":dispatch_next_release_builds",
     "DISPATCH_PLANTED_MIGRATION_BUILDS": ":dispatch_planted_migration_builds",
 }
+
+# keep
+go_binary(
+    name = "dispatch_test_editor_code",
+    basename = "dispatch",
+    embed = [":dispatch_lib"],
+    gotags = [
+        SERVER_TAG,
+        "editorengine",
+        "netgo",
+        "osusergo",
+    ],
+    pure = "off",
+    race = "off",
+    x_defs = {"main.buildCommit": _CURRENT_COMMIT},
+)
+
+_EDITOR_CODE_ENV = {
+    "DISPATCH_CURRENT_COMMIT": _CURRENT_COMMIT,
+    "DISPATCH_TEST_LAZY_TEMPLATES": "1",
+    "ENVOY_TEST_BINARIES": json.encode([{
+        "binaries": [
+            {
+                "flags": [
+                    "-tags",
+                    SERVER_TAG,
+                ] + stamp,
+                "path": "$(rlocationpath :dispatch_test_editor_code)",
+            }
+            for stamp in [
+                [],
+                [
+                    "-ldflags",
+                    "-X main.buildCommit=" + _CURRENT_COMMIT,
+                ],
+            ]
+        ],
+        "command": "envoy-dispatch",
+    }]),
+}
+
+# keep
+go_test_part(
+    name = "dispatch_editor_code_multiprocess_test",
+    size = "small",
+    timeout = "short",
+    of = "dispatch_test",
+    args = [
+        "-test.run",
+        anchored([
+            "TestABrowserEditIsAnsweredOnlyOnceItIsStored",
+            "TestADroppedBrowserEditIsNeverAnsweredAsStored",
+            "TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsKilled",
+            "TestNoAcknowledgedEditIsLostWhenTheRoomsProcessIsReleased",
+            "TestNoAcknowledgedEditIsLostWhenTheSwitchIsTurned",
+            "TestTheCommandComparesADatabaseWithTheEditorsOwnCode",
+        ]),
+    ],
+    check = "//packages/envoy/scripts:require_each_go_test_pass",
+    data = [":dispatch_test_editor_code"],
+    deadline = 60,
+    env = _EDITOR_CODE_ENV,
+    local_test_tags = [
+        "editorengine",
+        "multiprocess",
+    ],
+    services = ["postgres"],
+    tags = [
+        "cpu:8",
+        "resources:memory:9000",
+    ],
+    tools = ["jq"],
+)
+
+# keep
+dispatch_build_inner(
+    name = "dispatch_editor_code_twobuild_inner",
+    of = "dispatch_test",
+    data = [
+        "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
+        "//packages/envoy/internal/dispatch/store:files_migrations_any",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-href-references.json",
+        "//packages/envoy/internal/dispatch/text:testdata/dispatch-text-references.json",
+    ],
+    gotags = [SERVER_TAG],
+    local_test_tags = [
+        "editorengine",
+        "multiprocess",
+        "twobuild",
+        "upkeepbuild",
+    ],
+)
+
+# keep
+dispatch_build_test(
+    name = "dispatch_editor_code_twobuild_previous_test",
+    size = "small",
+    timeout = "short",
+    builds = {"DISPATCH_PREVIOUS_BUILD": "//packages/envoy/scripts:dispatch_previous_release"},
+    data = [":dispatch_test_editor_code"],
+    deadline = 60,
+    env = _EDITOR_CODE_ENV,
+    inner = ":dispatch_editor_code_twobuild_inner",
+    services = ["postgres"],
+    tags = [
+        "cpu:5",
+        "release-comparison",
+        "resources:memory:9000",
+        "x86_64",
+    ],
+    test = "TestTheReleaseBeforeAndTheSwitchServeOneDocument",
+)
 
 # keep
 dispatch_build_test(
