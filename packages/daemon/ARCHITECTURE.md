@@ -745,6 +745,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Catch-ups and owner-step notices stay with the issue's own architect in order across a relaunch.
   Launcher warnings about a worker's overdue call, unsaved conversation or unanswered report wait for the executing team's architect when the team has that role.
 
+- A worker stream belongs to one launch generation.
+  `internal/stream` tells a bound older generation to stop when the current process says hello, and `internal/supervise` fences the older connection's close, holds the current launch's registration deadline while it waits, and runs that deadline from the lock-out's end.
+  The daemon passes its shared `internal/fleetalert` writer to the stream so a lock-out that needs a person writes one durable alert per claim.
+  `internal/store` archives replaced boot-token hashes with their generations; `internal/api` resolves them so a stale shim is told to stop even after a daemon restart.
+
 - The settings list (`PI_CONFIG_FILES`) of a role that the daemon starts on Oh My Pi is never empty, and neither is that of a check that reads the settings of these roles.
   Oh My Pi fills an empty list from an `.env` file, the checkout's among them, so a repository could name settings that count as the operator's.
   A role's list starts with the daemon's own file (`OMPWorkerSettingsYAML` in `internal/runtime/omp_worker_settings.go`), the controller's too, in both runtimes.

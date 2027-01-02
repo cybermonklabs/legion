@@ -50,6 +50,29 @@ var acceptedMigrations = []acceptedMigration{{
 		"The check's classifier reads no CREATE TRIGGER, so each trigger is a finding that only an audit can accept; the replay then runs the previous release's TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason, which needs both triggers on the table. " +
 		"No earlier release knows the table: none of 55.2.0 (8325873f), 55.3.0 (003ec7da), 55.4.0 (65532ff1), 56.0.0 (d32d78ca), 57.0.0 (c484c760), 58.0.0 (8bf5efed), 58.1.0 (b9da5401), 58.2.0 (13c555a1), 58.3.0 (89c1dd2d) and 59.0.0 (aa881450) names project_pause_task_starts, so no write of theirs reaches the triggers. " +
 		"INFRA-10310: PR #17642 deletes this record once its check accepts this migration on its own.",
+}, {
+	version:    20270101220351,
+	path:       daemon + "/internal/store/migrations/20270101220351_claim_boot_tokens.up.sql",
+	fileSHA256: "2ea718585de79217a2b1ace24c659105e66da2dcce67a04fb278373152e30c1a",
+	previous: []string{"cb63b8edc4037a45c270577834f0541ec3c795d9", "9e71d3661b588ca3ecb78eed556d68948f3106b9", "750766b914174612a2bb9614979a54d2dca9f76d", "7619cffb7ccfd258874ec5cdca616029a103a19e",
+		"7851704c5c791288552cd035d806041a24f0e6a2", "675c7b75e01d05903536ece0a3b0ff1798a47974", "1d79fcb85b0988bfa0a3a69488c5960b57178dd3", "3edb37077e595d5da284f8fb5f11a424e41bb80b", "4387d391b34da667e8043167521bb1b10d9b7fab", "05d81a8b1ce1220d7fdedc67efd3f5ff7c5bbedc", "0ac561cff8aa31918c8ae65d0e8c7f904b31683f", "1fa43df4aac76f2b7f6b3053e8e7335e5fea6238", "ed1e51c4ebf423f6ce3f1c486f0706ac49ff6424", "399f783af661eb4ec9d5489793411b889cd3bcde", "856ecea9a76bc10b38b7d02483672c22f0bb335d", "ec8be675345123d635aa355dff5c707293223d75", "eeefd052746c32c9687397d1ceb36dc48f53b2e0", "8cb167e785c52954d9a8638c13e8686293668d9c"},
+	findings: []string{
+		"CREATE TRIGGER claim_boot_tokens_tree_fence ON public.claim_boot_tokens",
+		"CREATE TRIGGER claim_boot_tokens_truncate_fence ON public.claim_boot_tokens",
+		"CREATE FUNCTION sha256:aaa79ed43805b91caad23bf3542abe214517ef27b9457a3ff8dbe7af3bd3d7a1",
+		"CREATE TRIGGER claims_archive_boot_token ON public.claims",
+		"FOREIGN KEY public.claim_boot_tokens REFERENCES public.claims (token)",
+	},
+	reason: "the migration makes the table claim_boot_tokens, and the trigger claims_archive_boot_token puts the old boot token hash of a claim into it when a write replaces the hash. " +
+		"The audit read 59.1.4 (cb63b8ed), 59.2.0 (9e71d366), 59.3.0 (750766b9), 59.4.0 (7619cffb), 59.4.1 (7851704c), 60.0.0 (675c7b75), 60.0.1 (1d79fcb8), 61.0.0 (3edb3707), 61.0.1 (4387d391), 61.1.0 (05d81a8b), 61.2.0 (0ac561cf), 61.2.1 (1fa43df4), 61.2.2 (ed1e51c4), 61.3.0 (399f783a), 61.3.1 (856ecea9), 61.3.2 (ec8be675), 61.4.0 (eeefd052) and 61.4.1 (8cb167e7). None names the table, so after a rollback only that trigger writes to it, on the older daemon's writes of claims. " +
+		"The older daemon's write still succeeds. In each release one statement changes boot_token_hash, the upsert at internal/store/claims.go:469 (line 482 in 61.2.0), and no code outside the tests changes the token of a claim, deletes a claim or truncates claims. " +
+		"61.2.0 refuses a write that is older than the claim's row, with this migration and without it: such a write changes no row, so the trigger does not fire. " +
+		"The trigger fires only for an old hash that is not null, and claims.token and claims.generation are NOT NULL, so each column of the new row has a value; a hash that the table already holds is left as it is. " +
+		"The foreign key names the claim that the same statement writes. The table's fence reads the tree of that claim, which the fence of claims already requires of the same write. The index holds the pair of claim token and generation that the primary key of claim_launches holds. " +
+		"The row does not mislead a later roll forward. In each release writeTry (internal/supervise/machine.go) raises the generation and makes the token, then stores both in one write, so the row holds the generation that its hash was made for, as a row does that this release writes. " +
+		"Nothing ever removes the rows. No release deletes a claim, so the foreign key's cascade never runs, and the table gains one row for each launch that another replaces. claim_launches already grows the same way, by one row for each launch, and the rate is the same before and after a rollback. " +
+		"The two fence triggers run legion_tree_fence, which writes no row, and the previous release's TestEveryTableCarriesTheWriteFenceOrIsOpenWithAReason needs both on the table. " +
+		"No statement of the migration sets a search path or another setting, adds a child or a partition, changes pg_catalog, or changes a column that an earlier release has.",
 }}
 
 type recordMatch struct {
