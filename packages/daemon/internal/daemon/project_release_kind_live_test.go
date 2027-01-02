@@ -117,23 +117,25 @@ func (a releaseIdentity) differs(b releaseIdentity) []string {
 }
 
 type releaseWorld struct {
-	t              *testing.T
-	r              *rig
-	tasks          *dispatch.HTTPClient
-	pods           *kubernetes.Clientset
-	dyn            dynamic.Interface
-	namespace      string
-	kubeconfig     string
-	kubecontext    string
-	host           string
-	image          string
-	model          *releaseModel
-	wire           *releaseWire
-	sandboxRuntime *sandbox.Runtime
-	cases          map[string]*releaseCase
-	order          []string
-	other          releaseIdentity
-	otherIssue     string
+	t               *testing.T
+	r               *rig
+	tasks           *dispatch.HTTPClient
+	pods            *kubernetes.Clientset
+	dyn             dynamic.Interface
+	namespace       string
+	kubeconfig      string
+	kubecontext     string
+	host            string
+	image           string
+	model           *releaseModel
+	wire            *releaseWire
+	sandboxRuntime  *sandbox.Runtime
+	observedRuntime *releaseObservedRuntime
+	control         string
+	cases           map[string]*releaseCase
+	order           []string
+	other           releaseIdentity
+	otherIssue      string
 
 	dryStart, dryEnd time.Time
 	dry              api.ProjectReleaseResponse
@@ -161,6 +163,7 @@ func TestInstalledProjectReleaseAuthority(t *testing.T) {
 		w.addCase("B", "Emerald orchard idles between turns")
 		w.addCase("R", "Fjord ferry moves to Backlog")
 	})
+	w.armControl()
 	w.otherProject(testwait.Context(t, testwait.Span(12*time.Minute)), w.host, w.image)
 	w.settleAll()
 	w.prepareEligible()
@@ -168,13 +171,22 @@ func TestInstalledProjectReleaseAuthority(t *testing.T) {
 	w.dryRunRelease()
 	w.startRelease()
 
-	w.r.step("eligible", w.eligible)
-	w.r.step("waiting", func() {
+	w.step("eligible", w.eligible)
+	w.step("waiting", func() {
 		w.heldThenCleared(w.cases["W"], w.holderExit)
 		w.heldThenCleared(w.cases["L"], w.removeTask)
 	})
-	w.r.step("between-turn", func() { w.heldThenCleared(w.cases["B"], w.complete) })
-	w.r.step("r36", w.backlogStop)
+	w.step("between-turn", func() { w.heldThenCleared(w.cases["B"], w.complete) })
+	w.step("r36", w.backlogStop)
+}
+
+func (w *releaseWorld) step(name string, body func()) {
+	w.r.step(name, func() {
+		outer := w.t
+		w.t = w.r.t
+		defer func() { w.t = outer }()
+		body()
+	})
 }
 
 func newProjectReleaseWorld(t *testing.T, setup func(*releaseWorld)) *releaseWorld {
@@ -267,13 +279,15 @@ func newProjectReleaseWorld(t *testing.T, setup func(*releaseWorld)) *releaseWor
 				opts.ProjectReleaseHolds = held
 				opts.StreamURL = external
 			})
-		if err == nil {
-			w.sandboxRuntime = rt
-			r.built.mu.Lock()
-			r.built.conns, r.built.address = listener, address
-			r.built.mu.Unlock()
+		if err != nil {
+			return nil, err
 		}
-		return rt, err
+		w.sandboxRuntime = rt
+		w.observedRuntime = &releaseObservedRuntime{Runtime: rt}
+		r.built.mu.Lock()
+		r.built.conns, r.built.address = listener, address
+		r.built.mu.Unlock()
+		return w.observedRuntime, nil
 	}
 	r.d = startDaemonLoggingFor(t, t, r.cfg, o, slog.New(r.daemon))
 
@@ -481,7 +495,7 @@ func (w *releaseWorld) planDocument(c *releaseCase) *dispatch.PlanDocument {
 		} `json:"artifact"`
 	}
 	dispatchCall(t, w.r.scratch.base, http.MethodPost, "/api/v1/issues/"+c.issue+"/artifacts", map[string]any{"name": "plan.md",
-		"content": ":::plan_task{#implementer}\nImplement the issue.\n:::\n"}, &uploaded)
+		"content": ":::plan_task{#implementer role=\"implementer\"}\nImplement the issue.\n:::\n"}, &uploaded)
 	c.document = uploaded.Artifact.ID
 	document, err := w.tasks.PlanDocument(t.Context(), c.document, 1)
 	if err != nil {
@@ -699,6 +713,12 @@ func (w *releaseWorld) noReadsNoConsent() {
 		}
 	}
 	w.record("wire/reads", map[string]any{"dryRun": dry, "release": release, "frames": w.wire.seen()})
+	calls := w.observedRuntime.callsSince(w.dryStart)
+	w.record("runtime/reads", calls)
+	w.readerControl(calls)
+	if len(calls) > 0 {
+		t.Fatalf("the daemon asked the runtime to inspect a workspace: %v", calls)
+	}
 	if len(dry) > 0 || len(release) > 0 {
 		t.Fatalf("the daemon sent pods workspace reads: %d during the dry run %v, %d during the release %v", len(dry), dry, len(release), release)
 	}
@@ -799,6 +819,7 @@ func (w *releaseWorld) eligible() {
 	}
 	for _, name := range []string{"E1", "E2", "E3"} {
 		c := w.cases[name]
+		w.checkDeletionControl(c)
 		gone := w.awaitGone(c, 2*time.Minute)
 		line, ok := w.deletedLine(c.before.Sandbox)
 		if !ok {
@@ -882,6 +903,7 @@ func (w *releaseWorld) assertHeld(c *releaseCase) {
 func (w *releaseWorld) heldThenCleared(c *releaseCase, clear func(*releaseCase)) {
 	t := w.t
 	w.noReadsNoConsent()
+	w.checkHeldControl(c)
 	if c.name == "W" || c.name == "L" {
 		snapshot, err := w.tasks.WorkflowSnapshot(testwait.Context(t), c.issue)
 		if err != nil || len(snapshot.TaskWaits()) == 0 {

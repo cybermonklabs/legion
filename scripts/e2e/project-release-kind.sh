@@ -20,14 +20,29 @@ load_image_archive() {
 . "$root/scripts/e2e/lib/kind-broker.sh"
 test_name=TestInstalledProjectReleaseAuthority
 selection='^TestInstalledProjectReleaseAuthority$/^(waiting|between-turn|eligible|r36)$'
-if [ "$#" -ne 0 ]; then
-  if [ "$#" -ne 2 ] || [ "$1" != --test ] || [[ ! $2 =~ ^Test[[:upper:]_][[:alnum:]_]*$ ]] || [ "$2" = "$test_name" ]; then
-    echo "usage: $0 [--test <GoTestName>]" >&2
-    exit 2
-  fi
-  test_name=$2
-  selection="^$test_name\$"
-fi
+control='' step='' assertion=''
+usage() { echo "usage: $0 [--test <GoTestName> | --control <name>]" >&2; exit 2; }
+case "${1:-}" in
+  "") [ "$#" -eq 0 ] || usage ;;
+  --test)
+    [ "$#" -eq 2 ] && [[ $2 =~ ^Test[[:upper:]_][[:alnum:]_]*$ ]] && [ "$2" != "$test_name" ] || usage
+    test_name=$2
+    selection="^$test_name\$"
+    ;;
+  --control)
+    [ "$#" -eq 2 ] || usage
+    control=$2
+    case "$control" in
+      old-reads|direct-reader|fallback-reader) step=eligible; assertion=restored-workspace-read ;;
+      drop-waiting-hold) step=waiting; assertion=unfinished-task-pod-removed ;;
+      drop-between-turn-hold) step=between-turn; assertion=unfinished-task-pod-removed ;;
+      suppress-deletion) step=eligible; assertion=eligible-pod-survived ;;
+      *) usage ;;
+    esac
+    selection="^$test_name\$/^$step\$"
+    ;;
+  *) usage ;;
+esac
 image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)")}
 [[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
 archive=${LEGION_E2E_IMAGE_ARCHIVE:-}
@@ -110,6 +125,9 @@ root=$1
 evidence=$2
 test_name=$3
 selection=$4
+control=$5
+step=$6
+assertion=$7
 . "$root/scripts/e2e/lib/go-tests-passed.sh"
 work=$(mktemp -d "$TMPDIR/project-release-driver.XXXXXXXX")
 export LEGION_E2E_RUN=$work
@@ -122,14 +140,30 @@ cp "$root/scripts/e2e/lib/live-rig-grants.go.txt" "$work/grants-src/packages/env
 (cd "$work/grants-src/packages/envoy/infra" && env -u GOWORK go run $(nats_server_stamp ..) ./live-rig-grants.go "$rig_machine") >"$work/grants.raw.json"
 python3 -I -c "import json,sys; g=json.load(open(sys.argv[1])); g[\"revision\"]=sys.argv[2]; json.dump(g, open(sys.argv[3], \"w\"), indent=2)" \
   "$work/grants.raw.json" "$grants_revision" "$evidence/grants.json"
+overlay=()
+if [ -n "$control" ]; then
+  python3 -I "$root/scripts/e2e/lib/project-release-controls.py" "$root/packages/daemon/internal/daemon" "$work" "$control"
+  overlay=(-overlay "$work/project-release-overlay.json")
+fi
 set +e
 LEGION_E2E_NATS_BIN="$nats_bin" LEGION_E2E_RIG_GRANTS="$evidence/grants.json" LEGION_E2E_ENVOY_LISTENER=checkout-build \
-  go test -C packages/daemon -tags=e2e -count=1 -parallel=1 -timeout=12m -v \
+  LEGION_E2E_RELEASE_CONTROL="$control" go test -C packages/daemon "${overlay[@]}" -tags=e2e -count=1 -parallel=1 -timeout=12m -v \
   -run "$selection" ./internal/daemon 2>&1 | tee "$evidence/proof.log"
 statuses=("${PIPESTATUS[@]}")
 status=${statuses[0]}
-if [ "${statuses[1]}" -ne 0 ]; then status=1; fi
 set -e
+if [ "${statuses[1]}" -ne 0 ]; then exit 1; fi
+if [ -n "$control" ]; then
+  if [ "$status" -eq 1 ] &&
+     grep -qF -- "    --- FAIL: $test_name/$step (" "$evidence/proof.log" &&
+     grep -qF -- "FAIL $step at $assertion (" "$evidence/proof.log" &&
+     grep -qF -- "RELEASE-CONTROL $control detected " "$evidence/proof.log"; then
+    printf "The control %s reached %s and failed at %s.\n" "$control" "$step" "$assertion"
+    exit 0
+  fi
+  printf "The control %s must fail at %s in %s. See %s/proof.log.\n" "$control" "$assertion" "$step" "$evidence" >&2
+  exit 1
+fi
 if [ "$test_name" = TestInstalledProjectReleaseAuthority ]; then
   for name in waiting between-turn eligible r36; do
     grep -q -- "^    --- PASS: TestInstalledProjectReleaseAuthority/$name " "$evidence/proof.log" ||
@@ -140,4 +174,4 @@ elif ! go_tests_passed "$evidence/proof.log" "$test_name"; then
   status=1
 fi
 exit "$status"
-' project-release "$root" "$evidence" "$test_name" "$selection"
+' project-release "$root" "$evidence" "$test_name" "$selection" "$control" "$step" "$assertion"

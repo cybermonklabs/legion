@@ -3,12 +3,23 @@ name: Kind check proofs
 on:
   push:
     branches: [infra-3570/kind-checks]
-    paths: [.github/workflows/infra-3570-kind-checks.yaml]
+    paths:
+      - .github/workflows/infra-3570-kind-checks.yaml
+      - packages/daemon/internal/daemon/project_release_kind*test.go
+      - scripts/e2e/project-release-kind.sh
+      - scripts/e2e/lib/project-release-controls.py
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      tested_sha:
+        required: true
+        type: string
 
 permissions:
   contents: read
 cache-mode: read
+env:
+  TESTED_SHA: ${{ inputs.tested_sha || github.sha }}
 
 jobs:
   worker:
@@ -22,6 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ env.TESTED_SHA }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -38,8 +50,9 @@ jobs:
         id: source
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$GITHUB_SHA")
+          [[ $TESTED_SHA =~ ^[a-f0-9]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$TESTED_SHA")
           test -n "$stamp"
           omp_pin=$(<.omp-pin)
           printf 'stamp=%s\nomp=%s\nrepository=ghcr.io/%s-worker\n' "$stamp" "${omp_pin##*@}" "$GITHUB_REPOSITORY" >> "$GITHUB_OUTPUT"
@@ -64,24 +77,29 @@ jobs:
           platforms: linux/amd64
           provenance: false
           push: true
-          tags: ${{ steps.source.outputs.repository }}:kind-checks-${{ github.sha }}
+          tags: ${{ steps.source.outputs.repository }}:kind-checks-${{ env.TESTED_SHA }}
           labels: |
-            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.revision=${{ env.TESTED_SHA }}
             dev.legion.omp-version=${{ steps.source.outputs.omp }}
           build-args: |
-            LEGION_REVISION=${{ github.sha }}
+            LEGION_REVISION=${{ env.TESTED_SHA }}
             LEGION_CONTRACT_ORDER=${{ steps.source.outputs.stamp }}
 
   proof:
     needs: worker
-    name: project-release-kind
+    name: project-release-kind (${{ matrix.arm }})
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [positive, old-reads, direct-reader, fallback-reader, drop-waiting-hold, drop-between-turn-hold, suppress-deletion]
     env:
       LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
+          ref: ${{ env.TESTED_SHA }}
           persist-credentials: false
       - name: Free disk space and install proof tools
         run: |
@@ -108,16 +126,22 @@ jobs:
       - name: Run the proof
         env:
           PROJECT_RELEASE_EVIDENCE_DIR: ${{ runner.temp }}/kind-proof
+          ARM: ${{ matrix.arm }}
         run: |
           set -euo pipefail
           [[ $LEGION_E2E_IMAGE =~ @sha256:[a-f0-9]{64}$ ]]
           mkdir -p "$PROJECT_RELEASE_EVIDENCE_DIR"
-          printf 'checkout=%s\nimage=%s\n' "$(git rev-parse HEAD)" "$LEGION_E2E_IMAGE" | tee "$PROJECT_RELEASE_EVIDENCE_DIR/input.txt"
-          bash scripts/e2e/project-release-kind.sh 2>&1 | tee "$PROJECT_RELEASE_EVIDENCE_DIR/output.log"
+          test "$(git rev-parse HEAD)" = "$TESTED_SHA"
+          printf 'checkout=%s\nimage=%s\nrun=%s\nattempt=%s\narm=%s\n' \
+            "$TESTED_SHA" "$LEGION_E2E_IMAGE" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$ARM" \
+            | tee "$PROJECT_RELEASE_EVIDENCE_DIR/input.txt"
+          args=()
+          if [[ $ARM != positive ]]; then args=(--control "$ARM"); fi
+          bash scripts/e2e/project-release-kind.sh "${args[@]}" 2>&1 | tee "$PROJECT_RELEASE_EVIDENCE_DIR/output.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: project-release-kind
+          name: project-release-kind-${{ github.run_id }}-${{ github.run_attempt }}-${{ matrix.arm }}
           path: |
             ${{ runner.temp }}/kind-proof/input.txt
             ${{ runner.temp }}/kind-proof/output.log
