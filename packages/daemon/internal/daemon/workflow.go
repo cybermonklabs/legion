@@ -679,7 +679,7 @@ func (w *workflowRuntime) stageRecoveryListing(ctx context.Context, summaries []
 	}); err != nil {
 		return 0, err
 	}
-	for batch := range slices.Chunk(summaries, recoveryMirrorBatchSize) {
+	for batch := range slices.Chunk(summaries, max(1, len(summaries))) {
 		if err := w.recoveryMirrorTransaction(ctx, "stage a Dispatch recovery batch", func(ctx context.Context, tx pgx.Tx) error {
 			return blockers.StageRecovery(ctx, tx, w.records, generation, w.dispatchProject, batch)
 		}); err != nil {
