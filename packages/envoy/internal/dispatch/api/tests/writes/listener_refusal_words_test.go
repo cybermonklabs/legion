@@ -86,7 +86,7 @@ func TestAListenerFailureOfARoleHolderLookupNamesNoneOfItsWords(t *testing.T) {
 		message string
 		lookup  func(ctx context.Context) error
 	}{
-		{"the holder of a role a reply names", "dispatch: the Envoy listener did not say who holds a role", func(ctx context.Context) error {
+		{"the holder of a role a reply names", "dispatch: Envoy did not say who holds a role", func(ctx context.Context) error {
 			_, err := api.ServerLookUpRoleHolderReplyForTest(s, ctx, "role:planner", nil, actor, "")
 			return err
 		}},
@@ -94,7 +94,7 @@ func TestAListenerFailureOfARoleHolderLookupNamesNoneOfItsWords(t *testing.T) {
 			_, err := api.ServerLookUpRoleHolderReplyForTest(s, ctx, "session:"+replaced, &replaced, actor, "")
 			return err
 		}},
-		{"the holder of a role a kept delivery names", "dispatch: the Envoy listener did not say who holds a role", func(ctx context.Context) error {
+		{"the holder of a role a kept delivery names", "dispatch: Envoy did not say who holds a role", func(ctx context.Context) error {
 			_, err := api.ServerKeptRoleHolderForTest(s, ctx, "role:planner")
 			return err
 		}},

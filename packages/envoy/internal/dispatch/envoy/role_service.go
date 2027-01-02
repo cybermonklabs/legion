@@ -33,12 +33,13 @@ const (
 const _ = uint64(model.RoleSendMargin - roleSendPlaceWait - max(roleSendWait, CallWindow) - native.RolePassWait)
 
 // RoleCaller is Dispatch as a caller of the role service: the subject that it asks on, the prefix that
-// each answer comes under, and the authority that it states with each send.
+// each answer comes under, and the authority that it states with each send and each read.
 type RoleCaller struct {
 	MachineID   string
 	Subject     string
 	ReplyPrefix string
 	authority   native.RoleRequestAuthority
+	stated      string
 }
 
 // NewRoleCaller is the Dispatch of machineID. It refuses an id that no subject of the role service can
@@ -56,9 +57,13 @@ func NewRoleCaller(machineID string) (RoleCaller, error) {
 	if err != nil {
 		return RoleCaller{}, err
 	}
+	authority := native.RoleRequestAuthority{Scope: &scope}
+	stated, err := native.EncodeRoleRequestAuthority(authority)
+	if err != nil {
+		return RoleCaller{}, err
+	}
 	return RoleCaller{
-		MachineID: machineID, Subject: subject, ReplyPrefix: replies,
-		authority: native.RoleRequestAuthority{Scope: &scope},
+		MachineID: machineID, Subject: subject, ReplyPrefix: replies, authority: authority, stated: string(stated),
 	}, nil
 }
 
@@ -86,6 +91,17 @@ func NewRoleSender(caller RoleCaller, service RoleServiceClient, clk clock.Clock
 		caller: caller, service: service, clock: clk,
 		places: make(chan struct{}, roleSendPlaces), waits: newRoleWaits(clk, log),
 	}
+}
+
+// NewRoleClients are a sender and a reader on one connection. They share their waits, so that an outage is told also
+// while only reads meet it, and a message that the role service takes ends it for both.
+func NewRoleClients(caller RoleCaller, service interface {
+	RoleServiceClient
+	RoleReadClient
+}, clk clock.Clock, log *slog.Logger) (*RoleSender, *RoleReader) {
+	sender, reader := NewRoleSender(caller, service, clk, log), NewRoleReader(caller, service, clk, log)
+	reader.waits = sender.waits
+	return sender, reader
 }
 
 // Send makes one try, as rolesend.Sender says. A request that is too large for the service or for the
@@ -188,10 +204,17 @@ func (s *RoleSender) answered(message roleMessage, reply envoybus.RoleServiceAns
 	return answer
 }
 
+func roleServiceError(reply envoybus.RoleServiceAnswer) (code, words string, failed bool) {
+	codes := reply.Headers[micro.ErrorCodeHeader]
+	if len(codes) == 0 {
+		return "", "", false
+	}
+	return codes[0], fmt.Sprintf("the role service answered %s: %s", codes[0], strings.Join(reply.Headers[micro.ErrorHeader], ", ")), true
+}
+
 func readRoleAnswer(reply envoybus.RoleServiceAnswer) (answer rolesend.Answer, words string) {
-	if code := reply.Headers[micro.ErrorCodeHeader]; len(code) > 0 {
-		words = fmt.Sprintf("the role service answered %s: %s", code[0], strings.Join(reply.Headers[micro.ErrorHeader], ", "))
-		status, err := strconv.Atoi(code[0])
+	if code, words, failed := roleServiceError(reply); failed {
+		status, err := strconv.Atoi(code)
 		if err != nil {
 			return maybeStored, words
 		}

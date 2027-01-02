@@ -12,8 +12,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/kvwatch"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -289,6 +291,38 @@ func TestAFollowedWakeWaitsForTheRecordsOfStoppedSessions(t *testing.T) {
 	}
 	rig.requireWoken(t, privEvent)
 	rig.handEvent(t, infraEvent, wakeMember)
+}
+
+func TestAFollowedWakeWaitsForTheDamagedRecordOfItsOwnSessionAlone(t *testing.T) {
+	t.Parallel()
+	const moved, person = "ses_stopped_record_unread", "person:ada@example.com"
+	harness := newListenerDeliveryHarness(t)
+	server, url := testnats.Start(t)
+	lost := testnats.Connect(t, url)
+	known := openKnownSessionsOn(t, lost, time.Now)
+	replaceWatcher(t, known, "watcher", "known session store", unwrappedKV, kvwatch.WithScanIdleTimeout(time.Second))
+	registerScoped(t, known, person, []string{"PRIV"}, moved, wakeMember)
+	for _, id := range []string{moved, wakeMember} {
+		putWakeFollower(t, harness, id, issueWild, true)
+	}
+	rig := startFollowedWakeRig(t, harness, known, privateList(harness, "PRIV"))
+	damageMoveIntoPriv(t, server, lost, known, person, moved)()
+
+	rig.handEvent(t, infraEvent, moved, wakeMember)
+	acks := watchHarnessAcks(t)
+	run := startEnvelopeDeliveryThrough(t, harness, rig.handler, moved, listenerTestEnvelope(privEvent, "waits-for-a-damaged-record"))
+	if held := acks.answer(t, run.consumer, run.seq, 1); !held.waited(durableRetryDelay) {
+		t.Errorf("with the record of %s damaged the handler sent %s, want a NAK asking the server to wait %s", moved, held, durableRetryDelay)
+	}
+	rig.requireWoken(t, privEvent, wakeMember)
+
+	forNoLogin := contracts.DispatchIssueSubject("INFRA", "INFRA-2", "comment.created")
+	rig.hand(t, forNoLogin, protectedBy(t, dispatchComment(t, "INFRA", "public", forNoLogin, "asks-no-login"), `["login:"]`))
+	rig.handEvent(t, contracts.DispatchIssueSubject("PRIV", "PRIV-2", "comment.created"), wakeMember)
+	lines := slices.Collect(strings.Lines(harness.logs.Lines(followedWakeNotStored)))
+	if len(lines) != 1 || !strings.Contains(lines[0], moved) || !strings.Contains(lines[0], errRecordUnread.Error()) {
+		t.Errorf("the last delivery logged %v, want one WARN that names %s and says %q", lines, moved, errRecordUnread)
+	}
 }
 
 func TestAStoppedSessionWhoseProjectsNobodyRecordedIsWokenByPublicMessagesAlone(t *testing.T) {

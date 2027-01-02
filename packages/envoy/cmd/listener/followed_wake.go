@@ -138,12 +138,18 @@ func followedWakeShown(cfg listenerDeliveryHandlerConfig, sessionID string, publ
 	if cfg.private == nil && published().Login == "" {
 		return true, nil
 	}
+	if !published().Login.Fulfillable() {
+		return false, nil
+	}
 	entry, _ := cfg.sessions.Lookup(sessionID)
 	records := cfg.known.Look()
-	record, recorded, _ := records.Lookup(sessionID)
-	scopes, held, unread := stoppedScopes(records, entry, record, recorded)
+	read, _ := records.Lookup(sessionID)
+	scopes, held, unread := stoppedScopes(records, entry, read.Record, read.Held)
 	if !held {
 		scopes = []sessionScope{{noToken: unread == nil}}
+	}
+	if read.Unread {
+		scopes, unread = append(scopes, sessionScope{}), errRecordUnread
 	}
 	for _, last := range scopes {
 		access := last.mail()

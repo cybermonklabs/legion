@@ -181,11 +181,10 @@ So each of the five also reads the role service's own count, `envoy_role_service
 
   nothing in the stream before the claim; after it, one copy for `dintents-a` within 30 seconds
 
-The three below run with `DISPATCH_SESSION_DELIVERY=envoy` as well, where Dispatch reaches sessions through NATS alone.
-Dispatch's `ENVOY_URL` is then a proxy of the driver's.
-It passes on the read of who holds a role, and refuses and records every other request.
-Each of the three fails where the proxy recorded one, and where a message of Dispatch's lies on `notifications.agent.`, the subject of the listener's send route.
-They send nothing to a role, so the role service does not run.
+The four below run with `DISPATCH_SESSION_DELIVERY=envoy` as well, where Dispatch reaches sessions through NATS alone.
+Dispatch's `ENVOY_URL` is then a server of the driver's that refuses and records every request.
+Each of the four fails where it recorded one, and where a message of Dispatch's to a session lies on `notifications.agent.`, the subject of the listener's send route.
+Only the last sends to a role, so the role service runs for it alone.
 
 - `native-running` — `dintents-running` follows an issue; the person sends it a direct message, mentions it on `DIN-1`, and comments on the issue that it follows
 
@@ -200,6 +199,10 @@ They send nothing to a role, so the role service does not run.
   one copy for `dintents-member`, none for `dintents-outside`
 
   The driver issues both tokens itself and serves the listener the route that says what a token holds ([`lib/scoped-sessions.ts`](../lib/scoped-sessions.ts)), since the run's broker has no sign-in for a person
+
+- `native-role` — `dintents-aside`, which takes only the mode `aside`, holds `dintents-aside-role`; the person sends the role a message in the mode `aside`, and one in the mode `steer`
+
+  one copy of the first for `dintents-aside`; the second reads `failed` with the name of the holder, which Dispatch read from the role service, and the stream holds none
 
 A case that expects a copy waits up to 30 s for it and 4 s more, in which a second copy of the same write would show;
 one that expects none waits until the restarted server reports that it holds the outbox's publisher hold (`/healthz`'s `outbox_publisher`), whose first intent pass runs at once, and listens 4 s more.

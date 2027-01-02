@@ -57,12 +57,12 @@ type DispatchSessions struct {
 	presenceConfirmed bool
 }
 
-// ConnectDispatchSessions connects in the background, as Dispatch's identity. It refuses an empty
-// inboxPrefix: the listener drops a request whose reply is not under Dispatch's own prefix.
-func ConnectDispatchSessions(name string, urls []string, environment func(string) (string, bool), inboxPrefix, identity string, options ...bus.DialOption) (*DispatchSessions, error) {
+// ConnectDispatchSessions connects in the background, and asks the endpoints of the listener on machineID.
+// It refuses an empty inboxPrefix: the listener drops a request whose reply is not under Dispatch's own prefix.
+func ConnectDispatchSessions(name string, urls []string, environment func(string) (string, bool), inboxPrefix, machineID string, options ...bus.DialOption) (*DispatchSessions, error) {
 	subjects := make(map[string]string)
 	for _, endpoint := range native.DispatchEndpoints() {
-		subject, err := native.DispatchEndpointSubject(endpoint, identity)
+		subject, err := native.DispatchEndpointSubject(endpoint, bus.ListenerSpelling(machineID))
 		if err != nil {
 			return nil, err
 		}
@@ -265,8 +265,6 @@ func readPresences[T any](ctx context.Context, s *DispatchSessions, reopenRefuse
 		return result, unavailable(err)
 	}
 	defer stop()
-	// A missing right shows only once the read's own ctx has ended. At one common end Bounded would
-	// answer the limit's error in its place.
 	deadline, _ := ctx.Deadline()
 	reading, cancelRead := context.WithDeadline(life, deadline.Add(-time.Until(deadline)/10))
 	defer cancelRead()

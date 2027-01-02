@@ -1,16 +1,11 @@
 package outbox
 
-import (
-	"fmt"
+import "github.com/sjawhar/envoy/internal/dispatch/rolesend"
 
-	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+const (
+	keptForEveryTry = "it was kept for this role until its three tries were used up"
+	refusedForGood  = "Envoy refused it, and would refuse it again"
 )
-
-const keptForEveryTry = "it was kept for this role until its three tries were used up"
-
-func undeliveredRefused(refusal error) string {
-	return fmt.Sprintf("Envoy refused it, and would refuse it again (`%v`)", refusal)
-}
 
 type undeliveredCopy struct {
 	eventID int64
@@ -21,11 +16,7 @@ type undeliveredCopy struct {
 
 type tellCopy func(doubt bool, reason string) rolesend.Account
 
-func endedFor(why string) tellCopy {
-	return func(doubt bool, _ string) rolesend.Account { return rolesend.TellCopy(doubt, why) }
-}
-
-// endedInOwnWords is endedFor with a why that Dispatch found by itself, which no answer of Envoy gave.
+// endedInOwnWords tells why a copy ended, in words that hold no text of Envoy or of the bus.
 func endedInOwnWords(why string) tellCopy {
 	return func(doubt bool, _ string) rolesend.Account {
 		known := rolesend.TellCopy(doubt, why)

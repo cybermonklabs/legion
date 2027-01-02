@@ -322,7 +322,7 @@ func serveStalledSession(t *testing.T, lastSeen time.Time, direct bool) (http.Ha
 	testcleanup.Add(t, listener.Close)
 	options := testserver.TestServerOptions{EnvoyURL: listener.URL}
 	if direct {
-		options.EnvoyDirectory = testserver.Direct(stalled.unregistered(), nil)
+		options.EnvoyDirectory = testserver.Direct(stalled.unregistered(), nil, nil)
 	}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, options)
 	(*core.RosterCacheTtlForTest(api.ServerRostersForTest(served))), (*core.RosterCacheSilenceTTLForTest(api.ServerRostersForTest(served))) = 0, 0

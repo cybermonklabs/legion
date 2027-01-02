@@ -59,6 +59,9 @@ func TestDirectSendActsOnEachAnswer(t *testing.T) {
 	outcome := func(word string) listenerwire.SendsResolveAnswer {
 		return listenerwire.SendsResolveAnswer{Outcome: word}
 	}
+	again := func(word string) listenerwire.SendsResolveAnswer {
+		return listenerwire.SendsResolveAnswer{Outcome: word, Stored: true}
+	}
 	words := func(word, text string) listenerwire.SendsResolveAnswer {
 		return listenerwire.SendsResolveAnswer{Outcome: word, Error: text}
 	}
@@ -87,7 +90,13 @@ func TestDirectSendActsOnEachAnswer(t *testing.T) {
 		{name: "connected, and the stream holds it already", answer: connected, stream: []streamAnswer{{ack: envoybus.StoredAck{Sequence: 3, Duplicate: true}}}, stored: 1, asked: 1, want: SendResult{State: SendStateConnected, Duplicate: true}},
 		{name: "stopped", answer: outcome(listenerwire.DispatchOutcomeStopped), stored: 1, asked: 1, want: SendResult{State: SendStateStopped}},
 		{name: "stopped, for a session that is connected only", change: func(s *SendInput) { s.ConnectedOnly = true }, answer: outcome(listenerwire.DispatchOutcomeStopped), asked: 1, text: "the session is stopped", final: true},
+		{name: "stopped, for a session that is connected only, and the message is stored", change: func(s *SendInput) { s.ConnectedOnly = true }, answer: again(listenerwire.DispatchOutcomeStopped), asked: 1, want: SendResult{State: SendStateStopped, Duplicate: true}},
 		{name: "handed_off", answer: outcome(listenerwire.DispatchOutcomeHandedOff), asked: 1},
+		{name: "handed_off, and the hand-off is stored", answer: again(listenerwire.DispatchOutcomeHandedOff), asked: 1, want: SendResult{Duplicate: true}},
+		{name: "connected, and the message is stored, and its limit passes meanwhile", change: func(s *SendInput) {
+			looked := false
+			s.LimitPassed = func() bool { passed := looked; looked = true; return passed }
+		}, answer: again(listenerwire.DispatchOutcomeConnected), asked: 1, want: SendResult{State: SendStateConnected, Duplicate: true}},
 		{name: "unknown", answer: words(listenerwire.DispatchOutcomeUnknown, "no live session ses_target"), asked: 1, is: []error{ErrNotFound}, text: "no live session ses_target"},
 		{name: "refused", answer: words(listenerwire.DispatchOutcomeRefused, "the session does not take steer"), asked: 1, text: "the session does not take steer", final: true},
 		{name: "outside_projects", change: func(s *SendInput) { s.Private = true }, answer: outcome(listenerwire.DispatchOutcomeOutsideProjects), asked: 1, is: []error{ErrOutsideProjects}, text: "outside_projects", final: true},
@@ -117,7 +126,7 @@ func TestDirectSendActsOnEachAnswer(t *testing.T) {
 				return row.answer, row.failed
 			}}
 			stream := &standInStream{answers: append(row.stream, stored)[:max(1, len(row.stream))]}
-			direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), sessions, stream)
+			direct := NewDirect(New("", withLogger(slog.New(slog.NewTextHandler(&logs, nil)))), sessions, stream, nil)
 			frame := json.RawMessage(`{"event":{"type":"message.created","payload":{"body":"the whole text"}},"delivery":{"attempt":1,"mode":"steer"}}`)
 			input := SendInput{TargetSession: target, Message: "the text", Payload: frame, IdempotencyKey: "m-1:session:ses_target:steer", Project: project}
 			if row.target != "" {

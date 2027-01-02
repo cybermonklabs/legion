@@ -5,6 +5,7 @@ package delivery_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
@@ -58,8 +59,8 @@ func TestAnUndeliveredEventIsNamedByItsReference(t *testing.T) {
 	}
 }
 
-// undeliveredRole is a role whose send ended, on an issue or a document of project TEST. In want, WHAT is what was sent, BEGAN when it began and TIME a time. hidden says that the comment and its
-// event hold the role's name nowhere.
+// undeliveredRole is a role whose send ended, on an issue or a document of project TEST. In want, WHAT is what was sent, BEGAN when it began, TIME a time, ADVICE what the comment says to do about
+// a send that was not delivered and LOG the sentence that points to the server's log. hidden says that the comment and its event hold the role's name nowhere.
 type undeliveredRole struct {
 	name, role string
 	onDocument bool
@@ -74,15 +75,13 @@ func undeliveredRoles() []undeliveredRole {
 		own       = "legion-test-test-7-tester"
 		typed     = "vlx-6771-helper"
 		ended     = "BEGAN, and Dispatch stopped at TIME: no session took it in time (`expired`)."
-		sendAgain = " To deliver it, find the session that should hold this role, and send it the work again."
 		lookFirst = " An agent may have received it and acted on it. Check whether the work is done before you ask for it again."
 		unnamed   = "Dispatch did not deliver WHAT to a role of another project. " + ended
 
 		nobodyHolds = "no session holds this role, and Envoy kept nothing (`unclaimed`)."
-		inTheLog    = "The details are in the server's log."
 	)
 	named := func(role string) string {
-		return "Dispatch did not deliver WHAT to the role `" + role + "`. " + ended + sendAgain
+		return "Dispatch did not deliver WHAT to the role `" + role + "`. " + ended + " ADVICE"
 	}
 	nobody := rolesend.TellExpiry("", false)
 	return []undeliveredRole{
@@ -98,20 +97,31 @@ func undeliveredRoles() []undeliveredRole {
 			"Dispatch did not deliver WHAT to a role of another project. BEGAN, and Dispatch stopped at TIME: " + nobodyHolds, true},
 		{"a refusal of a role of the own project that names one of another", own, false,
 			rolesend.Tell("", "no holder for role "+own+"; a role of this name is held as notifications.role."+another),
-			"Dispatch did not deliver WHAT to the role `" + own + "`. BEGAN, and Dispatch stopped at TIME: " + nobodyHolds + sendAgain, false},
+			"Dispatch did not deliver WHAT to the role `" + own + "`. BEGAN, and Dispatch stopped at TIME: " + nobodyHolds + " ADVICE", false},
 		{"another project, for a cause that is no sentence of Dispatch's own", another, false, rolesend.Tell("", "envoy listener: no answer of "+another),
-			"Dispatch did not deliver WHAT to a role of another project. BEGAN, and Dispatch stopped at TIME. " + inTheLog, true},
+			"Dispatch did not deliver WHAT to a role of another project. BEGAN, and Dispatch stopped at TIME. LOG", true},
 		{"the own project, for a cause that is no sentence of Dispatch's own", own, false, rolesend.Tell("", "envoy listener: no answer of "+another),
-			"Dispatch did not deliver WHAT to the role `" + own + "`. BEGAN, and Dispatch stopped at TIME. " + inTheLog + sendAgain, false},
+			"Dispatch did not deliver WHAT to the role `" + own + "`. BEGAN, and Dispatch stopped at TIME. ADVICE LOG", false},
+		{"another project, for such a cause after a try that may have arrived", another, false, rolesend.Tell(rolesend.UnconfirmedCause, "envoy listener: no answer of "+another),
+			"Dispatch does not know whether WHAT reached a role of another project. BEGAN, and Dispatch stopped at TIME." + lookFirst + " LOG", true},
+		{"the own project, for such a cause after a try that may have arrived", own, false, rolesend.Tell(rolesend.UnconfirmedCause, "envoy listener: no answer of "+another),
+			"Dispatch does not know whether WHAT reached the role `" + own + "`. BEGAN, and Dispatch stopped at TIME. " + rolesend.MayHaveArrivedAdvice + " LOG", false},
 		{"one that may have arrived", another, false, rolesend.TellExpiry("", true),
 			"Dispatch does not know whether WHAT reached a role of another project. BEGAN, and Dispatch stopped at TIME: " +
 				"Envoy did not confirm it, so it may have arrived." + lookFirst, true},
 		{"one that nobody confirmed", another, false, rolesend.Tell("", rolesend.UnreadCause),
 			"No read of WHAT by a role of another project was recorded. BEGAN, and Dispatch stopped at TIME: " +
 				"no session confirmed it in time (`expired`)." + lookFirst, true},
+		{"the own project, for one that Envoy ended with no read of it", own, false, rolesend.TellAnswer("", rolesend.Answer{Outcome: rolesend.EndedByEnvoy, Reason: "expired"}),
+			"No read of WHAT by the role `" + own + "` was recorded. BEGAN, and Dispatch stopped at TIME: " +
+				"no session confirmed it in time (`expired`). " + rolesend.MayHaveArrivedAdvice, false},
 		{"another project, on a project document", another, true, nobody, unnamed, true},
 		{"the own project, on a project document", own, true, nobody, named(own), false},
 	}
+}
+
+func loggedAt(eventID int64) string {
+	return fmt.Sprintf("The details are in the server's log, at event %d.", eventID)
 }
 
 var commentTimes = regexp.MustCompile(`\d{4}-\d\d-\d\d \d\d:\d\d UTC`)
@@ -191,14 +201,11 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 				secrets = []string{row.role}
 			}
 			rig.requireTold(t, rolesend.End{Role: row.role, Known: row.known, EventID: id, FirstTried: time.Now()},
-				strings.NewReplacer("WHAT", what, "BEGAN", "It was first tried at TIME").Replace(row.want), secrets...)
+				strings.NewReplacer("WHAT", what, "BEGAN", "It was first tried at TIME", "ADVICE", tellHolder, "LOG", loggedAt(id)).Replace(row.want), secrets...)
 		})
 	}
 
-	const (
-		own, another = "legion-test-test-7-tester", "legion-other-other-9-tester"
-		inTheLog     = ". The details are in the server's log."
-	)
+	const own, another = "legion-test-test-7-tester", "legion-other-other-9-tester"
 	child := func(key string) any {
 		return model.ChildStatusEventPayload{ChildKey: key, From: "todo", To: "done"}
 	}
@@ -215,21 +222,23 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 		known                rolesend.Account
 	}{
 		{"a child of another project", contracts.DispatchChildStatus, "OTHER-9", child, own,
-			"Dispatch did not deliver an event to the role `" + own + "`" + inTheLog, rolesend.TellExpiry("", false)},
+			"Dispatch did not deliver an event to the role `" + own + "`. ", rolesend.TellExpiry("", false)},
 		{"a child of another project, for a role of its own", contracts.DispatchChildStatus, "OTHER-9", child, another,
-			"Dispatch did not deliver an event to a role of another project" + inTheLog, rolesend.TellExpiry("", false)},
+			"Dispatch did not deliver an event to a role of another project. ", rolesend.TellExpiry("", false)},
 		{"a child of another project, that may have arrived", contracts.DispatchChildStatus, "OTHER-9", child, own,
-			"Dispatch does not know whether an event reached the role `" + own + "`" + inTheLog, rolesend.TellExpiry("", true)},
+			"Dispatch does not know whether an event reached the role `" + own + "`. ", rolesend.TellExpiry("", true)},
+		{"a child of another project, that may have arrived at a role of its own", contracts.DispatchChildStatus, "OTHER-9", child, another,
+			"Dispatch does not know whether an event reached a role of another project. ", rolesend.TellExpiry("", true)},
 		{"a child whose key names no project", contracts.DispatchChildStatus, "other-9", child, own,
-			"Dispatch did not deliver an event to the role `" + own + "`" + inTheLog, rolesend.TellExpiry("", false)},
+			"Dispatch did not deliver an event to the role `" + own + "`. ", rolesend.TellExpiry("", false)},
 		{"a result that an issue of another project recorded", "result.recorded", "OTHER-9", result, own,
-			"Dispatch did not deliver an event to the role `" + own + "`" + inTheLog, rolesend.TellExpiry("", false)},
+			"Dispatch did not deliver an event to the role `" + own + "`. ", rolesend.TellExpiry("", false)},
 		{"a result of another project's issue, retracted", "result.retracted", "OTHER-9", retraction, own,
-			"Dispatch did not deliver an event to the role `" + own + "`" + inTheLog, rolesend.TellExpiry("", false)},
+			"Dispatch did not deliver an event to the role `" + own + "`. ", rolesend.TellExpiry("", false)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			id, _ := appended(t, core.IssueOwnerForTest(rig.issue), row.eventType, row.payload(row.key))
-			rig.requireTold(t, rolesend.End{Role: row.role, Known: row.known, EventID: id}, row.want, row.key, row.eventType)
+			rig.requireTold(t, rolesend.End{Role: row.role, Known: row.known, EventID: id}, row.want+loggedAt(id), row.key, row.eventType)
 		})
 	}
 	for _, row := range []struct {
@@ -247,7 +256,7 @@ func TestTheCommentOnAnUndeliveredEventNamesNoRoleOfAnotherProject(t *testing.T)
 			}
 			rig.requireTold(t, rolesend.End{Role: own, Known: rolesend.TellExpiry("", false), EventID: id, FirstTried: time.Now()},
 				"Dispatch did not deliver "+what+" to the role `"+own+"`. It was first tried at TIME, and Dispatch stopped at TIME: "+
-					"no session took it in time (`expired`). To deliver it, find the session that should hold this role, and send it the work again.")
+					"no session took it in time (`expired`). "+tellHolder)
 		})
 	}
 }
