@@ -2248,7 +2248,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v2/limit-set",
+          "path": "/api/v2/schema",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

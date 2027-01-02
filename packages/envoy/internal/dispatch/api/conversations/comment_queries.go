@@ -377,10 +377,16 @@ func (s *Server) rereadCommentReply(w http.ResponseWriter, r *http.Request, id s
 		s.rereadComment(w, r, id, status, stored)
 		return
 	}
-	s.rereadDeletedComment(w, r, id, status, stored)
+	s.rereadBareComment(w, r, id, status, stored, func(comment model.Comment) any { return comment })
 }
 
 func (s *Server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte) {
+	s.rereadBareComment(w, r, id, status, stored, func(comment model.Comment) any {
+		return displaymodel.DeletedComment{Comment: comment, CheckInReport: comment.CheckInReportRead()}
+	})
+}
+
+func (s *Server) rereadBareComment(w http.ResponseWriter, r *http.Request, id string, status int, stored []byte, answer func(model.Comment) any) {
 	who, ok := s.ActingReader(w, r)
 	if !ok {
 		return
@@ -390,5 +396,5 @@ func (s *Server) rereadDeletedComment(w http.ResponseWriter, r *http.Request, id
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.WriteRefreshed(w, r, status, stored, comment)
+	s.WriteRefreshed(w, r, status, stored, answer(comment))
 }

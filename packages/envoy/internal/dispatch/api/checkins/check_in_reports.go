@@ -101,7 +101,7 @@ func (s *Server) recordCheckInReport(w http.ResponseWriter, r *http.Request, rec
 	var comment core.CommentInput
 	comment.Body, comment.ReplyTo, comment.Actor = checkinreport.Text(issueKey, fields, names), &row.ThreadID, supplied
 	conversationkit.Of(s.Server).ValidateAndWriteReport(w, r, core.IssueOwner(issueKey), comment, &conversationkit.CommentReport{
-		Mark:   reportMark(issueKey, row.ID, session.ID, credential, fields),
+		Mark:   reportMark(issueKey, row.ID, session.ID, credential),
 		Advice: reportAdvice(issueKey, person, fields, tasks),
 	}, recovery)
 }
@@ -126,10 +126,19 @@ func (s *Server) reportedCheckIn(ctx context.Context, issueKey, id string, crede
 	return row, nil
 }
 
+func (s *Server) canReplayCheckInReport(w http.ResponseWriter, r *http.Request) bool {
+	input := core.V2Body[checkInReportInput](r)
+	return s.checkInNamesCaller(w, r, input.CheckInID, input.Actor, checkInReportOtherSession)
+}
+
+func checkInReportOtherSession(id string) error {
+	return core.Errorf(apicode.CheckInOtherSession, "check-in %s names another session, and only that session reports at it", id)
+}
+
 func reportRowRefusal(row checkins.Row, session string) error {
 	switch {
 	case row.SessionID != session:
-		return core.Errorf(apicode.CheckInOtherSession, "check-in %s names another session, and only that session reports at it", row.ID)
+		return checkInReportOtherSession(row.ID)
 	case row.State == model.CheckInStateRemoved:
 		return core.Errorf(apicode.CheckInRemoved, "check-in %s is removed", row.ID)
 	case !row.IssueOpen:
@@ -138,8 +147,8 @@ func reportRowRefusal(row checkins.Row, session string) error {
 	return nil
 }
 
-func reportMark(issueKey, id, session string, credential []byte, fields checkinreport.Report) func(context.Context, pgx.Tx) (*model.CommentCheckInReport, error) {
-	return func(ctx context.Context, tx pgx.Tx) (*model.CommentCheckInReport, error) {
+func reportMark(issueKey, id, session string, credential []byte) func(context.Context, pgx.Tx) (*model.CheckInReportMark, error) {
+	return func(ctx context.Context, tx pgx.Tx) (*model.CheckInReportMark, error) {
 		var reminded *time.Time
 		row, err := checkins.ScanRow(tx.QueryRow(ctx, `select `+checkins.RowColumns+`, `+checkins.RemindedDueSQL+` `+visibleCheckInReminder+` for update of ci`,
 			id, credential, issueKey), &reminded)
@@ -166,7 +175,7 @@ func reportMark(issueKey, id, session string, credential []byte, fields checkinr
 		case !errors.Is(err, pgx.ErrNoRows):
 			return nil, fmt.Errorf("read the report of check-in %s: %w", row.ID, err)
 		}
-		return &model.CommentCheckInReport{CheckInID: row.ID, DueAt: due, Fields: &fields}, nil
+		return &model.CheckInReportMark{CheckInID: row.ID, DueAt: due}, nil
 	}
 }
 

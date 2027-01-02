@@ -84,13 +84,21 @@ const checkInReportFieldsFields = /* @__PURE__ */ lazySchema("checkInReportField
   tasks: z.array(z.strictObject({ task: z.string(), line: z.string() }).readonly()),
 }));
 
+const checkInReportMarkFields = /* @__PURE__ */ lazySchema("checkInReportMarkFields", () => ({
+  check_in_id: z.string(),
+  due_at: z.string(),
+}));
+
+const CheckInReportMarkSchema = /* @__PURE__ */ lazySchema("CheckInReportMarkSchema", () =>
+  z.strictObject(checkInReportMarkFields).readonly()
+);
+
 export const CommentCheckInReportSchema = /* @__PURE__ */ lazySchema(
   "CommentCheckInReportSchema",
   () =>
     z
       .strictObject({
-        check_in_id: z.string(),
-        due_at: z.string(),
+        ...checkInReportMarkFields,
         fields: z.strictObject(checkInReportFieldsFields).readonly().nullable(),
       })
       .readonly()
@@ -160,6 +168,7 @@ export const commentEventPayloadFields = /* @__PURE__ */ lazySchema(
     ...carriedBodyFields,
     left_out: z.string().optional(),
     under: z.string().optional(),
+    check_in_report: CheckInReportMarkSchema.optional(),
   })
 );
 

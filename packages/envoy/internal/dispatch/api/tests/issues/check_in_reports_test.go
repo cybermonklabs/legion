@@ -3,8 +3,10 @@
 package issues_test
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -392,6 +394,102 @@ func TestAnEditedReportThatNoLongerReadsAsOneHasNoFields(t *testing.T) {
 	got := apitest.DecodeBody[reportAnswer](t, read).CheckInReport
 	if got == nil || got.CheckInID != view.ID || got.Fields != nil {
 		t.Fatalf("the edited report reads %+v, want check-in %s with no fields", got, view.ID)
+	}
+}
+
+func TestAReportKeyAnswersOnlyWhileTheCheckInNamesItsSession(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	sent := map[string]checkinreport.Report{"a-report-written": reportFields("On time."), "a-report-refused": reportFields("On time, again.")}
+	requireStatus(t, "the report", f.report(t, f.Issue, view.ID, apitest.AnswersSession, sent["a-report-written"], "a-report-written"),
+		http.StatusCreated, "")
+	requireStatus(t, "a second report", f.report(t, f.Issue, view.ID, apitest.AnswersSession, sent["a-report-refused"], "a-report-refused"),
+		http.StatusConflict, "CHECK_IN_REPORTED")
+	requireStatus(t, "bob gives the check-in to another session", f.send(t, http.MethodPatch, checkInTarget(f.Issue),
+		checkInBody(map[string]any{"session_id": apitest.AnswersOther}), "bob"), http.StatusOK, "")
+	for key, fields := range sent {
+		repeat := f.report(t, f.Issue, view.ID, apitest.AnswersSession, fields, key)
+		requireStatus(t, "the former session repeats "+key, repeat, http.StatusForbidden, "CHECK_IN_OTHER_SESSION")
+		if apitest.Replayed(repeat) || strings.Contains(repeat.Body.String(), "comment_id") || strings.Contains(repeat.Body.String(), "check_in_report") {
+			t.Fatalf("the former session's repeat of %s got the kept answer: %s", key, repeat.Body)
+		}
+	}
+}
+
+func TestAReportsEventsCarryItsCheckInAndDueTimeAlone(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	const marker = "Choose-the-storage-marker"
+	fields := reportFields("On time.")
+	fields.FromYou = marker
+	written := f.reported(t, "the report", view.ID, fields)
+	requireStatus(t, "the session deletes its report", f.send(t, http.MethodDelete, "/api/v2/comments/"+written.ID, nil, apitest.AnswersSession),
+		http.StatusOK, "")
+	response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, "/api/v1/issues/"+f.Issue+"/events", nil, "alice")
+	requireStatus(t, "alice reads the issue's events", response, http.StatusOK, "")
+	type listedEvent struct {
+		Type    string                     `json:"type"`
+		Payload map[string]json.RawMessage `json:"payload"`
+	}
+	seen := map[string]bool{}
+	for _, event := range apitest.DecodeBody[[]listedEvent](t, response) {
+		var id string
+		if json.Unmarshal(event.Payload["id"], &id) != nil || id != written.ID || !strings.HasPrefix(event.Type, "comment.") {
+			continue
+		}
+		seen[event.Type] = true
+		var mark map[string]json.RawMessage
+		if err := json.Unmarshal(event.Payload["check_in_report"], &mark); err != nil || len(mark) != 2 || mark["check_in_id"] == nil || mark["due_at"] == nil {
+			t.Errorf("%s carries check_in_report %s, want check_in_id and due_at alone", event.Type, event.Payload["check_in_report"])
+		}
+		if event.Type == "comment.deleted" && strings.Contains(string(event.Payload["check_in_report"])+string(event.Payload["body"]), marker) {
+			t.Errorf("comment.deleted carries the deleted report's words: %s", event.Payload["check_in_report"])
+		}
+	}
+	if !seen["comment.created"] || !seen["comment.deleted"] {
+		t.Fatalf("the issue's events of the report are %v, want comment.created and comment.deleted", seen)
+	}
+}
+
+func TestAReportsAnswersReadItsFieldsFromTheBodyTheyCarry(t *testing.T) {
+	t.Parallel()
+	f := newCheckInFixture(t)
+	view := f.turnOn(t, f.thread(t, "Report here."), apitest.AnswersSession, "bob")
+	written := f.reported(t, "the report", view.ID, reportFields("On time."))
+	target := "/api/v2/comments/" + written.ID
+	answered := func(step string, response *httptest.ResponseRecorder) *checkInReportRead {
+		t.Helper()
+		requireStatus(t, step, response, http.StatusOK, "")
+		got := apitest.DecodeBody[reportAnswer](t, response).CheckInReport
+		if got == nil || got.CheckInID != view.ID || !got.DueAt.Equal(written.CheckInReport.DueAt) {
+			t.Fatalf("%s answers check_in_report %+v, want check-in %s due %s", step, got, view.ID, written.CheckInReport.DueAt)
+		}
+		return got
+	}
+	rewritten := reportFields("Late by a day: the storage changed.")
+	got := answered("the session edits its report into another", f.send(t, http.MethodPatch, target,
+		map[string]any{"body": checkinreport.Text(f.Issue, rewritten, nil)}, apitest.AnswersSession))
+	if got.Fields == nil || !reportsEqual(*got.Fields, rewritten) {
+		t.Fatalf("the edit's answer holds the fields %+v, want the new text's %+v", got.Fields, rewritten)
+	}
+	if got := answered("the session edits its report into plain words", f.send(t, http.MethodPatch, target,
+		map[string]any{"body": "I take this back."}, apitest.AnswersSession)); got.Fields != nil {
+		t.Fatalf("the edit into plain words answers the fields %+v, want none", got.Fields)
+	}
+	requireStatus(t, "the session edits it back", f.send(t, http.MethodPatch, target,
+		map[string]any{"body": checkinreport.Text(f.Issue, rewritten, nil)}, apitest.AnswersSession), http.StatusOK, "")
+	if got := answered("the session deletes its report", f.send(t, http.MethodDelete, target, nil, apitest.AnswersSession)); got.Fields != nil {
+		t.Fatalf("the delete's answer holds the fields %+v, want none", got.Fields)
+	}
+	cut := url.QueryEscape(apitest.DatabaseClock(t, f.Database).UTC().Format(time.RFC3339Nano))
+	atCut := f.send(t, http.MethodGet, "/api/v1/comments/"+written.ID+"?as_of="+cut, nil, "bob")
+	requireStatus(t, "bob reads the report at a cut after its delete", atCut, http.StatusOK, "")
+	if got := apitest.DecodeBody[struct {
+		Comment reportAnswer `json:"comment"`
+	}](t, atCut).Comment.CheckInReport; got == nil || got.CheckInID != view.ID || got.Fields != nil {
+		t.Fatalf("a read at a cut after the delete holds the report %+v, want check-in %s with no fields", got, view.ID)
 	}
 }
 

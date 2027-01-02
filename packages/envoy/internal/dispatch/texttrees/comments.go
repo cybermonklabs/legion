@@ -37,6 +37,7 @@ func newSuggestionRead(suggestion *model.Suggestion, reader *Reader) *displaymod
 func ShapeComment(c *displaymodel.ShapedComment, reader *Reader) {
 	c.Suggestion = newSuggestionRead(c.Comment.Suggestion, reader)
 	c.ReplyBlock = NewReplyBlockRead(c.Comment.ReplyBlock, reader)
+	c.CheckInReport = c.Comment.CheckInReportRead()
 	c.NamedDocument = model.NamedDocumentOf(c.Scope)
 	reader.Body(&c.BodyTree, c.Comment.Body)
 }

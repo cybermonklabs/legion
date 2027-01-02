@@ -6,8 +6,9 @@ import (
 
 type ReplayedComment struct {
 	model.Comment
-	JoinedThread string `json:"joined_thread,omitempty"`
-	Under        string `json:"under,omitempty"`
+	CheckInReport *model.CommentCheckInReport `json:"check_in_report,omitempty"`
+	JoinedThread  string                      `json:"joined_thread,omitempty"`
+	Under         string                      `json:"under,omitempty"`
 }
 
 type IssueComment struct {

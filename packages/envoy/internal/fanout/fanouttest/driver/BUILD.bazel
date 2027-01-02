@@ -1,0 +1,42 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "driver",
+    srcs = [
+        "connection.go",
+        "doc.go",
+        "driver.go",
+        "host.go",
+        "record.go",
+        "serve.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/fanouttest/driver",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyform",
+        "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/id",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/nativeclient",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "driver_test",
+    size = "small",
+    timeout = "short",
+    srcs = ["driver_test.go"],
+    embed = [":driver"],
+    deps = [
+        "//packages/envoy/internal/fanout/fanouttest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/nativeclient",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
