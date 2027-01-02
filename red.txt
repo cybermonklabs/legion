@@ -1,8 +1,3 @@
-**Red tests.** At `f91ba5ddd16b`, `ci` failed in six targets:
-- `check_biome_tree_daemon`, `_dispatch_server`, `_envoy` and `_rest`: this change had added one line to `biome.json`, which makes `ci` check the whole tree, and `main`'s own tree has format errors. The line is gone, so `ci` checks the changed files alone.
-- `dispatch_issue_rls_previous_test`: not from this change. It failed the same way on another branch (run 53248761895), and #22390 repaired it on `main` at 05:07Z.
-- `smoke_role_takeover_handbacks`: "client did not re-register within 20s" in `ci`. It passed on the remote route at `8e33e5c32b1a`, and when the tester ran it once more at `f91ba5ddd16b`.
-
-The two other Go targets of `f91ba5ddd16b`:
-- `dispatch_twobuild_previous_test` ran out of time in seven shards of a busy run ("context deadline exceeded"). It passed at `8e33e5c32b1a`.
-- `//scripts:composed_workflows_test`: it failed at `8e33e5c32b1a` in `TestTaskWorkflowImportContinuesAnIdleImplementerLive`, which reached its own time limit beside another test on one runner. It passed at `c75e58a1f19d` with a runner to itself.
+**Red tests.** At `f43f2ab57415`, `ci` failed in two targets. Both pass at `02bef17a83a1` on the remote route:
+- `//:release_paths_test`: `main` had the same failure, and #22683 repaired it there.
+- `//packages/claude-envoy:bun_test_codex`: a hook of one test took longer than its limit of 300 ms to start on a busy runner. This change does not touch that test.
