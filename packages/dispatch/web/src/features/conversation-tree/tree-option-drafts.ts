@@ -4,6 +4,7 @@ export interface OptionWords {
   readonly label: string;
   readonly description?: string;
   readonly id?: string;
+  readonly key?: string;
 }
 
 export interface OptionDraft {
@@ -43,8 +44,10 @@ function wordsOf(value: unknown): OptionWords | undefined {
   const label: unknown = Reflect.get(value, "label");
   const description: unknown = Reflect.get(value, "description");
   const id: unknown = Reflect.get(value, "id");
+  const key: unknown = Reflect.get(value, "key");
   if (typeof label !== "string") return undefined;
   return {
+    key: typeof key === "string" && key !== "" ? key : crypto.randomUUID(),
     label,
     ...(typeof description === "string" && description !== "" ? { description } : {}),
     ...(typeof id === "string" && id !== "" ? { id } : {}),
@@ -151,7 +154,7 @@ export function optionStore(entry: string): OptionStore {
 }
 
 export function sentOptions(options: readonly OptionWords[]): readonly OptionWords[] {
-  return options.flatMap((option) => {
+  return options.flatMap(({ key: _key, ...option }) => {
     const label = option.label.trim();
     return label === "" ? [] : [{ ...option, label }];
   });

@@ -137,9 +137,10 @@ export function TreeOptions({
   const options =
     draft === undefined
       ? (ask?.options ?? [])
-      : draft.options.map(({ description, label }) => ({
+      : draft.options.map(({ description, key, label }) => ({
           label,
           ...(description === undefined ? {} : { description }),
+          ...(key === undefined ? {} : { id: key }),
         }));
   if (options.length === 0 && draft?.failed === undefined) return null;
   const given = answer ?? ask?.answer ?? undefined;

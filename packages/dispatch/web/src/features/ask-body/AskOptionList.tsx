@@ -52,8 +52,7 @@ export function AskOptionList({
         <AskRecordRow
           bare={bare}
           className={rowClassName}
-          // biome-ignore lint/suspicious/noArrayIndexKey: a list written in is known by the place of each option, whose words change with each key
-          key={children === undefined ? option.label : at}
+          key={children === undefined ? option.label : (option.id ?? option.label)}
           option={option}
           palette={palette}
           quiet={quiet}

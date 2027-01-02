@@ -308,6 +308,23 @@ test("Enter in the middle of an option splits it in two, the caret at the start 
     expect(drawnOptions(tree)).toEqual(["A", "narrow column", QUARTER]);
   }));
 
+test("the option under a split keeps its own row, which still draws its words", () =>
+  withServer(async (server) => {
+    serveOptions(server, [
+      { id: "o-narrow", label: NARROW },
+      { id: "o-quarter", label: QUARTER },
+    ]);
+    const tree = await openTree(READER.id, undefined, QUESTION);
+    const field = await pressOption(tree, 0);
+    const under = listIn(tree)?.querySelectorAll("li")[1];
+    expect(under?.textContent).toContain(QUARTER);
+    act(() => field.setSelectionRange(2, 2));
+    await tree.user.keyboard("{Enter}");
+    await waitFor(() => expect(drawnOptions(tree)).toEqual(["A", "narrow column", QUARTER]));
+    expect(under?.isConnected).toBe(true);
+    expect(under?.textContent).toContain(QUARTER);
+  }));
+
 test("Up and Down move between the options and leave the list at its ends: Up from the first opens the question's words, Down from the last goes to the row below", () =>
   withServer(async (server) => {
     serveOptions(server);
