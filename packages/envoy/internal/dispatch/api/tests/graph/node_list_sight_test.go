@@ -215,7 +215,7 @@ func TestAnAddressOfAHiddenNodeReadsAsOneThatNamesNothing(t *testing.T) {
 	}
 	apitest.WantStatus(t, "alice asks for the lenses on her own node", lensesOn("alice", hidden), http.StatusOK)
 	ofHidden, ofMissing := lensesOn("bob", hidden), lensesOn("bob", missing)
-	apitest.RequireRefused(t, ofMissing, http.StatusNotFound, "NODE_NOT_FOUND", "the lenses on a node that is not there")
+	apitest.RequireRefused(t, ofMissing, http.StatusNotFound, "NODE_NOT_FOUND", missing)
 	if want := strings.ReplaceAll(ofMissing.Body.String(), idOf(missing), idOf(hidden)); ofHidden.Code != ofMissing.Code || ofHidden.Body.String() != want {
 		t.Errorf("bob asks for the lenses on a node kept for alice: %d %s, want the answer of one that is not there: %d %s",
 			ofHidden.Code, ofHidden.Body.String(), ofMissing.Code, want)
