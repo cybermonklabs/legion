@@ -12,19 +12,25 @@ module protocol_executor {
   def runTicket(c: str): Process =
     { call: c, inc: currentInc, generation: nextGeneration(currentInc), instance: nextInstance(currentInc) }
 
+  def generationHasUnclosedTicket(i: int): bool =
+    reservedLaunch.exists(t => t.inc == i and t.generation == gen.get(i) and not(closedLaunch.contains(t)))
+
   def canSpawn(i: int): bool =
     not(fenced.contains(i)) and nextGeneration(i) <= GENERATIONS.size() and
     (gen.get(i) == 0 or reaperAlive.get(i) or
       lost.exists(x => x.inc == i and x.generation == gen.get(i)) or
-      reportsSent.exists(x => x.inc == i and x.generation == gen.get(i)) or
-      cgroupSent.exists(x => x.inc == i and x.instance == instance.get(i)))
+      (not(generationHasUnclosedTicket(i)) and
+        (not(generationsOf(i).exists(g => g.generation == gen.get(i))) or
+          reportsSent.exists(r => r.inc == i and r.generation == gen.get(i)) or
+          cgroupSent.exists(r => r.inc == i and r.instance == instance.get(i)))))
 
   // ErrStaleGeneration: a reaper-kind reservation opens the next generation, and only the next.
-  // It is refused while the generation before it still owes evidence and was not lost.
+  // A predecessor that was not lost must have closed every ticket and discharged its evidence.
   def nextGenerationAllowed(i: int): bool =
     gen.get(i) == 0 or
     lost.exists(g => g.inc == i and g.generation == gen.get(i)) or
-    generationsOf(i).filter(g => g.generation == gen.get(i)).forall(g => genCoveredIn(g, reportsDelivered, cgroupAccepted))
+    (not(generationHasUnclosedTicket(i)) and
+      generationsOf(i).filter(g => g.generation == gen.get(i)).forall(g => genCoveredIn(g, reportsDelivered, cgroupAccepted)))
 
   // The reaper a Run opens when the session has no open generation on this incarnation.
   def runReaperTicket: Process =
@@ -415,9 +421,9 @@ module protocol_executor {
   // incarnation, the generation and the cgroup instance it may fork into, and it advances the
   // evidence watermark, so a report whose cutoff predates it cannot settle the session. An empty
   // call names a reaper or helper launch, which has no planned call and no start record.
-  // When the current instance is retired, an empty-call reservation selects a fresh instance.
+  // A replacement reaper can select a fresh instance. A helper uses the open reaper's instance.
   def launchInstance(c: str): int =
-    if (c == "") nextInstance(currentInc) else instance.get(currentInc)
+    if (c == "" and not(reaperAlive.get(currentInc))) nextInstance(currentInc) else instance.get(currentInc)
   action reserveLaunch(c: str): bool = all {
     c == "" or CALLS.contains(c),
     // A standalone reservation uses the current lease epoch.
@@ -432,8 +438,13 @@ module protocol_executor {
       // A call admission comes from a Run of a call the log planned; a reaper or helper launch
       // plans no call.
       c != "" implies (reservableCall(c) and records.get(c) == "none"),
-      // A reaper launch opens the next generation, and only the next: ErrStaleGeneration.
-      c == "" implies nextGenerationAllowed(currentInc),
+      // The reservation records the reaper's generation before any handoff. An empty-call
+      // reservation in a live generation uses the same generation and instance.
+      val opens = c == "" and not(reaperAlive.get(currentInc))
+      all {
+        c == "" implies nextGenerationAllowed(currentInc),
+        gen' = if (opens) gen.set(currentInc, tkt.generation) else gen,
+      },
       reservedLaunch' = reservedLaunch.union(Set(tkt)),
       badLaunch' = (badLaunch or sealedAdmission(currentInc)),
     },
@@ -442,7 +453,7 @@ module protocol_executor {
     drainCovers' = drainCovers, pendingDeath' = pendingDeath, settledThrough' = settledThrough, settledBasis' = settledBasis,
     claimedLaunch' = claimedLaunch, closedLaunch' = closedLaunch, dupLaunch' = dupLaunch,
     badDrain' = badDrain, drainIssued' = drainIssued,
-    currentInc' = currentInc, gen' = gen, reaperAlive' = reaperAlive,
+    currentInc' = currentInc, reaperAlive' = reaperAlive,
     usedGenerations' = usedGenerations, lost' = lost, reportsSent' = reportsSent, reportsDelivered' = reportsDelivered,
     fenced' = fenced, callInc' = callInc, callGeneration' = callGeneration, callInstance' = callInstance,
     physicalLive' = physicalLive, instance' = instance.set(currentInc, launchInstance(c)), retired' = retired.exclude(Set(currentInc)),
@@ -492,13 +503,13 @@ module protocol_executor {
     launchOpen(t),
     t.call == "",
     t.inc == currentInc,
-    nextGeneration(t.inc) == t.generation,
+    gen.get(t.inc) == t.generation,
     instance.get(t.inc) == t.instance,
     not(physicalLive.contains(t)),
     closedLaunch' = closedLaunch.union(Set(t)),
     physicalLive' = physicalLive.union(Set(t)),
     usedGenerations' = usedGenerations.union(Set({ inc: t.inc, generation: t.generation, instance: t.instance })),
-    gen' = gen.set(t.inc, t.generation), reaperAlive' = reaperAlive.set(t.inc, true),
+    gen' = gen, reaperAlive' = reaperAlive.set(t.inc, true),
     reservedLaunch' = reservedLaunch, claimedLaunch' = claimedLaunch, dupLaunch' = dupLaunch,
     badLaunch' = badLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
     currentInc' = currentInc, lastStart' = lastStart, lost' = lost,

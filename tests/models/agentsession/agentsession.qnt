@@ -2502,12 +2502,7 @@ module agentsession {
       .expect(P::physicalLive == Set() and P::EmptyAfterChallenge and P::NoLaunchAfterSeal and P::Holds)
       .then(reserveLaunch("c2").fail())
 
-  action reaperGroupStopped = init
-    .then(acquire("d1"))
-    .then(reserveLaunch(""))
-    .then(claimLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
-    .then(handoffLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
-    .then(stopRequest)
+  action stopReaperGroup = stopRequest
     .then(cgroupRetired(1, 1))
     .then(confirmDrained(1, 1))
     .then(cgroupKill(1, 1))
@@ -2518,6 +2513,29 @@ module agentsession {
     .then(tryComplete("d1"))
     .then(completeStop("d1", 1))
     .expect(P::Inv and Agrees and not(P::stopPending) and P::retired.contains(1))
+
+  action reaperGroupStopped = init
+    .then(acquire("d1"))
+    .then(reserveLaunch(""))
+    .then(claimLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
+    .then(handoffLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
+    .then(stopReaperGroup)
+
+  run retiredUnstartedReaperAdvancesGenerationTest = init
+    .then(acquire("d1"))
+    .then(reserveLaunch(""))
+    .then(stopReaperGroup)
+    .expect(P::closedLaunch.contains({ call: "", inc: 1, generation: 1, instance: 1 }) and
+      not(P::reaperAlive.get(1)) and P::usedGenerations == Set())
+    .then(reserveLaunch(""))
+    .expect(all {
+      val receipt = log[log.length() - 1]
+      receipt.kind == "launch_reserved" and receipt.inc == 1 and receipt.generation == 2 and receipt.instance == 2,
+      P::gen.get(1) == 2,
+    })
+    .then(claimLaunch({ call: "", inc: 1, generation: 2, instance: 2 }))
+    .then(handoffLaunch({ call: "", inc: 1, generation: 2, instance: 2 }))
+    .expect(P::Inv and Agrees and P::physicalLive == Set({ call: "", inc: 1, generation: 2, instance: 2 }))
 
   run retiredReaperInstanceRefusesClaimTest = reaperGroupStopped
     .then(reserveLaunch(""))
@@ -2672,6 +2690,19 @@ module agentsession {
       .then(exRun({ kind: "run", call: "c2", calls: Set(), epoch: 1, driver: "d1" }))
       .expect(P::lastReserve.get(1) == 2 and not(oStartedIn("c2")) and
         not(P::claimedLaunch.contains({ call: "c2", inc: 1, generation: 1, instance: 1 })) and Agrees)
+
+  run runWaitsForReaperHandoffTest =
+    queuedRunBeforeReservation
+      .then(reserveLaunch(""))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 1, driver: "d1" }))
+      .expect(not(oStartedIn("c1")) and P::reservedLaunch == Set({ call: "", inc: 1, generation: 1, instance: 1 }) and Agrees)
+      .then(claimLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
+      .then(handoffLaunch({ call: "", inc: 1, generation: 1, instance: 1 }))
+      .then(pause("d1"))
+      .then(acquire("d2"))
+      .then(sendRun("d2", "c1"))
+      .then(exRun({ kind: "run", call: "c1", calls: Set(), epoch: 2, driver: "d2" }))
+      .expect(oStartedIn("c1") and P::reservedLaunch.contains({ call: "c1", inc: 1, generation: 1, instance: 1 }) and Agrees)
 }
 
 // The module of the sampled runs: the witnesses, the holds again on Quint's evaluator, and the
