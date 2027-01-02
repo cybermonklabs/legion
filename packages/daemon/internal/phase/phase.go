@@ -132,8 +132,9 @@ func ParsePair(text string) (from, to Phase, ok bool) {
 	if !movePairSet[text] {
 		return "", "", false
 	}
-	fromText, toText, _ := strings.Cut(text, "-")
-	return Phase(fromText), Phase(toText), true
+	fromText, toText, found := strings.Cut(text, "-")
+	from, to = Phase(fromText), Phase(toText)
+	return from, to, found
 }
 
 // Pair spells one move: "<from>-<to>". It is the one spelling the counts of

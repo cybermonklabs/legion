@@ -244,9 +244,10 @@ func readHookMoves(value *yaml.Node, field string) ([]string, error) {
 		return nil, fmt.Errorf("%s names no move back: write any, or leave the key out, to select every move back", key)
 	}
 	for index, move := range moves {
-		from, to, ok := phase.ParsePair(move)
-		if !ok {
-			return nil, fmt.Errorf("%s entry %d is no move the daemon counts: a move is written \"<from>-<to>\", two workflow phases, which differ but in step-step", key, index+1)
+		entry := index + 1
+		from, to, known := phase.ParsePair(move)
+		if !known {
+			return nil, fmt.Errorf("%s entry %d is no move the daemon counts: a move is written \"<from>-<to>\", two workflow phases, which differ but in step-step", key, entry)
 		}
 		if why := plan.MoveBackRefusal(from, to); why != "" {
 			return nil, fmt.Errorf("%s names %q, which no task's line makes as a move back, so the hook would never fire: %s", key, move, why)
