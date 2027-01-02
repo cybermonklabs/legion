@@ -106,7 +106,8 @@ func resolveReviewGit(preferred, searchPath string) string {
 			return preferred
 		}
 	}
-	return lookpath.CompiledOn(searchPath, "git")
+	const tool = "git"
+	return lookpath.CompiledOn(searchPath, tool)
 }
 
 func RefuseScriptGH(gh string) error {
