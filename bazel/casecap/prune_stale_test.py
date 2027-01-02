@@ -5,6 +5,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -311,6 +312,20 @@ class PruneStaleTests(unittest.TestCase):
             subprocess.run(["git", "-C", root, "update-index", "--skip-worktree", "--", "b/b_test.go"], check=True)
             (root / "b/b_test.go").unlink()
             self.assert_refused(root, snapshot(root), "UNKNOWN", "outside the sparse checkout", "b/b_test.go")
+
+    def test_the_census_runs_by_an_absolute_path_from_any_directory(self):
+        # The check at the change base runs the census in a directory of copies, so a root or a
+        # census binary named relative to this directory must still find the census there.
+        from casecap import prune_stale
+
+        for binary, position in (("", 2), ("relative/census", 0)):
+            with self.subTest(binary=binary), TemporaryDirectory() as temp, \
+                    mock.patch.dict(os.environ, {"LEGION_CASECAP_CENSUS": binary}), \
+                    mock.patch.object(prune_stale.subprocess, "run") as run:
+                run.return_value = subprocess.CompletedProcess([], 0, b"", b"")
+                prune_stale.run_census(Path("."), ["-declared"], b"", cwd=temp)
+                command = run.call_args.args[0]
+                self.assertTrue(os.path.isabs(command[position]), command)
 
     def test_a_run_after_one_that_stopped_before_the_table_finishes(self):
         # A run replaced //a:test's fragment and stopped before it replaced the table.
