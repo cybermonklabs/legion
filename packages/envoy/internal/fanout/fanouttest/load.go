@@ -2,6 +2,7 @@ package fanouttest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/fanout/unanswered"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -31,8 +33,10 @@ type LoadConfig struct {
 	// NoLists leaves the sessions' lists to whoever else writes them. It needs Shared.
 	NoLists  bool
 	InFlight int
-	Standing func(ctx context.Context, last uint64) error
-	Began    func(at time.Time)
+	// AnswerWithin is how long the log's answer to one message can take. Load waits a minute where it is 0.
+	AnswerWithin time.Duration
+	Standing     func(ctx context.Context, last uint64) error
+	Began        func(at time.Time)
 }
 
 // Loaded is what Load wrote: the numbers of the log that the window took and, for each of its
@@ -95,11 +99,14 @@ func Load(ctx context.Context, conn *nats.Conn, w *Window, cfg LoadConfig) (*Loa
 	if w.Arrangement.Paced {
 		cfg.InFlight = max(cfg.InFlight, w.Arrangement.Sets*(len(w.Standing)+len(w.Records)))
 	}
-	js, err := jetstream.New(conn, jetstream.WithPublishAsyncMaxPending(cfg.InFlight))
+	cfg.AnswerWithin = cmp.Or(cfg.AnswerWithin, answerWithin)
+	js, err := jetstream.New(conn, jetstream.WithPublishAsyncMaxPending(cfg.InFlight), jetstream.WithPublishAsyncTimeout(cfg.AnswerWithin))
 	if err != nil {
 		return nil, err
 	}
-	log, err := js.Stream(ctx, bus.Stream)
+	starting, stop := context.WithTimeout(ctx, answerWithin)
+	defer stop()
+	log, err := openRead(starting, js, bus.Stream)
 	if err != nil {
 		return nil, err
 	}
@@ -108,11 +115,11 @@ func Load(ctx context.Context, conn *nats.Conn, w *Window, cfg LoadConfig) (*Loa
 			return nil, err
 		}
 	}
-	info, err := log.Info(ctx)
+	info, err := log.state(ctx)
 	if err != nil {
 		return nil, err
 	}
-	l := newLoader(ctx, js, w, cfg.InFlight, info.State.LastSeq)
+	l := newLoader(ctx, js, w, cfg, info.State.LastSeq)
 	if cfg.Shared {
 		l.share()
 	}
@@ -133,7 +140,7 @@ func Load(ctx context.Context, conn *nats.Conn, w *Window, cfg LoadConfig) (*Loa
 	l.began = cfg.Began
 	err = l.records()
 	l.loaded.Ended, l.loaded.Whole, l.loaded.Held = time.Now(), err == nil, l.blocked.Nanoseconds()
-	if err != nil {
+	if err != nil && !errors.Is(err, jetstream.ErrAsyncPublishTimeout) {
 		l.countRest()
 	}
 	l.loaded.Seconds = l.loaded.Ended.Sub(l.loaded.Began).Seconds()
@@ -145,6 +152,7 @@ type loader struct {
 	js       jetstream.JetStream
 	w        *Window
 	inFlight int
+	within   time.Duration
 	queue    []jetstream.PubAckFuture
 	lastOn   map[string]uint64
 	writes   map[string]string
@@ -156,8 +164,8 @@ type loader struct {
 	began    func(at time.Time)
 }
 
-func newLoader(ctx context.Context, js jetstream.JetStream, w *Window, inFlight int, last uint64) *loader {
-	l := &loader{ctx: ctx, js: js, w: w, inFlight: inFlight, lastOn: map[string]uint64{}, writes: map[string]string{},
+func newLoader(ctx context.Context, js jetstream.JetStream, w *Window, cfg LoadConfig, last uint64) *loader {
+	l := &loader{ctx: ctx, js: js, w: w, inFlight: cfg.InFlight, within: cfg.AnswerWithin, lastOn: map[string]uint64{}, writes: map[string]string{},
 		sessions: map[string]bool{}, pad: bytes.Repeat([]byte{'x'}, 2<<20), loaded: &Loaded{FirstSeq: last + 1, LastSeq: last}}
 	for _, session := range w.Sessions {
 		l.sessions[session] = true
@@ -233,9 +241,8 @@ func (l *loader) settle(keep int) error {
 			}
 		case err := <-future.Err():
 			return l.answered(future, nil, err)
-		case <-time.After(answerWithin):
-			_, want := l.next()
-			return fmt.Errorf("%w: no answer in %s to %s, which would be its number %s", ErrAnswer, answerWithin, future.Msg().Subject, want)
+		case <-time.After(l.within):
+			return l.answered(future, nil, jetstream.ErrAsyncPublishTimeout)
 		case <-l.ctx.Done():
 			return l.ctx.Err()
 		}
@@ -262,6 +269,9 @@ func (l *loader) collect() error {
 
 func (l *loader) answered(future jetstream.PubAckFuture, ack *jetstream.PubAck, err error) error {
 	next, want := l.next()
+	if errors.Is(err, jetstream.ErrAsyncPublishTimeout) {
+		return fmt.Errorf("%w: no answer in %s to %s, which would be its number %s: %w", ErrAnswer, l.within, future.Msg().Subject, want, err)
+	}
 	l.queue = l.queue[1:]
 	switch {
 	case err != nil:
@@ -290,6 +300,8 @@ func (l *loader) writeDown(future jetstream.PubAckFuture, seq uint64) {
 	}
 }
 
+// countRest takes what has come for the messages after a refused one. It is not for a missing answer: the numbers after
+// that say nothing of which message they are.
 func (l *loader) countRest() {
 	until := time.After(restWithin)
 	for _, future := range l.queue {
@@ -300,7 +312,10 @@ func (l *loader) countRest() {
 			} else if l.loaded.Refused+l.loaded.Repeated == 0 {
 				l.writeDown(future, ack.Sequence)
 			}
-		case <-future.Err():
+		case err := <-future.Err():
+			if errors.Is(err, jetstream.ErrAsyncPublishTimeout) {
+				return
+			}
 			l.loaded.Refused++
 		case <-until:
 			return
@@ -434,12 +449,14 @@ const (
 
 func awaitLists(ctx context.Context, js jetstream.JetStream) error {
 	for {
-		_, err := js.Publish(ctx, native.SessionListPrefix+"load", nil, jetstream.WithExpectStream(bus.Stream+"_OTHER"), jetstream.WithRetryAttempts(0))
+		_, err := unanswered.Ask(ctx, js.Options().DefaultTimeout, func(ctx context.Context) (*jetstream.PubAck, error) {
+			return js.Publish(ctx, native.SessionListPrefix+"load", nil, jetstream.WithExpectStream(bus.Stream+"_OTHER"), jetstream.WithRetryAttempts(0))
+		})
 		var refused *jetstream.APIError
 		switch {
 		case errors.As(err, &refused) && refused.ErrorCode == expectedStreamMismatch:
 			return nil
-		case !errors.Is(err, jetstream.ErrNoStreamResponse):
+		case !unanswered.Is(err):
 			return fmt.Errorf("ask whether %s takes a session's list: %w", bus.Stream, err)
 		}
 		select {

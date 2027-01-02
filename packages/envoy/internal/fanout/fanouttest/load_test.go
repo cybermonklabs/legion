@@ -163,7 +163,7 @@ func TestThePacedLoaderNamesEachSubjectsLastNumberWithoutWaitingForIt(t *testing
 	}{{false, []string{"0", "0", "0", "0", "1", "2"}}, {true, []string{"", "", "", "", "", ""}}} {
 		log := &takenLog{silent: true}
 		w.Arrangement.NoConditions = c.none
-		l := newLoader(t.Context(), log, w, 64, 0)
+		l := newLoader(t.Context(), log, w, LoadConfig{InFlight: 64, AnswerWithin: answerWithin}, 0)
 		for _, r := range w.Records {
 			if err := l.message(*r.Message); err != nil {
 				t.Fatal(err)
@@ -196,7 +196,7 @@ func TestALoadIsRefusedBeforeItStartsWhereTheLogWouldDropOrRefuseItsMessages(t *
 		for _, r := range c.records {
 			w.Records = append(w.Records, WindowRecord{ReplayRecord: r})
 		}
-		err := newLoader(t.Context(), &takenLog{}, w, 64, 0).checkHeaders()
+		err := newLoader(t.Context(), &takenLog{}, w, LoadConfig{InFlight: 64, AnswerWithin: answerWithin}, 0).checkHeaders()
 		if (err == nil) != (c.want == "") || err != nil && !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: %v, want %q", c.name, err, c.want)
 		}
@@ -212,7 +212,7 @@ func TestTheLoaderEndsAtAMessageThatTheLogTakesForAnother(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := newLoader(t.Context(), &takenLog{repeat: true}, w, 64, 0)
+	l := newLoader(t.Context(), &takenLog{repeat: true}, w, LoadConfig{InFlight: 64, AnswerWithin: answerWithin}, 0)
 	if err := l.records(); !errors.Is(err, ErrAnswer) || l.loaded.Repeated != 1 {
 		t.Fatalf("a message that the log took for one it had: %v with %d repeated, want the log's failure with 1", err, l.loaded.Repeated)
 	}
@@ -223,7 +223,7 @@ func TestTheLoaderEndsAtAMessageThatTheLogRefuses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l := newLoader(t.Context(), &takenLog{refuse: errors.New("wrong last sequence")}, w, 64, 0)
+	l := newLoader(t.Context(), &takenLog{refuse: errors.New("wrong last sequence")}, w, LoadConfig{InFlight: 64, AnswerWithin: answerWithin}, 0)
 	err = l.records()
 	if err == nil || !strings.Contains(err.Error(), "refused notifications.legion.wake, which would be its number 1") || !errors.Is(err, ErrAnswer) || len(l.loaded.Seqs) != 1 || l.loaded.Refused != 1 {
 		t.Fatalf("a refused message: %v with %d messages recorded, want an error that names it beside the record", err, len(l.loaded.Seqs))
@@ -242,7 +242,7 @@ func TestALoaderBesideOtherWritersTakesTheNumbersThatTheLogGives(t *testing.T) {
 		t.Fatal(err)
 	}
 	load := func(log *takenLog, w *Window, shared bool) (*loader, error) {
-		l := newLoader(t.Context(), log, w, 64, 40)
+		l := newLoader(t.Context(), log, w, LoadConfig{InFlight: 64, AnswerWithin: answerWithin}, 40)
 		if shared {
 			l.share()
 		}
@@ -303,7 +303,7 @@ func TestALoadBesideOtherWritersIsRefusedWhereTheyCouldSpoilIt(t *testing.T) {
 func routed(t *testing.T, w *Window) (got, want map[string][]uint64) {
 	t.Helper()
 	log := &takenLog{}
-	l := newLoader(t.Context(), log, w, 64, 0)
+	l := newLoader(t.Context(), log, w, LoadConfig{InFlight: 64, AnswerWithin: answerWithin}, 0)
 	if err := l.standing(); err != nil {
 		t.Fatal(err)
 	}

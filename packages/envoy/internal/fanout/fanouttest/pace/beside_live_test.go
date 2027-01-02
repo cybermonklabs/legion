@@ -194,3 +194,46 @@ func TestAPlayBesideServicesThatRunNamesTheOneCopyThatIsGone(t *testing.T) {
 		t.Fatalf("with %s's copy of %d gone: %v, want a miss that names it:\n%s", gone.Session, gone.LogSeq, err, summary)
 	}
 }
+
+func TestAPlayWhoseListsCannotBeReadStillReadsTheRest(t *testing.T) {
+	t.Parallel()
+	_, url := testnats.Start(t)
+	ctx, conn := testnats.Context(t), testnats.Connect(t, url)
+	js, err := conn.JetStream()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stream := range []nats.StreamConfig{
+		{Name: bus.Stream, Subjects: []string{"notifications.agent.>", native.SessionListPrefix + ">"}, MaxMsgSize: 1500},
+		{Name: native.MailboxStream, Subjects: []string{native.SessionMailboxPrefix + ">"}},
+	} {
+		if _, err := js.AddStream(&stream, nats.Context(ctx)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writing, stop := context.WithCancel(ctx)
+	var lists sync.WaitGroup
+	lists.Go(func() {
+		for writing.Err() == nil {
+			if _, err := js.Publish(native.SessionListPrefix+"a", []byte("no list"), nats.Context(writing)); err != nil && writing.Err() == nil {
+				t.Error(err)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+	t.Cleanup(lists.Wait)
+	t.Cleanup(stop)
+	message := func(seq uint64, at time.Duration, size int) fanouttest.ReplayRecord {
+		return fanouttest.ReplayRecord{Message: &fanouttest.ReplayMessage{Seq: seq, Time: stagedFrom.Add(at), Subject: "notifications.agent.a", Source: "agent", DataBytes: size, HeaderNames: []string{native.HeaderNatsMsgID}, To: []int32{0}}}
+	}
+	list := func(at time.Duration, topics ...string) fanouttest.ReplayRecord {
+		return fanouttest.ReplayRecord{List: &fanouttest.ReplayList{Time: stagedFrom.Add(at), Session: "a", Kind: fanouttest.ListKind, Topics: topics}}
+	}
+	day := stagedDay(t, []string{"a"}, list(0, "notifications.agent.a"), message(8, time.Minute, 900), list(time.Minute+100*time.Millisecond, "notifications.dispatch.issue.DEMO.>"), message(9, time.Minute+200*time.Millisecond, 2000))
+	rec := &Record{}
+	Play(ctx, PlayConfig{Arrangement: fanouttest.Arrangement{Name: "beside", From: time.Minute, Span: time.Second, Sets: 1, Paced: true, NoConditions: true}, Log: conn, Mailboxes: conn, NoLists: true,
+		Lists: fanouttest.FixtureLists{}, Replay: day, Out: t.TempDir(), Ends: time.Now().Add(time.Hour)}, rec)
+	if r := rec.Result; !strings.Contains(r.Ended, "read the lists: ") || rec.Read || !rec.LogRead || len(r.Run.LogTimes) == 0 {
+		t.Errorf("a play whose lists cannot be read ends with %q, was read: %v, its log: %v, with the times of %d entries; want the lists' fault and the log's times", r.Ended, rec.Read, rec.LogRead, len(r.Run.LogTimes))
+	}
+}
