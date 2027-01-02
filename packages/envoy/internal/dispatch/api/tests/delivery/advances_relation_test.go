@@ -324,7 +324,7 @@ func priorityTupleRows(t *testing.T, database *store.Store) map[int64]string {
 	rows, err := database.Pool.Query(context.Background(), `
 		select seq, from_kind || '/' || from_id || ' ' || kind || ' ' || to_kind || '/' || to_id ||
 			' at ' || at || ' by ' || who::text || ' event ' || source_event || ' asserted ' || asserted
-		from priority_tuples order by seq
+		from graph_tuples where from_kind = 'priority' or to_kind = 'priority' order by seq
 	`)
 	if err != nil {
 		t.Fatalf("read the priority tuples: %v", err)

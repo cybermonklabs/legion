@@ -72,7 +72,7 @@ var issueFactReads = [issueFactCount]issueFactRead{
 	},
 	issueFactAdvanceRevision: {
 		places: `k.place`, number: `t.seq`,
-		from: `listed k join priority_tuples t on t.from_kind = '` + prioritystore.KindIssue + `' and t.kind = '` + prioritystore.RelationAdvances + `'
+		from: `listed k join graph_tuples t on t.from_kind = '` + prioritystore.KindIssue + `' and t.kind = '` + prioritystore.RelationAdvances + `'
 			and t.to_kind = '` + prioritystore.KindPriority + `' and t.from_id = k.key`,
 	},
 	issueFactRankRevision: {

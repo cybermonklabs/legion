@@ -174,7 +174,7 @@ func IssuesFirstStepReads(ctx context.Context, q store.Queryer, keys []string, p
 		select r.issue, n.id, n.attributes, n.made_by, n.made_at, r.runs
 		from selected r
 		left join lateral (
-			select id, attributes, made_by, made_at from workflow_nodes
+			select id, attributes, made_by, made_at from graph_nodes
 			where r.id is not null and kind = '`+KindStep+`' and id = r.id collate "default"
 			limit 1
 		) n on true
@@ -231,13 +231,13 @@ func IssueNewestStepReads(ctx context.Context, q store.Queryer, issue string, li
 					order by v.generation, v.started, v.id) as attempt
 			from visible v
 			cross join lateral (
-				select attributes from workflow_nodes where kind = '`+KindStep+`' and id = v.id collate "default" limit 1
+				select attributes from graph_nodes where kind = '`+KindStep+`' and id = v.id collate "default" limit 1
 			) n
 		)
 		select r.id, n.attributes, n.made_by, n.made_at, r.attempt
 		from (select * from numbered order by started desc, id desc limit $2) r
 		cross join lateral (
-			select attributes, made_by, made_at from workflow_nodes where kind = '`+KindStep+`' and id = r.id collate "default" limit 1
+			select attributes, made_by, made_at from graph_nodes where kind = '`+KindStep+`' and id = r.id collate "default" limit 1
 		) n`, issue, limit, visibleProjects)
 	if err != nil {
 		return nil, fmt.Errorf("read the newest steps of %s: %w", issue, err)
@@ -317,8 +317,8 @@ func textOrNull(value string) *string {
 // no issue owns), so it moves no issues.updated_at, and a read of the issues changed since a time
 // asks this beside that column.
 func StepWrittenSince(issueKey, since string) string {
-	return `exists (select 1 from workflow_tuples t
-			join workflow_tuples v on v.from_kind = t.from_kind and v.from_id = t.from_id
+	return `exists (select 1 from graph_tuples t
+			join graph_tuples v on v.from_kind = t.from_kind and v.from_id = t.from_id
 				and v.to_kind = '` + KindValue + `' and v.asserted and v.at >= ` + since + `
 			where t.to_kind = '` + KindIssue + `' and t.to_id = ` + issueKey + ` and t.kind = '` + RelationPartOf + `'
 				and t.from_kind = '` + KindStep + `' and t.asserted)`
@@ -327,8 +327,8 @@ func StepWrittenSince(issueKey, since string) string {
 func readSteps(ctx context.Context, q store.Queryer, keys []string) (map[string][]Step, error) {
 	rows, err := q.Query(ctx, `
 		select t.to_id, n.id, n.attributes, n.made_by, n.made_at
-		from workflow_tuples t
-		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		from graph_tuples t
+		join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		where t.to_kind = '`+KindIssue+`' and t.to_id = any($1) and t.kind = '`+RelationPartOf+`'
 			and t.from_kind = '`+KindStep+`' and t.asserted
 	`, keys)
@@ -382,7 +382,7 @@ func compareRuns(left, right Step) int {
 
 //carry:part issue_plans.go
 
-// IssueRunsRevision answers the revision of one issue's runs: the count of the workflow_tuples rows
+// IssueRunsRevision answers the revision of one issue's runs: the count of the graph_tuples rows
 // of every run a `part_of` tuple ties to the issue, 0 for an issue Legion never ran. Nothing updates
 // a tuple and nothing deletes one, and every write that moves a run appends one or more (putNode),
 // so the count rises with each commit of such a write and never falls. The live view of the issue's
@@ -401,11 +401,11 @@ func compareRuns(left, right Step) int {
 func IssueRunsRevision(ctx context.Context, q store.Queryer, issue string) (int64, error) {
 	rows, err := q.Query(ctx, `
 		select count(*)
-		from workflow_tuples part, lateral (
-			select 1 from workflow_tuples v
+		from graph_tuples part, lateral (
+			select 1 from graph_tuples v
 			where v.from_kind = part.from_kind and v.from_id = part.from_id and v.to_kind = '`+KindValue+`'
 			union all
-			select 1 from workflow_tuples r
+			select 1 from graph_tuples r
 			where r.from_kind = part.from_kind and r.from_id = part.from_id and r.to_kind <> '`+KindValue+`') tuples
 		where part.to_kind = '`+KindIssue+`' and part.to_id = $1 and part.kind = '`+RelationPartOf+`'
 			and part.from_kind = '`+KindStep+`' and part.asserted
@@ -439,8 +439,8 @@ func IssuesOfSignals(ctx context.Context, q store.Queryer, payloads []string) ([
 	}
 	rows, err := q.Query(ctx, `
 		select distinct part.to_id
-		from workflow_tuples signalled
-		join workflow_tuples part on part.from_kind = signalled.from_kind and part.from_id = signalled.from_id
+		from graph_tuples signalled
+		join graph_tuples part on part.from_kind = signalled.from_kind and part.from_id = signalled.from_id
 		where signalled.seq = any($1) and part.kind = '`+RelationPartOf+`' and part.to_kind = '`+KindIssue+`' and part.asserted`, tuples)
 	if err != nil {
 		return nil, fmt.Errorf("read the issues of the signalled runs: %w", err)

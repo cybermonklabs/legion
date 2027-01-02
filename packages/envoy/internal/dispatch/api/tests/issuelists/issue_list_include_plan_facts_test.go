@@ -103,9 +103,9 @@ func TestTheListOfDoneIssuesCarriesTheFactsOfTheirPlans(t *testing.T) {
 	apitest.PutRatingOK(t, handler, crossed, positionalRun, apitest.WithFields(apitest.RetroIdentity(apitest.DaemonSessionOf("SEEN"), 1),
 		map[string]any{"rating": 2, "rating_reason": positionalSecret}))
 	apitest.SeedExec(t, database, "give the positional run to VAULT's agent",
-		`update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:VAULT"}' where kind = 'step' and id = $1`, positionalRun)
+		`update graph_nodes set made_by = '{"kind":"session","id":"legion-daemon:VAULT"}' where kind = 'step' and id = $1`, positionalRun)
 	apitest.SeedExec(t, database, "hand a task of each plan to an issue of VAULT", `
-		update workflow_nodes set attributes = jsonb_set(attributes, '{tasks,0,child_issue}', to_jsonb($1::text))
+		update graph_nodes set attributes = jsonb_set(attributes, '{tasks,0,child_issue}', to_jsonb($1::text))
 		where kind = 'plan'`, hidden[1])
 	newestFirst := []string{hidden[1], crossed, idle, hidden[0], planned}
 	for index, key := range newestFirst {

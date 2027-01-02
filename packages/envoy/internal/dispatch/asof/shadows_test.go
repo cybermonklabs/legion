@@ -23,20 +23,22 @@ var shadowedTables = []string{
 	"events", "issues", "delivery_rank_issue_revisions", "asks", "comments", "messages", "artifacts", "artifact_retirements", "artifact_deletions",
 	"artifact_version_counts", "artifact_versions", "artifact_reviews", "check_results", "check_result_retractions",
 	"check_result_supersessions",
-	"issue_links", "issue_external_links", "issue_components", "priority_tuples", "projects",
-	"ask_followers", "comment_deliveries", "message_deliveries", "graph_tuples",
-	"pull_request_heads", "merge_window_repositories", "workflow_task_slots", "workflow_tuples", "workflow_nodes",
+	"issue_links", "issue_external_links", "issue_components", "projects",
+	"ask_followers", "comment_deliveries", "message_deliveries", "graph_nodes", "graph_tuples",
+	"pull_request_heads", "merge_window_repositories", "workflow_task_slots",
 	"workflow_task_pull_requests", "workflow_run_reports", "workflow_run_launches",
 }
 
 var emptyAtEveryCut = map[string]bool{
 	"artifact_version_counts": true,
 	"pull_request_heads":      true, "merge_window_repositories": true, "workflow_task_slots": true,
-	"workflow_tuples": true, "workflow_nodes": true,
 	"workflow_task_pull_requests": true, "workflow_run_reports": true, "workflow_run_launches": true,
 }
 
-var readAtACut = map[string]string{"graph_tuples": "from_kind = 'priority' or to_kind = 'priority'"}
+var readAtACut = map[string]string{
+	"graph_nodes":  "kind not in ('attestation', 'attestation_run', 'milestone', 'plan', 'pull_request_attestation', 'step')",
+	"graph_tuples": "from_kind = 'priority' or to_kind = 'priority'",
+}
 
 type column struct{ name, kind, collation string }
 
@@ -283,11 +285,11 @@ func seedEveryShadowedTable(t *testing.T, w world) {
 		values ('ASOF-1', $1, 1, 'work', 'step', 0, 1, 's-1', gen_random_uuid())`, run)
 	w.exec(`insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks)
 		values ('ASOF-1', $1, 1, 'Report', 'pass', $2, '{}')`, run, strings.Repeat("b", 40))
-	w.exec(`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+	w.exec(`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		values ('plan', 'asof-plan', 'plan', 'project', 'live',
 			'{"issue":"ASOF-1","generation":1,"tasks":[{"id":"work","role":"implementer"}]}'::jsonb, $1, $2, 0)`,
 		made, w.encode(alice))
-	w.exec(`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+	w.exec(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		values ('plan', 'asof-plan', 'part_of', 'issue', 'ASOF-1', $1, $2, 0)`, made, w.encode(alice))
 
 	askID := "00000000-0000-4000-8000-0000000000a1"
@@ -738,14 +740,12 @@ func TestATupleAssertedOrRetractedAfterTheCutIsNotSeenAtTheCut(t *testing.T) {
 	if got, want := relations(t, ctx), []string{"polish asserted=true", "ship asserted=false"}; !slices.Equal(got, want) {
 		t.Errorf("the relations now are %v, want %v", got, want)
 	}
-	for _, table := range []string{"priority_tuples", "graph_tuples"} {
-		rows, err := w.database.Pool.Query(atCut(t, "2026-11-10T11:00:00Z"), `
-			select to_id, asserted from `+table+` where from_kind = $1 and from_id = $2 and kind = $3 order by seq`,
-			prioritystore.KindIssue, "ASOF-1", prioritystore.RelationAdvances)
-		history := scanAll(t, rows, err)
-		if len(history) != 1 || history[0]["to_id"] != "ship" || history[0]["asserted"] != true {
-			t.Errorf("the log of %s at the cut is %+v, want the one tuple asserting ship", table, history)
-		}
+	rows, err := w.database.Pool.Query(atCut(t, "2026-11-10T11:00:00Z"), `
+		select to_id, asserted from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3 order by seq`,
+		prioritystore.KindIssue, "ASOF-1", prioritystore.RelationAdvances)
+	history := scanAll(t, rows, err)
+	if len(history) != 1 || history[0]["to_id"] != "ship" || history[0]["asserted"] != true {
+		t.Errorf("the facts of ASOF-1 at the cut are %+v, want the one that asserts ship", history)
 	}
 }
 

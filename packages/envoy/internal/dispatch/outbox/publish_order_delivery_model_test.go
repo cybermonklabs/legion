@@ -480,10 +480,10 @@ func readDeliveryPlanDependents(ctx context.Context, q store.Queryer, sources []
 	rows, err := q.Query(ctx, `
 		select source.key, membership.to_id
 		from unnest($1::text[]) as source(key)
-		join workflow_nodes plan on plan.kind = 'plan'
+		join graph_nodes plan on plan.kind = 'plan'
 			and plan.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
 				'qualified_needs', jsonb_build_array(jsonb_build_object('issue', source.key)))))
-		join workflow_tuples membership on membership.from_kind = plan.kind and membership.from_id = plan.id
+		join graph_tuples membership on membership.from_kind = plan.kind and membership.from_id = plan.id
 			and membership.kind = 'part_of' and membership.to_kind = 'issue' and membership.asserted
 		order by source.key, membership.to_id
 	`, sources)
@@ -510,15 +510,15 @@ func (r *deliveryModelReplay) readWakes() error {
 		}
 		defer tx.Rollback(context.Background())
 		for _, statement := range []string{
-			`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
+			`insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 			 values ('plan', '144aecc1-74c2-44b0-84f8-b0db21e1a8b1', 'plan', 'project', 'live',
 			         '{"issue":"T-2","project":"TT","generation":1,"source":"default","artifact_id":"","version":0,
 			           "tasks":[{"id":"consume","role":"implementer","needs":["T-1"],
 			                     "qualified_needs":[{"reference":"T-1","issue":"T-1"}]}]}',
 			         now(), '{"kind":"system","id":"delivery-model"}', 0)`,
-			`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			 select kind, id, 'part_of', 'issue', attributes->>'issue', made_at, made_by, source_event
-			 from workflow_nodes where kind = 'plan' and id = '144aecc1-74c2-44b0-84f8-b0db21e1a8b1'`,
+			 from graph_nodes where kind = 'plan' and id = '144aecc1-74c2-44b0-84f8-b0db21e1a8b1'`,
 		} {
 			if _, err := tx.Exec(r.t.Context(), statement); err != nil {
 				return err

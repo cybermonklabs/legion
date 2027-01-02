@@ -61,7 +61,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			from finished f
 			where not $4::boolean or exists (
 				select 1
-				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+				from graph_tuples t join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
 				where `+plansPartOf+` and t.to_id = f.key
 					and (t.from_kind = '`+KindPlan+`'
 						or (t.from_kind = '`+KindStep+`' and `+positional+` and (n.attributes->>'`+AttributeRating+`')::int <> 0))
@@ -129,7 +129,7 @@ func plansStatement(listed, counts, visible string) string {
 			select l.key as issue, n.kind, n.id, n.attributes, n.made_by, n.made_at,
 				case when n.kind = '` + KindPlan + `' then (
 					select json_agg(json_build_object('kind', v.kind, 'value', v.to_id) order by v.seq)
-					from workflow_tuples v
+					from graph_tuples v
 					where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = '` + KindValue + `' and v.asserted
 						and v.kind in ('` + AttributeSource + `', '` + AttributeArtifactID + `', '` + AttributeVersion + `', '` + AttributePlanGroup + `',
 							'` + attributePlanTextEditReceipt + `', '` + AttributeTasks + `')
@@ -137,8 +137,8 @@ func plansStatement(listed, counts, visible string) string {
 				null::text as task_key, null::timestamptz as ended_at, null::bigint as generation,
 				null::text as decision, null::bigint as rating, null::text as rating_reason, null::text as fix_check
 			from listed l
-			join workflow_tuples t on ` + plansPartOf + ` and t.to_id = l.key and t.from_kind in ('` + KindStep + `', '` + KindPlan + `')
-			join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+			join graph_tuples t on ` + plansPartOf + ` and t.to_id = l.key and t.from_kind in ('` + KindStep + `', '` + KindPlan + `')
+			join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
 			where n.kind = '` + KindPlan + `' or ` + positional + `
 			union all
 			select l.key, '` + projectPlansAttempt + `', a.id::text, null, null, a.started_at, null,
@@ -162,7 +162,7 @@ func plansStatement(listed, counts, visible string) string {
 				where r.id is not null and e.issue_key = a.issue_key and e.type = '` + report.Event + `'
 					and e.payload->>'receipt' = r.id::text and e.payload->>'run' = a.id::text
 			) accepted on true
-			left join workflow_nodes p on p.kind = '` + KindPlan + `' and p.id = a.plan_id
+			left join graph_nodes p on p.kind = '` + KindPlan + `' and p.id = a.plan_id
 		)
 		select ` + counts + `,
 			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_by, n.made_at, n.history,

@@ -103,7 +103,7 @@ func checkHistoricalStepPlan(t *testing.T, path string, plan json.RawMessage, ex
 	var visits float64
 	var found bool
 	for _, node := range explaintest.Nodes(t, plan) {
-		if node.Relation == "workflow_nodes" {
+		if node.Relation == "graph_nodes" {
 			found = true
 			visits += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
 		}
@@ -462,9 +462,9 @@ func seedNativeParityRerun(t *testing.T, rig testserver.TaskWorkflowRig, reader 
 	requireNativeParityStepIDs(t, "dedicated steps before deleting the historical twin", nativeParitySteps(t, rig, reader),
 		[]string{history, attempt, tied})
 
-	apitest.SeedExec(t, rig.Database, "delete the historical step node", `delete from workflow_nodes where kind = 'step' and id = $1`, attempt)
+	apitest.SeedExec(t, rig.Database, "delete the historical step node", `delete from graph_nodes where kind = 'step' and id = $1`, attempt)
 	if edges := apitest.CountRows(t, rig.Database, `
-		select count(*) from workflow_tuples where from_kind = 'step' and from_id = $1 and kind = 'part_of'
+		select count(*) from graph_tuples where from_kind = 'step' and from_id = $1 and kind = 'part_of'
 			and to_kind = 'issue' and to_id = $2 and asserted`, attempt, rig.Issue.Key); edges != 1 {
 		t.Fatalf("the deleted historical step still needs one ownership edge, got %d", edges)
 	}
@@ -625,7 +625,7 @@ func TestIssueListsExcludePrivatePositionalStepsBeforeCounting(t *testing.T) {
 		privateMerge:   `{"kind": "session", "id": "helper", "act": {"session": "legion-daemon:HID"}}`,
 	} {
 		apitest.SeedExec(t, rig.Database, "a positional record made by an agent of the foreign project",
-			`update workflow_nodes set made_by = $2::text::jsonb where kind = 'step' and id = $1`, id, maker)
+			`update graph_nodes set made_by = $2::text::jsonb where kind = 'step' and id = $1`, id, maker)
 	}
 
 	check := func(login, path string, wantCount int, wantSessions map[string]string) {
@@ -712,7 +712,7 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 		}), http.StatusOK)
 	}
 	apitest.SeedExec(t, rig.Database, "retain the records of the foreign daemon",
-		`update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = any($1)`,
+		`update graph_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = any($1)`,
 		[]string{work, privateSiblingRun})
 	apitest.SeedExec(t, rig.Database, "make the foreign project private", `update projects set visibility = 'private' where key = 'HID'`)
 
@@ -817,7 +817,7 @@ func TestIssueStepsKeepNativeRunWhenItsPositionalRecordBecomesPrivate(t *testing
 		"started_at": apitest.StepStart, "session": positionalSession,
 	}), http.StatusOK)
 	apitest.SeedExec(t, rig.Database, "retain a positional record made by the foreign daemon",
-		`update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = $1`, run)
+		`update graph_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = $1`, run)
 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
@@ -1161,7 +1161,7 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 			"task": "work", "step": 1, "kind": "step", "role": "implementer", "generation": 1, "started_at": apitest.StepStart,
 		}), http.StatusOK)
 		apitest.SeedExec(t, rig.Database, "read a plan version that no longer lists either task", `
-			update workflow_tuples set to_id = '[]'
+			update graph_tuples set to_id = '[]'
 			where from_kind = 'plan' and kind = 'tasks' and to_kind = 'value' and asserted
 				and from_id = (select plan_id from workflow_task_attempts where issue_key = $1 and id = $2)`,
 			key, attempt)
@@ -1274,7 +1274,7 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 	}
 	var taskForm json.RawMessage
 	if err := rig.Database.Pool.QueryRow(t.Context(), `
-		select attributes->'tasks' from workflow_nodes
+		select attributes->'tasks' from graph_nodes
 		where kind = 'plan' and id = (select plan_id from workflow_task_attempts where issue_key = $1 and id = $2::uuid)`,
 		rig.Issue.Key, first).Scan(&taskForm); err != nil {
 		t.Fatalf("read the original plan's tasks: %v", err)
@@ -1303,7 +1303,7 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 			} {
 				t.Run(shape.name, func(t *testing.T) {
 					apitest.SeedExec(t, rig.Database, "select the plan form while preserving saved task versions", `
-						update workflow_nodes set attributes = jsonb_set(attributes, '{tasks}', $3::jsonb)
+						update graph_nodes set attributes = jsonb_set(attributes, '{tasks}', $3::jsonb)
 						where kind = 'plan' and id = (select plan_id from workflow_task_attempts where issue_key = $1 and id = $2::uuid)`,
 						rig.Issue.Key, first, shape.tasks)
 					steps := nativeParitySteps(t, rig, reader)

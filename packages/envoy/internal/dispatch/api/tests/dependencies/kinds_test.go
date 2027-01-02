@@ -93,7 +93,7 @@ func (rig *dependencyRig) graph(t *testing.T) string {
 		select string_agg(line, E'\n' order by line) from (
 			select concat_ws(' ', key, 'under', parent_key, 'priority', priority, 'open', status <> 'done') as line from issues
 			union all select concat_ws(' ', issue_key, kind, target_key) from issue_links
-			union all select concat_ws(' ', id, attributes->>'issue', attributes->>'tasks') from workflow_nodes where kind = 'plan'
+			union all select concat_ws(' ', id, attributes->>'issue', attributes->>'tasks') from graph_nodes where kind = 'plan'
 		) lines`).Scan(&graph); err != nil {
 		t.Fatalf("read the wait graph: %v", err)
 	}

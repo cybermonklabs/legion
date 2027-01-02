@@ -27,8 +27,8 @@ type QualifiedNeedEdge struct {
 func newestPlanOf(set string) string {
 	return `newest as (
 		select distinct on (t.to_id) t.to_id as issue, n.attributes
-		from workflow_tuples t
-		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		from graph_tuples t
+		join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		join issues i on i.key = t.to_id
 		where t.to_kind = '` + KindIssue + `' and t.to_id = any(` + set + `) and t.kind = '` + RelationPartOf + `'
 			and t.from_kind = '` + KindPlan + `' and t.asserted
@@ -72,13 +72,13 @@ var QualifiedNeedsIntoStatement = `with waiters as (
 		select distinct membership.to_id as issue
 		from unnest($1::text[]) target(key)
 		cross join lateral (
-		  select n.id from workflow_nodes n
+		  select n.id from graph_nodes n
 		  where n.kind = '` + KindPlan + `' and n.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
 		      'qualified_needs', jsonb_build_array(jsonb_build_object('issue', target.key)))))
 		  offset 0
 		) naming
 		cross join lateral (
-		  select t.to_id from workflow_tuples t
+		  select t.to_id from graph_tuples t
 		  where t.from_kind = '` + KindPlan + `' and t.from_id = naming.id and t.to_kind = '` + KindIssue + `'
 		    and t.kind = '` + RelationPartOf + `' and t.asserted
 		  offset 0

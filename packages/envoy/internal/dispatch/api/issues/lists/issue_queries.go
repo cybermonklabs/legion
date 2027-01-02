@@ -350,12 +350,12 @@ const (
 
 const issueListLabelFilter = `($5::text[] = '{}' or (cardinality(i.labels) > 0 and translate(i.labels::text, $16::text, $17::text)::text[] @> $5))`
 
-const PriorityMembersLive = `join priority_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = m.priority_id
+const PriorityMembersLive = `join graph_nodes live on live.kind = '` + prioritystore.KindPriority + `' and live.id = m.priority_id
 			and live.state = '` + prioritystore.StateLive + `'`
 
 const IssueListAdvancesJoin = issuekit.IssueAdvancesJoin + ` collate "C"`
 
-const advancesLiveNow = `priority_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
+const advancesLiveNow = `graph_nodes n on n.kind = '` + prioritystore.KindPriority + `' and n.id = newest.to_id
 			and n.state = '` + prioritystore.StateLive + `'`
 
 func issueAdvancesFilterTermsJoining(live string, seen func(alias string) string) string {

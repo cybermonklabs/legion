@@ -73,8 +73,8 @@ func earlierAttestationRead(t *testing.T, q store.Queryer, issue string) []Attes
 		with latest_plans as (
 			select distinct on (p.attributes->>'generation')
 				p.attributes->>'generation' as generation, p.attributes->'tasks' as tasks
-			from workflow_tuples t
-			join workflow_nodes p on p.kind = t.from_kind and p.id = t.from_id
+			from graph_tuples t
+			join graph_nodes p on p.kind = t.from_kind and p.id = t.from_id
 			where t.to_kind = 'issue' and t.to_id = $1 and t.kind = 'part_of'
 				and t.from_kind = 'plan' and t.asserted and $2::text is null
 			order by p.attributes->>'generation', p.made_at desc, p.id desc
@@ -86,11 +86,11 @@ func earlierAttestationRead(t *testing.T, q store.Queryer, issue string) []Attes
 			group by p.generation
 		)
 		select n.id, n.attributes, written.who, written.at
-		from workflow_tuples t
-		join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+		from graph_tuples t
+		join graph_nodes n on n.kind = t.from_kind and n.id = t.from_id
 		left join task_blocks p on p.generation = n.attributes->>'generation'
 		cross join lateral (
-			select v.who, v.at from workflow_tuples v
+			select v.who, v.at from graph_tuples v
 			where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = 'value' and v.asserted
 			order by v.seq desc
 			limit 1

@@ -30,8 +30,8 @@ func collatePriorityIDsAsADeploymentDoes(t *testing.T, database *store.Store) {
 	}
 	for _, statement := range []string{
 		`create collation punctuation_last (provider = icu, locale = 'en-US-u-ka-shifted')`,
-		`alter table priority_tuples alter column to_id type text collate punctuation_last`,
-		`alter table priority_nodes alter column id type text collate punctuation_last`,
+		`alter table graph_tuples alter column to_id type text collate punctuation_last`,
+		`alter table graph_nodes alter column id type text collate punctuation_last`,
 	} {
 		if _, err := database.Pool.Exec(ctx, statement); err != nil {
 			t.Fatalf("hold the priority ids under a deployment's own collation (%s): %v", statement, err)

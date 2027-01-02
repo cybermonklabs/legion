@@ -275,7 +275,7 @@ type patchTx struct {
 }
 
 func (tx *patchTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if strings.Contains(sql, "update workflow_nodes") {
+	if strings.Contains(sql, "update graph_nodes") {
 		tx.patches = append(tx.patches, string(args[2].([]byte)))
 	}
 	return tx.Tx.QueryRow(ctx, sql, args...)
@@ -340,7 +340,7 @@ func TestAWriteSendsTheJSONBytesOfTheValuesItSets(t *testing.T) {
 func holdLaterMember(t *testing.T, pool *store.Pool, kind, id string) {
 	t.Helper()
 	held, err := pool.Exec(t.Context(), `
-		update workflow_nodes set attributes = attributes || $3::jsonb where kind = $1 and id = $2
+		update graph_nodes set attributes = attributes || $3::jsonb where kind = $1 and id = $2
 	`, kind, id, `{"later_release": {"a": 12345678901234567890, "b": [1.50, null]}}`)
 	if err != nil || held.RowsAffected() != 1 {
 		t.Fatalf("give %s %s a member of a later release: %d rows, %v", kind, id, held.RowsAffected(), err)
@@ -350,7 +350,7 @@ func holdLaterMember(t *testing.T, pool *store.Pool, kind, id string) {
 func storedAttributes(t *testing.T, pool *store.Pool, kind, id string) (attributes, version string) {
 	t.Helper()
 	if err := pool.QueryRow(t.Context(), `
-		select attributes::text, xmin::text from workflow_nodes where kind = $1 and id = $2
+		select attributes::text, xmin::text from graph_nodes where kind = $1 and id = $2
 	`, kind, id).Scan(&attributes, &version); err != nil {
 		t.Fatalf("read the attributes of %s %s: %v", kind, id, err)
 	}

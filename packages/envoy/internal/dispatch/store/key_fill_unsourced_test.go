@@ -310,9 +310,7 @@ func TestTheKeyFillEndsBesideAVectorOfAKindThatNobodyWrites(t *testing.T) {
 func TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark(t *testing.T) {
 	t.Parallel()
 	database, classes := openLateLinkStore(t)
-	changeRow(t, database, `insert into priority_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('list', 'standing', 'list', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`)
-	keyRows(t, database, classes, "graph_nodes", "priority_nodes")
+	keyRows(t, database, classes, "graph_nodes")
 	const reviewed = "6e000000-0000-4000-8000-00000000000e"
 	want := map[string]int64{"messages": 1, "message_deliveries": 0}
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {

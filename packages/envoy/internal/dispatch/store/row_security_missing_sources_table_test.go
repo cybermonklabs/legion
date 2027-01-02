@@ -113,7 +113,7 @@ const (
 	storedFirst = "each writer stores the item first, in the same transaction"
 )
 
-var linksWithTheirOwnRule = []string{"block_refs", "graph_tuples", "refs", "workflow_tuples"}
+var linksWithTheirOwnRule = []string{"block_refs", "graph_tuples", "refs"}
 
 var columnAlone = regexp.MustCompile(`^p\.(\w+) = t\.(\w+)$`)
 

@@ -59,12 +59,12 @@ const (
 	issueListAdvancingStatement = `
 		with recursive stated as (
 			select distinct on (t.from_id, t.to_id) t.from_id as key, t.to_id as priority, t.asserted
-			from priority_tuples t
+			from graph_tuples t
 			where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority'
 			order by t.from_id, t.to_id, t.seq desc
 		), live as (
 			select s.key, s.priority from stated s
-			join priority_nodes n on n.kind = 'priority' and n.id = s.priority and n.state = 'live'
+			join graph_nodes n on n.kind = 'priority' and n.id = s.priority and n.state = 'live'
 			where s.asserted
 		), spread as (
 			select key, priority, 0 as depth from live
@@ -240,13 +240,13 @@ const privateProjectStatement = `
 		where a.depth < $5
 	), stated as (
 		select distinct on (t.from_id) t.from_id as key, t.asserted
-		from priority_tuples t
+		from graph_tuples t
 		where t.from_kind = 'issue' and t.kind = 'advances' and t.to_kind = 'priority' and t.to_id = $3
 		order by t.from_id, t.seq desc
 	), advancing as (
 		select a.project from above a join stated s on s.key = a.at
 		where s.asserted and exists (
-			select 1 from priority_nodes n where n.kind = 'priority' and n.id = $3 and n.state = 'live')
+			select 1 from graph_nodes n where n.kind = 'priority' and n.id = $3 and n.state = 'live')
 	), resolving as (
 		select distinct on (a.key) a.project, a.at_priority
 		from above a where a.priority is null and a.at_priority is not null

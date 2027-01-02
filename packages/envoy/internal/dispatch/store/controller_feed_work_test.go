@@ -74,7 +74,7 @@ func TestControllerFeedTriggersOnlyReadPriorityRelationsForFanout(t *testing.T) 
 			var plannedFeeds bool
 			if err := tx.QueryRow(ctx, `
 				select exists (select from pg_locks where pid = pg_backend_pid() and granted
-					and relation = 'public.priority_tuples'::regclass and mode = 'AccessShareLock')`).Scan(&plannedFeeds); err != nil {
+					and relation = 'public.graph_tuples'::regclass and mode = 'AccessShareLock')`).Scan(&plannedFeeds); err != nil {
 				t.Fatal(err)
 			}
 			if plannedLocks != test.wantPriority || plannedFeeds != test.wantPriority {

@@ -473,7 +473,7 @@ func (r *returnedRows) TraceBatchQuery(ctx context.Context, conn *pgx.Conn, data
 func (*returnedRows) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 func readsRunNodes(statement returnedStatement) bool {
-	return strings.Contains(statement.sql, "workflow_nodes") &&
+	return strings.Contains(statement.sql, "graph_nodes") &&
 		(strings.Contains(statement.sql, "kind = '"+workflowstore.KindStep+"'") ||
 			strings.Contains(statement.sql, "workflow_step_order") ||
 			slices.ContainsFunc(statement.args, func(arg any) bool { return arg == workflowstore.KindStep }))
@@ -554,7 +554,7 @@ func TestIssueListIncludeStepsTakesFromTheDatabaseOnlyTheRunsItSends(t *testing.
 		}
 		var visits float64
 		for _, node := range explaintest.Nodes(t, explaintest.OnePlan(t, plan)) {
-			if node.Relation == "workflow_nodes" {
+			if node.Relation == "graph_nodes" {
 				visits += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
 			}
 		}

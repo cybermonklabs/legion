@@ -36,14 +36,14 @@ func DependentTaskPlansOfSources(ctx context.Context, q store.Queryer, sources [
 		select distinct source.key collate "C", membership.to_id collate "C"
 		from unnest($1::text[]) source(key)
 		cross join lateral (
-		  select n.id from workflow_nodes n
+		  select n.id from graph_nodes n
 		  where n.kind = '`+KindPlan+`' and n.attributes @> any(array[
 		    jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
 		        'qualified_needs', jsonb_build_array(jsonb_build_object('issue', source.key))))),
 		    jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object('child_issue', source.key)))])
 		  offset 0
 		) naming
-		join workflow_tuples membership on membership.from_id = naming.id
+		join graph_tuples membership on membership.from_id = naming.id
 		where membership.from_kind = '`+KindPlan+`' and membership.to_kind = '`+KindIssue+`'
 		  and membership.kind = '`+RelationPartOf+`' and membership.asserted
 		order by 1, 2`, sources)

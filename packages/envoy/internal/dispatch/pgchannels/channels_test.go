@@ -101,7 +101,7 @@ var entries = map[string]entry{
 	},
 	"dispatch_workflow_runs": {
 		sends: []string{"{strconv.FormatInt(written.newest, 10)}"}, form: rowNumber,
-		why: "the number of a new workflow_tuples row, from one counter for all projects",
+		why: "the number of a new graph_tuples row, from one counter for all projects",
 	},
 
 	"dispatch_doc_awareness": {

@@ -515,7 +515,7 @@ func TestArchitectPlanWritersReplaySelectedLegacyModelConflict(t *testing.T) {
 			initial := apitest.DecodeBody[model.PlanRecord](t, apitest.WantStatus(t, "select the plan used by the legacy fixture",
 				put(id, body), http.StatusOK))
 			apitest.SeedExec(t, rig.Database, "restore the pre-validation model in the stored selection", `
-				update workflow_nodes
+				update graph_nodes
 				set attributes = jsonb_set(attributes, '{tasks,1,model}', to_jsonb('fixture-b'::text))
 				where kind = 'plan' and id = $1`, id)
 			tasks[1].Model = "fixture-b"

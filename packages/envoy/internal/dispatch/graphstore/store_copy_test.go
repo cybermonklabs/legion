@@ -639,12 +639,7 @@ func TestTheCopyKnowsEachKindOfAWorkRecord(t *testing.T) {
 		kinds = append(kinds, old.kinds...)
 	}
 	slices.Sort(kinds)
-	var want []string
-	for _, each := range workRecordTypes {
-		want = append(want, each.Kind())
-	}
-	slices.Sort(want)
-	if !slices.Equal(kinds, want) {
-		t.Errorf("the copy reads the kinds %v, and the work records have %v", kinds, want)
+	if !slices.Equal(kinds, store.WorkRecordKinds[:]) {
+		t.Errorf("the copy reads the kinds %v, and the work records have %v", kinds, store.WorkRecordKinds)
 	}
 }
