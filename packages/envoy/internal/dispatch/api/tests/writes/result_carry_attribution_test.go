@@ -20,7 +20,7 @@ func TestACarryUsesTheWritersStoredPullRequestAttribution(t *testing.T) {
 		ownHeldBoth, mixed, denied             bool
 	}{
 		{name: "linked-former-heads", repo: "acme/a-carry-linked", state: "open", commitRepo: "acme/a-carry-linked"},
-		{name: "first-repository-wins", repo: "acme/a-carry-linked", state: "open", commitRepo: "acme/a-carry-linked", ownHeldBoth: true},
+		{name: "ambiguous-between-two-pulls", repo: "acme/a-carry-linked", state: "open", ownHeldBoth: true},
 		{name: "parent-former-heads", repo: "acme-upstream/widgets", readVia: ownRepo, state: "open"},
 		{name: "merged-linked-former-heads", repo: "acme/a-carry-linked", state: "merged", commitRepo: "acme/a-carry-linked"},
 		{name: "closed-unmerged", repo: "acme/a-carry-linked", state: "closed", denied: true},
@@ -67,6 +67,9 @@ func TestACarryUsesTheWritersStoredPullRequestAttribution(t *testing.T) {
 				target = apitest.FormerB
 			} else {
 				ranges.Confirm(t, rig.Database, row.repo, 80, apitest.FormerA, head)
+				if row.ownHeldBoth {
+					want, wantRows = apitest.CallAnswers(http.StatusConflict, "CARRY_RANGE_NOT_CONFIRMED"), 0
+				}
 			}
 			before := calls.Load()
 			apitest.RequireCall(t, row.name, rig.MakeCall(t, rig.class, "dispatch_result", map[string]any{
@@ -79,7 +82,7 @@ func TestACarryUsesTheWritersStoredPullRequestAttribution(t *testing.T) {
 				where issue_key = $1 and commit_sha = $2`, issue, target); got != wantRows {
 				t.Errorf("the carry stored %d results, want %d", got, wantRows)
 			}
-			if !row.denied {
+			if !row.denied && !row.ownHeldBoth {
 				var repo, from string
 				if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(commit_repo, ''), carried_from
 					from check_results where issue_key = $1 and commit_sha = $2`, issue, target).Scan(&repo, &from); err != nil {

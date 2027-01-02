@@ -28,7 +28,7 @@ import (
 // only a report of a task that produces the work, refuses the tester too.
 func TestTheImplementerCannotCarryAPassToItsOwnMergeOfMain(t *testing.T) {
 	t.Parallel()
-	r := newApprovalCommitRig(t)
+	r := newApprovalCommitRigWith(t, true)
 	f := r.f
 	r.readHead(t, r.forward, "main")
 	r.useRangeWorkerForResultWrites()
@@ -56,6 +56,7 @@ func TestTheImplementerCannotCarryAPassToItsOwnMergeOfMain(t *testing.T) {
 	if recorded.CommitSHA != r.forward || recorded.Verdict != "pass" || recorded.Session != "session-approval-tester" {
 		t.Fatalf("the tester's carry is %+v (%s); want a pass at %s by session-approval-tester", recorded, carried.Body, r.forward)
 	}
+	r.requireGate(t, "after the tester records the carry at the first merge", r.forward, true)
 
 	t.Run("later_source_keeps_its_implementer", func(t *testing.T) {
 		r.Settle(t)

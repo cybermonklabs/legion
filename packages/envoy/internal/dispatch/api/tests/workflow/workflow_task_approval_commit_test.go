@@ -997,7 +997,9 @@ func TestManualResultSourcesAcrossDestinationMerges(t *testing.T) {
 				if err == nil || got.Read || got.AcceptancePassed {
 					t.Fatalf("gate counted acceptance before the destination could be read: %+v, err=%v", got, err)
 				}
-				f.RequireStoredDecision(t, bReceipt, "pass")
+				if _, decision := r.reportRow(t, bReceipt); decision != "pass" {
+					t.Fatalf("an unread destination changed the producer's stored decision to %q, want pass", decision)
+				}
 				r.setRangeBase(t, apitest.StrayCommit)
 				t.Run("refuse_unreadable_range", func(t *testing.T) {
 					r.refuseRangeCarry(t, tester, b, c)
@@ -1028,7 +1030,9 @@ func TestManualResultSourcesAcrossDestinationMerges(t *testing.T) {
 					t.Fatalf("gate at %s after merging main into a release pull = %+v, err=%v, want the delivery head refused", c, got, err)
 				}
 				r.Settle(t)
-				f.RequireStoredDecision(t, bReceipt, "stale")
+				if _, decision := r.reportRow(t, bReceipt); decision != "stale" {
+					t.Fatalf("merging the wrong destination left the producer's stored decision %q, want stale", decision)
+				}
 				r.requireRangeResultCount(t, c, 0)
 				return
 			}

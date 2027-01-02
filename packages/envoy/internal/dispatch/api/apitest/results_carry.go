@@ -109,6 +109,10 @@ func (f *CarryRanges) GitHub(other http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		if repoPath, found := strings.CutPrefix(r.URL.Path, "/repos/"); r.Method == http.MethodGet && found {
+			if f.listsFormerHead(repoPath) {
+				fmt.Fprint(w, `[]`)
+				return
+			}
 			repo, installation := strings.CutSuffix(repoPath, "/installation")
 			id := TestRepositoryIDOf(repo)
 			f.mu.RLock()
@@ -116,7 +120,7 @@ func (f *CarryRanges) GitHub(other http.HandlerFunc) http.HandlerFunc {
 			f.mu.RUnlock()
 			allowed := known && registered == repo
 			if allowed && installation {
-				fmt.Fprintf(w, `{"id":%d,"app_slug":"dispatch-carry-fixture","permissions":{"contents":"read"}}`, carryInstallationID)
+				fmt.Fprintf(w, `{"id":%d,"app_slug":"dispatch-carry-fixture","permissions":{"contents":"read","pull_requests":"read"}}`, carryInstallationID)
 				return
 			}
 			if allowed {
@@ -126,6 +130,22 @@ func (f *CarryRanges) GitHub(other http.HandlerFunc) http.HandlerFunc {
 		}
 		other(w, r)
 	}
+}
+
+func (f *CarryRanges) listsFormerHead(path string) bool {
+	repo, commitPath, found := strings.Cut(path, "/commits/")
+	sha, list := strings.CutSuffix(commitPath, "/pulls")
+	if !found || !list {
+		return false
+	}
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	for r := range f.ranges {
+		if r.repo == repo && r.from == sha {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *CarryRanges) mintContentsToken(w http.ResponseWriter, r *http.Request) {
@@ -138,9 +158,9 @@ func (f *CarryRanges) mintContentsToken(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
-	if len(req.RepositoryIDs) == 0 && maps.Equal(req.Permissions, map[string]string{"contents": "read"}) {
+	if len(req.RepositoryIDs) == 0 && maps.Equal(req.Permissions, map[string]string{"contents": "read", "pull_requests": "read"}) {
 		w.WriteHeader(http.StatusCreated)
-		fmt.Fprintf(w, `{"token":"carry-fixture-installation","expires_at":%q,"permissions":{"contents":"read"}}`, expires)
+		fmt.Fprintf(w, `{"token":"carry-fixture-installation","expires_at":%q,"permissions":{"contents":"read","pull_requests":"read"}}`, expires)
 		return
 	}
 	if len(req.RepositoryIDs) != 1 || !maps.Equal(req.Permissions, map[string]string{"contents": "read"}) {

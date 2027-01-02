@@ -1232,6 +1232,9 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 					"ref": "refs/heads/main", "object": map[string]string{"sha": apitest.OriginalPullBaseCommit, "type": "commit"},
 				})
 			})
+			rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/commits/"+first+"/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				core.WriteJSON(w, http.StatusOK, []any{})
+			})
 			if origin == "opening" {
 				rig.Github.Answer(http.MethodGet, "/repos/acme/widgets/issues/73", func(w http.ResponseWriter, _ *http.Request) {
 					fmt.Fprint(w, `{"number":73,"repository_url":"https://api.github.com/repos/acme/widgets","pull_request":{"url":"https://api.github.com/repos/acme/widgets/pulls/73"}}`)
@@ -1445,10 +1448,12 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 					apitest.TakeTaskBody(f.Team, uuid.NewString(), held.ReadinessRevision)), http.StatusConflict, "RUN_REPORT_CONFLICT")
 				apitest.RequireRefused(t, rig.Submit(t, attempt, binding, checker, facts(next)), http.StatusConflict, "RUN_REPORT_CONFLICT")
 			})
-			if got := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue.Key), proof); got.PassStands.Answer != model.PassStandsNo ||
-				len(got.Results) != 1 || got.Results[0].ID != firstResult {
-				t.Errorf("after the push the new head has an unassigned result or the old pass stands: %+v", got)
-			}
+			t.Run("old_result_does_not_count_at_latest_head", func(t *testing.T) {
+				got := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue.Key), proof)
+				if got.PassStands.Answer != model.PassStandsNo || len(got.Results) != 1 || got.Results[0].ID != firstResult {
+					t.Errorf("after the push the old result is %+v with %d result rows, want no pass and the original row", *got.PassStands, len(got.Results))
+				}
+			})
 			assertGate("after the ordinary push", first, false)
 			assertGate("at the current head before renewing the assignment", next, false)
 
