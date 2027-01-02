@@ -18,7 +18,7 @@ type TaskLaunchExecutionClient interface {
 }
 
 // TaskHandbackClient gives a held task back open in one Dispatch write, after its team stops before
-// the one launch it reserved starts. The act is the open of the task with the hand_back member.
+// the one launch it reserved starts.
 type TaskHandbackClient interface {
 	HandBackTaskRelease(context.Context, string, string, TaskReleaseHandback) (TaskRelease, error)
 }
@@ -27,22 +27,10 @@ type TaskHandbackClient interface {
 // binding differ from what the team names. Dispatch wrote nothing.
 const taskHandbackMismatchCode = "TASK_HANDBACK_MISMATCH"
 
-// taskReleaseConflictCode is Dispatch's refusal of a task release whose state differs. A Dispatch
-// that serves the hand back never answers it to the act while the team holds the task.
-const taskReleaseConflictCode = "RUN_REPORT_CONFLICT"
-
 // HandbackMismatch reports whether Dispatch refused a hand back because its held state differs.
 func HandbackMismatch(err error) bool {
 	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == taskHandbackMismatchCode
-}
-
-// HandbackUnread reports whether Dispatch answered a hand back with RUN_REPORT_CONFLICT. A Dispatch
-// that predates the act ignores the hand_back member and reads a plain open, which it refuses so
-// for a task the team holds open under another release. Dispatch did not run the hand back.
-func HandbackUnread(err error) bool {
-	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == taskReleaseConflictCode
 }
 
 type WorkflowSnapshotReader interface {
@@ -69,26 +57,49 @@ type TaskPlanClient interface {
 }
 
 type TaskPlanWrite struct {
-	Generation        uint64 `json:"generation"`
-	Source            string `json:"source"`
-	Group             string `json:"plan_group,omitempty"`
-	PreviousVersion   *int   `json:"previous_version,omitempty"`
-	PassesOverVersion *int   `json:"passes_over_version,omitempty"`
-	PlanAttempt       string `json:"plan_attempt,omitempty"`
-	ArchitectSession  string `json:"architect_session,omitempty"`
+	Generation        uint64
+	Source            string
+	Group             string
+	PreviousVersion   *int
+	PassesOverVersion *int
+	PlanAttempt       string
+	ArchitectSession  string
 	*PlanDocument
-	Tasks         []WorkflowTask                `json:"tasks"`
-	Cancellations []report.PlanTaskCancellation `json:"cancellations,omitempty"`
-	Transfers     []report.PlanTaskTransfer     `json:"transfers,omitempty"`
-	Archives      []report.TaskArchive          `json:"archives,omitempty"`
+	Tasks         []WorkflowTask
+	Cancellations []report.PlanTaskCancellation
+	Transfers     []report.PlanTaskTransfer
+	Archives      []report.TaskArchive
+}
+
+func (p TaskPlanWrite) selection(id string) report.PlanSelection {
+	generation := int64(p.Generation)
+	selection := report.PlanSelection{ID: id, PlanWrite: report.PlanWrite{
+		Generation: &generation, Source: &p.Source, PlanGroup: p.Group,
+		PreviousVersion: p.PreviousVersion, PassesOverVersion: p.PassesOverVersion,
+		PlanAttempt: p.PlanAttempt, ArchitectSession: p.ArchitectSession,
+		Tasks:         make([]report.PlanTaskInput, 0, len(p.Tasks)),
+		Cancellations: p.Cancellations, Transfers: p.Transfers, Archives: p.Archives,
+	}}
+	if p.PlanDocument != nil {
+		selection.ArtifactID, selection.Version = &p.ArtifactID, &p.Version
+	}
+	for _, task := range p.Tasks {
+		input := report.PlanTaskInput{
+			ID: task.ID, BlockID: task.BlockID, Role: task.Role, Type: task.Type, Agent: task.Agent, Model: task.Model,
+			Attests: task.Attests, Workspace: task.Workspace, Merges: task.Merges, Repository: task.Repository,
+			PullRequest: task.PullRequest, ChildIssue: task.ChildIssue, FixesDefect: task.FixesDefect,
+		}
+		if task.Needs != nil {
+			input.Needs = &task.Needs
+		}
+		selection.Tasks = append(selection.Tasks, input)
+	}
+	return selection
 }
 
 func (c *HTTPClient) PutTaskPlan(ctx context.Context, issue, id string, plan TaskPlanWrite) (WorkflowPlan, error) {
 	var selected WorkflowPlan
-	err := c.request(ctx, http.MethodPut, workflowIssuePath(issue)+"/plans/"+url.PathEscape(id), struct {
-		TaskPlanWrite
-		Actor actor `json:"actor"`
-	}{TaskPlanWrite: plan, Actor: c.actor(issue)}, &selected)
+	err := c.request(ctx, http.MethodPut, internalIssuePath(issue)+"/plan", plan.selection(id), &selected)
 	ownerSelected := plan.Source == "default" && selected.Source == "owner" && selected.Generation >= int64(plan.Generation)
 	if err == nil && !ownerSelected && (selected.ID != id || selected.Generation != int64(plan.Generation)) {
 		err = fmt.Errorf("Dispatch returned another task plan for %s", issue)
@@ -515,42 +526,22 @@ type TaskGrant struct {
 }
 
 type TaskReleaseClose struct {
-	TeamRun   string `json:"team_run,omitempty"`
-	Attempt   string `json:"attempt,omitempty"`
-	ReleaseID string `json:"release_id,omitempty"`
-}
-
-type TaskReleaseOpen struct {
-	TeamRun   string               `json:"team_run,omitempty"`
-	ReleaseID string               `json:"release_id"`
-	Ended     []TaskLaunchEnd      `json:"ended"`
-	HandBack  *report.TaskHandback `json:"hand_back,omitempty"`
-}
-
-// TaskReleaseHandback names the five fields of a hand back: HandBackTaskRelease sends them as an
-// open with an empty ended list and the hand_back member.
-type TaskReleaseHandback struct {
 	TeamRun   string
 	Attempt   string
-	Launch    uint64
-	BindingID string
 	ReleaseID string
 }
 
-type TaskRelease struct {
-	Task              string          `json:"task"`
-	ReleaseID         string          `json:"release_id"`
-	ClosedAt          *time.Time      `json:"closed_at"`
-	Launches          []TaskLaunchEnd `json:"launches"`
-	RetiredWithoutEnd []TaskLaunchEnd `json:"retired_without_end,omitempty"`
-	ScopeEndCensus    bool            `json:"scope_end_census,omitempty"`
+type TaskReleaseOpen struct {
+	TeamRun   string
+	ReleaseID string
+	Ended     []TaskLaunchEnd
 }
 
-type TaskLaunchEnd struct {
-	Attempt   string `json:"attempt"`
-	Number    uint64 `json:"number"`
-	BindingID string `json:"binding_id,omitempty"`
-}
+type TaskReleaseHandback = report.TaskHandBackInput
+
+type TaskRelease = report.TaskRelease
+
+type TaskLaunchEnd = report.LaunchEnd
 
 type OutsideTaskGrant struct {
 	Issue     string `json:"issue"`
@@ -651,10 +642,10 @@ func (c *HTTPClient) TakeTask(ctx context.Context, issue, task string, take Task
 
 func (c *HTTPClient) PutTaskLaunchExecution(ctx context.Context, issue, attempt string, launch uint64, execution report.LaunchExecution) error {
 	if execution.ScopeEnd == nil {
-		return c.request(ctx, http.MethodPut, workflowLaunchPath(issue, attempt, launch)+"/execution", execution, nil)
+		return c.request(ctx, http.MethodPut, internalLaunchPath(issue, attempt, launch)+"/execution", execution, nil)
 	}
 	var receipt report.LaunchExecutionReceipt
-	if err := c.request(ctx, http.MethodPut, workflowLaunchPath(issue, attempt, launch)+"/execution", execution, &receipt); err != nil {
+	if err := c.request(ctx, http.MethodPut, internalLaunchPath(issue, attempt, launch)+"/execution", execution, &receipt); err != nil {
 		return err
 	}
 	proof, answer := execution.ScopeEnd, receipt.ScopeEnd
@@ -716,7 +707,7 @@ func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch
 	headers.Set("X-Dispatch-Task-Session", session)
 	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
 	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
-	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?task=" + url.QueryEscape(launch.Task)
+	path := internalLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?task=" + url.QueryEscape(launch.Task)
 	payload, _, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
 	if err != nil {
 		return TaskLaunchWord{}, err
@@ -729,27 +720,26 @@ func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch
 }
 
 func (c *HTTPClient) CloseTaskRelease(ctx context.Context, issue, task string, close TaskReleaseClose) (TaskRelease, error) {
-	return c.taskRelease(ctx, issue, task, "close", close)
-}
-
-func (c *HTTPClient) OpenTaskRelease(ctx context.Context, issue, task string, open TaskReleaseOpen) (TaskRelease, error) {
-	return c.taskRelease(ctx, issue, task, "open", open)
-}
-
-// HandBackTaskRelease asks for the hand-back act: the task's open with the hand_back member. A
-// Dispatch that predates the act ignores the member; see HandbackUnread.
-func (c *HTTPClient) HandBackTaskRelease(ctx context.Context, issue, task string, handback TaskReleaseHandback) (TaskRelease, error) {
-	return c.taskRelease(ctx, issue, task, "open", TaskReleaseOpen{
-		TeamRun: handback.TeamRun, ReleaseID: handback.ReleaseID, Ended: []TaskLaunchEnd{},
-		HandBack: &report.TaskHandback{Attempt: handback.Attempt, Launch: int64(handback.Launch), BindingID: handback.BindingID},
+	return c.writeTask(ctx, issue, task, "release", report.TaskReleaseInput{
+		State: report.TaskClosed, TeamRun: close.TeamRun, Attempt: close.Attempt, ReleaseID: close.ReleaseID,
 	})
 }
 
-func (c *HTTPClient) taskRelease(ctx context.Context, issue, task, operation string, input any) (TaskRelease, error) {
+func (c *HTTPClient) OpenTaskRelease(ctx context.Context, issue, task string, open TaskReleaseOpen) (TaskRelease, error) {
+	return c.writeTask(ctx, issue, task, "release", report.TaskReleaseInput{
+		State: report.TaskOpened, TeamRun: open.TeamRun, ReleaseID: open.ReleaseID, Ended: open.Ended,
+	})
+}
+
+func (c *HTTPClient) HandBackTaskRelease(ctx context.Context, issue, task string, handback TaskReleaseHandback) (TaskRelease, error) {
+	return c.writeTask(ctx, issue, task, "hand-back", handback)
+}
+
+func (c *HTTPClient) writeTask(ctx context.Context, issue, task, act string, input any) (TaskRelease, error) {
 	var released TaskRelease
-	err := c.request(ctx, http.MethodPost, workflowIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/release/"+operation, input, &released)
+	err := c.request(ctx, http.MethodPost, internalIssuePath(issue)+"/tasks/"+url.PathEscape(task)+"/"+act, input, &released)
 	if err == nil && (released.Task != task || released.ReleaseID == "") {
-		err = fmt.Errorf("Dispatch returned another %s result for %s task %s", operation, issue, task)
+		err = fmt.Errorf("Dispatch returned another %s result for %s task %s", act, issue, task)
 	}
 	return released, err
 }

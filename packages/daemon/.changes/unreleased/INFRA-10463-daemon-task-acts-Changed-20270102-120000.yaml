@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The daemon ends a wait and a launch, releases a task and hands it back, settles a report, records how a launch ran,
+  reads whether a launch may still work, and selects the plan of an issue under Dispatch's `/api/internal`.
+  It needs a Dispatch that serves these eight calls. At an older one each write waits and is sent again, and a task that
+  a stopped team gives back before it started stays as it is. Before, the daemon closed such a task, and the architect
+  of the task was told of a stop.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-10463

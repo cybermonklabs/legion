@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -82,7 +81,7 @@ type liveDispatch struct {
 	closeRecords      map[string]dispatch.CloseRecord
 	closeRefusals     map[string][]liveCloseRefusal
 	workflows         map[string]dispatch.WorkflowSnapshot
-	taskPlans         map[string][]dispatch.TaskPlanWrite
+	taskPlans         map[string][]dispatch.WorkflowPlan
 	runLaunches       map[string]map[string][]liveRunLaunch
 	refusesWorkflow   map[string]bool
 	refusesListings   bool
@@ -151,7 +150,7 @@ func (b *liveDispatch) rootWorkflow(key string) dispatch.WorkflowSnapshot {
 			BlockedBy: slices.Clone(issue.blockedBy)}}
 }
 
-func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.ResponseWriter) {
+func (b *liveDispatch) takeTaskPlan(key string, req *http.Request, w http.ResponseWriter) {
 	b.mu.Lock()
 	_, held := b.issues[key]
 	_, shown := b.workflows[key]
@@ -160,18 +159,17 @@ func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.Re
 		answerRefusal(w, http.StatusNotFound, dispatch.IssueNotFound, "issue not found")
 		return
 	}
-	var write dispatch.TaskPlanWrite
-	if err := json.NewDecoder(req.Body).Decode(&write); err != nil {
-		b.t.Errorf("decode the task plan write %s of %s: %v", id, key, err)
-		http.Error(w, err.Error(), http.StatusBadRequest)
+	var selected dispatch.WorkflowPlan
+	if err := json.NewDecoder(req.Body).Decode(&selected); err != nil || selected.ID == "" {
+		b.t.Errorf("the task plan write of %s is %+v (%v), want a plan that names its id", key, selected, err)
+		answerRefusal(w, http.StatusBadRequest, steprecord.CodePlanInput, "a plan write names the id of its plan")
 		return
 	}
 	b.mu.Lock()
 	if b.taskPlans == nil {
-		b.taskPlans = map[string][]dispatch.TaskPlanWrite{}
+		b.taskPlans = map[string][]dispatch.WorkflowPlan{}
 	}
-	b.taskPlans[key] = append(b.taskPlans[key], write)
-	selected := dispatch.WorkflowPlan{ID: id, Generation: int64(write.Generation), Source: write.Source, Group: write.Group, Tasks: write.Tasks}
+	b.taskPlans[key] = append(b.taskPlans[key], selected)
 	if held, kept := b.selectedPlans[key]; !kept || held.Generation <= selected.Generation {
 		if b.selectedPlans == nil {
 			b.selectedPlans = map[string]dispatch.WorkflowPlan{}
@@ -180,11 +178,11 @@ func (b *liveDispatch) takeTaskPlan(key, id string, req *http.Request, w http.Re
 	}
 	b.mu.Unlock()
 	if err := json.NewEncoder(w).Encode(selected); err != nil && !clientGone(req, err) {
-		b.t.Errorf("write the task plan %s of %s: %v", id, key, err)
+		b.t.Errorf("write the task plan %s of %s: %v", selected.ID, key, err)
 	}
 }
 
-func (b *liveDispatch) taskPlansOf(key string) []dispatch.TaskPlanWrite {
+func (b *liveDispatch) taskPlansOf(key string) []dispatch.WorkflowPlan {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return slices.Clone(b.taskPlans[key])
@@ -553,7 +551,9 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/steps/"):
 		b.putStep(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/steps/"), req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/plans/"):
-		b.takePlan(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/plans/"), req, w)
+		b.putPlan(key, strings.TrimPrefix(path, "/api/v2/issues/"+key+"/plans/"), req, w)
+	case req.Method == http.MethodPut && key != "" && path == "/api/internal/issues/"+key+"/plan":
+		b.takeTaskPlan(key, req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/internal/issues/"+key+"/attestations/"):
 		b.putAttestation(key, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/internal/issues/"+key+"/workflow" && b.showsWorkflow(key):
@@ -562,11 +562,9 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		b.answerWorkflow(key, req, w)
 	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/internal/issues/") && isRunLaunchPath(path, key):
 		b.bindRunLaunch(key, path, req, w)
-	case req.Method == http.MethodDelete && key != "" && strings.HasPrefix(path, "/api/v2/issues/") && isRunLaunchPath(path, key):
-		b.retireRunLaunch(key, path, req, w)
-	case req.Method == http.MethodPut && key != "" && strings.HasPrefix(path, "/api/v2/issues/"+key+"/runs/") &&
-		strings.Contains(path, "/report-applications/"):
-		_, _ = io.WriteString(w, `{}`)
+	case req.Method == http.MethodPost && key != "" && strings.HasPrefix(path, "/api/internal/issues/") &&
+		strings.HasSuffix(path, "/end") && isRunLaunchPath(strings.TrimSuffix(path, "/end"), key):
+		b.endRunLaunch(key, strings.TrimSuffix(path, "/end"), req, w)
 	case req.Method == http.MethodPost && key != "" && path == "/api/v2/issues/"+key+"/close":
 		b.takeCloseRequest(key, req, w)
 	case req.Method == http.MethodGet && key != "" && path == "/api/v2/issues/"+key+"/close":
@@ -609,27 +607,22 @@ func (b *liveDispatch) serveRunReport(issue string, w http.ResponseWriter, req *
 			return true
 		}
 		_ = answer.Encode(receipt)
-	case !internal && req.Method == http.MethodPut && (strings.HasPrefix(route, "report-applications/") || strings.HasPrefix(route, "report-returns/")):
-		action, id, _ := strings.Cut(route, "/")
+	case internal && req.Method == http.MethodPost && strings.HasPrefix(route, "reports/") && strings.HasSuffix(route, "/settle"):
+		id := strings.TrimSuffix(strings.TrimPrefix(route, "reports/"), "/settle")
 		receipt := b.reportReceipts[id]
 		if receipt.ID == "" || receipt.Issue != issue || receipt.Run != run {
 			missing()
 			return true
 		}
-		if action == "report-applications" {
-			receipt.Status = report.Applied
-		} else {
-			var returned struct {
-				Reason string `json:"reason"`
-			}
-			if err := json.NewDecoder(req.Body).Decode(&returned); err != nil || returned.Reason == "" {
-				answerRefusal(w, http.StatusBadRequest, "RUN_REPORT_INPUT", "a report return requires a reason")
-				return true
-			}
-			receipt.Status, receipt.Reason = report.Returned, returned.Reason
+		var settled report.Settlement
+		if err := json.NewDecoder(req.Body).Decode(&settled); err != nil ||
+			settled.State != report.Applied && (settled.State != report.Returned || settled.Reason == "") {
+			answerRefusal(w, http.StatusBadRequest, "RUN_REPORT_INPUT", "a report is applied, or returned with a reason")
+			return true
 		}
+		receipt.Status, receipt.Reason = settled.State, settled.Reason
 		b.reportReceipts[id] = receipt
-		_ = answer.Encode(struct{}{})
+		_ = answer.Encode(receipt)
 	default:
 		return false
 	}
@@ -1099,25 +1092,6 @@ func setOnce(nodes map[string]map[string]any, key, id string, write map[string]a
 	return stored
 }
 
-func (b *liveDispatch) takePlan(key, id string, req *http.Request, w http.ResponseWriter) {
-	body, err := io.ReadAll(req.Body)
-	var plan map[string]any
-	if err == nil {
-		err = json.Unmarshal(body, &plan)
-	}
-	if err != nil {
-		b.t.Errorf("decode the plan %s of %s: %v", id, key, err)
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	req.Body = io.NopCloser(bytes.NewReader(body))
-	if liveTaskForm(plan) {
-		b.takeTaskPlan(key, id, req, w)
-		return
-	}
-	b.putPlan(key, id, req, w)
-}
-
 func (b *liveDispatch) putPlan(key, id string, req *http.Request, w http.ResponseWriter) {
 	write, ok := b.daemonWrite(key, "a plan", req, w)
 	if !ok {
@@ -1237,16 +1211,13 @@ func internalPath(path string) string {
 	return strings.Replace(path, "/api/v2/", "/api/internal/", 1)
 }
 
-func calledLaunchPath(req *http.Request) (path string, execution bool) {
-	path, execution = strings.CutSuffix(req.URL.Path, "/execution")
-	if req.Method != http.MethodPut || execution {
-		return path, execution
+func calledLaunchPath(req *http.Request) (path, act string) {
+	for _, act := range []string{"execution", "end"} {
+		if path, named := strings.CutSuffix(req.URL.Path, "/"+act); named {
+			return path, act
+		}
 	}
-	rest, internal := strings.CutPrefix(path, "/api/internal/")
-	if !internal {
-		return "", false
-	}
-	return "/api/v2/" + rest, false
+	return req.URL.Path, ""
 }
 
 func (b *liveDispatch) placeParked(key, status, primary string) {
@@ -1809,7 +1780,7 @@ func (b *liveDispatch) openHistory(key string) {
 
 // liveRunLaunch is one launch the board binds to a run, as Dispatch's PUT
 // /api/internal/issues/{key}/runs/{run}/launches/{number} binds it (bindReportLaunch in Envoy's api/issues); a
-// DELETE of the same path under /api/v2 retires it.
+// POST to /end under the same path retires it.
 type liveRunLaunch struct {
 	number    uint64
 	session   string
@@ -1927,17 +1898,16 @@ func (b *liveDispatch) bindRunLaunch(key, path string, req *http.Request, w http
 	_, _ = io.WriteString(w, "{}\n")
 }
 
-// retireRunLaunch answers the daemon's retirement (and its cancel=true form) of a launch as Dispatch's
-// retireReportLaunch does for an ordinary retirement: a report.Retirement that retired it. A test seeds launches
-// into the daemon's store that the board never saw bound, so the board retires a launch it does not hold too.
-func (b *liveDispatch) retireRunLaunch(key, path string, req *http.Request, w http.ResponseWriter) {
+// endRunLaunch answers the daemon's retirement or cancellation of a launch as Dispatch's EndLaunch does for an
+// ordinary retirement: a report.Retirement that retired it. A test seeds launches into the daemon's store that the
+// board never saw bound, so the board retires a launch it does not hold too.
+func (b *liveDispatch) endRunLaunch(key, path string, req *http.Request, w http.ResponseWriter) {
 	run, number, _ := runLaunchOf(path, key)
-	for name := range req.URL.Query() {
-		if name != "cancel" {
-			b.t.Errorf("Dispatch request = %s %s, a launch retirement this board does not model", req.Method, req.URL)
-			http.Error(w, "unavailable", http.StatusServiceUnavailable)
-			return
-		}
+	var stop report.LaunchStop
+	if err := json.NewDecoder(req.Body).Decode(&stop); err != nil || stop.State != report.LaunchRetired && stop.State != report.LaunchCancelled {
+		b.t.Errorf("Dispatch request = %s %s with %+v (%v), a launch's end this board does not model", req.Method, req.URL, stop, err)
+		http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		return
 	}
 	n, err := strconv.ParseUint(number, 10, 64)
 	if err != nil || n == 0 {
@@ -1978,7 +1948,7 @@ func (b *liveDispatch) runLaunchesOf(key, run string) []liveRunLaunch {
 //     blockers the board does not hold done (IssueUnmetBlockersOf); admission.eligible is WorkflowAdmissionEligible;
 //     parent and children come only from a task's child_issue in a plan with roles (readWorkflowChildren).
 //   - plan as workflowstore.NewestPlan and planRecord shape it: the plan of the greatest generation the daemon
-//     published (PUT /api/v2/issues/{key}/plans/{id}).
+//     published (PUT /api/v2/issues/{key}/plans/{id}, whose tasks name their steps).
 //     Derived: where the daemon published none for an issue the board holds handed and in flight, the plan is the
 //     positional default plan the engine publishes for it (workflow/plan.go, planNode): id workflow.PlanID(key,
 //     generation), source default, one task "default" without a role, at the greatest generation of the issue's
