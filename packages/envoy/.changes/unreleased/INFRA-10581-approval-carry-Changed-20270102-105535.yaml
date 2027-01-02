@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A person's approval of a document now carries over an edit that only makes a check CI's: the
+  check gains a `ci_check` it lacked, drops its `run`, and keeps to the rules of a check that CI
+  proves, while its words, `negative_control`, `when` and every other attribute stay what was
+  approved. A `ci_check` that names `ci-ok` is no such edit. Before, such an edit left the approval
+  at the earlier version, so a person had to approve the document again.
+time: 2027-01-02T10:55:35Z
+custom:
+  Issue: INFRA-10581-approval-carry

@@ -54,6 +54,16 @@ var checkMarksCase = carryCase{
 	},
 }
 
+var checkBecomesCICase = carryCase{
+	change: "the ci_check its check blocks gained in place of their run, which leaves what they assert unchanged",
+	neutral: func(tree *pmdoc.Node, input carryInput, approved bool) (*pmdoc.Node, bool) {
+		if approved {
+			return tree, false
+		}
+		return withoutGainedCIChecks(tree, input.approved)
+	},
+}
+
 // checkRunCase is a check's run: how the check is run, such as the name of the test it runs. The
 // body, negative_control, when, serves, surface and every other attribute of the check stay part of
 // what was approved, and so does each check added or removed.
@@ -84,7 +94,7 @@ var movedProseCase = carryCase{
 // new approval.
 var executionCarryCases = []carryCase{checkRunCase, movedProseCase}
 
-var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, checkRunCase, movedProseCase}
+var carryCases = [...]carryCase{answerCase, readingCase, attributeRemovalCase, checkMarksCase, checkBecomesCICase, checkRunCase, movedProseCase}
 
 type carryInput struct {
 	approved              *pmdoc.Node
@@ -127,6 +137,24 @@ func withoutGainedCheckMarks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) 
 			return node, false
 		}
 		return withoutNewCheckMarks(node, earlier)
+	})
+}
+
+func withoutGainedCIChecks(version, approved *pmdoc.Node) (*pmdoc.Node, bool) {
+	checks := map[string]*pmdoc.Node{}
+	pmdoc.Walk(approved, func(node *pmdoc.Node) bool {
+		if node.Type == "check" {
+			checks[node.ID()] = node
+		}
+		return true
+	})
+	return withBlocksOfTypeChanged(version, func(typeName string) bool { return typeName == "check" }, func(node *pmdoc.Node) (*pmdoc.Node, bool) {
+		earlier, exists := checks[node.ID()]
+		if !exists {
+			return node, false
+		}
+		shown := withoutGainedCICheck(node, earlier)
+		return shown, shown != node
 	})
 }
 

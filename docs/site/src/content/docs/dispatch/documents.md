@@ -395,6 +395,10 @@ that version restores the approved text or when every change since that version 
 - An attribute of an ask block that the server owns, which holds no answer.
 - A check block that gains the mark `subject`, the mark `program`, or both, only where its block at
   that version lacked each mark gained, while keeping every mark that block held.
+- A check block that becomes CI's:
+  it gains a `ci_check` it lacked, drops its `run`, and keeps to the rules of a check that CI proves.
+  Its words, `negative_control`, `when` and every other attribute stay what was approved.
+  A `ci_check` that names `ci-ok` is no such change.
 - The `run` of a check block that version holds, which says how the check is run, such as the name
   of the test it runs. Its words, `negative_control`, `when`, `serves`, `surface` and every other
   attribute stay what was approved, and a check added or removed is no such change.
@@ -407,7 +411,8 @@ prose. Editing only execution instructions needs no new approval.
 Dispatch then records an approval in the approver's name at the new version, with a reason that
 begins `Carried forward from the approval of version`. The chip reads `Approved` at that version,
 and the review history shows it carried, so nobody asks anyone to approve again what was only
-decided, marked or moved, or how a check runs. An answer carries an approval that already stands;
+decided, marked or moved, how a check runs, or that CI now proves a check.
+An answer carries an approval that already stands;
 it never approves a document nobody approved. After a carry, the approval stands at the version it
 was carried to, and the next version is compared with that one: a check can gain one mark in an
 edit and the other in a later edit, carrying the approval each time.
