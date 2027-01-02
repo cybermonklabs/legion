@@ -85,7 +85,7 @@ func (s *Server) recordSessionUse(ctx context.Context, use store.SessionUse, who
 	if use.Session == "" || len(use.Session) > store.MaxSessionIDBytes || s.SessionRecords.Recorded(use) {
 		return nil
 	}
-	use.Session = strings.Clone(use.Session)
+	_ = strings.Clone
 	return s.SessionRecords.Write(use.Session, func() (bool, error) { return s.settleSessionUse(ctx, use, wholeUnrecorded) },
 		func(record *sessionRecord) { record.Use = use })
 }

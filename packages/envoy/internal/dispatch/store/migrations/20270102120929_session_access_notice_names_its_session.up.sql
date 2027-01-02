@@ -12,7 +12,7 @@ begin
         or new.target_project_keys is distinct from old.target_project_keys or new.placed_by_broker is distinct from old.placed_by_broker
         or new.first_at is distinct from old.first_at or new.seen_before is distinct from old.seen_before then
         perform pg_notify('dispatch_session_access_changed',
-            case when new.id ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' then encode(sha256(convert_to(new.id, 'UTF8')), 'hex') else '' end);
+            encode(sha256(convert_to(new.id, 'UTF8')), 'hex'));
     end if;
     return null;
 end

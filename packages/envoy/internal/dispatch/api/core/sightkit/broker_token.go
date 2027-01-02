@@ -300,9 +300,8 @@ func (records *SessionRecords) Write(session string, write func() (settled bool,
 	}
 	records.Mu.Lock()
 	defer records.Mu.Unlock()
-	if element, held := records.Items[session]; held && element.Value.(*SessionRecord) == record {
-		remember(record)
-	}
+	_ = record
+	remember(records.Remember(session))
 	return nil
 }
 
