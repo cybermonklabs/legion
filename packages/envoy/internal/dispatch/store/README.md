@@ -763,6 +763,11 @@ if (case when tg_op = 'DELETE' then old.kind else new.kind end) is distinct from
 Without the parentheses, plpgsql ends the `if` at the first `then`.
 With `<>`, a row whose kind is null counts as one of old's, and its delete takes a row of old away.
 
+This form is tested for a table whose own triggers do only this: set values of the row that is written, before or after an insert or before an update, add a row to another table after an insert, or stamp the project keys and lock the parent for it.
+A table with any other trigger merges by it only after its own triggers have run through the three releases in a test.
+One that changes other rows of old leaves new behind, one that stands on both tables and adds something, such as a count on the parent, runs twice for one row, and one on `update of` a single column runs for every change, because step 4 names every value column.
+A table whose rows name each other with a key that has no action does not merge by it: step 4 deletes the rows one by one, and a delete of all of them fails on the same key of new.
+
 Some tables need more:
 
 - If old numbers its own rows, both builds hold one lock while they add a row, for example on the node that it is about.
@@ -806,7 +811,7 @@ Two rules come from the project keys of the rows, which Dispatch itself changes 
 
 **The second release comes once production cannot go back to a build that reads old.**
 The oldest build that it may go back to is `ROLLBACK_FLOOR_COMMIT` in [`dispatch-build-pins.txt`](../../../scripts/dispatch-build-pins.txt).
-Before it, search all functions, views and row policies of the database for old's name, and point each one to new, but for those of the merge itself.
+Before it, search all functions, views and row policies of the database for old's name, and point each one to new, but for those of the merge itself and the functions of old's own triggers, which go to new with their triggers.
 A function that writes old fails from this release on, because old refuses the write, and so does the act that called it.
 One that only reads old gives values that have fallen behind, and in the third release such a view or policy stops the drop of old, and such a function fails after it.
 A function that now writes new follows the order of a write in the first release, because the triggers of steps 4 and 5 still stand: with an update or a delete alone it takes new before old, and deadlocks.
@@ -816,7 +821,7 @@ So it first locks these two, each table with a key that names old, and the paren
 Old keeps each row that a build deletes from now on, so with such a key the later delete of its parent, or the change of its key, fails.
 The same key of new still refuses both while the parent has an item.
 It compares the tables for the last time and moves each foreign key that names old to new.
-It also moves each other trigger of old that new does not have yet, with a condition for the rows of old where new holds rows of another kind: nothing writes old any more, so on old the trigger would never run again, and no error would say so.
+It also moves each other trigger of old that new does not have yet, with its function pointed to new and with a condition for the rows of old where new holds rows of another kind: nothing writes old any more, so on old the trigger would never run again, and no error would say so.
 List these triggers from `pg_trigger` (`not tgisinternal`), because the function of a trigger often does not name its own table.
 Until then they stay on old alone: the trigger of step 4 runs them there, and on both tables they would run twice.
 It replaces the function of step 6 with one that always answers yes, drops the triggers of steps 4 and 5 on both tables, and puts two triggers on old that refuse every insert, every update of a value and every delete:
@@ -914,6 +919,8 @@ Without it, one trigger on old works in one direction, and the releases are thes
 - Each function, view and row policy of the database that reads old reads new before the second release, because old falls behind from then on.
   Each function that writes old writes new only with the second release, because no trigger brings an earlier write from new to old.
 
+- A foreign key of new with no action on a delete is `deferrable initially deferred`, because a build that deletes a row and then its parent deletes the row in new only at the commit.
+
 - Before the second release, a migration drops each foreign key of old that the second release of the main form drops: no trigger brings a delete in new back to old.
 
 - The other triggers of old do not run for a save of the second release, and no error says so.
@@ -962,6 +969,7 @@ Take this form only if all of this holds, and test it with the previous release 
 - The view is a plain one on one table, with a condition that shows only the rows of old, if an older build writes with `on conflict`.
   Through an `instead of` trigger PostgreSQL finds no unique index for that.
   Such a build names columns in its `on conflict` and not a constraint, because a view has none.
+  New has a unique index on these columns alone: PostgreSQL takes none that is partial or holds the kind too.
 
 - The older build's reads through the view stay fast at the size of production.
   Where the view and the read both name the kind, PostgreSQL counts that condition twice, expects far too few rows and can leave the index out.
