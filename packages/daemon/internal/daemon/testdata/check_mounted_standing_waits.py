@@ -77,7 +77,7 @@ def read_text(text, rows, issue, unavailable):
         require(exact, "plain-wait-time")
 
 
-def read_dispatch(text, rows, retained_unavailable=False):
+def read_dispatch(text, rows, retained_unavailable=False, unclaimed=()):
     sections = {"Retained waits": [], "Task waits": []}
     observed_unavailable = set()
     current = None
@@ -102,8 +102,14 @@ def read_dispatch(text, rows, retained_unavailable=False):
             require(len(matching) == 1, "dispatch-wait-identity")
             parts = matching[0]
             if name == "Task waits":
+                if retained_unavailable:
+                    claim = "claim unavailable"
+                elif row["id"] in unclaimed:
+                    claim = "claim unknown"
+                else:
+                    claim = f"claim {row['claim']}"
                 keys = (row["task"], f"attempt {row['taskAttempt']}", f"launch {row['taskLaunch']}",
-                        f"session {row['dispatchSession']}", f"wait {row['id']}")
+                        f"session {row['dispatchSession']}", claim, f"wait {row['id']}")
                 if parts[-1] in ("own job: yes", "own job: no"):
                     parts = parts[:-1]
             else:
@@ -121,7 +127,7 @@ def read_dispatch(text, rows, retained_unavailable=False):
             require(exact, "dispatch-wait-time")
 
 
-def read_stage(stage, issue, rows, unavailable=False, dispatch_rows=None):
+def read_stage(stage, issue, rows, unavailable=False, dispatch_rows=None, unclaimed=()):
     for surface, view in (("read_record", stage["tool"]["record"]),
                           ("state", stage["state"]["issues"][issue])):
         read_issue(view, rows, unavailable, (issue, surface))
@@ -133,7 +139,7 @@ def read_stage(stage, issue, rows, unavailable=False, dispatch_rows=None):
         except ValueError as error:
             raise ValueError("older-visibility:" + str(error)) from None
     read_text(stage["plain"], rows, issue, unavailable)
-    read_dispatch(stage["dispatchIssue"], rows if dispatch_rows is None else dispatch_rows)
+    read_dispatch(stage["dispatchIssue"], rows if dispatch_rows is None else dispatch_rows, unclaimed=unclaimed)
 
 
 def check_case(case, order):
@@ -187,8 +193,8 @@ def check_case(case, order):
         foreign, sibling = case["foreignWait"], case["localSibling"]
         require(foreign["id"] != sibling["id"] and foreign["taskAttempt"] != sibling["taskAttempt"] and
                 foreign["claim"] != sibling["claim"], "foreign-sibling-identity")
-        read_stage(case["foreignOnly"], issue, (), True, (foreign,))
-        read_stage(case["foreignWithLocal"], issue, (sibling,), True, (foreign, sibling))
+        read_stage(case["foreignOnly"], issue, (), True, (foreign,), unclaimed={foreign["id"]})
+        read_stage(case["foreignWithLocal"], issue, (sibling,), True, (foreign, sibling), unclaimed={foreign["id"]})
     require(receipts[0] and len(set(receipts)) == 1, "historical-import-receipt-changed")
 
 
@@ -217,9 +223,10 @@ def control_input():
     }
     dispatch_lines = {
         "retained-01": 'Retained waits:\n- "legacy-check" · step 3 attempt 2 · claim retained-claim · wait retained-01 · "the check result" · declared 2000-01-01T00:00:00.123Z · due 2000-01-01T04:00:00Z',
-        "native-02": 'Task waits:\n- native-check · attempt native-attempt-7 · launch 2 · session native-session · wait native-02 · "the check result" · declared 2000-01-01T01:00:00.456Z · due 2000-01-01T03:00:00Z',
-        "native-03": 'Task waits:\n- native-check · attempt native-attempt-7 · launch 3 · session replacement-session · wait native-03 · "replacement check" · declared 2000-01-01T01:01:00.89Z · due 2000-01-01T03:05:00Z',
+        "native-02": 'Task waits:\n- native-check · attempt native-attempt-7 · launch 2 · session native-session · claim native-claim · wait native-02 · "the check result" · declared 2000-01-01T01:00:00.456Z · due 2000-01-01T03:00:00Z',
+        "native-03": 'Task waits:\n- native-check · attempt native-attempt-7 · launch 3 · session replacement-session · claim replacement-claim · wait native-03 · "replacement check" · declared 2000-01-01T01:01:00.89Z · due 2000-01-01T03:05:00Z',
     }
+    fallback_line = dispatch_lines["native-02"].replace("claim native-claim", "claim unavailable")
 
     def stage(rows, boot=1, unavailable=False):
         new = {"key": issue, "waits": [dict(row) for row in rows]}
@@ -237,7 +244,7 @@ def control_input():
     pack = {
         name: {"issue": issue, "retained": dict(retained), "native": dict(native), "both": stage([retained, native]),
                "survivor": stage([last]), "restarted": stage([last], boot=2), "unavailable": stage([retained], unavailable=True), "empty": stage([]),
-               "dispatchFallbacks": ["Retained waits: unavailable\n" + dispatch_lines["native-02"]] * 2}
+               "dispatchFallbacks": ["Retained waits: unavailable\n" + fallback_line] * 2}
         for name, last in (("retained-first", native), ("native-first", retained))
     }
     both_public = pack["retained-first"]["both"]["dispatchIssue"]
@@ -252,7 +259,7 @@ def control_input():
                    taskAttempt="foreign-attempt", taskLaunch=1, claim="foreign-claim",
                    dispatchSession="foreign-session", waitingOn="external check",
                    declaredAt="2000-01-01T01:02:00.01Z", wakeAt="2000-01-01T04:10:00Z")
-    foreign_line = '- foreign-check · attempt foreign-attempt · launch 1 · session foreign-session · wait foreign-04 · "external check" · declared 2000-01-01T01:02:00.01Z · due 2000-01-01T04:10:00Z'
+    foreign_line = '- foreign-check · attempt foreign-attempt · launch 1 · session foreign-session · claim unknown · wait foreign-04 · "external check" · declared 2000-01-01T01:02:00.01Z · due 2000-01-01T04:10:00Z'
     foreign_only = stage([], boot=2, unavailable=True)
     foreign_only["dispatchIssue"] = "Task waits:\n" + foreign_line
     foreign_with_local = stage([native], boot=2, unavailable=True)
@@ -263,12 +270,24 @@ def control_input():
 
 
 def self_test():
-    def replace_rendered(old, new):
+    def replace_rendered(old, new, stage="both"):
         def mutate(case):
-            stage = case["both"]
-            require(old in stage["dispatchIssue"], "wrong-control-pattern")
-            stage["dispatchIssue"] = stage["dispatchIssue"].replace(old, new, 1)
+            observed = case[stage]
+            require(old in observed["dispatchIssue"], "wrong-control-pattern")
+            observed["dispatchIssue"] = observed["dispatchIssue"].replace(old, new, 1)
         return mutate
+
+    def exchange_rendered(first, second, stage):
+        def mutate(case):
+            observed = case[stage]
+            require(first in observed["dispatchIssue"] and second in observed["dispatchIssue"], "wrong-control-pattern")
+            observed["dispatchIssue"] = (observed["dispatchIssue"].replace(first, "\0", 1)
+                                         .replace(second, first, 1).replace("\0", second, 1))
+        return mutate
+
+    def show_fallback_claim(case):
+        require("claim unavailable" in case["dispatchFallbacks"][0], "wrong-control-pattern")
+        case["dispatchFallbacks"][0] = case["dispatchFallbacks"][0].replace("claim unavailable", "claim native-claim", 1)
 
     controls = [
         ("first-only", "standing-identities", lambda c: c["both"]["tool"]["record"]["waits"].pop()),
@@ -306,6 +325,15 @@ def self_test():
         ("authorized-reason-withheld", "dispatch-wait-reason", lambda c: c["waitReasonVisibility"].update(owner=c["waitReasonVisibility"]["private"])),
         ("foreign-wait-shown-empty", "unavailable-versus-empty", lambda c: c["foreignOnly"]["tool"]["record"].pop("taskWaitsUnavailable")),
         ("foreign-wait-hides-local-sibling", "standing-identities", lambda c: c["foreignWithLocal"]["state"]["issues"][c["issue"]]["waits"].pop()),
+        ("rendered-wrong-claim", "dispatch-standing-fields", replace_rendered("claim native-claim", "claim retained-claim")),
+        ("rendered-missing-claim", "dispatch-standing-fields", replace_rendered("claim native-claim · ", "")),
+        ("replacement-earlier-launch-claim", "dispatch-standing-fields",
+         replace_rendered("claim replacement-claim", "claim native-claim", stage="replacementRestart")),
+        ("exchanged-native-claims", "dispatch-standing-fields",
+         exchange_rendered("claim native-claim", "claim unknown", stage="foreignWithLocal")),
+        ("foreign-claim-guessed", "dispatch-standing-fields",
+         replace_rendered("claim unknown", "claim foreign-claim", stage="foreignOnly")),
+        ("fallback-claim-shown", "dispatch-standing-fields", show_fallback_claim),
     ]
     for order in ("retained-first", "native-first"):
         pack = control_input()
