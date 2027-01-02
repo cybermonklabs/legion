@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptrace"
 	"net/url"
+	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
@@ -336,6 +337,32 @@ func problemOutcome(p dispatchwire.Problem, answer Answer, method string) Outcom
 func localError(code string, status int, outcome Outcome, sent bool, detail string) *Error {
 	problem := dispatchwire.Problem{Type: dispatchwire.ProblemType(code), Title: http.StatusText(status), Status: status, Code: code, Detail: detail, Error: detail, Applied: string(outcome)}
 	return &Error{Problem: problem, Outcome: outcome, Sent: sent}
+}
+
+var problemMembers = func() map[string]bool {
+	names := map[string]bool{}
+	t := reflect.TypeFor[dispatchwire.Problem]()
+	for i := range t.NumField() {
+		if name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ","); name != "" && name != "-" {
+			names[name] = true
+		}
+	}
+	return names
+}()
+
+// Members returns the members of the server's refusal that dispatchwire.Problem does not declare,
+// such as the candidates of a 409 POSSIBLE_DUPLICATE, as the server wrote them. It returns nil
+// when the refusal holds none or is not a JSON object.
+func (e *Error) Members() map[string]json.RawMessage {
+	var members map[string]json.RawMessage
+	if json.Unmarshal(e.Body, &members) != nil {
+		return nil
+	}
+	maps.DeleteFunc(members, func(name string, _ json.RawMessage) bool { return problemMembers[name] })
+	if len(members) == 0 {
+		return nil
+	}
+	return members
 }
 
 var routeParameter = regexp.MustCompile(`\{([^{}]+)\}`)
