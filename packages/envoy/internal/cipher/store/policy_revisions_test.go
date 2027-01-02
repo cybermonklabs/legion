@@ -422,7 +422,7 @@ func TestACommitBehindAnotherCommitReadsTheHeadItLeft(t *testing.T) {
 					t.Fatalf("stamp a later validation of the head: %v", err)
 				}
 			}
-			waiting := &store.Store{Pool: storetest.RepeatableReadByDefault(t, st)}
+			waiting := store.Over(storetest.RepeatableReadByDefault(t, st))
 			candidate := revisionCandidate(t, first.Revision, "third", true, start.Add(2*time.Minute), nil)
 			type commit struct {
 				head policyrev.Head

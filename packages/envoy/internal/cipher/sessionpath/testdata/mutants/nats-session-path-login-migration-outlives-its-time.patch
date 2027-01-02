@@ -7,8 +7,8 @@
  // migrations until the server has ended the first one's connection: on a database that Open opened, at the
  // latest idleInTransaction after the last statement that came over it.
  func (d *Database) Migrate(ctx context.Context) error {
--	if err := d.store.MigrateSet(ctx, Migrations()); err != nil {
-+	if err := d.store.MigrateSet(context.WithoutCancel(ctx), Migrations()); err != nil {
+-	if err := d.db.MigrateSet(ctx, Migrations()); err != nil {
++	if err := d.db.MigrateSet(context.WithoutCancel(ctx), Migrations()); err != nil {
  		return fmt.Errorf("migrate the tables of the NATS login: %w", err)
  	}
  	return nil

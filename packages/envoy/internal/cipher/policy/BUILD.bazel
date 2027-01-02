@@ -27,6 +27,7 @@ go_library(
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/cipher/policyrev",
         "//packages/envoy/internal/cipher/proxyrules",

@@ -41,7 +41,7 @@ func openLoginDatabase(ctx context.Context, cfg config.Config, broker *store.Sto
 		if err != nil {
 			return nil, err
 		}
-		return &loginDatabase{Database: logindb.In(broker, schema), metrics: metrics, ready: make(chan struct{})}, nil
+		return &loginDatabase{Database: logindb.In(broker.DB, schema), metrics: metrics, ready: make(chan struct{})}, nil
 	}
 	opts, err := signInOptions(ctx, cfg.NATS.LoginDatabaseIAM)
 	if err != nil {

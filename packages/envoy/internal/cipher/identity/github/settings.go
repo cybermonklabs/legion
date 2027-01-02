@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
 
@@ -109,7 +108,7 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 
 func (c Config) Check() error {
 	if len(c.Results) > 0 && c.ProfilesFile == "" {
-		return fmt.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_PROFILES_FILE: a result entry's run is granted a proxy placeholder, which the proxy block of the profile %s, of kind %s, makes a write to Dispatch", oauthwire.AirlockResultsName, policy.ProxyBlockKindDPoP)
+		return fmt.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_PROFILES_FILE: a result entry's run is granted a proxy placeholder, which the proxy block of the profile %s, of kind %s, makes a write to Dispatch", oauthwire.AirlockResultsName, oauthwire.ProxyBlockKindDPoP)
 	}
 	return nil
 }

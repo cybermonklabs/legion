@@ -12,6 +12,7 @@ go_library(
         "//packages/envoy/internal/cipher/logindb",
         "//packages/envoy/internal/cipher/store",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natsholdwire",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgxpool",
     ],

@@ -15,7 +15,6 @@ go_library(
         "//packages/envoy/internal/cipher/githubname",
         "//packages/envoy/internal/cipher/identity",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/cipher/policy",
         "//packages/envoy/internal/oidc",
     ],
 )
