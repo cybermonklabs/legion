@@ -34,6 +34,8 @@ import { inboxAt } from "./inbox-pane-scroll";
 import { decisionBlock } from "./inbox-reading-pane";
 import { asSession, replyRowId, seedMessageThread, THREAD_SESSION } from "./inbox-threads";
 import { issueDetailsButton, openIssueDetails } from "./issue-details";
+import { drawerPlace } from "./issue-page-drawer";
+import { withIssuePage } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
 
 interface PageUnderTest {
@@ -915,6 +917,61 @@ for (const under of PAGES) {
       console.log(`at ${width} px in ${drawn} Back after o reached the list and put the row back`);
     });
   }
+
+  // SLOW(>=2s): it seeds a document and twenty threads, and follows o out of the list and back.
+  test(`on ${under.name} in its new frame with Details docked open from the first paint at 1440 px, o from the list opens the second of two quoted comments in one document, and Back puts the focus on its row with the words in its reply box and Details open, and j goes on from it`, async ({
+    context,
+    page,
+    signedIn,
+  }) => {
+    test.slow();
+    if (signedIn === false) throw new Error("the case reads a signed-in reader's page");
+    await withIssuePage(context, signedIn);
+    const seeded = await seedMany();
+    const threads = under.threads(seeded.key);
+    const detailsDocked = async () => {
+      const place = await drawerPlace(page);
+      return { docked: place.docked, open: place.open };
+    };
+    await page.setViewportSize({ height: 900, width: 1440 });
+    await page.goto(threads);
+    await expect(page.locator(`${LIST} [data-inbox-row]`).first()).toBeVisible();
+    expect(
+      await detailsDocked(),
+      "Details open and docked from the first paint at 1440 px"
+    ).toEqual({ docked: true, open: true });
+    await expect(page.locator("[data-issue-threads]")).toHaveAttribute(
+      "data-issue-threads",
+      "columns"
+    );
+    const later = replyRowId(seeded.later);
+    const words = `${DRAFT} beside the docked Details`;
+    await walkToThread(page, later);
+    await expect(threadsPane(page)).toContainText(SECOND_COMMENT);
+    const reply = threadsPane(page).locator(REPLY_BOX).first();
+    await reply.fill(words);
+    await page.keyboard.press("Escape");
+    await expect(
+      threadsRow(page, later),
+      "Escape from the words gave the row the focus"
+    ).toBeFocused();
+    const next = await expectBackAtTheRow(page, LIST, threadsRow(page, later), async () => {
+      await expectCommentLanded(page, seeded);
+      expect(
+        await whereIs(documentEditor(page).getByText(FIRST_QUOTE).first()),
+        "o from the second comment's row landed on the first quote of the same plan"
+      ).not.toBe("in view");
+    });
+    await expect(reply, "the words stayed in the reply box").toHaveValue(words);
+    expect(await detailsDocked(), "Details open and docked after Back").toEqual({
+      docked: true,
+      open: true,
+    });
+    expect(next).toBe(replyRowId(seeded.first));
+    await page.keyboard.press("j");
+    await expect(threadsRow(page, next), "j went on from the row").toBeFocused();
+    await expect(threadsPane(page), "j opened the next thread").toContainText(FIRST_COMMENT);
+  });
 
   // SLOW(>=2s): it seeds a document and twenty threads, and follows o out of the reading view and back.
   test(`on ${under.name} on a phone at 390 px, Enter on a row, o from its open thread, Back and Back to the issue's threads put the row where it stood @phone`, async ({

@@ -51,14 +51,15 @@ export const FOLDS_KEY = `dispatch.issue.property-groups:${READER}`;
 export const ROWS = {
   addressOpens:
     "an address that asks for the drawer opens it over a stored shut choice and leaves that choice as it was",
-  foldTarget: "a target in a folded group unfolds the group first and then takes the focus",
+  foldTarget:
+    "a target in a folded group unfolds the group first and then does what it does in an open group",
   keptWidth:
     "a resized drawer keeps its width across a close, a reopen and a reload, and a double click resets it",
   reserved: "the docked drawer's room is kept before the drawer's code has loaded",
   audits:
-    "at 1024 px the drawer opened by its control passes the design audits with no sideways scroll",
+    "at 1024 px the drawer opened by its control scrolls nothing sideways, and by touch each control has a 44 px press area",
   blockers:
-    "Blocked by and Blocks draw each issue as a link with its status, key, status word and whole title, and Blocked by keeps one editor control",
+    "Blocked by and Blocks draw each issue as a link named by its key, after its status as an image named by the status word, with its whole title, and Blocked by keeps one editor control",
   blockersWrite:
     "through Blocked by's one editor a third blocker is added and one removed, and a key with no issue is refused with the typed keys kept",
   census: "every control, value and link of both pages' old Details reads in its place",
@@ -68,14 +69,14 @@ export const ROWS = {
     "an open comment thread, its reply box and an unsent draft survive every open, close and resize of the drawer and every width change",
   escape:
     "Escape closes the head's Status and Priority lists and the drawer's Assignee list, gives the focus back to each opener and leaves the drawer open",
-  gated: "the Review group names each gated document and says the tree waits on its approval",
+  gated: "the Review group names each gated document",
   gets: "the first load with the drawer open by default from 1280 px reads each route the counted number of times",
   groups:
     "the drawer holds the six groups in order, docked beside the body from 1280 px, an overlay below and a sheet at 767 px and below",
   moves:
     "the Review group's state, Approve and Request changes do not move after a load or a reload",
   noTitles:
-    "no element of the drawer's groups carries a title, and Release and Opened by say in their names what their titles said",
+    "no element of the drawer's groups carries a title, Release is named by the issue it releases, and Opened by names the agent",
   openedBy: "About gives Opened by with its time",
   openClose:
     "by its button and by Shift+M the drawer opens, closes, resizes and folds its groups, and the page keeps the focus where it was",
@@ -84,17 +85,19 @@ export const ROWS = {
   review:
     "the Review group keeps Approve and Request changes in each approval state, and its chip names the state",
   route:
-    "Messages go to names the claim holder, and with no route and no claim says who gets a person's comment",
+    "Messages go to says that the claim holder gets its own copy, and with no route and no claim says who gets a person's comment",
   scroll: "after a scroll the drawer's last control stands above the page's floats",
   shiftM:
     "Shift+M is named once in the key list and toggles the drawer, with the focus on Close after a press opens it and back on the opener after Escape",
   stored:
     "from 1280 px the drawer is open on arrival, the reader's close holds across a reload and across issues, and 1279 px arrives shut without writing the choice",
-  tidy: "the drawer draws The row you are on once, no heading twice, no doubled rule and no empty band",
+  tidy: "the drawer draws The row you are on once and no heading twice",
   writes: "each drawer control writes and the server holds what it wrote",
   bodyEdges: "at 1280 px beside a 560 px drawer both edges of the body keep 24 px",
+  contentsRoom:
+    "beside the docked drawer the Contents pane stands only while the body beside it keeps 600 px",
   heldWrite:
-    "a Close pressed in the head while a write of the drawer is out is sent once, after that write",
+    "a Close pressed in the head while the drawer's write is out reads Closing…, and the head sends it once, after that write lands",
   retries:
     "a failed read and a failed unsubscribe each draw their own line with their own Retry, and each Retry does its act again",
 } as const;
@@ -236,18 +239,33 @@ export interface WatchedBoxes {
   now(): Promise<Record<string, DrawnBox>>;
 }
 
+export type WatchedPart = string | { readonly css: string; readonly words: string };
+
+export function watchedLocator(page: Page, part: WatchedPart): Locator {
+  return typeof part === "string"
+    ? page.locator(part)
+    : page.locator(part.css).filter({ hasText: new RegExp(part.words, "u") });
+}
+
 export async function watchBoxes(
   page: Page,
-  selectors: Readonly<Record<string, string>>
+  selectors: Readonly<Record<string, WatchedPart>>
 ): Promise<WatchedBoxes> {
   await page.addInitScript((watched) => {
+    const find = (part: WatchedPart) =>
+      typeof part === "string"
+        ? document.querySelector(part)
+        : ([...document.querySelectorAll(part.css)].find((element) =>
+            new RegExp(part.words, "u").test((element.textContent ?? "").trim())
+          ) ?? null);
     const first: Record<string, { x: number; y: number; width: number; at: number }> = {};
     const start = performance.now();
     const read = () => {
       for (const [name, selector] of Object.entries(watched)) {
         if (first[name] !== undefined) continue;
-        const element = document.querySelector(selector);
+        const element = find(selector);
         if (element === null || element.getClientRects().length === 0) continue;
+        if (!element.checkVisibility({ visibilityProperty: true })) continue;
         const box = element.getBoundingClientRect();
         if (box.width === 0) continue;
         first[name] = {
@@ -269,9 +287,15 @@ export async function watchBoxes(
       ),
     now: () =>
       page.evaluate((watched) => {
+        const find = (part: WatchedPart) =>
+          typeof part === "string"
+            ? document.querySelector(part)
+            : ([...document.querySelectorAll(part.css)].find((element) =>
+                new RegExp(part.words, "u").test((element.textContent ?? "").trim())
+              ) ?? null);
         const boxes: Record<string, DrawnBox> = {};
         for (const [name, selector] of Object.entries(watched)) {
-          const element = document.querySelector(selector);
+          const element = find(selector);
           if (element === null) continue;
           const box = element.getBoundingClientRect();
           boxes[name] = { width: box.width, x: box.x + window.scrollX, y: box.y + window.scrollY };

@@ -105,7 +105,7 @@ export function NodeReferences({
   return (
     <section
       aria-label={NODE_REFERENCES_WORDS.what_references}
-      className={`mt-2 ${pressClearanceAbove}`}
+      className={`mt-2 xl:any-pointer-coarse:mt-3 ${pressClearanceAbove}`}
       data-node-references={node.id}
     >
       <PaletteScope name="page">

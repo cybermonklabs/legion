@@ -136,8 +136,11 @@ interface DrawnReview {
   readonly dispose: () => void;
 }
 
-function drawReview(review: (answer: () => void) => Promise<ArtifactReview>): DrawnReview {
-  let read = requested;
+function drawReview(
+  review: (answer: () => void) => Promise<ArtifactReview>,
+  first: IssueDetails = requested
+): DrawnReview {
+  let read = first;
   const answerApproved = () => {
     read = approved;
   };
@@ -329,6 +332,29 @@ test("an approval made elsewhere takes Approve away under the focus, which lands
     await waitFor(() => expect(approve).not.toBeInTheDocument());
     await waitFor(() => expect(pillHasFocus(), "the focus is not on the approval pill").toBe(true));
     expect(drawn.createArtifactReview).not.toHaveBeenCalled();
+  } finally {
+    drawn.dispose();
+  }
+});
+
+test.each<[string, Pick<IssueDetails, "open_asks">]>([
+  ["no request", { open_asks: [] }],
+  [
+    "a request of another person",
+    { open_asks: [{ ...approvalRequest, last_reply: null, waiting_on_person: "bob" }] },
+  ],
+])("with %s, the Review group keeps Approve and Request changes on the spec", async (_, asks) => {
+  const drawn = drawReview(() => new Promise<ArtifactReview>(() => {}), {
+    ...requested,
+    ...asks,
+  });
+  try {
+    const review = await screen.findByTestId("issue-review");
+    await within(review).findByRole("button", { name: /^Approve\b/ });
+    expect(
+      within(review).getAllByRole("button", { name: /^Request changes\b/ }),
+      "the Review group draws no Request changes"
+    ).toHaveLength(1);
   } finally {
     drawn.dispose();
   }

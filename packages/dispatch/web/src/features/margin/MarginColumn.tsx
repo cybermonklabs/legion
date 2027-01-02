@@ -1,7 +1,10 @@
 import { lazy, type ReactNode, Suspense, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useLocation } from "react-router-dom";
 
 import { abortOnReaderAct } from "../../components/reader-acts";
+import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
+import { DOCKED_DRAWER_HEIGHT, DOCKED_DRAWER_QUERY } from "../issue-page/margin-slot";
 import { usePageReadsPending } from "../refs/reference-reads-together";
 import type { MarginProps } from "./Margin";
 import { MARGIN_COLUMN_CLASS, type MarginLayout, useMarginLayout } from "./useMarginLayout";
@@ -34,6 +37,19 @@ export function useMarginNeeded(layout: MarginLayout): boolean {
 export function MarginColumnFallback(props: MarginProps): ReactNode {
   usePageReadsPending(true);
   const { columnShown, drawer, isCompactViewport, width } = useMarginLayout(props);
+  const wide = useMediaQuery(DOCKED_DRAWER_QUERY);
+  const phone = useMediaQuery(PHONE_VIEWPORT_QUERY);
+  const dock = drawer?.open === true && wide && !phone ? (drawer.page?.dock ?? null) : null;
+  if (dock !== null) {
+    return createPortal(
+      <div
+        aria-hidden="true"
+        className="shrink-0"
+        style={{ height: DOCKED_DRAWER_HEIGHT, width: `${width}px` }}
+      />,
+      dock
+    );
+  }
   return columnShown && drawer === undefined && !isCompactViewport ? (
     <div
       aria-hidden="true"

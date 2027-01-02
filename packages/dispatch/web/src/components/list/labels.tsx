@@ -54,8 +54,6 @@ export function LabelsInline({ labels }: { labels: readonly string[] }): ReactNo
 
 export type LabelChipShape = "default" | "details";
 
-const _detailsChip = `min-h-5 rounded-md border px-1 text-xs font-medium ${pageLabelChip}`;
-
 const quietChip = `min-h-5 rounded-full px-2 text-xs font-medium ${pageLabelChip}`;
 
 export function EditorLabels({
