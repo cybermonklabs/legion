@@ -563,7 +563,7 @@ func (r *Reader) place(ctx context.Context) error {
 	create := func(ctx context.Context) (jetstream.Consumer, error) {
 		return made(r.js.CreateConsumer(ctx, r.stream, config))
 	}
-	handle, err := ask(ctx, r, create, bus.CreateDefinitely, r.api("CONSUMER.CREATE."+r.stream+"."+name), body, func(reply *nats.Msg) (jetstream.Consumer, error) {
+	handle, err := ask(ctx, r, create, bus.AskDefinitely, r.api("CONSUMER.CREATE."+r.stream+"."+name), body, func(reply *nats.Msg) (jetstream.Consumer, error) {
 		info, err := consumerMade(reply)
 		if err != nil {
 			return nil, err
