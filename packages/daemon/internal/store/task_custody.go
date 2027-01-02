@@ -988,7 +988,7 @@ func (s *Store) RecordTaskSession(ctx context.Context, saved SavedTaskLaunch, se
 }
 
 func (s *Store) BindTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
-	return s.bindTaskProcess(ctx, saved, generation, nil, nil)
+	return s.bindTaskProcess(ctx, saved, generation, &runtime.Locator{Claim: saved.Claim}, nil)
 }
 
 // BindTaskProcessSeen binds the launch to generation and to the process seen at that generation before the
