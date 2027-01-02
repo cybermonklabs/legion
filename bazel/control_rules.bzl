@@ -230,7 +230,7 @@ def _placement_tags(tags):
     return sorted([tag for tag in tags if tag not in ("manual", "nightly-harness-control", _CASE_CAP_TAG) and not tag.startswith(("deadline:", "part-of:"))])
 
 def _declared_env(env):
-    return {key: value for key, value in env.items() if key != "GO_TEST_RUN_FROM_BAZEL" and not key.startswith(_CASE_CAP_ENV_PREFIXES)}
+    return {key: value for key, value in env.items() if key not in ("GO_TEST_RUN_FROM_BAZEL", "LEGION_GO_TARGET_ARG_COUNT") and not key.startswith(_CASE_CAP_ENV_PREFIXES)}
 
 def _control_run_impl(ctx):
     test = _one_target(ctx.attr.test)

@@ -28,16 +28,14 @@
 # and its working directory, the runfiles root of the main repository, from which the target's
 # $(rootpath) arguments are found.
 #
-# LEGION_GO_TARGET_ARG_COUNT is the count of the target's own arguments after <inner>; those after
-# them are the caller's (bazel test --test_arg). Go keeps the last value of a flag, so a caller's
-# -test.run or -test.skip would replace the target's own, and a part would run other targets' tests
-# under its own deadline; a flag of the target's own would replace Bazel's --test_filter in turn.
-# Where the target's own arguments (or --tagged) select tests by name, the caller's selection (its
-# -test.run, else the names of --test_filter) narrows that selection instead: the inner also skips
-# the tests that the caller selects and the target's own -test.run leaves out, and the target's own
-# -test.skip, the caller's and the exclusions of --test_filter stay in force. Where the target's own
-# selection holds none of the tests that the caller selects, and the binary declares one of them, no
-# test runs and the target passes.
+# LEGION_GO_TARGET_ARG_COUNT counts the target's arguments after <inner>. The caller's
+# arguments follow them. The caller's -test.run, or the inclusion from --test_filter when
+# no -test.run is given, narrows the target's -test.run and --tagged selection.
+# An owned subtest selector can name one literal parent and child, as the Roleservice parts do.
+# Exclusions from the target, the caller and --test_filter apply together.
+# A nonempty inclusion must match a top-level name declared by the binary across all shards.
+# When all such names are outside the target's selection, the wrapper can write an empty
+# case record and check its cap. With --check it runs the binary and the check as usual.
 #
 # deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
 # test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at
@@ -80,44 +78,90 @@ inner=$1
 shift
 own_count=${LEGION_GO_TARGET_ARG_COUNT:-0}
 
-# find_run_filter <first> <count> <argument>...: the last -test.run and -test.skip in the <count>
-# arguments after the first <first> of them, or in all after them where <count> is -1.
-find_run_filter() {
-  first=$1 to_scan=$2
-  shift 2
-  [ "$#" -gt "$first" ] || return 0
-  shift "$first"
-  while [ "$#" -gt 0 ] && [ "$to_scan" != 0 ]; do
-    case $1 in
-      --|-) break ;;
-      -test.run|--test.run)
-        [ "$#" -ge 2 ] && [ "$to_scan" != 1 ] || break
-        shift
-        to_scan=$((to_scan - 1))
-        run_filter=$1 run_flag=1 ;;
-      -test.run=*|--test.run=*) run_filter=${1#*=} run_flag=1 ;;
-      -test.skip|--test.skip)
-        [ "$#" -ge 2 ] && [ "$to_scan" != 1 ] || break
-        shift
-        to_scan=$((to_scan - 1))
-        skip_filter=$1 ;;
-      -test.skip=*|--test.skip=*) skip_filter=${1#*=} ;;
+flag_kind() {
+  case $1 in
+    test.artifacts|test.benchmem|test.failfast|test.fullpath|test.fuzzworker|test.paniconexit0|test.short|test.v)
+      kind=bool ;;
+    test.bench|test.benchtime|test.blockprofile|test.blockprofilerate|test.count|test.coverprofile|\
+    test.cpu|test.cpuprofile|test.fuzz|test.fuzzcachedir|test.fuzzminimizetime|test.fuzztime|\
+    test.gocoverdir|test.list|test.memprofile|test.memprofilerate|test.mutexprofile|\
+    test.mutexprofilefraction|test.outputdir|test.parallel|test.run|test.shuffle|test.skip|\
+    test.testlogfile|test.timeout|test.trace)
+      kind=value ;;
+    *)
+      if [ -z "$read_help" ]; then
+        read_help=1
+        flag_help=$(GO_TEST_WRAP=0 GORACE="$list_race" env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX \
+          "$inner" -help 2>&1) || :
+      fi
+      kind=$(printf '%s\n' "$flag_help" | awk -v flag="-$1" '
+        $1 == flag && /^  -/ { print (NF == 1 ? "bool" : "value"); exit }
+      ') ;;
+  esac
+}
+
+# Scan the same prefix that flag.Parse reads, including a flag's value when it looks like a
+# terminator. Use that prefix for both ownership and insertion.
+scan_flags() {
+  flag_end=0 read_help='' must_run='' list_mode='' extra_tests=''
+  own_run='' own_run_flag='' own_skip='' own_skip_flag=''
+  caller_run='' caller_run_flag='' caller_skip='' caller_skip_flag=''
+  while [ "$#" -gt 0 ]; do
+    case $1 in --|-|[!-]*|'') break ;; esac
+    name=${1#-} name=${name#-}
+    width=1
+    case $name in
+      -*|=*) must_run=1; break ;;
+      *=*) value=${name#*=} name=${name%%=*} ;;
+      *)
+        flag_kind "$name"
+        case $kind in
+          bool) value=true ;;
+          value)
+            if [ "$#" -lt 2 ]; then must_run=1; break; fi
+            value=$2 width=2 ;;
+          *) must_run=1; break ;;
+        esac ;;
     esac
-    shift
-    to_scan=$((to_scan - 1))
+    case $name in
+      test.run)
+        if [ "$flag_end" -lt "$own_count" ]; then
+          own_run=$value own_run_flag=1
+        else
+          caller_run=$value caller_run_flag=1
+        fi ;;
+      test.skip)
+        if [ "$flag_end" -lt "$own_count" ]; then
+          own_skip=$value own_skip_flag=1
+        else
+          caller_skip=$value caller_skip_flag=1
+        fi ;;
+      test.list) list_mode=$value ;;
+      test.bench|test.fuzz) must_run=1; extra_tests=$extra_tests$value ;;
+      test.v)
+        case $value in true|false|test2json) ;; *) must_run=1 ;; esac ;;
+      test.paniconexit0)
+        case $value in 1|t|T|TRUE|true|True|0|f|F|FALSE|false|False) ;; *) must_run=1 ;; esac ;;
+      *) must_run=1 ;;
+    esac
+    shift "$width"
+    flag_end=$((flag_end + width))
   done
 }
 
-shard_filter='' run_filter='' run_flag=0 skip_filter=''
-if [ -n "$shards" ]; then
-  find_run_filter "$own_count" -1 "$@"
-  if [ "$run_flag" = 1 ]; then
-    shard_filter=$run_filter
-  else
-    case ,${TESTBRIDGE_TEST_ONLY:-} in
-      *,[!,-]*) shard_filter=$TESTBRIDGE_TEST_ONLY ;;
+# Match strings.Split and strings.Join in rules_go, including empty fields at either end.
+bazel_filter=${TESTBRIDGE_TEST_ONLY:-}
+bazel_run='' bazel_skip='' bazel_run_flag='' bazel_skip_flag=''
+remaining=$bazel_filter
+if [ -n "$remaining" ]; then
+  while :; do
+    entry=${remaining%%,*}
+    case $entry in
+      -*) bazel_skip=$bazel_skip${bazel_skip_flag:+|}${entry#-}; bazel_skip_flag=1 ;;
+      *) bazel_run=$bazel_run${bazel_run_flag:+|}$entry; bazel_run_flag=1 ;;
     esac
-  fi
+    case $remaining in *,*) remaining=${remaining#*,} ;; *) break ;; esac
+  done
 fi
 
 if [ -n "$tag" ]; then
@@ -129,26 +173,33 @@ if [ -n "$tag" ]; then
   own_count=$((own_count + 2))
 fi
 
-# The converter allows an empty report whenever -test.run, -test.skip or Bazel's --test_filter
-# (TESTBRIDGE_TEST_ONLY) is given, so an unsharded run that selects or skips tests by name (its
-# own args, the caller's or the filter) must record one case. A shard of Bazel's shard_count
-# (TEST_TOTAL_SHARDS of 2 or more) may hold none of the selected tests, so it is not checked here.
+list_race=${GORACE:+$GORACE }atexit_sleep_ms=0
+scan_flags "$@"
+
+run_filter=$caller_run run_flag=$caller_run_flag selected_by="-test.run $caller_run"
+add_run='' add_run_flag=''
+if [ -z "$run_flag" ] && [ -n "$bazel_run_flag" ]; then
+  run_filter=$bazel_run run_flag=1 selected_by="--test_filter $bazel_filter"
+  if [ -n "$own_run_flag" ]; then add_run=$bazel_run add_run_flag=1; fi
+fi
+
+shard_filter=''
+if [ -n "$shards" ] && [ -z "$list_mode" ] && [ -n "$run_filter" ]; then
+  shard_filter=$run_filter
+fi
+
 zero_case=''
 if [ -z "$shards" ] && [ "${TEST_TOTAL_SHARDS:-0}" -le 1 ] 2>/dev/null; then
-  run_filter='' run_flag=0 skip_filter=''
-  find_run_filter 0 -1 "$@"
-  selector='' skipped=''
-  if [ "$run_flag" = 1 ]; then
-    selector=$run_filter
+  selector=$run_filter skipped=''
+  if [ -z "$run_flag" ]; then selector=$own_run; fi
+  if [ -z "$caller_run_flag" ] && [ -n "$bazel_run" ]; then selector=$bazel_filter; fi
+  if [ -n "$caller_skip" ]; then
+    skipped="-test.skip $caller_skip"
+  elif [ -n "$own_skip" ]; then
+    skipped="-test.skip $own_skip"
+  elif [ -n "$bazel_skip" ]; then
+    skipped="--test_filter $bazel_filter"
   fi
-  if [ -n "$skip_filter" ]; then
-    skipped="-test.skip $skip_filter"
-  fi
-  case ,${TESTBRIDGE_TEST_ONLY:-} in
-    *,[!,-]*) [ "$run_flag" = 1 ] || selector=$TESTBRIDGE_TEST_ONLY ;;
-    *,-?*) [ -n "$skipped" ] || skipped="--test_filter $TESTBRIDGE_TEST_ONLY" ;;
-    *) [ "$run_flag" = 1 ] || selector=${TESTBRIDGE_TEST_ONLY:-} ;;
-  esac
   if [ -n "$skipped" ] && [ -n "$selector" ]; then
     zero_case="no tests matched filter $selector and $skipped"
   elif [ -n "$skipped" ]; then
@@ -182,7 +233,6 @@ elif [ -n "$shards" ]; then
   mkdir -p "$lists"
   export TEST_SHARD_STATUS_FILE="${TEST_TMPDIR:-$lists}/wrapper-shard-status"
   export GO_TEST_SHARD_TESTS="$lists/shard-tests.txt" GO_TEST_DECLARED_TESTS="$lists/declared-tests.txt"
-  list_race=${GORACE:+$GORACE }atexit_sleep_ms=0
   if ! GO_TEST_WRAP=0 GORACE="$list_race" env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list '^(Test|Fuzz|Example)' > "$GO_TEST_DECLARED_TESTS"; then
     echo "wrapper.sh: $inner -test.list failed, so its tests could not be named and none ran" >&2
     exit 1
@@ -219,50 +269,87 @@ if [ "$caps" != default ]; then
   [ -f "$caps" ] || case_error "$target: missing caps runfile $caps"
 fi
 
-# top_level <pattern>: the pattern that a top-level test's name meets in a -test.run or -test.skip
-# pattern. Go's testing splits the pattern at each | and / outside brackets and parentheses, and
-# matches a top-level test against the first piece of each alternative.
-top_level() {
-  case $1 in
-    */*) ;;
-    *) printf '%s\n' "$1"; return 0 ;;
-  esac
-  rest=$1 piece='' top='' brackets=0 parens=0 first_piece=1
-  while [ -n "$rest" ]; do
-    char=${rest%"${rest#?}"}
-    rest=${rest#?}
-    case $char in
-      \\)
-        [ "$first_piece" = 0 ] || piece=$piece$char${rest%"${rest#?}"}
-        rest=${rest#?}
-        continue ;;
-      '[') brackets=$((brackets + 1)) ;;
-      ']') brackets=$((brackets > 0 ? brackets - 1 : 0)) ;;
-      '(') [ "$brackets" != 0 ] || parens=$((parens + 1)) ;;
-      ')') [ "$brackets" != 0 ] || parens=$((parens - 1)) ;;
-      /)
-        if [ "$brackets" = 0 ] && [ "$parens" = 0 ]; then
-          first_piece=0
-          continue
-        fi ;;
-      '|')
-        if [ "$brackets" = 0 ] && [ "$parens" = 0 ]; then
-          top=$top$piece'|' piece='' first_piece=1
-          continue
-        fi ;;
-    esac
-    [ "$first_piece" = 0 ] || piece=$piece$char
-  done
-  printf '%s\n' "$top$piece"
+# Go splits run and skip at unescaped / and | outside brackets and parentheses.
+# List mode matches the first level and compiles the rest in a branch that cannot match a name.
+# For a merged skip, try shorter alternatives first. Go stops at the first match, even a
+# partial match, so a longer alternative must not hide a complete exclusion.
+go_pattern() {
+  awk '
+    function piece_done(    part) {
+      part = piece
+      gsub(/[[:space:]]/, "_", part)
+      if (depth == 1) {
+        head = part
+      } else {
+        suffix = suffix (suffix == "" ? "" : "|") "(" part ")"
+      }
+      piece = ""
+    }
+    function branch_done(    branch) {
+      if (mode == "list") {
+        heads = heads (branches++ ? "|" : "") "(" head ")"
+      } else if (mode == "skip") {
+        branch = substr(pattern, start, at - start)
+        skips[depth] = (seen[depth]++ ? skips[depth] "|" : "") branch
+      }
+      if (depth > deepest) deepest = depth
+      depth = 1
+      start = at + 1
+    }
+    BEGIN {
+      mode = ARGV[1]
+      for (input = 2; input < ARGC; input++) {
+        pattern = ARGV[input]
+        if (mode == "skip" && pattern == "") continue
+        start = depth = 1
+        brackets = parens = 0
+        for (at = 1; at <= length(pattern); at++) {
+          char = substr(pattern, at, 1)
+          if (char == "\\") {
+            piece = piece substr(pattern, at, 2)
+            at++
+            continue
+          }
+          if (char == "[") brackets++
+          if (char == "]" && brackets > 0) brackets--
+          if (char == "(" && brackets == 0) parens++
+          if (char == ")" && brackets == 0) parens--
+          if (brackets == 0 && parens == 0 && (char == "/" || char == "|")) {
+            piece_done()
+            if (char == "/") depth++
+            else branch_done()
+          } else {
+            piece = piece char
+          }
+        }
+        at = length(pattern) + 1
+        piece_done()
+        branch_done()
+      }
+      if (mode == "depth") {
+        print deepest
+      } else if (mode == "list") {
+        projection = branches == 1 ? head : heads
+        if (projection == "") projection = "."
+        print projection (suffix == "" ? "" : "|(^$.)(" suffix ")")
+      } else {
+        for (level = 1; level <= deepest; level++)
+          if (seen[level]) printf "%s%s", written++ ? "|" : "", skips[level]
+        printf "\n"
+      }
+      exit
+    }
+  ' "$@"
 }
 
-# list_tests <pattern> <file>: the tests of the inner that <pattern> selects, one a line.
 list_tests() {
-  if ! GO_TEST_WRAP=0 env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX "$inner" -test.list "$(top_level "$1")" > "$2.listed"; then
+  pattern=$(go_pattern list "$1")
+  if ! GO_TEST_WRAP=0 GORACE="$list_race" env -u TEST_TOTAL_SHARDS -u TEST_SHARD_INDEX \
+    "$inner" -test.list "$pattern" > "$2.listed"; then
     echo "wrapper.sh: $target: $inner -test.list failed, so the tests that $1 selects could not be named and none ran" >&2
     exit 1
   fi
-  grep -E '^(Test|Fuzz|Example)' "$2.listed" > "$2" || [ "$?" = 1 ]
+  grep -E '^(Test|Fuzz|Example)[[:alnum:]_]*$' "$2.listed" > "$2" || [ "$?" = 1 ]
 }
 
 # lines_in <names> <file> and lines_not_in <names> <file>: the lines of <file> that are, or are not,
@@ -270,9 +357,7 @@ list_tests() {
 lines_in() { grep -Fx -f "$1" "$2" || [ "$?" = 1 ]; }
 lines_not_in() { grep -Fvx -f "$1" "$2" || [ "$?" = 1 ]; }
 
-# skip_union <pattern>...: a -test.skip pattern that skips what each nonempty <pattern> skips. Where
-# each is an anchored list of whole names, ^(A|B)$ or ^A$, it is one such list, which the checks
-# of the inner's run read; else it is the patterns as alternatives, in their order.
+# Keep merged lists of whole names in the form that the checked launchers use.
 skip_union() {
   names='' joined='' listed=1
   for pattern do
@@ -292,91 +377,113 @@ skip_union() {
   if [ "$listed" = 1 ]; then
     printf '^(%s)$\n' "$names"
   else
-    printf '%s\n' "$joined"
+    case $joined in
+      */*) go_pattern skip "$@" ;;
+      *) printf '%s\n' "$joined" ;;
+    esac
   fi
 }
 
-# Bazel's --test_filter (TESTBRIDGE_TEST_ONLY): rules_go's test main joins its names into -test.run
-# and its exclusions (each after a -) into -test.skip before it reads the flags, so a flag replaces
-# them.
-bazel_run='' bazel_skip=''
-set -f
-old_ifs=$IFS IFS=,
-for entry in ${TESTBRIDGE_TEST_ONLY:-}; do
-  case $entry in
-    -?*) bazel_skip=${bazel_skip:+$bazel_skip|}${entry#-} ;;
-    ?*) bazel_run=${bazel_run:+$bazel_run|}$entry ;;
-  esac
-done
-IFS=$old_ifs
-set +f
+# The current nested target selectors are anchored literal parent/child pairs. Exclude
+# every other child of that parent so Go can still apply the caller's own nested regexp.
+other_children() {
+  parent=${1%%/*} child=${1#*/}
+  parent=${parent#^} parent=${parent%\$}
+  child=${child#^} child=${child%\$}
+  case $parent in ''|*[!A-Za-z0-9_]*) return 1 ;; esac
+  case $child in ''|*[!A-Za-z0-9_]*) return 1 ;; esac
+  [ "$1" = "^$parent\$/^$child\$" ] || return 1
+  size=${#child}
+  different=".{0,$((size - 1))}|.{$((size + 1)),}" prefix=''
+  while [ -n "$child" ]; do
+    char=${child%"${child#?}"}
+    child=${child#?}
+    different="$different|${prefix}[^$char].{${#child}}"
+    prefix=$prefix$char
+  done
+  printf '^%s$/^(%s)$\n' "$parent" "$different"
+}
 
-own_run='' own_run_flag=0 own_skip=''
-run_filter='' run_flag=0 skip_filter=''
-find_run_filter 0 "$own_count" "$@"
-own_run=$run_filter own_run_flag=$run_flag own_skip=$skip_filter
-run_filter='' run_flag=0 skip_filter=''
-find_run_filter "$own_count" -1 "$@"
-selected_by="-test.run $run_filter"
-# Without a -test.run of the caller's, the names of Bazel's filter are the caller's selection. The
-# target's own -test.run would replace them, so they go after it as a flag.
-add_run=''
-if [ "$run_flag" = 0 ] && [ -n "$bazel_run" ]; then
-  run_filter=$bazel_run run_flag=1 selected_by="--test_filter $TESTBRIDGE_TEST_ONLY"
-  [ "$own_run_flag" = 0 ] || add_run=$bazel_run
+record=$outputs/casecap/go-cases.jsonl
+if [ -n "$native" ]; then
+  record=$outputs/casecap/go-$$.jsonl
 fi
-narrow=''
-if [ "$run_flag" = 1 ] && { [ "$own_run_flag" = 1 ] || [ -n "$own_skip" ]; }; then
+[ ! -e "$record" ] || case_error "$target: stale report $record"
+narrow='' nested_skip='' disjoint=''
+if [ -z "$list_mode" ] && [ -n "$run_flag" ] &&
+  { [ -n "$own_run" ] || [ -n "$own_skip" ] ||
+    { [ -n "$run_filter" ] && [ "${TEST_TOTAL_SHARDS:-0}" -gt 1 ]; }; }; then
   selection=$(mktemp -d "${TEST_TMPDIR:-$outputs}/wrapper-selection.XXXXXX")
   list_tests "$run_filter" "$selection/caller"
-  if [ "$own_run_flag" = 1 ]; then
+  if [ ! -s "$selection/caller" ] && [ -n "$run_filter" ] && [ -z "$extra_tests" ]; then
+    echo "wrapper.sh: $target: ${zero_case:-no tests matched filter $run_filter}" >&2
+    exit 1
+  fi
+  if [ -n "$own_run" ]; then
     list_tests "$own_run" "$selection/own"
     lines_in "$selection/own" "$selection/caller" > "$selection/kept"
     lines_not_in "$selection/own" "$selection/caller" > "$selection/others"
+    case $own_run in
+      */*)
+        if [ -s "$selection/kept" ] && [ "$(go_pattern depth "$own_run")" -gt 1 ]; then
+          if ! nested_skip=$(other_children "$own_run"); then
+            echo "wrapper.sh: $target: cannot narrow the target's subtest selector $own_run, which must name one literal parent and child" >&2
+            exit 2
+          fi
+        fi ;;
+    esac
   else
     cp "$selection/caller" "$selection/kept"
     : > "$selection/others"
   fi
   if [ -n "$own_skip" ]; then
     list_tests "$own_skip" "$selection/own-skip"
-    lines_not_in "$selection/own-skip" "$selection/kept" > "$selection/kept-unskipped"
-    mv "$selection/kept-unskipped" "$selection/kept"
+    if [ "$(go_pattern depth "$own_skip")" = 1 ]; then
+      lines_not_in "$selection/own-skip" "$selection/kept" > "$selection/kept-unskipped"
+      mv "$selection/kept-unskipped" "$selection/kept"
+    fi
   fi
   if [ -s "$selection/caller" ] && [ ! -s "$selection/kept" ]; then
-    echo "wrapper.sh: $target: the target's own selection holds none of the tests that $selected_by selects, so no test ran" >&2
-    exit 0
+    disjoint=1
+    zero_case='' shard_filter=''
   fi
   while IFS= read -r name; do
     narrow=${narrow:+$narrow|}$name
   done < "$selection/others"
   if [ -n "$narrow" ]; then
-    echo "wrapper.sh: $target: of the tests that $selected_by selects, the target's own -test.run $own_run leaves out $(wc -l < "$selection/others"), which -test.skip leaves out too" >&2
+    if [ -z "$disjoint" ]; then
+      echo "wrapper.sh: $target: of the tests that $selected_by selects, the target's own -test.run $own_run leaves out $(wc -l < "$selection/others"), which -test.skip leaves out too" >&2
+    fi
     narrow="^($narrow)\$"
   fi
 fi
-skip_flag=''
-if [ -n "$narrow" ] || { [ -n "$own_skip" ] && { [ -n "$skip_filter" ] || [ -n "$bazel_skip" ]; }; }; then
-  skip_flag=$(skip_union "$narrow" "$own_skip" "$skip_filter" "$bazel_skip")
+if [ -n "$disjoint" ] && [ -z "$check$must_run$caller_skip$bazel_skip" ]; then
+  echo "wrapper.sh: $target: the target's own selection holds none of the tests that $selected_by selects, so no test ran" >&2
+  mkdir -p "${record%/*}"
+  printf '{"complete":true}\n' > "$record"
+  if [ -n "${TEST_SHARD_STATUS_FILE:-}" ]; then touch "$TEST_SHARD_STATUS_FILE"; fi
+  exec "$checker" --runner go --target "$target" --caps "$caps" --records "$record"
 fi
-if [ -n "$add_run" ] || [ -n "$skip_flag" ]; then
-  [ -z "$add_run" ] || [ -z "$zero_case" ] || zero_case="no tests matched filter $add_run${skipped:+ and $skipped}"
-  # Go stops reading flags at -- or -, so the flags go before the first of them that the caller gives.
-  count=$# index=0 added=''
+skip_flag=''
+if [ -z "$list_mode" ] &&
+  { [ -n "$narrow$nested_skip" ] ||
+    { [ -n "$own_skip" ] && [ -n "$caller_skip_flag" ]; } ||
+    { [ -n "$bazel_skip" ] && [ -n "$own_skip_flag$caller_skip_flag" ]; }; }; then
+  skip_flag=$(skip_union "$narrow" "$nested_skip" "$own_skip" "$caller_skip" "$bazel_skip")
+fi
+if [ -z "$list_mode" ] && [ -n "$add_run_flag$skip_flag" ]; then
+  count=$# index=0
   for arg do
-    if [ -z "$added" ] && [ "$index" -ge "$own_count" ]; then
-      case $arg in
-        --|-)
-          [ -z "$add_run" ] || set -- "$@" -test.run "$add_run"
-          [ -z "$skip_flag" ] || set -- "$@" -test.skip "$skip_flag"
-          added=1 ;;
-      esac
+    if [ "$index" -eq "$flag_end" ]; then
+      [ -z "$add_run_flag" ] || set -- "$@" -test.run "$add_run"
+      [ -z "$skip_flag" ] || set -- "$@" -test.skip "$skip_flag"
     fi
     set -- "$@" "$arg"
     index=$((index + 1))
   done
   shift "$count"
-  if [ -z "$added" ]; then
-    [ -z "$add_run" ] || set -- "$@" -test.run "$add_run"
+  if [ "$flag_end" -eq "$count" ]; then
+    [ -z "$add_run_flag" ] || set -- "$@" -test.run "$add_run"
     [ -z "$skip_flag" ] || set -- "$@" -test.skip "$skip_flag"
   fi
 fi
@@ -386,11 +493,6 @@ if [ -z "$native" ] && [ -n "${LEGION_DEADLINE_END:-}" ]; then
   export TEST_TIMEOUT=$((left > 0 ? left : 1))
 fi
 
-record=$outputs/casecap/go-cases.jsonl
-if [ -n "$native" ]; then
-  record=$outputs/casecap/go-$$.jsonl
-fi
-[ ! -e "$record" ] || case_error "$target: stale report $record"
 # Catch TERM rather than ignoring it: the converter gets the default disposition.
 trap : TERM
 run_inner() {

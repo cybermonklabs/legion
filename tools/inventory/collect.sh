@@ -78,17 +78,11 @@ mkdir -p "$out/testlogs" "$out/lists" "$out/shard-lists" "$out/run-lists"
 
 note() { printf '%s\n' "$*" >> "$unknown"; }
 
-# A -test.run, -test.skip or --test_filter given here leaves tests out by name
-# (bazel/go/wrapper.sh narrows a Go target's own selection by it), and so do Bun's `-t` and
-# `--test-name-pattern`. Such a run executes another set of tests than the public target does:
-# it is no reference, and the reader of this evidence is told so here as well as by the options
-# the run's own events record.
+# Filtered runs are excluded from reference evidence even when the selection matches all tests.
 for argument in "${test_args[@]}"; do
   case $argument in
-    -test.run* | --test.run* | -test.skip* | --test.skip* | --test_filter=*)
-      note "the test argument $argument leaves tests out by name, so this run executed another set of tests than the public target does: it is no reference" ;;
-    -t | -t=* | --test-name-pattern*)
-      note "the test argument $argument leaves Bun tests out by name, so this run executed another set of tests than the public target does: it is no reference" ;;
+    -test.run* | --test.run* | -test.skip* | --test.skip* | --test_filter=* | -t | -t=* | --test-name-pattern*)
+      note "the test argument $argument selects tests by name, so this run is no reference" ;;
   esac
 done
 
@@ -324,7 +318,10 @@ for label in "${labels[@]}"; do target_args+=(--target "$label"); done
 
 run_flags=(--config=ci --nocache_test_results)
 for argument in "${test_args[@]}"; do
-  run_flags+=("--test_arg=$argument")
+  case $argument in
+    --test_filter=*) run_flags+=("$argument") ;;
+    *) run_flags+=("--test_arg=$argument") ;;
+  esac
 done
 
 # The one case of a report Bazel writes itself is named after the file Bazel ran. A rule declares

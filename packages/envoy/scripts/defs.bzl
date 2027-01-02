@@ -312,7 +312,7 @@ def _scenario(
     for label in data + held + files + runner_tools + [inner, _RUNNER] + _inner_data(inner):
         if label not in files:
             files.append(label)
-    env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1")
+    env = dict(kwargs.pop("env", None) or {}, GO_TEST_RUN_FROM_BAZEL = "1", LEGION_GO_TARGET_ARG_COUNT = str(len(args)))
     if "env_inherit" in kwargs:
         kwargs["env_inherit"] = go_program_inherit(name, kwargs["env_inherit"] or [])
     runner = _RUNNER

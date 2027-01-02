@@ -109,6 +109,11 @@ fi
 
 filter=()
 [[ -z "$test" ]] || filter=(-test.run "^$test\$")
+own_count=${LEGION_GO_TARGET_ARG_COUNT:-0}
+if [[ -n "$guard" ]]; then own_count=$#; fi
+((own_count <= $#)) || usage
+own_args=("${@:1:own_count}")
+caller_args=("${@:own_count+1}")
 
 dedicated=${DISPATCH_TWOBUILD_DEDICATED_TESTS:-}
 total=${guard:-${TEST_TOTAL_SHARDS:-0}}
@@ -117,7 +122,11 @@ index=${TEST_SHARD_INDEX:-}
 checked=$guard
 [[ -z "$dedicated" || $total == 0 ]] || checked=1
 [[ -z "$tag" || -n "$test" || $total == 0 || $total == 1 ]] || checked=1
-[[ -n "$guard" || " $* " != *" -test.run"[=\ ]* ]] || checked=
+if [[ -z "$guard" ]]; then
+  for arg in "${own_args[@]}"; do
+    case $arg in -test.run|--test.run|-test.run=*|--test.run=*) checked=; break ;; esac
+  done
+fi
 if [[ -n "$checked" ]]; then
   group_pattern='^Test[A-Za-z0-9_]+([,+]Test[A-Za-z0-9_]+)*$'
   [[ -z "$test" && -n "$tag" && (-z "$dedicated" || $dedicated =~ $group_pattern) &&
@@ -125,6 +134,7 @@ if [[ -n "$checked" ]]; then
   skip_pattern='^\^[(](Test[A-Za-z0-9_]+([|]Test[A-Za-z0-9_]+)*)[)][$]$'
   skipped=
   arguments=()
+  set -- "${own_args[@]}"
   while (($# > 0)); do
     case "$1" in
       -test.skip | --test.skip)
@@ -139,7 +149,7 @@ if [[ -n "$checked" ]]; then
         ;;
     esac
   done
-  set -- ${arguments[@]+"${arguments[@]}"}
+  own_args=("${arguments[@]}")
   IFS=, read -r -a groups <<< "$dedicated"
   count=${#groups[@]}
   ((total > count && index < total)) || usage
@@ -203,4 +213,5 @@ if [[ -n "$checked" ]]; then
     [[ -z "$names" ]] || filter=(-test.skip "^($names)\$")
   fi
 fi
-exec "$wrapper" ${wrapper_args[@]+"${wrapper_args[@]}"} "$inner" ${filter[@]+"${filter[@]}"} "$@"
+LEGION_GO_TARGET_ARG_COUNT=$((${#filter[@]} + ${#own_args[@]})) \
+  exec "$wrapper" "${wrapper_args[@]}" "$inner" "${filter[@]}" "${own_args[@]}" "${caller_args[@]}"

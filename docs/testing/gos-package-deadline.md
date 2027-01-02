@@ -60,14 +60,13 @@ To run a named Dispatch API test on the build service, send one Bazel label to t
 
 Set `sha` to the full pushed commit ID, `owner` to the responsible team or login, and `project` to the lowercase Dispatch project key.
 Name the package that holds the test's file.
-On `<subject>_test_shard_1`, or on `<subject>_test` where that has no `shards`, the name filter selects tests from the whole package, not just that shard.
+A name filter on `<subject>_test_shard_1`, or `<subject>_test` where that has no `shards`, can select from the whole binary.
 The target still applies its configured exclusions and starts its own PostgreSQL.
-It can leave out a test that has a file of its name in the package's `no_database_tests/` or `test_membership/<group>/`:
-send the label of that group's target instead, which `packages/envoy/internal/dispatch/api/tests/parts.bzl` names.
-Bazel's `--test_filter` selects the same test when you run Bazel directly on the target.
-Either name filter narrows the tests that a target's own arguments select and never widens them (`bazel/go/wrapper.sh`): a group's target runs only the filtered tests of its group, and a shard still leaves out the tests that its arguments leave to the groups.
-So a filter sent to the suite `<subject>_test` runs each filtered test only in the targets that hold it, and each other target runs none and passes with a note that says so.
-A name filter that matches no test of the package fails rather than returning a pass.
+For a test in `no_database_tests/` or `test_membership/<group>/`, `packages/envoy/internal/dispatch/api/tests/parts.bzl` names the label of the group that owns it.
+Bazel's `--test_filter` also selects by name when you run Bazel directly.
+On the suite `<subject>_test`, the filter narrows each member's selection.
+A member whose binary declares a requested top-level test can pass with an empty case record when its own selection excludes all the requested tests.
+A member with a required-case check still has to pass that check, and a binary with no top-level match for a nonempty inclusion can fail.
 
 The write matrices of `writes` and the tests that share their rig run in two such groups, because together with the package's other tests they fill `writes_test`'s limit.
 A new test in one of the files below needs its empty file in that file's group, or it runs in `writes_test`:
