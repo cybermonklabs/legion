@@ -76,3 +76,15 @@ console.log("Asked")
 
   expect(await run).toEqual({ code: 0, output: "Asked\n" })
 })
+
+test("a long answer of a command keeps every character in the Codex tool", async () => {
+  const script = join(directory, "long-answer.ts")
+  const characters = 200_000
+  await Bun.write(script, `process.stdout.write("\u2026".repeat(${characters}))\n`)
+  const { code, output } = await runDispatchCommand(script, [], "", { cwd: directory, env: {} })
+  expect({
+    code,
+    length: output.length,
+    broken: output.split("\uFFFD").length - 1,
+  }).toEqual({ code: 0, length: characters, broken: 0 })
+})

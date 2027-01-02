@@ -721,8 +721,8 @@ async function scanTranscript(
     const decoder = new TextDecoder("utf-8", { fatal: false, ignoreBOM: true })
     let partial = ""
 
-    const scanChunk = (raw: Buffer, final: boolean): boolean => {
-      const decoded = decoder.decode(raw, { stream: !final })
+    const scanChunk = (raw: Buffer): boolean => {
+      const decoded = decoder.decode(raw, { stream: true })
       const text = partial + decoded
       partial = ""
       let from = 0
@@ -744,7 +744,7 @@ async function scanTranscript(
       signal.throwIfAborted()
       const chunk = await readChunk(handle, offset, Math.min(256 * 1024, baseline.size - offset))
       if (chunk.length === 0) break
-      if (scanChunk(chunk, offset + chunk.length >= baseline.size)) {
+      if (scanChunk(chunk)) {
         signal.throwIfAborted()
         return "found"
       }
@@ -770,7 +770,7 @@ async function scanTranscript(
       if (current.size > offset) {
         const chunk = await readChunk(handle, offset, Math.min(256 * 1024, current.size - offset))
         if (chunk.length > 0) {
-          if (scanChunk(chunk, false)) {
+          if (scanChunk(chunk)) {
             signal.throwIfAborted()
             return "found"
           }
