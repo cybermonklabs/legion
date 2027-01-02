@@ -392,6 +392,7 @@ let roundTrip: (
 ) => Response | Promise<Response> = keptText;
 let issueArtifacts: readonly object[] = [];
 let uploadRefusal: (() => Response) | undefined;
+let settledBy: Record<string, unknown> | undefined;
 
 const server = Bun.serve({
   port: 0,
@@ -433,6 +434,14 @@ const server = Bun.serve({
     }
     const text = await request.text();
     const body = text === "" ? undefined : JSON.parse(text);
+    if (searchParams.has("dry_run")) {
+      return Response.json({
+        id: body.comparison,
+        ...(settledBy === undefined
+          ? { outcome: "passed" }
+          : { outcome: "refused", matches: [settledBy] }),
+      });
+    }
     requests.push({ method: request.method, path: pathname, body });
     if (pathname === ROUND_TRIP && request.method === "POST") {
       return roundTrip(body.markdown, body);
@@ -709,6 +718,7 @@ beforeEach(() => {
   roundTrip = keptText;
   issueArtifacts = [];
   uploadRefusal = undefined;
+  settledBy = undefined;
   stateDir = makeDirectory();
   resetAdviceMemory();
 });
@@ -959,6 +969,80 @@ const RESULT_ARGV = [
 ];
 
 describe("the dispatch CLI", () => {
+  test.each([
+    ["set", ["--name", "First evaluation"], { name: "First evaluation" }],
+    ["done", [], { done: true }],
+    ["reopen", [], { done: false }],
+    ["due", ["--due-date", "2030-04-05"], { due_date: "2030-04-05" }],
+    ["remove", [], null],
+  ] as const)(
+    "an older Dispatch server refuses milestone %s without claiming a write",
+    async (action, options, fields) => {
+      const path = "/api/v2/issues/DSP-1";
+      const ordinary = leastAnswerFor("PATCH", path);
+      if (ordinary === undefined) throw new Error("the ordinary issue PATCH answer is missing");
+      const submitted: unknown[] = [];
+      const fetchImpl: typeof fetch = Object.assign(
+        async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          if (request.method !== "PATCH" || new URL(request.url).pathname !== path)
+            return fetch(request);
+          submitted.push(await request.json());
+          const key = request.headers.get(IDEMPOTENCY_KEY_HEADER) ?? "";
+          expect(key).not.toBe("");
+          return Response.json(
+            { ...(ordinary.body as object), key: "DSP-1", title: "Native workspace" },
+            { status: 200, headers: { [IDEMPOTENCY_KEY_HEADER]: key } }
+          );
+        },
+        { preconnect: fetch.preconnect }
+      );
+      const result = await run(
+        ["milestone", action, "--issue", "DSP-1", "--id", "first-eval", ...options],
+        omp,
+        "",
+        { fetchImpl }
+      );
+      expect(result).toEqual({
+        code: 1,
+        stdout: "This Dispatch server does not support milestones yet, so nothing was saved.\n",
+        stderr: "",
+      });
+      expect(submitted).toEqual([
+        expect.objectContaining({ milestones: { "first-eval": fields } }),
+      ]);
+    }
+  );
+
+  test("an older Dispatch server refuses milestone list without printing the query choices", async () => {
+    const fetched: string[] = [];
+    const detail =
+      "include takes blocks, comment_count, open_asks, children, progress, design_gates, reach, " +
+      "referenced_by_count, legion, blocker_evidence, plan_needs, pull_request, approval_gate, " +
+      'conversation_nodes, check_in, check_in_reminders; "milestones" is none of them';
+    const fetchImpl: typeof fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const request = new Request(input, init);
+        const url = new URL(request.url);
+        if (request.method !== "GET" || url.pathname !== "/api/v2/issues/DSP-1")
+          return fetch(request);
+        fetched.push(url.searchParams.get("include") ?? "");
+        return Response.json(
+          { code: "INVALID_QUERY", error: detail, detail, status: 400, title: "Bad Request" },
+          { status: 400, headers: { "Content-Type": "application/problem+json" } }
+        );
+      },
+      { preconnect: fetch.preconnect }
+    );
+    const result = await run(["milestone", "list", "--issue", "DSP-1"], omp, "", { fetchImpl });
+    expect(result).toEqual({
+      code: 1,
+      stdout: "This Dispatch server does not support milestones yet, so nothing was saved.\n",
+      stderr: "",
+    });
+    expect(fetched).toEqual(["milestones"]);
+  });
+
   test.each([
     ["no", false],
     ["yes", true],
@@ -3464,6 +3548,33 @@ describe("the dispatch CLI", () => {
     expect(readFileSync(marker?.[2] ?? "", "utf-8")).toBe(written);
   });
 
+  test("a refused question shows the control characters of a long earlier answer and ends with the command to go on with", async () => {
+    const limit = 25_000;
+    settledBy = {
+      ask: "4b1f0c52-7d0e-4c55-9d5e-0a4f5f0f7c11",
+      issue_key: "DSP-2",
+      href: "dispatch://DSP-2/ask/4b1f0c52-7d0e-4c55-9d5e-0a4f5f0f7c11",
+      question: "May I push\u001b[2K it?",
+      chosen: [],
+      written: `\u001b[1AYes${"x".repeat(limit)}`,
+      answered_at: "2026-10-22T09:12:00Z",
+      answered_by: { user: "dana@example.com" },
+      other_person: false,
+    };
+    const { code, stdout } = await run(["ask", "--issue", "DSP-1", "--question", "May I push?"], {
+      DISPATCH_HOST: "claude",
+      CLAUDE_CODE_SESSION_ID: "ses-long-5",
+    });
+    expect(code).toBe(1);
+    expect(stdout.length).toBeLessThanOrEqual(limit + 1);
+    expect(stdout).toContain("\n   Question: May I push\\x1b[2K it?\n   Answer: \\x1b[1AYesxxx");
+    expect(stdout).not.toMatch(/(?![\t\n])\p{Cc}/u);
+    expect(stdout).toMatch(
+      /\n\(the full result, \d+ characters: .+\)\nIf an answer above settles your question, [\s\S]*\ncommand with --force --refusal [0-9a-f]{8}\n$/
+    );
+    expect(requests.map(({ path }) => path)).not.toContain("/api/v2/issues/DSP-1/asks");
+  });
+
   test("a state write that fails after a cut result still leaves Claude Code's output under the limit", async () => {
     const limit = 25_000;
     const read = ["read", "--message", LONG_THREAD];
@@ -5352,6 +5463,26 @@ describe("fitOutput", () => {
     expect(out.length).toBeLessThanOrEqual(120);
     expect(out).toContain("(the full result, 213 characters: /state/out/213.md)");
     expect(out).toEndWith("\n- picture: a\nfollow notice\nnote");
+  });
+
+  test("keeps the last lines that a result names, and writes them to the full result too", () => {
+    const written: string[] = [];
+    const out = fitOutput(
+      `${"x".repeat(200)}\nrun it again\nwith --force`,
+      [],
+      ["note"],
+      120,
+      (full) => {
+        written.push(full);
+        return "/state/out/full.md";
+      },
+      "run it again\nwith --force"
+    );
+    expect(out.length).toBeLessThanOrEqual(120);
+    expect(out).toEndWith(
+      "\n(the full result, 226 characters: /state/out/full.md)\nrun it again\nwith --force\nnote"
+    );
+    expect(written).toEqual([`${"x".repeat(200)}\nrun it again\nwith --force`]);
   });
 
   test("when the picture lines and notice alone pass the limit, drops picture lines and names them", () => {

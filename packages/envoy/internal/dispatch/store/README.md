@@ -24,6 +24,11 @@ It runs the plain build, because the server runs neither the parser nor the rend
 `store_table_classes_test` (`_TABLE_CLASSES`) runs `TestEveryTableIsClassedForRowSecurity`, `TestEveryTableStatesWhatItHolds` and the other tests in its list under the race detector.
 A new check of the entries that the required `ci` must run goes on one of these lists: on `_GENERATED_SQL` when it parses or renders SQL, and else on `_TABLE_CLASSES`.
 
+**A new migration runs the checks of the migration set in the required `ci`.**
+`store_migration_files_test` (`_MIGRATION_FILES` in [`BUILD.bazel`](BUILD.bazel)) runs the checks of the set of migrations in `migrations/` that need no database, such as `TestNoMigrationWritesAgainWhatAnotherWrote`.
+It is small and starts no PostgreSQL server, so the required `ci` runs it for each change of this package, a new migration too.
+A new check of the migration set that needs no database goes on that list.
+
 **A row whose required source nobody stores is closed, and its trigger never refuses its save.**
 A foreign key that holds the source still refuses it, as for an entry with `Unfound: heldByForeignKey`.
 An entry says in `Required` when a row names a source. Where no such row is stored, the trigger writes the closed mark `!` (`NobodyTarget`), which no reader has among their projects.
@@ -118,23 +123,9 @@ A migration that goes on although something is wrong raises a `WARNING`: the run
 PostgreSQL runs it once for each row, also when its first run does the work of the whole transaction.
 Where each later run still reads past the rows that the first one deleted, the time of the commit grows faster than the number of rows.
 
-**A rollback run by hand is one transaction.**
-Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends on the lock timeout.
-One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
-Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
-Read the header of the file before you run it: it can name the only case in which you may run the file or its command.
-Where the header gives a command for your case, such as one without `--single-transaction`, run that one, and keep the timeouts that the lines above give unless the header or the file sets its own: a wait for a lock with no limit can hold back every later read and write of the table.
-The header also decides whether the migration's own row in `schema_migrations` stays: where it says so, as that of `20261230080000_search_items_unwritten.down.sql` does, leave the row.
-Where the header says nothing about the row and the file does not delete it, delete it too: while the row stays, the next deploy skips the migration.
-A rollback that runs the down file of `20270101053000` must also delete its own `schema_migrations` row, or the next deploy skips that migration and the columns stay gone.
-Before a build whose readers of the event log wait for a notification serves again, run the down files of `20270101082501` and `20270101082500`, in this order: their headers say which builds those are, and how to run the files.
-A rollback that runs the down file of `20261221080933`, `20261222230009`, `20261223070000` or `20261223070001` must also delete the `schema_migrations` row of `20261228233500`: that migration grants the columns that the file drops, each of its grants can be repeated, and while its row stays the next deploy makes the columns unreadable to the role.
-A down file that drops a table also deletes the `schema_migrations` row of each later grant migration that names the table: the grants of such a migration can be repeated, and while its row stays, the next deploy makes the table unreadable to the role.
-It deletes the row of a later migration that revokes one of the table's columns too: while that row stays, the next deploy makes the column readable to the role.
-Where the migration's own row goes and a file that drops a table or a column leaves the row of such a later migration, delete that row by hand: run `grep -lw '<table>' internal/dispatch/store/migrations/*_dispatch_reader_*.up.sql` from `packages/envoy` to find these migrations.
-Delete no row of a version that the newest baseline names: the next start then refuses the database.
-The `issues.search` rollback, `20261231101500_issues_search_spec_trigger_off.down.sql`, commits inside its `DO` block, which PostgreSQL refuses inside a transaction: run it with the command its header gives, without `--single-transaction`.
-A run of it that stops keeps what it committed and leaves its version row, so run it again until that row is gone.
+**A down file deletes the row of a later migration that has no down file and has to run again with it.**
+The down file of `20270101061117` does so for `20270101061119`, which fills the column that `20270101061117` makes.
+Do this only where the later migration can run a second time and brings back no older text of a function.
 
 **A cold migration of the whole set stays under 40 s.**
 `cmd/coldmigration/calibration/calibration.go` holds that time (`Limit`) and the time at which a new baseline is due (`Mark`).
@@ -211,14 +202,46 @@ A migration does not rely on a marked unique build either, since a migration of 
 So three statements run in a task of the store once the catalog reads the index valid: a foreign key whose referenced key a marked build's unique index covers, a constraint `using index` it, and an `insert … on conflict` whose conflict target that index covers, through a view of its table included, which fails with SQLSTATE 42P10 while the index is not valid.
 `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` fails on such a migration ([Background index builds](background-index-builds.md), "A later migration leaves a marked build's index alone"), so this rule covers only a function body, or a branch of a `do` body, that no migration runs on an empty database.
 
-**The release that reads a new attribute of a node in `graph_nodes` or `priority_nodes` ships before anything writes it.**
-A read into a Go struct refuses a node that holds a name the struct does not have (`TestReadNodeRefusesAnUnknownAttribute`), except in a block schema newer than the server's own, and servers of the earlier release still run while a migration applies.
-A new supertag in `graph_nodes` also needs one struct that declares it (`TestEverySupertagHasATypedStruct`) and a `supertag` node: without that node `graphstore.Write` and `QueueNodes` refuse its nodes (`ErrSupertagNotHeld`), and `WriteArms` does not.
-
 **A CHECK constraint is held to its Go code only where a test names it.**
 `storetest.HoldCheckRows` inserts rows under the constraint of a migrated database, and fails where PostgreSQL does not answer as the Go code does, or as the exception that the row states.
 It sees only the values in its rows, so a migration that changes a list adds each changed value to the rows of `TestTheCheckRowsAgreeWithTheirGoCode`, or of the test beside the Go code, in the pull request that changes that code.
 No test looks for a constraint that has no such rows.
+
+## Rolling back a migration by hand
+
+**To go back to an earlier release that the [rollback floor](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#running-more-than-one-process) allows, run no down file, unless an index of the newer release refuses writes ([Migration guardrails](#migration-guardrails)).**
+No rollback goes below that floor, so none needs the down file of a migration that the release at the floor holds.
+
+**A rollback run by hand is one transaction.**
+Run a `.down.sql` file with `PGOPTIONS='-c statement_timeout=0 -c lock_timeout=5s' psql -v ON_ERROR_STOP=1 --single-transaction -f <file>`, as the login that runs the server's migrations, and again where it ends because it did not get a lock.
+One exception is a file that drops an index `concurrently`, which PostgreSQL refuses inside a transaction: run it with the same command without `--single-transaction` and with `lock_timeout=0`, since its waits hold back no read or write.
+Run `grep -li 'drop index concurrently' internal/dispatch/store/migrations/*.down.sql` from `packages/envoy` to find these rollback files.
+Read the header of the file before you run it: it can name the only case in which you may run the file or its command.
+Where the header gives a command for your case, such as one without `--single-transaction`, run that one, and keep the timeouts that the lines above give unless the header or the file sets its own: a wait for a lock with no limit can hold back every later read and write of the table.
+The header also decides whether the migration's own row in `schema_migrations` stays: where it says so, as that of `20261230080000_search_items_unwritten.down.sql` does, leave the row.
+Where the header says nothing about the row and the file does not delete it, delete it too: while the row stays, the next deploy skips the migration.
+
+**Run a down file only where no later migration has changed an object that it drops, replaces or alters, or whose rights it changes.**
+Else that change is lost, because `migrate` skips the later migration while its row stays: a table can come back open to `dispatch_app`, and an older function can show a row to somebody who may not read it.
+A down file can also delete rows, or drop a table or a column with what it holds, and it gives a reader back what its own migration took away.
+Run it only once no process serves a build that uses what it drops.
+
+Hold every deploy, server start and command that migrates, from before the search below until the down file has run and its row is deleted or left as above: the search does not show a migration that runs in between.
+Before you run a down file, look for each such object, for example a table, a view, a column with its constraints, a function or a policy.
+Where it only changes a part of a table, such as a column with `alter table … drop column`, a constraint, a setting, an index, a trigger or a policy, look for that part, not for the table.
+Run `grep -lw '<name>' internal/dispatch/store/migrations/*.up.sql` from `packages/envoy` in a checkout of the newest release that migrated this database, with the bare name, without its schema and without quotes, since the files write a name in more than one way.
+For a column, a trigger, a policy or a constraint, only the files that name its table too count.
+Of the files with a higher number than the down file, read each one that has a row in `schema_migrations`, a baseline left out.
+Such a file counts where one of its statements changes the object, and not where it only reads or calls the object.
+Nor does it count where the down file that you want to run deletes the later migration's row, because `migrate` then runs it again.
+Where you are not sure, count it as a change.
+
+Where a later migration has changed the object, or PostgreSQL refuses the down file because another object depends on what it drops, do not run the down file, undo no later migration first, and delete no row.
+Write a new migration instead, which takes back what you wanted to roll back and keeps what the later ones did.
+
+Where the header names a later down file to run first, this rule holds for both files: where one of them may not run, run neither.
+
+Delete no row of a version that the newest baseline names: the next start then refuses the database.
 
 ## Background index builds
 
@@ -309,6 +332,10 @@ In the release of that code, do not drop or rename a table or column, change a c
   Plan the shipped reader's queries against the view with representative parameters and verify that their filters still bound the scans of the underlying tables.
 
 Split a change that cannot be made this way across releases that can; do not add stop-the-world exceptions.
+
+**The release that reads a new attribute of a node in `graph_nodes` or `priority_nodes` ships before anything writes it.**
+A read into a Go struct refuses a node that holds a name the struct does not have (`TestReadNodeRefusesAnUnknownAttribute`), except in a block schema newer than the server's own, and servers of the earlier release still run while a migration applies.
+A new supertag in `graph_nodes` also needs one struct that declares it (`TestEverySupertagHasATypedStruct`) and a `supertag` node: without that node `graphstore.Write` and `QueueNodes` refuse its nodes (`ErrSupertagNotHeld`), and `WriteArms` does not.
 
 **A migration that removes or renames a table or a column, or changes a column's type, names the release that stopped using it.**
 Write that release in a comment line directly above the Squawk waiver, and the waiver directly above the clause that it covers.
@@ -506,6 +533,24 @@ These times are of made-up rows on a build machine, read off a straight line bet
 The lists of each kind read no note, so a server without `DISPATCH_SEARCH_KEYWORD_LIST=one` keeps its speed.
 Do not let the count of notes choose between the two ways: it counts rows that the reader may not see, so hidden rows would then change what a search answers.
 
+The job `search index report` (`search.RunSearchIndexReport`), in each process whose roles include `worker` and with no lease, writes every five minutes what makes searches slow or late without an error: a line `dispatch: segments of a search index` for each index, one for the notes, one for the search items queue, and then `dispatch: segments of the search indexes reported`.
+`small` counts the segments on the three lowest levels, and is a warning once each report that could read found more than 100 for 20 minutes: the joins do not keep up, or nobody makes any.
+Each process counts for itself, and a release often ends a worker after little more than half an hour, so a longer time would leave some workers that can never warn.
+At ten times production's usual saves an index had at most 84 of them, and fewer than 20 again 40 seconds later.
+Beside a join of several gigabytes, which takes minutes, several hundred can gather without a fault, so the first sight of 100 is no warning.
+At 1.48 million characters saved in a second an index gets 10 to 16 more a minute while a large join is open, so a join of more than about ten minutes passes 100.
+Levels are no sizes: after a build of an index its large segments stand on the lowest level until eight are there, and count as `small` until their first join.
+Each index is written out by itself, and one that fails gets no segment.
+The others do, and every note stays where an index of the texts failed.
+So the notes have a count of their own, a warning above 2,000 in two reports in a row with `DISPATCH_SEARCH_KEYWORD_LIST=one`.
+It counts every note up to 5,000 (`store.SearchItemsUnwrittenRows`), since a search scores the row of a note too that an open transaction keeps from being cleared.
+The queue has no column of time, so the report remembers the smallest id that names no text file (`store.SearchItemsQueueHead`), and `stands=true` says that the next round found the same one: the worker takes that row first, and has not.
+`large` counts the segments on the fourth level or above, and above 100 in an index the report writes the warning `dispatch: too many large segments of a search index`.
+The joins do not bring their number down for good: a new segment has at most 4,095 MB, so an index with much more than 20 GB always has six or more.
+A join also writes a large segment anew once half of its texts or more are dead, which makes it smaller and leaves it on its level.
+So that warning asks a person to build the index anew.
+An operator's alerts read these lines, so change the alerts before you change the words or the fields ([the operator's page](../../../../../docs/site/src/content/docs/dispatch/server/search.md)).
+
 **The count of the texts' lengths.**
 The job `search item lengths` counts how many items of each kind `search_items` holds and how many words their texts have, and writes one row for each kind to `search_item_lengths` (`store.CountSearchItemLengths`).
 It runs in a worker with `DISPATCH_SEARCH_KEYWORD_MEAN=live` alone, one process at a time, and only the one keyword list of a server with that setting reads the table.
@@ -614,6 +659,8 @@ Without that source it opens only under a fixed viewer (`WithViewer`).
 In a policy or an owner-run function, read the viewer's projects as `project_key in (select unnest((select dispatch_viewer_projects())))`, which PostgreSQL runs once for each place in a statement that reads the table, and keeps as a hash table.
 Without the inner `select`, the planner also runs the function while it plans, and `= any((select dispatch_viewer_projects())::text[])` compares each row with each project in turn.
 `dispatch_viewer_projects()` and `dispatch_privacy_active()` read `projects` as their owner, so that a policy on `projects` can call them and cannot hide from them the private project that they look for.
+`dispatch_viewer_projects()` also answers the mark `*` to an open viewer whose list names every project, so that this viewer reads the rows that are for readers of every project: compare the list with a row's projects, and never count it or show it.
+`dispatch_viewer_parties()` names a party for each entry, so such a viewer also has `conversation:project:*`, which no row holds.
 Never let `dispatch_privacy_active()` ask the row security switch: the server's own access checks ask it too, and they alone hide a private project while the switch is off.
 Open it to no login but one that inherits `dispatch_dump_reader`: a deployment can refuse a read login that may run a function of the tables' owner.
 So the policy `dispatch_read_logins_evidence`, which hides the evidence of a run from `dispatch_reader` and `dispatch_row_limited` while a project is private, asks the function's two tables itself, with the rights of the login that reads: a rule that hides a private project from one of these roles would also end that limit.
@@ -771,11 +818,13 @@ To add such a column, in two migrations:
 The guard refuses a row that a test writes by hand without a node.
 `storetest/facts` runs the statement and makes the graph follow the rows in the same transaction; its `RowWithoutFacts` stores a row that the guard refuses, for a test whose subject is such a row.
 
-## What a transaction wrote
+## The connection a function takes
 
 **A function that needs only the rows of its statement takes `store.Queryer`, not the pool.**
 The pool, a transaction and a `ReadSnapshot` all have its methods, so the caller chooses the connection, and a statement inside a transaction sees what that transaction wrote.
 A function that takes the pool asks for a second connection there, which can use up the pool, so a request that holds one is refused the other (`poolguard.ErrNestedAcquire`).
+
+## What a transaction wrote
 
 Each transaction that `Begin`, `BeginTx` or `BeginTxWithAcquireBound` of a `Pool` gives, and each savepoint of one, is one type (`classedTx`), which keeps whether it wrote: a statement of the class `Write` or `Copy`, alone or in a batch, sets the record.
 A read, a lock and a write of a bookkeeping table leave it as it is.
@@ -970,7 +1019,9 @@ The write shares the row until it commits (`store.RequireRowSecurity`), and turn
 
 ## Retired indexes
 
-Once no statement of a release reads an index, a later release can retire it, unless it is unique, backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.
+Once no statement of a release reads an index, a later release can retire it, unless it backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.
+A unique index can go this way only where another unique index keeps its rule, which its entry then names as its `replacement`.
+No running server, and none that can come back, may name its columns as a conflict target: once it is gone, such a write fails with SQLSTATE `42P10`.
 The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
 The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and one of its processes whose roles include `worker` drops the index after it serves (`indexretirement.Run`, `store.RetireIndexes`), having first deleted the index's row of `index_build_declarations` ([Background index builds](background-index-builds.md)).
 `<partition>_hnsw`, the one graph of every kind on a partition of `meaning_vectors`, is retired in the release that stops building it, against this rule, because no release reads it: the release before builds it only once the `meaning_vectors` fill is done.
@@ -980,10 +1031,13 @@ Do not queue a concurrent drop behind an index build of the same table: the drop
 A build that starts after the retirement's last check for a running build can still meet the drop, so do not rebuild a retired index while a process that retires it runs.
 A meaning graph build cannot meet it: it takes `store.MeaningGraphBuildsKey` before it reads the retirement's key, and the retirement takes its own key before it reads the graph builds', so one of the two always finds the other and waits.
 `pg_stat_progress_create_index` lists a build only once it holds the table's lock, so an empty answer does not show that no build waits.
-Before each drop the retirement also reads whether a session holds `store.SearchIndexLockKey` or `store.MeaningGraphBuildsKey`; while one does, as while a build of the table runs or a named replacement is unusable, it sends no drop at all, the retired index's own included, and tries again a minute later.
+An index whose named replacement is unusable waits alone, whatever runs: the retirement goes on with the others, and tries that one again a minute later.
+Before each drop of another index it also reads whether a build of that index's table runs, and whether a session holds `store.SearchIndexLockKey` or `store.MeaningGraphBuildsKey`; while one does, it ends its round, sends no further drop, the retired index's own included, and tries again a minute later.
 For a retired graph of a `meaning_vectors` partition it reads the graph pass's key (`MVECIDXB`) too, because its drop between two graphs of a pass would end that pass.
 The read of those keys follows the rule of [Background index builds](background-index-builds.md), "The job defers to other builds and gives way to a migration run": the last wait of a search index build or a graph build would wait for the snapshot a queued drop holds.
 While a session holds one of them, the retirement's line `dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later` names it in its `error`, at INFO, because that wait ends with the build.
+It is at INFO too where each index that waits does so for a replacement whose build `index_build_declarations` still declares, unless another index stands under the replacement's name.
+A wait that no build ends keeps the line at WARNING, also where a held key ends the round.
 For every other reason to wait, the retirement writes that line at WARNING.
 The retirement writes `dispatch: another session holds the index retirement's advisory lock …` at INFO while another process retires the same indexes, or while a search index build runs, since that build holds the retirement's key (`store.IndexRetirementLockKey`) while it builds.
 The retirement's session carries `dispatch-index-build`, so a migration that needs its table cancels the drop and the retirement tries it again at its next pass.
@@ -997,6 +1051,7 @@ It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_d
 It lists `issues_rank_order` too, which a marked build makes and no migration drops, and the retirement drops it under the same conditions on its replacement, `issues_rank_list_order`.
 The replacement has the same keys and also includes `project_key` and `status`, so since commit `e86cf48847`, which added it, no read needs the old index.
 This index does not need the proof below that every earlier process has ended: without `issues_rank_order`, a process of an earlier build gives the same answers, only more slowly.
+The two older repeat keys of `graph_tuples` wait in the same way for `graph_tuples_repeat_key`, which a marked build makes, so they stand while that build is owed ([Retire the two older repeat keys of graph_tuples](#retire-the-two-older-repeat-keys-of-graph_tuples)).
 During the roll of a release that retires an owed index, and after a rollback to the release before, that release still owes it: its job builds the index again, and each of its processes can write the overdue line at its start and every hour, until it stops.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
 An index built again in that way stands until a later start of a process whose roles include `worker` retires it after it starts to serve.
@@ -1093,6 +1148,34 @@ A physical streaming replica replays the primary's write-ahead log in order.
 It replays each covering index build before the corresponding narrow index drop, so no separate replica step is needed.
 
 A rollback to a release that serves from the covering indexes does not require rebuilding either narrow index.
+
+### Retire the two older repeat keys of graph_tuples
+
+**`graph_tuples_once` and `graph_tuples_value_once` are retired.**
+The newest baseline creates them.
+`graph_tuples_repeat_key` keeps their rule, one row for each thing that an event says, and is the `replacement` of both in [`retired_indexes.go`](retired_indexes.go).
+
+Deploy the retiring release in this order:
+
+1. Use the [shared scope and process-exit evidence](#index-retirement-evidence-scope) to confirm that every process has stopped whose build writes `graph_tuples` with a conflict target.
+   `92a17173` is the first commit whose writes name none.
+   No controller template or rollback target may name an earlier build.
+   Beside the new index such a build's write can fail with SQLSTATE `23505`, and after the drop each of its writes fails with `42P10`.
+
+2. Confirm that the server has free disk for the new index, since the two older ones stand until it is built.
+
+3. Roll out the retiring release.
+   [`20261231003000`](migrations/20261231003000_graph_tuples_repeat_key.up.sql) declares the new index, and on a table over 64 MiB the background job builds it while the release serves ([Background index builds](background-index-builds.md)).
+   Until it is valid, the retirement drops neither older index: it goes on with the other retired indexes, logs at INFO which ones wait, and tries again each minute.
+   A migration that waits for a lock on `graph_tuples` cancels that build, which then begins again from the table's first row, or a drop, which the next pass finishes.
+   So ship no such migration until step 4 holds.
+   The new index is partial and on an expression, so the builds of the search and meaning-vector indexes wait while its build runs.
+
+4. On the primary, check that both older indexes are absent, and that `graph_tuples_repeat_key` is valid, ready and live.
+
+A rollback to a build whose writes name no conflict target needs neither index back.
+The migration's down file refuses to drop `graph_tuples_repeat_key` until both older indexes stand again, because no other index keeps a repeated fact out.
+It also refuses while a server drops retired indexes or builds a search index: run it again after that.
 
 ## Removing the older search upkeep
 
@@ -1761,7 +1844,8 @@ The old columns go in three releases:
 
 A return to the release before needs no step.
 
-A return to a build from before the state tables needs the old columns to hold what the state holds:
+A return to a build from before the state tables needs the old columns to hold what the state holds.
+The [rollback floor](../../../../../docs/site/src/content/docs/dispatch/server/processes.md#running-more-than-one-process) allows no such return, but a removal of the schema starts with the first four of these steps:
 
 1. Stop every process that serves, publishes or writes to the database.
 
@@ -1785,7 +1869,8 @@ Without the second and the third, their versions stay recorded, and a later upgr
 The fourth takes the read of an event's `xmin` and `ctid` from `dispatch_reader`.
 The last file locks events, state and rollout in writer order before comparing the eight values.
 It refuses removal while `legacy_writes` is off or any state differs from its event.
-Run each down file in one transaction as [Migration guardrails](#migration-guardrails) requires.
+Run each down file in one transaction as [Rolling back a migration by hand](#rolling-back-a-migration-by-hand) requires.
+This removal undoes the later migrations first, which that section otherwise forbids.
 Each down file deletes its `schema_migrations` row so a later upgrade applies it again.
 The last file also clears `20261229191607`, so an upgrade reinstalls the insert-schedule function bodies.
 

@@ -88,6 +88,7 @@ go_sdk_license(name = "image_go_sdk_license")
 
 go_sdk.nogo(
     includes = [
+        "//dispatch:__subpackages__",
         "//packages/atefake:__subpackages__",
         "//packages/daemon:__subpackages__",
         "//packages/envoy:__subpackages__",
@@ -505,6 +506,10 @@ deb_package(
     executables = {"wget": "usr/bin/wget"},
     lock = "//bazel/deb:wget.lock.json",
 )
+
+biome_scope = use_repo_rule("//bazel/sh:biome_tree.bzl", "biome_scope")
+
+biome_scope(name = "biome_scope")
 
 change_base = use_repo_rule("//bazel:change_base.bzl", "change_base")
 

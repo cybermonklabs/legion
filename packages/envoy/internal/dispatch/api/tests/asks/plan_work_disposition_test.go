@@ -356,6 +356,7 @@ func checkTransferredCIFix(t *testing.T, f taskRepairTransferFixture) {
 		t.Fatalf("the same CI failure on a different revision allocated a repair: %+v", failures)
 	}
 	f.PublishAt(t, apitest.TaskWorkflowHead, nil, failure)
+	f.TaskWorkflowRig.TakeReturned(t, "continued", "", *f.source.Report, nil, "build")
 	after := f.Workflow(t)
 	fix := f.requireRepair(t, after, plan)
 	if len(after.CIFailures) != 1 || len(after.FailureRounds) != 1 || fix.FixCheck != "build" ||
@@ -399,6 +400,7 @@ func checkTransferredRoundRepair(t *testing.T, f taskRepairTransferFixture) {
 	plan := f.transfer(t)
 	checkOpenRound()
 	completed := f.ReportReview(t, owed, owedBinding, other, "pass")
+	f.TaskWorkflowRig.TakeReturned(t, "continued", "", *f.source.Report, []string{finding.ID})
 	finished := f.Workflow(t)
 	fix := f.requireRepair(t, finished, plan)
 	if len(finished.FailureRounds) != 0 || len(finished.CIFailures) != 0 || fix.FixCheck != "" ||

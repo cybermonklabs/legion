@@ -65,6 +65,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
 			{Condition: apicode.GatedStepsWriterNotTheDaemon, Code: apicode.StepWriter},
 		},
-		RefusalForm: routing.RefusalProblem,
 	}
 })
