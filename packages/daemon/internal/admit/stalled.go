@@ -99,6 +99,14 @@ func (a *Admission) tellStalledTrees(ctx context.Context, tx pgx.Tx, judged *pas
 		if err := a.enqueue(ctx, tx, root.Key, notice, now); err != nil {
 			return err
 		}
+		// control (1, r2) sends to both: the old controller notice of the same stall as well, as 4e4000c0 queued it.
+		if err := a.enqueue(ctx, tx, root.Key, record.ControllerNotice{Kind: record.TreeStalledNotice, Reason: notice.Reason}, now); err != nil {
+			return err
+		}
+		pg.OnCommit(ctx, func() {
+			a.log.Warn("admission: told the controller a tree has stopped", "issue", root.Key,
+				"quiet", measure.Quiet, "movedAt", measure.MovedAt)
+		})
 		pg.OnCommit(ctx, func() {
 			a.log.Warn("admission: told the root's architect its tree has stopped", "issue", root.Key,
 				"quiet", measure.Quiet, "movedAt", measure.MovedAt)
