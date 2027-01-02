@@ -55,9 +55,10 @@ function storedEntries(): Record<string, string | null> {
 }
 
 const STORED = [
-  ["a reader who stored nothing has today's page", null, "tabs"],
-  ["a reader whose stored word is neither page's has today's page", "Outline", "tabs"],
+  ["a reader who stored nothing has the new page", null, "outline"],
+  ["a reader whose stored word is neither page's has the new page", "Outline", "outline"],
   ["a reader who stored `outline` has the new page", "outline", "outline"],
+  ["a reader who stored `tabs` has today's page", "tabs", "tabs"],
 ] as const;
 
 for (const [title, stored, choice] of STORED) {
@@ -108,14 +109,14 @@ test("a choice made through one reader is at once the choice of another reader i
     </QueryClientProvider>
   );
   try {
-    expect(shown("Issue page")).toBe("tabs");
-    await user.click(screen.getByRole("button", { name: "Settings" }));
     expect(shown("Issue page")).toBe("outline");
-    expect(window.localStorage.getItem(ALICE_KEY)).toBe("outline");
-
     await user.click(screen.getByRole("button", { name: "Settings" }));
     expect(shown("Issue page")).toBe("tabs");
     expect(window.localStorage.getItem(ALICE_KEY)).toBe("tabs");
+
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(shown("Issue page")).toBe("outline");
+    expect(window.localStorage.getItem(ALICE_KEY)).toBe("outline");
   } finally {
     view.unmount();
     window.localStorage.removeItem(ALICE_KEY);
@@ -130,62 +131,43 @@ test("a choice another tab stores reaches this tab's readers by the window's sto
     </QueryClientProvider>
   );
   try {
-    expect(shown("Issue page")).toBe("tabs");
-    window.localStorage.setItem(ALICE_KEY, "outline");
+    expect(shown("Issue page")).toBe("outline");
+    window.localStorage.setItem(ALICE_KEY, "tabs");
     act(() => {
       window.dispatchEvent(
         new StorageEvent("storage", {
           key: ALICE_KEY,
-          newValue: "outline",
+          newValue: "tabs",
           oldValue: null,
           storageArea: window.localStorage,
         })
       );
     });
-    expect(shown("Issue page")).toBe("outline");
+    expect(shown("Issue page")).toBe("tabs");
   } finally {
     view.unmount();
     window.localStorage.removeItem(ALICE_KEY);
   }
 });
 
-const SETTING_OFF = [
+const SETTINGS = [
   ["nothing stored", null],
   ["`tabs` stored", "tabs"],
 ] as const;
 
 const ADDRESSED = [
-  [
-    "an issue's address with ?issue_page=new has the new page",
-    "/issues/CORE-1?issue_page=new",
-    "outline",
-  ],
-  ["an issue's address with no parameter has today's page", "/issues/CORE-1", "tabs"],
-  [
-    "an issue's address with ?issue_page=old has today's page",
-    "/issues/CORE-1?issue_page=old",
-    "tabs",
-  ],
-  [
-    "an issue's address with an empty ?issue_page= has today's page",
-    "/issues/CORE-1?issue_page=",
-    "tabs",
-  ],
-  [
-    "an issue's address with ?issue_page=new2 has today's page",
-    "/issues/CORE-1?issue_page=new2",
-    "tabs",
-  ],
-  [
-    "a page that is no issue's, with ?issue_page=new, has today's page",
-    "/inbox?issue_page=new",
-    "tabs",
-  ],
+  ["an issue's address with ?issue_page=new", "/issues/CORE-1?issue_page=new", "outline"],
+  ["an issue's address with no parameter", "/issues/CORE-1", "tabs"],
+  ["an issue's address with ?issue_page=old", "/issues/CORE-1?issue_page=old", "tabs"],
+  ["an issue's address with an empty ?issue_page=", "/issues/CORE-1?issue_page=", "tabs"],
+  ["an issue's address with ?issue_page=new2", "/issues/CORE-1?issue_page=new2", "tabs"],
+  ["a page that is no issue's, with ?issue_page=new,", "/inbox?issue_page=new", "tabs"],
 ] as const;
 
-for (const [setting, stored] of SETTING_OFF) {
-  for (const [title, path, choice] of ADDRESSED) {
-    test(`with ${setting}, ${title}, and reading it stores nothing`, () => {
+for (const [setting, stored] of SETTINGS) {
+  for (const [where, path, withTabs] of ADDRESSED) {
+    const choice = stored === null ? "outline" : withTabs;
+    test(`with ${setting}, ${where} has ${choice === "outline" ? "the new page" : "today's page"}, and reading it stores nothing`, () => {
       if (stored === null) window.localStorage.removeItem(ALICE_KEY);
       else window.localStorage.setItem(ALICE_KEY, stored);
       const before = storedEntries();
@@ -257,17 +239,17 @@ test("a choice made in Settings stores and reaches every reader as before, and t
   );
   try {
     expect(shown("Issue page")).toBe("outline");
-    expect(shown("Settings")).toBe("tabs");
-    expect(storedEntries()).toEqual(before);
-
-    await user.click(screen.getByRole("button", { name: "Settings" }));
-    expect(window.localStorage.getItem(ALICE_KEY)).toBe("outline");
     expect(shown("Settings")).toBe("outline");
-    expect(shown("Issue page")).toBe("outline");
+    expect(storedEntries()).toEqual(before);
 
     await user.click(screen.getByRole("button", { name: "Settings" }));
     expect(window.localStorage.getItem(ALICE_KEY)).toBe("tabs");
     expect(shown("Settings")).toBe("tabs");
+    expect(shown("Issue page")).toBe("outline");
+
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(window.localStorage.getItem(ALICE_KEY)).toBe("outline");
+    expect(shown("Settings")).toBe("outline");
     expect(shown("Issue page")).toBe("outline");
   } finally {
     issue.unmount();
@@ -297,13 +279,14 @@ const TREE_ADDRESSED = [
     "/issues/CORE-1/conversation?issue_page=new&conversation=tree",
     "outline",
   ],
-  ["nothing stored, an issue's address", null, "/issues/CORE-1/conversation", "tabs"],
+  ["nothing stored, an issue's address", null, "/issues/CORE-1/conversation", "outline"],
   [
     "nothing stored, the tree's address",
     null,
     "/issues/CORE-1/conversation?conversation=tree",
-    "tabs",
+    "outline",
   ],
+  ["`tabs` stored, an issue's address", "tabs", "/issues/CORE-1/conversation", "tabs"],
 ] as const;
 
 for (const [title, stored, path, page] of TREE_ADDRESSED) {
