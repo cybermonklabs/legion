@@ -62,9 +62,12 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			where not $4::boolean or exists (
 				select 1
 				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-				where `+plansPartOf+` and t.to_id = f.key
-					and (t.from_kind = '`+KindPlan+`'
-						or (t.from_kind = '`+KindStep+`' and `+positional+` and (n.attributes->>'`+AttributeRating+`')::int <> 0))
+				where `+plansPartOf+` and t.to_id = f.key and t.from_kind = '`+KindPlan+`'
+			) or exists (
+				select 1
+				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
+				where `+plansPartOf+` and t.to_id = f.key and t.from_kind = '`+KindStep+`'
+					and `+positional+` and (n.attributes->>'`+AttributeRating+`')::int <> 0
 			) or exists (
 				select 1
 				from workflow_task_attempts a join workflow_run_reports r on `+plansStandingReport+`
