@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -508,7 +509,7 @@ func newLiveLostFixture(t *testing.T, root string, refuseHandoff bool, crash fun
 	f.attempt = *started.AttemptID
 	f.call = r.record(liveCall)
 	if f.call == nil || !toolwrap.Alive(f.call.PID, f.call.Start) {
-		t.Fatalf("the earlier incarnation's call %s is not running: %+v", liveCall, f.call)
+		t.Fatalf("the earlier incarnation's call %s is not running: %+v; %s", liveCall, f.call, whyNotAlive(r, f.call))
 	}
 	// The stop ends the call. A case that fails before then must not leave it running.
 	pid, start := f.call.PID, f.call.Start
@@ -534,6 +535,25 @@ func newLiveLostFixture(t *testing.T, root string, refuseHandoff bool, crash fun
 	r.e.cfg.CgroupRoot = subtree
 	f.request = r.requestStop(t)
 	return f
+}
+
+// whyNotAlive says what is known of a call whose recorded tool does not read alive: the kernel's
+// own line for its pid, the record once toolwrap stops calling it running (or after two seconds),
+// and what the tool wrote.
+func whyNotAlive(r *rig, rec *toolwrap.Record) string {
+	if rec == nil {
+		return "no record"
+	}
+	stat, statErr := os.ReadFile("/proc/" + strconv.Itoa(rec.PID) + "/stat")
+	path := recordPath(r.dir, r.sid, rec.Call)
+	testwait.Holds(2*time.Second, testwait.Poll, func() bool {
+		later, err := toolwrap.ReadRecord(path)
+		return err == nil && later != nil && later.State == toolwrap.StateRunning
+	})
+	later, laterErr := toolwrap.ReadRecord(path)
+	output, outputErr := os.ReadFile(rec.Output)
+	return fmt.Sprintf("/proc/%d/stat is %q (%v); the record later reads %+v (%v); the tool wrote %q (%v)",
+		rec.PID, stat, statErr, later, laterErr, output, outputErr)
 }
 
 // requireOwed says the stop owes exactly the earlier incarnation, and that the log refuses to
