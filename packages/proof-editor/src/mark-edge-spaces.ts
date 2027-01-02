@@ -4,6 +4,7 @@ import { endsInAnEscape } from "./proof-mark-writer.js";
 
 interface TreeNode {
   type: string;
+  marker?: string;
   value?: unknown;
   children?: TreeNode[];
 }
@@ -18,6 +19,12 @@ interface Leaf {
   last: boolean;
 }
 
+interface Sign {
+  readonly written: string;
+  closes: boolean;
+  opens: boolean;
+}
+
 interface EdgedText extends TreeNode {
   readonly type: "edgedText";
   readonly value: string;
@@ -26,7 +33,8 @@ interface EdgedText extends TreeNode {
 }
 
 const DELIMITED_BY_RUNS: ReadonlySet<string> = new Set(["strong", "emphasis", "delete"]);
-const CLOSING_SIGN = ")";
+const ATTENTION_SIGNS = "*_~";
+const ANY_PUNCTUATION = ")";
 const READ_AS_REPLACED = /[\p{Cc}\p{Cs}\p{Noncharacter_Code_Point}]/u;
 const CHARACTER_AT = { first: /^./su, last: /.$/su };
 const SPACES_AT = { first: /^\s+/, last: /\s+$/ };
@@ -57,8 +65,10 @@ function holdsSpaceAt(node: TreeNode | undefined, edge: Edge): boolean {
 function writtenAt(leaf: Leaf | undefined, edge: Edge): string {
   if (leaf === undefined) return "";
   if (leaf[edge]) return "&";
-  if (leaf.node.type === "text") return characterAt(wordsOf(leaf.node), edge);
-  return leaf.node.type === "break" && edge === "last" ? "\n" : CLOSING_SIGN;
+  if (leaf.node.type !== "text")
+    return leaf.node.type === "break" && edge === "last" ? "\n" : ANY_PUNCTUATION;
+  const character = characterAt(wordsOf(leaf.node), edge);
+  return edge === "first" && ATTENTION_SIGNS.includes(character) ? "\\" : character;
 }
 
 function leavesOf(parent: TreeNode, inComment: boolean): Leaf[] {
@@ -75,10 +85,23 @@ function leavesOf(parent: TreeNode, inComment: boolean): Leaf[] {
   return leaves;
 }
 
-const hasRunThatEnds = (leaf: Leaf | undefined, neighbour: Leaf | undefined) => {
-  const innermost = leaf?.runs.at(-1);
-  return innermost !== undefined && !neighbour?.runs.includes(innermost);
-};
+function signsBetween(left: Leaf | undefined, right: Leaf | undefined): Sign[] {
+  const signs: Sign[] = [];
+  const add = (run: TreeNode, closes: boolean) => {
+    const written = run.type === "delete" ? "~" : (run.marker ?? "*");
+    const last = signs.at(-1);
+    if (last?.written !== written) signs.push({ written, closes, opens: !closes });
+    else if (closes) last.closes = true;
+    else last.opens = true;
+  };
+  for (const run of [...(left?.runs ?? [])].reverse())
+    if (!right?.runs.includes(run)) add(run, true);
+  for (const run of right?.runs ?? []) if (!left?.runs.includes(run)) add(run, false);
+  return signs;
+}
+
+const needsNoLetterAcross = ({ written }: Sign, inside: string) =>
+  kindOf(inside) === "punctuation" && !(written === "*" && ATTENTION_SIGNS.includes(inside));
 
 function spell(leaf: Leaf | undefined, edge: Edge): boolean {
   if (leaf?.node.type !== "text") return true;
@@ -89,20 +112,36 @@ function spell(leaf: Leaf | undefined, edge: Edge): boolean {
   return true;
 }
 
+function spellLetter(
+  [outside, across]: readonly [Leaf | undefined, Edge],
+  [inside, edge]: readonly [Leaf | undefined, Edge],
+  needed: boolean
+): boolean {
+  const letter = writtenAt(outside, across);
+  if (kindOf(letter) !== "letter") return true;
+  const besideReference = inside?.[edge] || holdsSpaceAt(inside?.node, edge);
+  if (letter.length === 2 && besideReference) return spell(outside, across);
+  return !needed || isSymbolOfTwoUnits(letter) || spell(outside, across);
+}
+
 function spellBoundary(left: Leaf | undefined, right: Leaf | undefined): boolean {
-  const sides = [
-    { inside: left, edge: "last", outside: right, across: "first" },
-    { inside: right, edge: "first", outside: left, across: "last" },
-  ] as const;
-  const ending = sides.filter(({ inside, outside }) => hasRunThatEnds(inside, outside));
+  const signs = signsBetween(left, right);
+  const first = signs.at(0);
+  const last = signs.at(-1);
+  if (first === undefined || last === undefined) return true;
+  const isSpace = (leaf: Leaf | undefined, edge: Edge) => kindOf(writtenAt(leaf, edge)) === "space";
   let spelled = true;
-  for (const { inside, edge } of ending)
-    if (kindOf(writtenAt(inside, edge)) === "space") spelled = spell(inside, edge) && spelled;
-  for (const { inside, edge, outside, across } of ending) {
-    const beside = writtenAt(outside, across);
-    if (kindOf(writtenAt(inside, edge)) !== "punctuation" || kindOf(beside) !== "letter") continue;
-    const spelledInside = inside?.[edge] || holdsSpaceAt(inside?.node, edge);
-    if (spelledInside || !isSymbolOfTwoUnits(beside)) spelled = spell(outside, across) && spelled;
+  if (first.closes && isSpace(left, "last")) spelled = spell(left, "last");
+  if (last.opens && isSpace(right, "first")) spelled = spell(right, "first") && spelled;
+  if (first.opens) {
+    const after = signs.at(1)?.written ?? writtenAt(right, "first");
+    const needed = needsNoLetterAcross(first, after);
+    spelled = spellLetter([left, "last"], [right, "first"], needed) && spelled;
+  }
+  if (last.closes) {
+    const before = signs.at(-2)?.written ?? writtenAt(left, "last");
+    const needed = needsNoLetterAcross(last, before);
+    spelled = spellLetter([right, "first"], [left, "last"], needed) && spelled;
   }
   return spelled;
 }

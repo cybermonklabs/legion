@@ -48,6 +48,8 @@ const PLACES: Place[] = [
   insideAParagraph,
 ];
 
+const besideItsMark = (saved: string) => saved.replace(/(?<=[*_~])Bravo/, "&#66;ravo");
+
 async function after(
   place: Place,
   put: (view: EditorView) => void
@@ -90,7 +92,7 @@ for (const place of PLACES) {
       const { markdown, text, zed } = await after(place, (view) => typeText(view, words));
       expect(zed).toEqual([mark]);
       expect(text).not.toContain(words);
-      expect(markdown).toBe(place.saved(words));
+      expect(markdown).toBe(besideItsMark(place.saved(words)));
     });
   }
 
@@ -126,7 +128,7 @@ test("d** put in whole after **Ze keeps Zed under the strong mark", async () => 
   const place = { ...insideAParagraph, seed: "Alpha **ZeBravo" };
   const { markdown, zed } = await after(place, (view) => typeText(view, "d**"));
   expect(zed).toEqual(["strong"]);
-  expect(markdown).toBe(place.saved("**Zed**"));
+  expect(markdown).toBe(besideItsMark(place.saved("**Zed**")));
 });
 
 function inputRulesOf(view: EditorView): NonNullable<EditorView["props"]["handleTextInput"]> {
