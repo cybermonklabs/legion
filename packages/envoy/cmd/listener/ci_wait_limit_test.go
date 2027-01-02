@@ -3,14 +3,20 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,9 +24,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/testexec"
 )
 
 const ciWaitLimitHead = "1234567890abcdef1234567890abcdef12345678"
@@ -124,6 +132,87 @@ func TestCIWaitFreesTheConsumerOfAWaitWhoseClientGoesAway(t *testing.T) {
 	again := askCIWaitLimit(routes, "ada@example.com", 43, "3s")
 	if again.Code != http.StatusOK || strings.TrimSpace(again.Body.String()) != settled {
 		t.Fatalf("ada's next wait after her client went away answered HTTP %d %s, want HTTP 200 %s, her only slot given back", again.Code, again.Body, settled)
+	}
+}
+
+// The Legion command and the listener, each as it ships, agree on the refusal: the command waits
+// out the Retry-After of a caller past its limit, asks again, and is served once a slot frees, with
+// no GitHub request.
+func TestCIWaitLegionWaitsOutACallersFullLimitAndAsksGitHubNothing(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "legion", Dir: "../../../daemon/cmd/legion"})
+	dir := t.TempDir()
+	if err := testexec.WriteFile(filepath.Join(dir, "dispatch"), []byte("#!/bin/sh\nprintf 'Authorization: Bearer fixture\\n'\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	gh, ghCalled := filepath.Join(dir, "gh"), filepath.Join(dir, "gh-called")
+	if err := testexec.WriteFile(gh, []byte("#!/bin/sh\ntouch \"$WAIT_CI_GH_CALLED\"\nexit 99\n"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	client := setupPublishTestClient(t)
+	// No broker token: every request here is the one caller of the listener's shared token.
+	mux := http.NewServeMux()
+	registerV1Routes(mux, &listenerDeps{client: client, checkWaitLimits: newCheckWaitLimits(1, 8)}, "ci-wait-limit-cli", logging.New("ci-wait-limit-cli"))
+	var asked atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("pr") == "43" {
+			asked.Add(1)
+		}
+		mux.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	settled := publishCIWaitFixture(t, client, ciWaitLimitSubject(43), "example/repo", 43, ciWaitLimitHead)
+	held, endHeld := startCIWaitLimitRequest(t, mux, "", 42, "40s")
+	testwait.Until(t, "the held wait to pull its settlement", func() (string, bool) {
+		return pendingCIWaitConsumer(t, client, ciWaitLimitSubject(42))
+	})
+
+	cmd := exec.CommandContext(testwait.Context(t), binary, "gh", "wait-ci", "--repo", "example/repo", "--pr", "43", "--sha", ciWaitLimitHead, "--timeout", "40s")
+	cmd.Env = append(os.Environ(), "ENVOY_URL="+server.URL, "PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
+		"LEGION_GH_PATH="+gh, "WAIT_CI_GH_CALLED="+ghCalled)
+	var stdout bytes.Buffer
+	cmd.Stdout = &stdout
+	stderr, err := cmd.StderrPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	refused, lines := make(chan string, 1), make(chan string, 1)
+	go func() {
+		var all strings.Builder
+		for scanner := bufio.NewScanner(stderr); scanner.Scan(); {
+			all.WriteString(scanner.Text() + "\n")
+			if strings.Contains(scanner.Text(), "asking Envoy again in 10s") {
+				select {
+				case refused <- scanner.Text():
+				default:
+				}
+			}
+		}
+		select {
+		case refused <- "":
+		default:
+		}
+		lines <- all.String()
+	}()
+	said := testwait.Receive(t, "Legion to be refused and say when it asks again, or to end", refused)
+	endHeld()
+	testwait.Receive(t, "the held wait to end", held)
+	waited := testwait.Receive(t, "Legion's stderr to close", lines)
+	err = cmd.Wait()
+	if said == "" {
+		t.Fatalf("legion gh wait-ci ended with %v and never said it would ask Envoy again in 10s; stdout %q, stderr %q", err, &stdout, waited)
+	}
+	if err != nil || strings.TrimSpace(stdout.String()) != settled {
+		t.Fatalf("legion gh wait-ci ended with %v, stdout %q, stderr %q; want exit 0 and %s", err, &stdout, waited, settled)
+	}
+	if got := asked.Load(); got != 2 {
+		t.Errorf("Legion asked the listener %d times, want the refused request and the served one", got)
+	}
+	if _, err := os.Stat(ghCalled); !os.IsNotExist(err) {
+		t.Errorf("the wait ran the GitHub CLI, or its marker could not be read: %v", err)
 	}
 }
 
