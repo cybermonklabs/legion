@@ -100,7 +100,7 @@ func forkerGone(proc string, f sessionlog.Forker) (bool, error) {
 	}
 	data, err = os.ReadFile(filepath.Join(proc, strconv.Itoa(f.PID), "stat"))
 	if err != nil {
-		return false, fmt.Errorf("the kernel has a process at pid %d, but %s does not show it: %w", f.PID, proc, err)
+		return true, nil
 	}
 	var fields [][]byte
 	if end := bytes.LastIndexByte(data, ')'); end >= 0 {
