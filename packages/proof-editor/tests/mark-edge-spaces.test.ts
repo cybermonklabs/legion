@@ -277,8 +277,10 @@ test.each<[string, readonly Part[], string]>([
   ["a marked space", ["x ", "\n", [" w ", "italic"]], "### x *&#32;w&#32;*"],
   ["a mark that begins in punctuation", ["x ", "\n", ["!", "bold"]], "### x **!**"],
   ["a mark at the start of the heading", ["\n", ["!", "bold"], "x"], "### **!**&#120;"],
-])("a break that a heading of one line does not write is no character before %s", (_, parts, written) =>
-  expectReadBack(blockOf(parts, 3), written, { keeps: (doc) => itsWords(doc).replace("\n", "") })
+])(
+  "a break that a heading of one line does not write is no character before %s",
+  (_, parts, written) =>
+    expectReadBack(blockOf(parts, 3), written, { keeps: (doc) => itsWords(doc).replace("\n", "") })
 );
 
 test("a letter alone between two marks is one reference for both, where the writer needs one", () =>

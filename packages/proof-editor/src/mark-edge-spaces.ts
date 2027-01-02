@@ -173,11 +173,7 @@ function spellLetter(
   return spell(outside, across);
 }
 
-function spellBoundary(
-  writer: Writer,
-  left: Leaf | undefined,
-  right: Leaf | undefined
-): boolean {
+function spellBoundary(writer: Writer, left: Leaf | undefined, right: Leaf | undefined): boolean {
   const signs = signsBetween(left, right);
   const first = signs.at(0);
   const last = signs.at(-1);
