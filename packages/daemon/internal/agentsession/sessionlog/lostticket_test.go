@@ -164,7 +164,7 @@ func TestAFenceLetsAFreshAttemptOfTheCrashedCallIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	retry := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "call-1",
-		Generation: 1, CgroupID: 78, LauncherID: uuid.New()}
+		Generation: 1, CgroupID: 78, LauncherID: uuid.New(), WorkspaceDir: start.WorkspaceDir}
 	if _, err := l.ReserveToolAttempt(ctx, sid, restart, epoch, retry); !errors.Is(err, ErrAttemptOpen) {
 		t.Fatalf("a fresh attempt while the crashed right is consumed: %v, want ErrAttemptOpen", err)
 	}

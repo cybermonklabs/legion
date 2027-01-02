@@ -32,6 +32,12 @@ func watchRight(t *testing.T, r *rig, call string) *rightWatch {
 	ctx := testwait.Context(t)
 	w := &rightWatch{}
 	r.log.setAfterConsume(func(attempt uuid.UUID) {
+		// The first right a Run consumes may be its generation's reaper's; only the call's own
+		// right is watched.
+		right, err := r.log.PG.LaunchRight(ctx, r.sid, attempt)
+		if err != nil || right.Kind != "call" || right.CallID != call {
+			return
+		}
 		w.mu.Lock()
 		defer w.mu.Unlock()
 		if w.attempt == uuid.Nil {

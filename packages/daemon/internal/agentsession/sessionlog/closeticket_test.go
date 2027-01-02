@@ -44,7 +44,7 @@ func TestACloseTakesOnlyTheExactRightItNames(t *testing.T) {
 			return right{sid, reporter, reserveAndConsume(t, l, sid, reporter, epoch, "c1")}
 		}
 		req := LaunchRequest{AttemptID: uuid.New(), LaunchKind: "call", CallID: "c1",
-			Generation: 1, CgroupID: 77, LauncherID: uuid.New()}
+			Generation: 1, CgroupID: 77, LauncherID: uuid.New(), WorkspaceDir: start.WorkspaceDir}
 		if _, err := l.ReserveToolAttempt(ctx, sid, reporter, epoch, req); err != nil {
 			t.Fatalf("reserve c1: %v", err)
 		}

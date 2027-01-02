@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -76,5 +77,14 @@ func TestAnUnkeptAttemptEndsOnTheReapersProof(t *testing.T) {
 	if state := openTicketState(t, r, incarnation, attempt); state != "" {
 		t.Fatalf("the log still holds the call's right %s as %q after the refusal; want it closed", attempt, state)
 	}
-	r.requireNotStarted(call)
+	// The call ends not_started on that proof, once, and its tool never ran.
+	if res := r.result(call); res.Status != event.StatusNotStarted || !res.Result.IsError {
+		t.Fatalf("the call ended as %+v; want an error result with status not_started", res)
+	}
+	if _, n, _ := r.log.result(t, r.sid, call); n != 1 {
+		t.Fatalf("the log holds %d results for %s; want 1", n, call)
+	}
+	if fileExists(r.file("ran")) {
+		t.Fatal("the tool of an unkept attempt ran")
+	}
 }

@@ -882,8 +882,11 @@ type supervisor struct {
 	answers chan toolwrap.Ready
 	exited  chan struct{}
 	// handoff closes the call's launch right against the child the reaper made, once. It runs
-	// when the helper is released or aborted, after the fenced tool_started, so the close
-	// adds no round trip between the plan and the start.
+	// when the helper is released and answers that its tool runs, after the fenced tool_started,
+	// so the close adds no round trip between the plan and the start. An abort shuts the gate
+	// and hands nothing off: a call that ends not_started closes its right as an abort with the
+	// proof that its gate stayed shut, and one whose gate cannot be proven shut keeps its right
+	// consumed until the follower, the drain or a fence closes it.
 	handoff func()
 }
 
@@ -1069,8 +1072,6 @@ func (s *supervisor) answer(ctx context.Context) (toolwrap.Ready, error) {
 // reaper's child, so this signals the pid rather than waiting on a process this executor does
 // not own: the ending still comes from the reaper's record, through s.exited.
 func (s *supervisor) abort(grace time.Duration) {
-	// The helper existed, whatever becomes of it now: its right is handed off to it.
-	defer s.handOff()
 	_ = s.in.Close()
 	select {
 	case <-s.exited:
@@ -1083,7 +1084,6 @@ func (s *supervisor) abort(grace time.Duration) {
 }
 
 func (s *supervisor) release() error {
-	defer s.handOff()
 	_, err := s.in.WriteString(toolwrap.GoLine)
 	_ = s.in.Close()
 	if err != nil {
@@ -1092,6 +1092,9 @@ func (s *supervisor) release() error {
 	r, err := s.answer(context.Background())
 	if err == nil && (r.Error != "" || !r.Running) {
 		err = fmt.Errorf("executor: toolwrap: %s", r.Error)
+	}
+	if err == nil {
+		s.handOff()
 	}
 	return err
 }
