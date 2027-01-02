@@ -347,7 +347,7 @@ func (r *workerAloneRig) checkCoverageReport() {
 
 func (r *workerAloneRig) checkSearchIndexReport() {
 	r.waitFor("the worker's whole report of the search indexes' segments", func() bool {
-		return r.p.loggedLine(logLine("dispatch: segments of a search index", "index", "search_items_bm25_message")) &&
+		return r.p.loggedLine(logLine("dispatch: segments of a search index", "index", "search_items_bm25_ask")) &&
 			r.p.loggedLine(logLine("dispatch: segments of the search indexes reported"))
 	})
 }

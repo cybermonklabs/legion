@@ -44,7 +44,7 @@ func BenchmarkTheRulesReRead(b *testing.B) {
 		b.Fatalf("keep the seeded keyword rows: %v", err)
 	}
 	if err := testdb.ExecSetupMaintenance(ctx, database.Pool,
-		`analyze events; analyze search_text_versions; analyze comments; analyze messages; analyze post_body_history`); err != nil {
+		`analyze events; analyze search_text_versions; analyze comments; analyze post_body_history`); err != nil {
 		b.Fatalf("keep the seeded keyword rows: %v", err)
 	}
 	rereadPlanLogged.Do(func() { logRereadPlan(b, database) })

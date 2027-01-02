@@ -105,7 +105,7 @@ func TestTheBuildBeforeServesAfterTheDrop(t *testing.T) {
 	})
 	waitReadyz(t, earlier)
 	earlier.call(t, http.MethodPost, "/api/v1/issues/MOVED-1/comments", `{"body":"Written after the drop."}`, http.StatusCreated)
-	earlier.call(t, http.MethodPost, "/api/v1/broadcasts", `{"body":"To one agent, after the drop.","delivery":"aside","session_ids":["s-moved-one"]}`, http.StatusCreated)
+	earlier.call(t, http.MethodPost, "/api/v2/broadcasts", `{"body":"To one agent, after the drop.","delivery":"aside","session_ids":["s-moved-one"]}`, http.StatusCreated)
 	var post string
 	if err := b.database.Pool.QueryRow(t.Context(), `select id::text from comments where body = 'A broadcast.' and direct_session_id = 's-moved-one'`).Scan(&post); err != nil {
 		t.Fatal(err)

@@ -42,7 +42,7 @@ var seededTables = []seededTable{
 	{"block_refs", "the blocks of one issue's spec that cite the other issue and its spec"},
 	{"refs", "the references of one issue's spec to the other issue and its spec"},
 	{"comments", "POST /api/v1/issues/{key}/comments as a person and as a session, and POST /api/v1/artifacts/{id}/comments"},
-	{"broadcasts", "POST /api/v1/broadcasts"},
+	{"broadcasts", "POST /api/v2/broadcasts"},
 	{"comment_deliveries", "POST /api/v2/agents/{session_id}/comments"},
 	{"asks", "POST /api/v1/issues/{key}/asks"},
 	{"ask_followers", "the session that opens the ask, and PUT /api/v1/asks/{id}/followers/{session_id}"},
@@ -91,7 +91,7 @@ func seedThroughTheEarlierBuild(t *testing.T, p *dispatchProcess, url string) (i
 	seedAgentCall(t, p, http.MethodPost, "/api/v2/comments/"+post+"/direct-replies", map[string]any{
 		"attempt": 1, "body": "The agent's answer.", "actor": seedSession(seedAnswerer),
 	}, http.StatusCreated)
-	p.call(t, http.MethodPost, "/api/v1/broadcasts",
+	p.call(t, http.MethodPost, "/api/v2/broadcasts",
 		jsonBody(t, map[string]any{"body": "A broadcast to an agent.", "delivery": "steer", "session_ids": []string{seedAnswerer}}), http.StatusCreated)
 	p.call(t, http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"todo"}`, http.StatusOK)
 
