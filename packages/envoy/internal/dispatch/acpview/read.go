@@ -193,7 +193,7 @@ func (l line) savedAfter(before int64) bool { return l.came == 0 || before == 0 
 
 func (l line) beginsMessage(before update) bool {
 	u := l.update
-	return u.Kind == "user_message_chunk" && (before.Kind != u.Kind || before.MessageID != u.MessageID || u.MessageID == "")
+	return u.Kind == "user_message_chunk" && (before.Kind != u.Kind || u.MessageID == "" || before.sending() != u.sending())
 }
 
 func turnEnd(raw json.RawMessage, session string) int64 {
