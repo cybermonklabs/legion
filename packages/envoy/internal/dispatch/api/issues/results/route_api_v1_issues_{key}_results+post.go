@@ -30,8 +30,8 @@ var RoutePostV1IssuesKeyResults = core.DeclareRoute(core.RouteDecl{
 		"request_id names the request the attempt answered: step/<id>, the Legion step run that asked for " +
 		"it, or delivery/<id>, a task the daemon delivered outside a step. The result, its reads and " +
 		"result.recorded carry it, and attempt_id, which Dispatch sets when it records the result: " +
-		"<request_id>/<check issue>/<check block id>/<n>, n counting this request's results of the check, " +
-		"this one included. ran false records an attempt that did not run; its verdict is fail, so every " +
+		"<request_id>/<check issue>/<check block id>/<n>, n counting this request's results of the check " +
+		"recorded on {key}, this one included. ran false records an attempt that did not run; its verdict is fail, so every " +
 		"reader of verdicts reads it as a fail. A result that names neither carries none of request_id, " +
 		"attempt_id and ran, and its result.recorded is the payload of the release before.\n\n" +
 		"A versioned check reference that does not name the current words is 400 UNKNOWN_CHECK. " +
