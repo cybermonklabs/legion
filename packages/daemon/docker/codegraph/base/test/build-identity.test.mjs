@@ -60,7 +60,8 @@ async function metadataServer(email) {
 
 // One build of a fresh repository's commit as a case sets it up: { result, work, e, log, metadataRequests }. A case
 // without a source (source: false) names a GitHub API and a GCS endpoint that answer nothing, so no state of the
-// builder reaches the real ones.
+// builder reaches the real ones. job and podUID are the --job and --pod-uid values (null: no flag); extra is more
+// environment.
 async function buildAs({
   metadata,
   identity,
@@ -68,6 +69,9 @@ async function buildAs({
   role = "--test-buckets",
   backend,
   source = true,
+  job = "cgb-test",
+  podUID = POD,
+  extra = {},
 }) {
   const server = metadata ? await metadataServer(metadata) : null;
   try {
@@ -83,6 +87,7 @@ async function buildAs({
             CODEGRAPH_BASES_GITHUB_API: "http://127.0.0.1:1",
             CODEGRAPH_BASES_GCS_ENDPOINT: "http://127.0.0.1:1",
           }),
+      ...extra,
     });
     const { dir, commits } = repo(HISTORY);
     git(dir, "update-ref", "refs/heads/main", commits[1]);
@@ -103,10 +108,8 @@ async function buildAs({
         ...(source ? ["--source-url", `file://${dir}`] : []),
         "--workdir",
         work,
-        "--job",
-        "cgb-test",
-        "--pod-uid",
-        POD,
+        ...(job === null ? [] : ["--job", job]),
+        ...(podUID === null ? [] : ["--pod-uid", podUID]),
       ],
       e
     );
@@ -188,5 +191,33 @@ test("the builder identity, the acceptance identity on the test pair, and the sw
       account,
       `${label}: the receipt names the account it ran as`
     );
+  }
+});
+
+test("a Job name or pod UID that is not one, from its flag or the Job's environment, is refused before any fetch or bucket write, and the output names no part of it (review 3-7)", async () => {
+  const dir = tmpdir("cgb-names.");
+  const marker = "NAME-MARKER-3-7";
+  for (const [label, value, setup] of [
+    ["--job, an absolute path", path.join(dir, "flag", "cgb-job"), (v) => ({ job: v })],
+    ["--job with a marker", `cgb-${marker}`, (v) => ({ job: v })],
+    [
+      "POD_JOB_NAME, an absolute path",
+      path.join(dir, "env", "cgb-job"),
+      (v) => ({ job: null, extra: { POD_JOB_NAME: v } }),
+    ],
+    ["--pod-uid, an absolute path", path.join(dir, "flag", "pod"), (v) => ({ podUID: v })],
+    ["POD_UID with a marker", `${marker}-pod`, (v) => ({ podUID: null, extra: { POD_UID: v } })],
+  ]) {
+    const built = await buildAs({ identity: BUILDER, ...setup(value) });
+    assertNothingWritten(built, label);
+    assert.match(
+      built.result.stderr,
+      /POD_UID|pod-uid/.test(label) ? /pod UID/ : /Job name/,
+      `${label}: CONTROL: the refusal is the value's`
+    );
+    const output = `${built.result.stdout}${built.result.stderr}`;
+    assert.ok(!output.includes(value), `${label}: the output names the value`);
+    assert.ok(!output.includes(dir), `${label}: the output names the value's directory`);
+    assert.ok(!output.includes(marker), `${label}: the output names the marker`);
   }
 });

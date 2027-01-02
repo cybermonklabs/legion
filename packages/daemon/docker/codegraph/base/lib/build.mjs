@@ -32,6 +32,8 @@ import {
   runReceiptName,
   SOURCES_NAME,
   usableEntries,
+  validGeneration,
+  validJobName,
   validRepo,
 } from "./model.mjs";
 import { indexDirName } from "./origin.mjs";
@@ -51,8 +53,10 @@ function lineCount(text) {
 
 // What the build prints of an error. An error the tool threw itself, with no code (an Error, a Cloud Storage status
 // error, PreconditionFailed), keeps its text: fixed words with bucket and object names, generations, HTTP statuses, exit
-// codes and counts, such as "git fetch exited 128 (3 lines on stderr, not shown)". Any other error, whose message can
-// name a path (a system error names its file), gives errorReason: its code or name.
+// codes and counts, such as "git fetch exited 128 (3 lines on stderr, not shown)". No such text holds a value a caller
+// gave: the build refuses a Job name or pod UID that is not one before it starts (review 3-7), and a name check of
+// model.mjs throws with a code. Any other error, whose message can name a path (a system error names its file), gives
+// errorReason: its code or name.
 function buildReason(error) {
   return error?.code === undefined &&
     (error?.name === "Error" || error instanceof PreconditionFailed)
@@ -520,6 +524,16 @@ export async function build(args, env = process.env) {
     code: 2,
     result: { state: "error", repo: opts.repo, repositoryId: opts.repositoryId, reason },
   });
+  // The receipt's Job name and pod UID, before any request, fetch or bucket write: a value that is not one refuses the
+  // build, and the refusal names no part of it, which a caller gave and can be a path (review 3-7).
+  const job = opts.job || env.POD_JOB_NAME || "cgb-manual";
+  const podUID = opts.podUID || env.POD_UID || crypto.randomUUID();
+  if (!validJobName(job))
+    return refuse(
+      "--job (else POD_JOB_NAME) must be a Kubernetes Job name: lowercase letters, digits, '-' and '.', led by a letter or digit"
+    );
+  if (!validGeneration(podUID))
+    return refuse("--pod-uid (else POD_UID) must be a pod UID: a lowercase UUID");
   const config = loadConfig(env);
   // Who runs this, before anything else (c-r10): the builder's Google account, or the test builder's on the test pair.
   // A test with a file:// backend names the account in CODEGRAPH_BASES_TEST_IDENTITY instead of the metadata server.
@@ -556,8 +570,6 @@ export async function build(args, env = process.env) {
   }
   const backend = openBackend(opts.backend || "gcs", env);
   const { engine, hash } = readEngine(engineRoot(env), env);
-  const job = opts.job || env.POD_JOB_NAME || "cgb-manual";
-  const podUID = opts.podUID || env.POD_UID || crypto.randomUUID();
   const result = {
     state: "error",
     repo: opts.repo,

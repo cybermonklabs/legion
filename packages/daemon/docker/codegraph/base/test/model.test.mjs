@@ -42,6 +42,38 @@ test("names objects as s2 does", () => {
   assert.ok(!validGeneration("0000"));
 });
 
+// A code that errorReason prints (lib/reason.mjs): one token.
+const TOKEN = /^[A-Za-z0-9_.-]{1,64}$/;
+
+test("each name check refuses a caller's value with a code and a message that names no part of it (review 3-7)", () => {
+  const marker = "/tmp/PRIVATE-PATH-MARKER";
+  const repo = "github.com/cybermonklabs/legion";
+  for (const [label, call] of [
+    ["Job name", () => runReceiptName(repo, 1, E, `${marker}/cgb-job`, G)],
+    ["pod UID", () => runReceiptName(repo, 1, E, "cgb-job", `${marker}/uid`)],
+    ["receipt engine hash", () => runReceiptName(repo, 1, `${marker}/engine`, "cgb-job", G)],
+    ["repository", () => objectNames(`${marker}/a/b`, 1, E, G)],
+    ["engine hash", () => objectNames(repo, 1, `${marker}/engine`, G)],
+    ["generation", () => objectNames(repo, 1, E, `${marker}/generation`)],
+  ]) {
+    let thrown = null;
+    try {
+      call();
+    } catch (error) {
+      thrown = error;
+    }
+    assert.ok(thrown, `CONTROL: the ${label} check refuses the value`);
+    assert.ok(
+      !thrown.message.includes("PRIVATE-PATH-MARKER"),
+      `the ${label} check's message names the value: ${thrown.message}`
+    );
+    assert.ok(
+      typeof thrown.code === "string" && TOKEN.test(thrown.code),
+      `the ${label} check's error has a code: ${thrown.code}`
+    );
+  }
+});
+
 test("the manifest engine hash is s2's: SHA-256 of the engine's compact JSON in its own key order", () => {
   const engine = { cli: "1.6.4", extraction: 29, kind: "stock", schema: 16, settings: {} };
   const spaced =
