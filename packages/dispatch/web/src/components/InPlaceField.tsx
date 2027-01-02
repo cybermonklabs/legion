@@ -9,15 +9,9 @@ import {
   useState,
 } from "react";
 import { createPortal } from "react-dom";
-import { HeadingEditor, headingBox } from "../../components/HeadingEditor";
-import { armHeldClick } from "../../components/held-press";
-import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { borderStrongHover } from "../../theme/classes";
-import {
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
-} from "../../theme/shell-classes";
+import { inputMethodKey } from "../hooks/inputMethodKey";
+import { borderStrongHover } from "../theme/classes";
+import { calloutWarningBg, calloutWarningBorder, calloutWarningText } from "../theme/shell-classes";
 import {
   answered,
   arrival,
@@ -26,6 +20,8 @@ import {
   usedOn,
   type WriteAnswer,
 } from "./field-arrival";
+import { HeadingEditor, headingBox } from "./HeadingEditor";
+import { armHeldClick } from "./held-press";
 
 export const SAVE_AFTER_MS = 500;
 

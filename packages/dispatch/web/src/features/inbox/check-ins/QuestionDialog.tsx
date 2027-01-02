@@ -1,9 +1,8 @@
 import { Button, Field, Textarea } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
-
+import { NOTHING_KEPT } from "../../../components/field-arrival";
+import { ChangedMeanwhile } from "../../../components/InPlaceField";
 import { QueryError, type QueryErrorProps } from "../../../components/QueryError";
-import { NOTHING_KEPT } from "../../priorities/field-arrival";
-import { ChangedMeanwhile } from "../../priorities/InPlaceField";
 import { ModalForm } from "../../shell/ModalForm";
 import { DEFAULT_PROMPT, ownPrompt, STANDARD_FORM_NOTE } from "./words";
 
