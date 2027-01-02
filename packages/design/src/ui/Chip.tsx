@@ -81,6 +81,7 @@ const CHOICE_WRAPPED = `min-h-9! min-w-0! py-0.5 ${WRAPPED_WORDS} md:min-h-7!`;
 const IN_LINE = `${BOX} rounded-xl`;
 const IN_A_LINK =
   "[@media(hover:hover)]:in-[a[href]:hover]:underline in-[a:focus-visible]:underline";
+const LINK_ROOM = { box: "min-h-11 md:min-h-8", target: CONTROL_TARGET } as const;
 const CHOICE_WORDS = "px-3 text-sm";
 const SMALL_ON_PHONE = "px-2 text-xs md:px-3 md:text-sm";
 const STATED_WORDS = "px-2 text-xs font-medium";
@@ -243,16 +244,16 @@ export type ChipLinkProps = Omit<
   "children" | "className" | "style" | "title"
 > &
   ChipTextProps & {
-    readonly amongControls?: boolean;
     readonly render?: ReactElement<ComponentPropsWithRef<"a">>;
+    readonly room?: keyof typeof LINK_ROOM;
   };
 
 export function ChipLink({
-  amongControls = false,
   children,
   label,
   marks,
   render,
+  room,
   size,
   tight,
   title,
@@ -265,7 +266,7 @@ export function ChipLink({
   const look = {
     ...props,
     ...usePaletteMark(),
-    className: `inline-flex max-w-full items-center rounded-full ${amongControls ? "min-h-11 md:min-h-8" : ""}`,
+    className: `inline-flex max-w-full items-center rounded-full ${room === undefined ? "" : LINK_ROOM[room]}`,
     "data-design-focus": "",
     title: tooltips ? title : undefined,
   };

@@ -1,11 +1,9 @@
 import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
-import { CONTROL_TARGET } from "@legion/design/ui";
+import { ChipLink } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
 import { whoAmIQuery } from "../../../api/queries";
-import { surfaceMutedStrongBg, textSecondaryHoverToPrimary } from "../../../theme/classes";
-import { focusVisibleRing, textSecondaryOnSurface } from "../../../theme/shell-classes";
 import type { MilestoneStanding } from "./milestone-standing";
 import { TIMELINE_WORDS } from "./timeline-words";
 
@@ -43,15 +41,14 @@ export function NeedsYouLink({
   if (first === undefined) return null;
   return (
     <>
-      <Link
+      <ChipLink
         aria-label={TIMELINE_WORDS.needs_you_title(first.title)}
-        className={`inline-flex min-h-6 items-center rounded-full px-2 text-xs font-medium ${CONTROL_TARGET} ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
         data-timeline-milestone-needs-you={first.id}
+        label={TIMELINE_WORDS.needs_you}
+        render={<Link to={to(first)} />}
+        room="target"
         tabIndex={-1}
-        to={to(first)}
-      >
-        {TIMELINE_WORDS.needs_you}
-      </Link>
+      />
       {asks.length > 1 ? TIMELINE_WORDS.needs_you_more(asks.length - 1) : null}
     </>
   );

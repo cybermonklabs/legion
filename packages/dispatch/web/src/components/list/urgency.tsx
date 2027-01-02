@@ -1,15 +1,9 @@
 import type { Ask, AskUrgency } from "@legion/contracts";
-import { CARD_HEAD_HEIGHT } from "@legion/design/ui";
+import { CARD_HEAD_HEIGHT, ChipText } from "@legion/design/ui";
 import { type HTMLAttributes, type ReactNode, useContext } from "react";
 import { ASK_CARD_WORDS } from "../../features/ask-body/ask-body-words";
 import { ReadingViewSlotsContext, StripMark } from "../../features/inbox/reading-view-slots";
-import {
-  askBlockPill,
-  dsRedText,
-  pageFailedText,
-  pagePaperBg,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { dsRedText, pageFailedText, pagePaperBg, textPrimaryOnSurface } from "../../theme/classes";
 import {
   pageInkText,
   pageMutedText,
@@ -72,19 +66,17 @@ export function UrgencyHeadWord({ urgency }: { urgency: AskUrgency }): ReactNode
   );
 }
 
-export const BLOCK_PILL_CLASS =
-  "rounded-full px-2 py-0.5 text-[10px] font-semibold tracking-wide uppercase";
-
 export function UrgencyBlockPill({ urgency }: { urgency: AskUrgency }): ReactNode {
   return (
-    <span
-      className={`${BLOCK_PILL_CLASS} ${askBlockPill[urgency].bg} ${askBlockPill[urgency].text}`}
-      data-dispatch-ask-pill={urgency}
-      data-list-part="urgency"
-      data-list-form="block-pill"
-    >
-      {URGENCY_LABELS[urgency]}
-    </span>
+    <ChipText
+      label={URGENCY_LABELS[urgency]}
+      marks={{
+        "data-dispatch-ask-pill": urgency,
+        "data-list-form": "block-pill",
+        "data-list-part": "urgency",
+      }}
+      tone={urgency === "blocking" ? "danger" : "label"}
+    />
   );
 }
 

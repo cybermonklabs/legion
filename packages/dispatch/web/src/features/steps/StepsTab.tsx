@@ -1,6 +1,7 @@
 import type { IssueSteps } from "@legion/contracts";
 import { isSessionId } from "@legion/contracts/dispatch-text-rules";
 import { EmptyState } from "@legion/design/compositions";
+import { ChipText } from "@legion/design/ui";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode } from "react";
 import { issueStepsQuery } from "../../api/queries";
@@ -15,12 +16,7 @@ import {
   TableShell,
 } from "../../components/TableShell";
 import { shortCommit } from "../../lib/commits";
-import {
-  badgeMed,
-  successText,
-  textMutedOnCanvas,
-  textPrimaryOnSurface,
-} from "../../theme/classes";
+import { successText, textMutedOnCanvas, textPrimaryOnSurface } from "../../theme/classes";
 import {
   card,
   dangerText,
@@ -123,10 +119,8 @@ function StateLabel({ shown }: { shown: ShownState }): ReactNode {
   switch (shown.state) {
     case "running":
       return (
-        <span
-          className={`-my-1 inline-flex min-h-5 items-center rounded-full px-2 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
-        >
-          running
+        <span className="-my-1 inline-flex">
+          <ChipText label="running" tone="info" />
         </span>
       );
     case "passed":
@@ -297,10 +291,8 @@ function RunsTable({
                   </span>
                 ) : null}
                 {row.fixOf === null ? null : (
-                  <span
-                    className={`mt-1 flex min-h-5 w-fit items-center rounded-full px-2 text-xs font-medium ${badgeMed.bg} ${badgeMed.text}`}
-                  >
-                    Fix of {row.fixOf}
+                  <span className="mt-1 flex">
+                    <ChipText label={`Fix of ${row.fixOf}`} tone="info" />
                   </span>
                 )}
               </TableCell>

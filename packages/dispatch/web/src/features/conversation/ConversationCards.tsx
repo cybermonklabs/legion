@@ -6,10 +6,11 @@ import { Link } from "react-router-dom";
 import { readAfterOwnEdit } from "../../api/corrected-post";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
+import { UnreadLabel } from "../../components/list/UnreadDot";
 import { PinButton } from "../../components/PinButton";
 import { useSending } from "../../hooks/useSending";
 import { surfaceMutedHoverBg } from "../../theme/classes";
-import { linkText, surfaceMutedBg } from "../../theme/shell-classes";
+import { linkText } from "../../theme/shell-classes";
 import { ASK_LINK_WORDS } from "../ask-body/ask-body-words";
 import { ThreadCard } from "../margin/ThreadCard";
 import type { CommentActionFailure } from "../margin/useCommentActionQueue";
@@ -40,13 +41,7 @@ const CORNER_MARK = "absolute -top-2 right-2 z-(--layer-rail-overlap) flex";
 export function UnreadMark({ at, corner = false }: { at: string; corner?: boolean }): ReactNode {
   const unread = useUnread(at);
   if (!unread) return null;
-  const mark = (
-    <span
-      className={`inline-flex h-5 shrink-0 items-center self-center rounded-full px-2 text-xs font-semibold ${surfaceMutedBg} ${linkText}`}
-    >
-      New
-    </span>
-  );
+  const mark = <UnreadLabel />;
   return corner ? <div className={CORNER_MARK}>{mark}</div> : mark;
 }
 

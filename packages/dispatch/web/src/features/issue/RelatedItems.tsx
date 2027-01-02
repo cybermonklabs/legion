@@ -1,11 +1,11 @@
 import type { SearchOwner, Suggestions, WriteSuggestion } from "@legion/contracts/dispatch-api-v2";
 import { relatedCheckFormOf, relatedCheckSearchWords } from "@legion/contracts/related-forms";
+import { ChipText } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 import { api } from "../../api/client";
 import { StatusWord } from "../../components/list/status";
 import { QueryError } from "../../components/QueryError";
-import { badgeLow } from "../../theme/classes";
 import {
   linkHoverText,
   linkText,
@@ -138,11 +138,7 @@ function RelatedItemRow({ item }: { item: WriteSuggestion }): ReactNode {
         // biome-ignore lint/plugin/literal-style: a header without a reviewed design keeps its spacing (INFRA-8370 R3)
         className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-xs ${textMutedOnSurface}`}
       >
-        <span
-          className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
-        >
-          {kindLabel(item.kind)}
-        </span>
+        <ChipText label={kindLabel(item.kind)} tone="label" />
         {ownerStanding(owner)}
       </div>
       <a

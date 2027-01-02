@@ -1,9 +1,9 @@
 import type { Ask, AskRead, AskResolution, AskUrgency, AskWithTrees } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
+import { ChipText, PaletteScope } from "@legion/design/ui";
 import { type ComponentProps, type ReactNode, type Ref, useContext, useState } from "react";
 import { Timestamp } from "../../components/list/age";
 import {
-  BLOCK_PILL_CLASS,
   hasUrgencyNotch,
   UrgencyBlockPill,
   UrgencyNotch,
@@ -13,9 +13,8 @@ import { Dot } from "../../components/RowMarks";
 import { TruncatedText } from "../../components/TruncatedText";
 import { useTooltips } from "../../components/tooltips";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
-import { badgeLow, pageKindTag, pageLabelChip, textPrimaryOnSurface } from "../../theme/classes";
+import { pageKindTag, textPrimaryOnSurface } from "../../theme/classes";
 import {
-  badgeBlocking,
   pageQuietText,
   textMutedOnSurface,
   textMutedOnSurfaceMuted,
@@ -102,35 +101,31 @@ export function askStateLabel(state: string, resolution: AskResolution | undefin
   }
 }
 
-const LABEL_LOOK = {
-  line: "inline-flex min-h-5 shrink-0 items-center px-1",
-  pill: "inline-block px-2 py-1",
-} as const;
-
 export function AskStateLabel({
-  look,
   marks,
   palette,
   resolution,
   state,
 }: {
-  look: keyof typeof LABEL_LOOK;
   marks?: TextMarks;
   palette: AskPalette;
   resolution: AskResolution | undefined;
   state: string;
 }): ReactNode {
   return (
-    <span
-      className={`rounded-full text-xs font-medium ${LABEL_LOOK[look]} ${palette === "page" ? pageLabelChip : `${badgeLow.bg} ${badgeLow.text}`}`}
-      data-ask-state-label=""
-      data-testid={
-        state === "resolved" && resolution !== undefined ? "ask-resolution-badge" : undefined
-      }
-      {...marks?.pageChrome}
-    >
-      {askStateLabel(state, resolution)}
-    </span>
+    <PaletteScope name={palette === "page" ? "page" : null}>
+      <ChipText
+        label={askStateLabel(state, resolution)}
+        marks={{
+          "data-ask-state-label": "",
+          ...(state === "resolved" && resolution !== undefined
+            ? { "data-testid": "ask-resolution-badge" }
+            : undefined),
+          ...marks?.pageChrome,
+        }}
+        tone="label"
+      />
+    </PaletteScope>
   );
 }
 
@@ -179,16 +174,13 @@ export function BlockAskHeader({
         <span className="flex min-w-0 items-baseline gap-x-2 @max-ask-block-line:contents">
           <span className="flex shrink-0 items-baseline gap-x-2 @max-ask-block-line:flex-1 @max-ask-block-line:flex-wrap @max-ask-block-line:gap-y-1 @max-ask-block-line:self-center">
             {block.malformed ? (
-              <span className={`${BLOCK_PILL_CLASS} ${badgeBlocking.bg} ${badgeBlocking.text}`}>
-                {ASK_LINE_WORDS.malformed}
-              </span>
+              <ChipText label={ASK_LINE_WORDS.malformed} tone="danger" />
             ) : (
               <UrgencyBlockPill urgency={block.urgency} />
             )}
             <strong className={textPrimaryOnSurface}>{ASK_LINE_WORDS.decision}</strong>
             {carded || block.malformed ? null : (
               <AskStateLabel
-                look="pill"
                 palette={tooltips ? "main" : "page"}
                 resolution={undefined}
                 state={block.state}
@@ -444,7 +436,7 @@ export function CardAskHeader({
               >
                 <span className="before:content-['·']" />
                 <span
-                  className="px-1 font-medium before:content-[attr(data-label)]"
+                  className="px-2 font-medium before:content-[attr(data-label)]"
                   data-label={askStateLabel(ask.state, ask.resolution)}
                 />
                 {copied === undefined ? null : <span className="w-(--copy-box)" />}
@@ -502,7 +494,6 @@ export function CardAskHeader({
             </span>
           )}
           <AskStateLabel
-            look="line"
             marks={marks}
             palette={tooltips ? "main" : "page"}
             resolution={ask.resolution}
@@ -647,12 +638,7 @@ export function RecordAskHeader({
           >
             {framed ? null : (
               <>
-                <AskStateLabel
-                  look="pill"
-                  palette={palette}
-                  resolution={ask.resolution}
-                  state={ask.state}
-                />
+                <AskStateLabel palette={palette} resolution={ask.resolution} state={ask.state} />
                 {asker === undefined ? null : (
                   <>
                     <AskAgent actor={ask.author} agentNames={agentNames} inline />

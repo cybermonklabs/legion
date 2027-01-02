@@ -10,7 +10,7 @@ import type {
 } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
-import { ChipText, CONTROL_FACE } from "@legion/design/ui";
+import { CONTROL_FACE } from "@legion/design/ui";
 import {
   type QueryClient,
   type UseQueryResult,
@@ -42,7 +42,7 @@ import { ownStopOf } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { Timestamp } from "../../components/list/age";
 import { usePaintMark } from "../../components/list/paint-mark";
-import { UnreadDot } from "../../components/list/UnreadDot";
+import { UnreadDot, UnreadLabel } from "../../components/list/UnreadDot";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
 import { QueryError } from "../../components/QueryError";
 import { stopUnlessPressed, useFocusHandOff } from "../../hooks/useFocusHandOff";
@@ -402,11 +402,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
           {name()}
           {facts}
         </span>
-        {unread ? (
-          <span className="-my-1 inline-flex shrink-0">
-            <ChipText label="New" tone="info" />
-          </span>
-        ) : null}
+        {unread ? <UnreadLabel /> : null}
         {actions == null ? null : (
           <span
             className="relative ml-auto flex shrink-0 items-center gap-1"

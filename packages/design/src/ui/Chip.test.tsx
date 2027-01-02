@@ -275,7 +275,7 @@ test("a chip link keeps the address, the tooltip and the focus on the link, and 
     expect.arrayContaining(["border", "border-callout-info-line", "text-badge-info-ink"])
   );
 
-  rerender(<ChipLink amongControls label="CORE-2" render={<RouterLink to="/issues/CORE-2" />} />);
+  rerender(<ChipLink label="CORE-2" render={<RouterLink to="/issues/CORE-2" />} room="box" />);
   const routed = screen.getByRole("link", { name: "CORE-2" });
   expect(routed.getAttribute("href")).toBe("/app/issues/CORE-2");
   expect(routed.className).toContain("md:min-h-8");

@@ -2022,6 +2022,32 @@ test("inside NoTooltips the repository's clear control is described by what its 
   }
 });
 
+test("a pull request's state and checks and a route that reaches nobody take the page's palette inside NoTooltips alone", async () => {
+  const labels: Mount = {
+    name: "GitHubLink, a pull request, and the routes that reach nobody",
+    node: () => (
+      <>
+        <GitHubLink link={{ url: "https://github.com/owner/repository/pull/7" }} />
+        {routeMarkers()}
+      </>
+    ),
+    settle: async (view) => {
+      await within(view.container).findByText(/checks/);
+    },
+  };
+  for (const [surface, palette] of [
+    ["inside", "page"],
+    ["outside", null],
+  ] as const) {
+    await readDrawn(labels, surface, (view) => {
+      const drawn = [...view.container.querySelectorAll("[data-chip]")];
+      expect(drawn.map((label) => label.getAttribute("data-palette"))).toEqual(
+        Array.from({ length: 4 }, () => palette)
+      );
+    });
+  }
+});
+
 test("inside NoTooltips a stale chip draws its latest version", async () => {
   const stale: Mount = {
     name: "ApprovalChip, stale, in a list and in the header",

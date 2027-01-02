@@ -1,14 +1,9 @@
 import type { IssueDetails } from "@legion/contracts";
-import { Icon } from "@legion/design/ui";
+import { ChipText, Icon } from "@legion/design/ui";
 import type { ReactNode } from "react";
-import { useTooltips } from "../../components/tooltips";
-import { pageStateText, pageWaitingChip } from "../../theme/classes";
-import {
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
-  textMutedOnSurface,
-} from "../../theme/shell-classes";
+import { PagePalette, useTooltips } from "../../components/tooltips";
+import { pageStateText } from "../../theme/classes";
+import { textMutedOnSurface } from "../../theme/shell-classes";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { sessionOfAddress } from "../refs/party-mention";
 
@@ -104,35 +99,33 @@ function UnreachableRoute({
   const explanation = `${sessionId === undefined ? `No running session holds ${route} right now` : `${text.sessionShown(sessionId, undefined)} is not running right now`}, so this issue's messages reach nobody at the moment. A session that is restarting or moving between boxes drops out of the listener for minutes and comes back under the same id, so this is a vacancy only when it is still true on a read ten minutes later; then staff the role, re-route it to a live holder, or clear the route and assign it.`;
   const verdict = sessionId === undefined ? "Nobody holds it right now" : "Not running right now";
   return (
-    <span
-      className={`inline-flex min-h-5 min-w-0 max-w-full items-center gap-1 rounded-full border px-2 text-xs font-semibold ${tooltips ? `${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}` : pageWaitingChip}`}
-      data-testid={testId}
-      style={{ flexShrink: showRoute ? 1 : 0 }}
-      title={tooltips ? explanation : undefined}
-    >
-      <Icon name="warning" />
-      {showRoute ? (
-        <span className={tooltips ? "min-w-0 truncate" : "min-w-0 [overflow-wrap:anywhere]"}>
-          {sessionId === undefined ? (
-            route
-          ) : (
-            <AgentName inline sessionId={sessionId} storedTitle={undefined} />
-          )}
-          :
-        </span>
-      ) : null}
-      <span
-        className={
-          tooltips
-            ? showRoute
-              ? "shrink-0"
-              : "min-w-0 truncate"
-            : "min-w-0 [overflow-wrap:anywhere]"
-        }
-      >
-        {verdict}
-      </span>
-      <span className="sr-only">. {explanation}</span>
+    <span className="inline-flex min-w-0 max-w-full" style={{ flexShrink: showRoute ? 1 : 0 }}>
+      <PagePalette>
+        <ChipText
+          marks={{ "data-testid": testId }}
+          title={explanation}
+          tone="waiting"
+          wrap={!tooltips}
+        >
+          <span className="flex min-w-0 items-center gap-1">
+            <Icon name="warning" />
+            {showRoute ? (
+              <span className={tooltips ? "min-w-0 truncate" : "min-w-0"}>
+                {sessionId === undefined ? (
+                  route
+                ) : (
+                  <AgentName inline sessionId={sessionId} storedTitle={undefined} />
+                )}
+                :
+              </span>
+            ) : null}
+            <span className={tooltips ? (showRoute ? "shrink-0" : "min-w-0 truncate") : "min-w-0"}>
+              {verdict}
+            </span>
+            <span className="sr-only">. {explanation}</span>
+          </span>
+        </ChipText>
+      </PagePalette>
     </span>
   );
 }

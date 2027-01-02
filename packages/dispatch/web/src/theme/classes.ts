@@ -3,7 +3,6 @@ import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import type { Swatch } from "./palette";
 import * as P from "./palette";
 import {
-  badgeBlocking,
   calloutDangerBg,
   focusVisibleRing,
   primaryButtonBg,
@@ -477,13 +476,6 @@ export const askBlockTint = {
   low: surfaceRecessedBg,
   med: surfaceRecessedBg,
 } as const;
-export const ASK_BLOCK_PILL_BLOCKING_BG = THEME_COLORS["badge-danger-raised"];
-export const askBlockPill = {
-  blocking: { bg: "bg-badge-danger-raised", text: badgeBlocking.text },
-  high: badgeLow,
-  low: badgeLow,
-  med: badgeLow,
-} as const;
 
 registerText("primary text on danger callout", TEXT_PRIMARY, CALLOUT_DANGER_BG);
 registerText("primary text on warning callout", TEXT_PRIMARY, CALLOUT_WARNING_BG);
@@ -498,7 +490,6 @@ registerText(
   TEXT_MUTED_ON_SURFACE_MUTED,
   SURFACE_RECESSED
 );
-registerText("decision pill: blocking", BADGE_BLOCKING_TEXT, ASK_BLOCK_PILL_BLOCKING_BG);
 registerText("danger text on danger callout", DANGER_TEXT, CALLOUT_DANGER_BG);
 registerText("danger text on warning callout", DANGER_TEXT, CALLOUT_WARNING_BG);
 registerText("danger text on surface-recessed", DANGER_TEXT, SURFACE_RECESSED);

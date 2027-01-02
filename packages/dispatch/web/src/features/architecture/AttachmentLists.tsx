@@ -5,7 +5,7 @@ import type {
   ArchitectureTreeRetired,
 } from "@legion/contracts/dispatch-api-v2";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
-import { Button } from "@legion/design/ui";
+import { Button, ChipText } from "@legion/design/ui";
 import { type FormEvent, type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { returnFromPlaceOf } from "../../components/focus-place";
@@ -16,7 +16,7 @@ import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useLeavingWatch } from "../../hooks/useFocusHandOff";
 import { statusText } from "../../lib/issue-status";
 import { focusIsLoose } from "../../lib/roving";
-import { badgeHigh, textPrimaryOnSurface } from "../../theme/classes";
+import { textPrimaryOnSurface } from "../../theme/classes";
 import {
   borderDefault,
   card,
@@ -400,12 +400,7 @@ function RetiredRow({
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <RowHead issue={issue} />
         {(issue.ids ?? []).map((id) => (
-          <span
-            className={`inline-flex min-h-5 items-center rounded-full px-2 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
-            key={id}
-          >
-            retired: {id}
-          </span>
+          <ChipText key={id} label={`retired: ${id}`} tone="waiting" wrap />
         ))}
         <ComponentPicker
           components={tree.components ?? []}

@@ -1,14 +1,14 @@
 import type { ExternalLink } from "@legion/contracts";
 import { parseGitHubAddress } from "@legion/contracts/github-addresses";
+import { ChipText } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { api, isFinalGitHubProxyError } from "../../api/client";
 import { GITHUB } from "../../api/queries";
 import { sameRead } from "../../api/read-purpose";
 import { TruncatedText } from "../../components/TruncatedText";
-import { usePageWords, useTooltips } from "../../components/tooltips";
+import { PagePalette, usePageWords, useTooltips } from "../../components/tooltips";
 import { safeExternalHref } from "../../lib/external-href";
-import { badgeLow, pageLabelChip } from "../../theme/classes";
 import {
   linkHoverText,
   linkText,
@@ -248,7 +248,6 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
     : reference === undefined
       ? link.url
       : `${repository}${number}: ${reference.title}`;
-  const chip = `inline-flex min-h-5 items-center ${page === null ? "shrink-0" : "min-w-0 max-w-full [overflow-wrap:anywhere]"} rounded-full px-2 text-xs ${page === null ? `${badgeLow.bg} ${badgeLow.text}` : pageLabelChip}`;
   return (
     <a
       className={`inline-flex max-w-full ${page === null ? `items-center gap-2 text-sm underline ${linkText} ${linkHoverText}` : `flex-wrap items-center gap-2 text-sm underline ${pageInkText}`}`}
@@ -283,26 +282,29 @@ export function GitHubLink({ link }: { link: ExternalLink }): ReactNode {
         </>
       )}
       {}
-      {state === undefined ? null : (
-        <span className={chip} {...page?.authorText}>
-          {state}
-        </span>
-      )}
-      {}
-      {isPullRequest && (checks.isError || checks.data !== undefined) ? (
-        <span className={chip} {...page?.pageChrome}>
-          {page === null ? (
-            `checks: ${checks.isError ? "unavailable" : checks.data}`
-          ) : (
-            <span className="min-w-0">
-              {page.CONTROL_LABELS.github_checks}:{" "}
-              <span className="max-w-full [overflow-wrap:anywhere]" {...page.authorText}>
-                {checks.isError ? "unavailable" : checks.data}
-              </span>
-            </span>
-          )}
-        </span>
-      ) : null}
+      <PagePalette>
+        {state === undefined ? null : (
+          <ChipText
+            label={state}
+            marks={page?.authorText ?? {}}
+            tone="label"
+            wrap={page !== null}
+          />
+        )}
+        {}
+        {isPullRequest && (checks.isError || checks.data !== undefined) ? (
+          <ChipText marks={page?.pageChrome ?? {}} tone="label" wrap={page !== null}>
+            {page === null ? (
+              `checks: ${checks.isError ? "unavailable" : checks.data}`
+            ) : (
+              <>
+                {page.CONTROL_LABELS.github_checks}:{" "}
+                <span {...page.authorText}>{checks.isError ? "unavailable" : checks.data}</span>
+              </>
+            )}
+          </ChipText>
+        ) : null}
+      </PagePalette>
     </a>
   );
 }

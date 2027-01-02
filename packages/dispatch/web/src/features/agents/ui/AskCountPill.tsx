@@ -29,9 +29,9 @@ export function AskCountPill({
 }): ReactNode {
   return (
     <ChipLink
-      amongControls
       label={`${wording} ${count}`}
       render={<Link to={buildInboxPath({ agent: agent.session_id, assignees })} />}
+      room="box"
       title={title}
       tone={selected ? "neutral" : "label"}
     />

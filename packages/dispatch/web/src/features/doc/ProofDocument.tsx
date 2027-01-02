@@ -8,7 +8,7 @@ import type {
 } from "@legion/contracts";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
-import { Button, IconButton, PaletteScope, TextButton } from "@legion/design/ui";
+import { Button, ChipText, IconButton, PaletteScope, TextButton } from "@legion/design/ui";
 import type { AnchoredBlockHost } from "@legion/proof-editor";
 import { quoteAnchor } from "@legion/proof-editor/display";
 import { createEditingSession, type EditingSession } from "@legion/proof-editor/editing-session";
@@ -67,7 +67,7 @@ import { keyTokens, useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { COMPACT_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { copyText } from "../../lib/clipboard";
-import { badgeMed, pageFailedText, pageLabelChip } from "../../theme/classes";
+import { pageFailedText } from "../../theme/classes";
 import {
   dangerText,
   linkHoverText,
@@ -466,7 +466,7 @@ export function ProofDocument({
   const tooltips = useTooltips();
   const failedText = tooltips ? dangerText : pageFailedText;
   const palette = tooltips ? null : "page";
-  const countPill = `flex h-6 shrink-0 items-center rounded-full px-2 text-xs font-semibold ${tooltips ? `${badgeMed.bg} ${badgeMed.text}` : pageLabelChip}`;
+  const countTone = tooltips ? "info" : "label";
   const versionCount =
     "version_count" in artifact && typeof artifact.version_count === "number"
       ? artifact.version_count
@@ -1569,11 +1569,14 @@ export function ProofDocument({
           aria-label="Open decisions"
           className={`flex min-h-11 items-center gap-2 ${tooltips ? "md:h-7 md:min-h-0" : "md:min-h-7"}`}
         >
-          <span className={countPill}>
-            {openBlockAsks.length === 1
-              ? "1 open decision"
-              : `${openBlockAsks.length} open decisions`}
-          </span>
+          <ChipText
+            label={
+              openBlockAsks.length === 1
+                ? "1 open decision"
+                : `${openBlockAsks.length} open decisions`
+            }
+            tone={countTone}
+          />
           {}
           <PlainText
             taskComments={WHOLE_TEXT}
@@ -1717,9 +1720,7 @@ export function ProofDocument({
                           wrap
                         >
                           <span className="flex items-center justify-center any-pointer-coarse:size-11">
-                            <span className={`${countPill}${tooltips ? "" : " border"}`}>
-                              {count}
-                            </span>
+                            <ChipText label={String(count)} tone={countTone} />
                           </span>
                         </TextButton>
                       </li>

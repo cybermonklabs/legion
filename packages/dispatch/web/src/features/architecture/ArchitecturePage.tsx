@@ -3,7 +3,7 @@ import type {
   ArchitectureTreeComponent,
   ArchitectureTreeSource,
 } from "@legion/contracts/dispatch-api-v2";
-import { Button, Chip, CONTROL_WRAP, MD_CLEARANCE_FOR_28 } from "@legion/design/ui";
+import { Button, Chip, ChipText, CONTROL_WRAP, MD_CLEARANCE_FOR_28 } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import { Link } from "react-router-dom";
@@ -32,8 +32,6 @@ import {
 import { isPlainClick } from "../../lib/plain-click";
 import { closestMatching, roveFocus } from "../../lib/roving";
 import {
-  badgeHigh,
-  badgeLow,
   cardHoverBorder,
   inlineWarningText,
   progressFill,
@@ -695,19 +693,9 @@ function ComponentRow({
                 </Link>
               </div>
             </div>
-            {tone === "external" ? (
-              <span
-                className={`inline-flex min-h-5 shrink-0 items-center rounded-full px-2 text-xs font-medium ${badgeLow.bg} ${badgeLow.text}`}
-              >
-                external
-              </span>
-            ) : null}
+            {tone === "external" ? <ChipText label="external" tone="label" /> : null}
             {tone === "done-with-gaps" ? (
-              <span
-                className={`inline-flex min-h-5 shrink-0 items-center rounded-full px-2 text-xs font-medium ${badgeHigh.bg} ${badgeHigh.text}`}
-              >
-                contains components with no tracked work
-              </span>
+              <ChipText label="contains components with no tracked work" tone="waiting" />
             ) : null}
           </div>
           {tone === "external" ? null : (
