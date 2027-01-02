@@ -318,7 +318,8 @@ To show a picture inline, pass its local path with `--image` on `dispatch messag
 `dispatch comment` or `dispatch ask` (PNG, JPEG, GIF or WebP, at most 25 MiB each), once per
 picture. The command uploads it to the issue — to the project for a comment or ask on a project
 document, and to the agent's own conversation for a reply to a direct message — and appends one
-`![<file name>](dispatch://…@vN)` line per picture. These lines count toward the server's limits.
+`![<file name>](dispatch://…@vN)` line per picture. Where that file name is in use there, Dispatch
+stores the picture under a free name. These lines count toward the server's limits.
 `dispatch doc-read` and `dispatch read` write the pictures they return to files and print each
 one's path; `dispatch read` returns the pictures the messages, asks and comments it shows embed,
 newest first, at most eight and 10 MiB per read. A picture over 3,750,000 bytes (5 MB once

@@ -252,7 +252,7 @@ export function blockLines(
 export async function typedBlockOf(
   client: DispatchClient,
   ref: ParsedDispatchRef
-): Promise<ArtifactBlock | undefined> {
+): Promise<Pick<ArtifactBlock, "type" | "attributes"> | undefined> {
   if (ref.item !== undefined || ref.block === undefined) return undefined;
   try {
     const blocks =

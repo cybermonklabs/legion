@@ -923,7 +923,7 @@ test.skipIf(skip)(
         .map((value) => DispatchWriteLine.parse(value))
         .filter(({ method, path }) => method !== "POST" || !previews.includes(path));
       const issue = `/api/v1/issues/${x}`;
-      const uploads = `/api/v2/issues/${x}/artifacts`;
+      const uploads = "/api/v2/artifacts";
       const inlineId = writes.find(
         ({ method, path, body }) => method === "POST" && path === uploads && body !== null
       )?.answerId;

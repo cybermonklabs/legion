@@ -32,8 +32,14 @@ import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
+import {
+  artifactListAnswer,
+  type HeldArtifact,
+  heldArtifactAnswer,
+  listsArtifacts,
+} from "../../test/artifact-list";
 import { TEST_MAIN_GUARD_MS } from "../../test/command-guards";
-import { textReadOf } from "../../test/document-reads";
+import { textReadOf, versionPage } from "../../test/document-reads";
 import { hang, keyedLayer, keyInFlight } from "../../test/keyed-layer";
 import { moveNoRouteWaits, withRetryWaits } from "../../test/retry-waits";
 import { leastAnswerFor, routeAnswer } from "../../test/route-answers";
@@ -364,7 +370,17 @@ let roundTrip: (
   markdown: string,
   body: { readonly new_document?: unknown }
 ) => Response | Promise<Response> = keptText;
-let issueArtifacts: readonly object[] = [];
+let issueArtifacts: readonly HeldArtifact[] = [];
+const SHOT_HELD = {
+  id: "pic-1",
+  issue_key: null,
+  project: "",
+  session_id: "ses-pic",
+  slug: "shot-png",
+  name: "shot.png",
+  kind: "image",
+  versions: [{ number: 1, mime: "image/png", size: PNG.length }],
+};
 let uploadRefusal: (() => Response) | undefined;
 let settledBy: Record<string, unknown> | undefined;
 
@@ -380,7 +396,7 @@ const server = Bun.serve({
           : { ...WHOAMI_NO_CUT, origins: [extraDashboardOrigin] }
       );
     }
-    if (pathname === "/api/v2/issues/DSP-1/artifacts" && request.method === "POST") {
+    if (pathname === "/api/v2/artifacts" && request.method === "POST") {
       const sent = request.headers.get("content-type")?.startsWith("multipart/")
         ? (await request.formData()).get("file")
         : await request.json();
@@ -402,9 +418,19 @@ const server = Bun.serve({
         version: { number: 1 },
       });
     }
-    if (pathname === "/api/v1/issues/DSP-1/artifacts" && request.method === "GET") {
+    const target = new URL(request.url);
+    if (listsArtifacts(target)) {
       requests.push({ method: request.method, path: pathname, body: undefined });
-      return Response.json(issueArtifacts);
+      return artifactListAnswer(target, [...issueArtifacts, SHOT_HELD]);
+    }
+    const shot = heldArtifactAnswer(target, [SHOT_HELD]);
+    if (shot !== undefined) return shot;
+    const versioned = issueArtifacts.find(
+      ({ id }) => pathname === `/api/v2/artifacts/${id}/versions`
+    );
+    if (versioned !== undefined) {
+      requests.push({ method: request.method, path: pathname, body: undefined });
+      return Response.json(versionPage(versioned.versions ?? [], target));
     }
     const text = await request.text();
     const body = text === "" ? undefined : JSON.parse(text);
@@ -562,18 +588,6 @@ const server = Bun.serve({
         { key: "SMOKE684", name: "Smoke", created_at: "2026-10-11T00:00:00Z" },
       ];
       return Response.json({ items, total: items.length, limit: 200, offset: 0 });
-    }
-    if (pathname === "/api/v1/agents/ses-pic/artifacts/shot-png") {
-      return Response.json({
-        id: "pic-1",
-        issue_key: null,
-        project: "",
-        session_id: "ses-pic",
-        slug: "shot-png",
-        name: "shot.png",
-        kind: "image",
-        versions: [{ number: 1, mime: "image/png", size: PNG.length }],
-      });
     }
     if (pathname === "/api/v2/artifacts/pic-1/versions/1") {
       return new Response(PNG, { headers: { "Content-Type": "image/png" } });
@@ -1988,7 +2002,7 @@ describe("the dispatch CLI", () => {
     expect(call.code, call.stdout).toBe(0);
     expect(requests.filter((request) => request.method === "POST")).toEqual([
       { method: "POST", path: ROUND_TRIP, body: fileBody(NOTES) },
-      { method: "POST", path: "/api/v2/issues/DSP-1/artifacts", body: NOTES },
+      { method: "POST", path: "/api/v2/artifacts", body: NOTES },
     ]);
   });
 
@@ -2225,7 +2239,11 @@ describe("the dispatch CLI", () => {
       expect(
         requests.map((request) => `${request.method} ${request.path}`),
         argv.join(" ")
-      ).toEqual([`POST ${asked}`, "GET /api/v1/issues/DSP-1/artifacts"]);
+      ).toEqual([
+        `POST ${asked}`,
+        "GET /api/v2/artifacts",
+        "GET /api/v2/artifacts/artifact-notes/versions",
+      ]);
       expect((await run([...argv, "--dry-run"], omp, stdin)).code, argv.join(" ")).toBe(0);
     }
   });
@@ -2288,10 +2306,7 @@ describe("the dispatch CLI", () => {
       expect(call.code, `${argv.join(" ")}\n${call.stdout}`).toBe(0);
       expect(
         requests
-          .filter(
-            (request) =>
-              request.method === "POST" && request.path === "/api/v2/issues/DSP-1/artifacts"
-          )
+          .filter((request) => request.method === "POST" && request.path === "/api/v2/artifacts")
           .map((request) => request.body),
         argv.join(" ")
       ).toEqual([upload]);
@@ -2410,7 +2425,7 @@ describe("the dispatch CLI", () => {
     const tail = 'when="before_merge" negative_control="Run false."';
     const check = (attributes: string, id = "c") =>
       `:::check{#${id} ${attributes}}\nThe check.\n:::\n`;
-    const uploadPath = "/api/v2/issues/DSP-1/artifacts";
+    const uploadPath = "/api/v2/artifacts";
 
     test.each([
       ["an escaped copy of the same command", "true && true", "true &amp;&amp; true"],
@@ -2588,7 +2603,7 @@ describe("the dispatch CLI", () => {
     expect(call.code, call.stdout).toBe(0);
     expect(requests.filter((request) => request.method === "POST")).toEqual([
       asked,
-      { method: "POST", path: "/api/v2/issues/DSP-1/artifacts", body: NOTES },
+      { method: "POST", path: "/api/v2/artifacts", body: NOTES },
     ]);
   });
 
@@ -2609,7 +2624,7 @@ describe("the dispatch CLI", () => {
         String(status)
       ).toEqual([
         { method: "POST", path: ROUND_TRIP, body: fileBody(NOTES) },
-        { method: "POST", path: "/api/v2/issues/DSP-1/artifacts", body: NOTES },
+        { method: "POST", path: "/api/v2/artifacts", body: NOTES },
       ]);
     }
   });
@@ -3039,9 +3054,8 @@ describe("the dispatch CLI", () => {
         const saved = await run([...UPLOAD, "--force"], omp, read);
         expect(saved.code, saved.stdout).toBe(0);
         expect(
-          requests.find(
-            ({ method, path }) => method === "POST" && path === "/api/v2/issues/DSP-1/artifacts"
-          )?.body
+          requests.find(({ method, path }) => method === "POST" && path === "/api/v2/artifacts")
+            ?.body
         ).toMatchObject({ content: stored });
       });
 
@@ -3635,9 +3649,7 @@ describe("the dispatch CLI", () => {
       expect(stdout).toBe(
         "shot.png is an uploaded image, not a document, so it has no blocks. Read it with dispatch doc-read without --blocks.\n"
       );
-      expect(requests.map((request) => request.path)).toEqual([
-        "/api/v1/agents/ses-pic/artifacts/shot-png",
-      ]);
+      expect(requests.map((request) => request.path)).toEqual(["/api/v2/artifacts"]);
     });
 
     test("refuses a version, since only the live document's blocks are what an edit addresses", async () => {

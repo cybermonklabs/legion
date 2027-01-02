@@ -133,6 +133,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/projects", commands: ["project"] },
   { method: "POST", pattern: "/api/v2/issues/{key}/artifacts", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v2/projects/{key}/artifacts", commands: ["artifact"] },
+  { method: "POST", pattern: "/api/v2/artifacts", commands: ["artifact", "message", "comment"] },
   { method: "DELETE", pattern: "/api/v2/artifacts/{id}", commands: ["artifact-delete"] },
   { method: "POST", pattern: "/api/v2/markdown-round-trips", commands: ["artifact"] },
   { method: "POST", pattern: "/api/v2/markdown-file-round-trips", commands: ["artifact"] },

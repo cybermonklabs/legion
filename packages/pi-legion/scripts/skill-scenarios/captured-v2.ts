@@ -6,6 +6,7 @@ import {
   documentsAtV1,
   included,
   latestHandoffAtV1,
+  listOfOwner,
   MOVED_READS,
   NO_V1_FORM,
   renamed,
@@ -96,13 +97,17 @@ function v1Form(route: string): V1Form {
     case "/comments/{id}":
     case "/messages/{id}":
       return { routes: [own, ...(include.has("blocks") ? [`${own}/blocks`] : [])] };
+    case "/artifacts":
     case "/issues/{key}/artifacts":
     case "/agents/{session_id}/artifacts":
     case "/projects/{key}/artifacts": {
-      const listed = documentsAtV1(template, query);
-      if (listed.suffix !== undefined)
-        return { routes: contents(`${v1At(template, params)}${listed.suffix}`) };
-      const routes = [v1At(template, params, listed.query)];
+      const owned = template === "/artifacts" ? listOfOwner(query) : { template, params, query };
+      if (owned === undefined) return { routes: [] };
+      const listed = documentsAtV1(owned.template, owned.query);
+      const at = v1At(owned.template, owned.params);
+      if (listed.suffix !== undefined && !query.has("include_deleted"))
+        return { routes: contents(`${at}${listed.suffix}`) };
+      const routes = [v1At(owned.template, owned.params, listed.query)];
       return include.has("text") || include.has("blocks")
         ? { routes, unnamed: "the text of each document" }
         : { routes };

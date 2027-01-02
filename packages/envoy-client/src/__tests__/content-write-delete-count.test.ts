@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { artifactListAnswer } from "../../test/artifact-list";
 import { textReadOf } from "../../test/document-reads";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -68,12 +69,13 @@ const listed = (id: string, slug: string, name: string, kind: "doc" | "file") =>
   slug,
   name,
   kind,
+  issue_key: "DSP-42",
   versions: [{ number: 1 }],
 });
 
 const CONTENT_WRITES: Readonly<Record<string, true>> = {
   "POST /api/v2/artifacts/doc-spec/edits": true,
-  "POST /api/v2/issues/DSP-42/artifacts": true,
+  "POST /api/v2/artifacts?issue=DSP-42": true,
   [`PATCH /api/v2/asks/${BLOCK_ASK}`]: true,
 };
 
@@ -90,7 +92,8 @@ function dispatch(
   const sent: Sent[] = [];
   const fetchImpl = async (url: RequestInfo | URL, init: RequestInit = {}): Promise<Response> => {
     const target = new URL(String(url));
-    const request = `${init.method ?? "GET"} ${target.pathname}`;
+    const isUpload = init.method === "POST" && target.pathname === "/api/v2/artifacts";
+    const request = `${init.method ?? "GET"} ${target.pathname}${isUpload ? target.search : ""}`;
     sent.push({ request, init });
     if (TEXT_READS[request] === true && textReadOf(target) !== undefined) {
       return (
@@ -130,38 +133,17 @@ function dispatch(
       case "GET /api/v1/issues/DSP-42/comments":
       case "GET /api/v1/issues/DSP-42/asks":
         return json([]);
-      case "GET /api/v1/issues/DSP-42/artifacts":
-        return json([
+      case "GET /api/v2/artifacts":
+        return artifactListAnswer(target, [
           listed("doc-spec", "spec", "spec.md", "doc"),
           listed("doc-plan", "plan-md", "plan.md", "doc"),
           listed("file-verification", "verification-md", "verification.md", "file"),
+          {
+            ...listed("doc-guide", "guide-md", "guide.md", "doc"),
+            issue_key: null,
+            project: "CORE",
+          },
         ]);
-      case "GET /api/v2/projects/CORE/artifacts":
-        return json({
-          items: [
-            {
-              id: "doc-guide",
-              slug: "guide-md",
-              name: "guide.md",
-              kind: "doc",
-              issue_key: null,
-              project: "CORE",
-              session_id: null,
-              ref_key: "CORE/guide-md",
-              primary: false,
-              created_by: { kind: "user", id: "alice" },
-              created_at: "2026-09-27T00:00:00Z",
-              latest_version: 1,
-              latest_version_at: "2026-09-27T00:00:00Z",
-              latest_version_size: 8,
-              version_count: 1,
-              unsettled: null,
-            },
-          ],
-          limit: 200,
-          offset: 0,
-          total: 1,
-        });
       case "POST /api/v2/markdown-round-trips": {
         const { file, markdown } = JSON.parse(String(init.body)) as {
           file?: string;
@@ -178,16 +160,16 @@ function dispatch(
             token: "sha256:after-edit",
           })
         );
-      case "POST /api/v2/issues/DSP-42/artifacts":
+      case "POST /api/v2/artifacts?issue=DSP-42":
         return json(
-          routeAnswer("POST /api/v2/issues/{key}/artifacts", {
+          routeAnswer("POST /api/v2/artifacts", {
             artifact: { id: "doc-plan", issue_key: "DSP-42", name: "plan.md", slug: "plan-md" },
             version: { number: 2 },
           })
         );
-      case "POST /api/v2/projects/CORE/artifacts":
+      case "POST /api/v2/artifacts?project=CORE":
         return json(
-          routeAnswer("POST /api/v2/projects/{key}/artifacts", {
+          routeAnswer("POST /api/v2/artifacts", {
             artifact: { id: "doc-guide", project: "CORE", name: "guide.md", slug: "guide-md" },
             version: { number: 2 },
           })
@@ -255,17 +237,17 @@ const WRITES: ContentWrite[] = [
     command: "artifact --force over an issue's document",
     tool: "dispatch_artifact",
     args: { issue: "DSP-42", name: "plan.md", content: "# Plan\n", force: true },
-    before: ["POST /api/v2/markdown-round-trips", "GET /api/v1/issues/DSP-42/artifacts"],
+    before: ["POST /api/v2/markdown-round-trips", "GET /api/v2/artifacts"],
     read: "GET /api/v2/artifacts/doc-plan",
-    write: "POST /api/v2/issues/DSP-42/artifacts",
+    write: "POST /api/v2/artifacts?issue=DSP-42",
   },
   {
     command: "artifact --force over a project's document",
     tool: "dispatch_artifact",
     args: { project: "CORE", name: "guide.md", content: "# Guide\n", force: true },
-    before: ["POST /api/v2/markdown-round-trips", "GET /api/v2/projects/CORE/artifacts"],
+    before: ["POST /api/v2/markdown-round-trips", "GET /api/v2/artifacts"],
     read: "GET /api/v2/artifacts/doc-guide",
-    write: "POST /api/v2/projects/CORE/artifacts",
+    write: "POST /api/v2/artifacts?project=CORE",
   },
   {
     command: "edit-ask of an ask held in a document's block",
@@ -311,9 +293,9 @@ describe("a command that writes a document's content names the count of deletes 
 
     expect(sent.map((one) => one.request)).toEqual([
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v1/issues/DSP-42/artifacts",
+      "GET /api/v2/artifacts",
       "GET /api/v2/artifacts/doc-plan",
-      "POST /api/v2/issues/DSP-42/artifacts",
+      "POST /api/v2/artifacts?issue=DSP-42",
     ]);
     const upload = sent.at(-1)?.init;
     const form = await new Response(upload?.body, {
@@ -333,10 +315,10 @@ describe("a command that writes a document's content names the count of deletes 
 
     expect(sent.map((one) => one.request)).toEqual([
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v1/issues/DSP-42/artifacts",
-      "POST /api/v2/issues/DSP-42/artifacts",
+      "GET /api/v2/artifacts",
+      "POST /api/v2/artifacts?issue=DSP-42",
     ]);
-    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/artifacts?issue=DSP-42")).not.toHaveProperty("delete_count");
   });
 
   test("artifact --force of Markdown over a file the name holds reads no text and sends none", async () => {
@@ -350,10 +332,10 @@ describe("a command that writes a document's content names the count of deletes 
 
     expect(sent.map((one) => one.request)).toEqual([
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v1/issues/DSP-42/artifacts",
-      "POST /api/v2/issues/DSP-42/artifacts",
+      "GET /api/v2/artifacts",
+      "POST /api/v2/artifacts?issue=DSP-42",
     ]);
-    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/artifacts?issue=DSP-42")).not.toHaveProperty("delete_count");
   });
 
   test("artifact --force over a document outside the Proof schema sends the count its refusal names", async () => {
@@ -374,7 +356,7 @@ describe("a command that writes a document's content names the count of deletes 
       fetchImpl
     );
 
-    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")["delete_count"]).toBe(2);
+    expect(bodyOf(sent, "POST /api/v2/artifacts?issue=DSP-42")["delete_count"]).toBe(2);
   });
 
   test("artifact --force over a document outside the Proof schema sends none where an older Dispatch's refusal names no count", async () => {
@@ -388,7 +370,7 @@ describe("a command that writes a document's content names the count of deletes 
       fetchImpl
     );
 
-    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/artifacts?issue=DSP-42")).not.toHaveProperty("delete_count");
   });
 
   test("a text read refused for another reason sends none, whatever count the refusal holds", async () => {
@@ -409,7 +391,7 @@ describe("a command that writes a document's content names the count of deletes 
       fetchImpl
     );
 
-    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/artifacts?issue=DSP-42")).not.toHaveProperty("delete_count");
   });
 
   test("a text read that something in Dispatch's place answers fails the call before it writes", async () => {
@@ -440,10 +422,10 @@ describe("a command that writes a document's content names the count of deletes 
 
     expect(sent.map((one) => one.request)).toEqual([
       "POST /api/v2/markdown-round-trips",
-      "GET /api/v1/issues/DSP-42/artifacts",
-      "POST /api/v2/issues/DSP-42/artifacts",
+      "GET /api/v2/artifacts",
+      "POST /api/v2/artifacts?issue=DSP-42",
     ]);
-    expect(bodyOf(sent, "POST /api/v2/issues/DSP-42/artifacts")).not.toHaveProperty("delete_count");
+    expect(bodyOf(sent, "POST /api/v2/artifacts?issue=DSP-42")).not.toHaveProperty("delete_count");
   });
 
   test("edit-ask of an ask held in no block reads no text and sends none", async () => {
@@ -557,7 +539,7 @@ describe("a command that names the count its content was made at", () => {
       tool: "dispatch_artifact",
       args: { issue: "DSP-42", name: "plan.md", content: "# Plan\n", force: true },
       reads: ["POST /api/v2/markdown-round-trips"],
-      write: "POST /api/v2/issues/DSP-42/artifacts",
+      write: "POST /api/v2/artifacts?issue=DSP-42",
     },
     {
       command: "edit-ask",

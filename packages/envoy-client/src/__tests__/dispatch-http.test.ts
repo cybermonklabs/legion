@@ -612,14 +612,16 @@ describe("DispatchClient", () => {
   // If this test fails because it is brittle, delete it.
   test("maps project document and reference routes to authenticated API requests", async () => {
     const read = () => jsonResponse({ ok: true });
+    const runbook = () =>
+      jsonResponse({ items: [{ id: "artifact-1", slug: "runbook-md" }], total: 1, next: null });
     const { fetchImpl, requests } = fakeFetch([
-      read(),
+      runbook(),
       jsonResponse(
-        routeAnswer("POST /api/v2/projects/{key}/artifacts", {
+        routeAnswer("POST /api/v2/artifacts", {
           artifact: { project: "CORE", name: "runbook.md", slug: "runbook-md" },
         })
       ),
-      read(),
+      runbook(),
       read(),
       jsonResponse(
         routeAnswer(
@@ -653,7 +655,7 @@ describe("DispatchClient", () => {
       fetchImpl
     );
 
-    await client.listProjectArtifacts("CORE", true);
+    await client.listProjectDocuments("CORE");
     await client.projectArtifact("CORE", { name: "runbook.md", content: "# Runbook", actor });
     await client.getProjectArtifact("CORE", "runbook-md");
     await client.getArtifactAsks("artifact-1");
@@ -679,9 +681,9 @@ describe("DispatchClient", () => {
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
     ).toEqual([
-      "/api/v1/projects/CORE/artifacts?unlinked=true",
-      "/api/v2/projects/CORE/artifacts",
-      "/api/v1/projects/CORE/artifacts/runbook-md",
+      "/api/v2/artifacts?project=CORE&issue=none&limit=200",
+      "/api/v2/artifacts?project=CORE",
+      "/api/v2/artifacts?project=CORE&issue=none&slug=runbook-md&include_deleted=true",
       "/api/v1/artifacts/artifact-1/asks",
       "/api/v2/artifacts/artifact-1/asks",
       "/api/v1/artifacts/artifact-1/comments",
@@ -962,7 +964,7 @@ describe("DispatchClient", () => {
         routeAnswer("POST /api/v2/issues/{key}/messages", { issue_key: "DSP-1", body: "Update" })
       ),
       jsonResponse(
-        routeAnswer("POST /api/v2/issues/{key}/artifacts", {
+        routeAnswer("POST /api/v2/artifacts", {
           artifact: { issue_key: "DSP-1", name: "spec.md", slug: "spec-md" },
         })
       ),
@@ -1017,7 +1019,7 @@ describe("DispatchClient", () => {
       "/api/v1/issues/DSP-1/comments",
       "/api/v1/issues/DSP-1/comments",
       "/api/v2/issues/DSP-1/messages",
-      "/api/v2/issues/DSP-1/artifacts",
+      "/api/v2/artifacts?issue=DSP-1",
       "/api/v2/artifacts/artifact-1",
       "/api/v2/artifacts/artifact-1?include=text",
       "/api/v2/artifacts/artifact-1?version=2&include=text",
@@ -2657,7 +2659,7 @@ describe("DispatchClient waits out Retry-After", () => {
   );
 
   test("repeats a write under the key its caller named", async () => {
-    const uploaded = routeAnswer("POST /api/v2/projects/{key}/artifacts", {
+    const uploaded = routeAnswer("POST /api/v2/artifacts", {
       artifact: { id: "doc-1" },
     });
     const { fetchImpl, requests } = fakeFetch([
@@ -2669,7 +2671,11 @@ describe("DispatchClient waits out Retry-After", () => {
     const callerKey = "caller-doc.3f7a91";
 
     await expect(
-      client.projectArtifact("DSP", { name: "choices.md", content: "# Choices", actor }, callerKey)
+      client.projectArtifact(
+        "DSP",
+        { name: "choices.md", content: "# Choices", actor },
+        { key: callerKey }
+      )
     ).resolves.toMatchObject(uploaded);
 
     expect(keysOf(requests)).toEqual([callerKey, callerKey]);

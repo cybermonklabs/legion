@@ -10,6 +10,7 @@ import {
 import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { artifactListAnswer } from "../../test/artifact-list";
 import { asksForLegion, partsAskedIn } from "../../test/issue-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
@@ -104,6 +105,7 @@ const PROJECT_ARTIFACTS = [
   artifact(DIAGRAM, "diagram.png", "image", ON_PROJECT, PICTURE_VERSIONS),
 ];
 const AGENT_UPLOAD = artifact(SCREEN, "screen.png", "image", ON_AGENT, PICTURE_VERSIONS);
+const ARTIFACTS = [...ISSUE_ARTIFACTS, ...PROJECT_ARTIFACTS, AGENT_UPLOAD];
 
 const ISSUE_ASK = {
   ...askBody(),
@@ -420,48 +422,24 @@ const TABLE: readonly TableRow[] = [
       "read: a part of an ask",
     ],
   },
-  { routes: ["GET /api/v1/issues/{key}/artifacts"], kind: "answers" },
   {
-    routes: ["GET /api/v1/issues/{key}/artifacts/{slug}"],
-    kind: "answers",
-    calledBy: ["read: a picture at an issue address"],
-  },
-  {
-    routes: ["GET /api/v1/projects/{key}/artifacts"],
-    kind: "answers",
-    calledAtACutBy: [
-      "read: --project",
-      "read: a project document's summary",
-      "doc-read: a project document",
-    ],
-  },
-  {
-    routes: ["GET /api/v2/projects/{key}/artifacts"],
-    kind: "no history",
-    calledAtThePresentBy: [
-      "read: --project",
-      "read: a project document's summary",
-      "doc-read: a project document",
-    ],
-  },
-  {
-    routes: ["GET /api/v1/projects/{key}/artifacts/{slug}"],
+    routes: ["GET /api/v2/artifacts"],
     kind: "answers",
     calledBy: [
+      "read: a picture at an issue address",
+      "read: --project",
       "read: a project document's ask by its whole id",
       "read: a project document's ask by an id prefix",
       "read: a project document's comment by its whole id",
       "read: a project document's comment by an id prefix",
       "read: a project document's summary",
+      "read: a block of a project document",
       "read: a picture at a project address",
       "doc-read: a project document",
+      "read: a picture at an agent address",
+      "doc-read: an agent's upload",
     ],
-    calledAtACutBy: ["read: a block of a project document"],
-  },
-  {
-    routes: ["GET /api/v1/agents/{session_id}/artifacts/{slug}"],
-    kind: "answers",
-    calledBy: ["read: a picture at an agent address", "doc-read: an agent's upload"],
+    calledAtThePresentBy: ["read: a block of an issue document"],
   },
   {
     routes: ["GET /api/v2/artifacts/{id}"],
@@ -472,6 +450,10 @@ const TABLE: readonly TableRow[] = [
       "doc-read: --version",
       "doc-read: --blocks",
       "doc-read: a project document",
+      "read: a picture at an issue address",
+      "read: a picture at a project address",
+      "read: a picture at an agent address",
+      "doc-read: an agent's upload",
     ],
     calledAtACutBy: ["read: a block of an issue document", "read: a block of a project document"],
   },
@@ -504,16 +486,6 @@ const TABLE: readonly TableRow[] = [
       "read: an issue document's summary",
       "read: a project document's summary",
     ],
-  },
-  {
-    routes: ["GET /api/v1/issues/{key}/artifacts/{slug}/blocks"],
-    kind: "answers",
-    calledAtThePresentBy: ["read: a block of an issue document"],
-  },
-  {
-    routes: ["GET /api/v1/projects/{key}/artifacts/{slug}/blocks"],
-    kind: "answers",
-    calledAtThePresentBy: ["read: a block of a project document"],
   },
   {
     routes: ["GET /api/v1/issues/{key}/results"],
@@ -765,9 +737,10 @@ function answer(found: unknown): Response {
 function answerFor(
   route: string,
   params: Readonly<Record<string, string>>,
-  query: URLSearchParams,
+  url: URL,
   atACut: boolean
 ): Response {
+  const query = url.searchParams;
   const id = params["id"] ?? "";
   switch (route) {
     case "GET /api/v1/whoami":
@@ -810,46 +783,17 @@ function answerFor(
       const found = ASKS.find((candidate) => candidate.id === id);
       return answer(found === undefined ? undefined : { ...askReadBody(), ask: found });
     }
-    case "GET /api/v1/issues/{key}/artifacts/{slug}":
-      return answer(ISSUE_ARTIFACTS.find((candidate) => candidate.slug === params["slug"]));
-    case "GET /api/v1/projects/{key}/artifacts":
-      return Response.json(PROJECT_ARTIFACTS);
-    case "GET /api/v2/projects/{key}/artifacts": {
-      const reference = query.get("reference");
-      const matching = PROJECT_ARTIFACTS.filter(
-        (artifact) =>
-          reference === null ||
-          artifact.id === reference ||
-          artifact.slug === reference ||
-          artifact.name === reference
-      );
-      return Response.json({
-        items: matching.map(({ versions, ...artifact }) => ({
-          ...artifact,
-          latest_version: 1,
-          latest_version_at: AT,
-          latest_version_size: null,
-          version_count: versions.length,
-          unsettled: null,
-        })),
-        limit: 200,
-        offset: 0,
-        total: matching.length,
+    case "GET /api/v2/artifacts":
+      return artifactListAnswer(url, ARTIFACTS, {
+        [SPEC]: [SPEC_BLOCK],
+        [RUNBOOK]: [RUNBOOK_BLOCK],
       });
-    }
-    case "GET /api/v1/projects/{key}/artifacts/{slug}":
-      return answer(
-        PROJECT_ARTIFACTS.find((candidate) => candidate.slug === params["slug"]) ??
-          PROJECT_ARTIFACTS.find((candidate) => candidate.name === params["slug"])
-      );
-    case "GET /api/v1/agents/{session_id}/artifacts/{slug}":
-      return answer(
-        params["session_id"] === AGENT_SESSION && params["slug"] === AGENT_UPLOAD.slug
-          ? AGENT_UPLOAD
-          : undefined
-      );
     case "GET /api/v2/artifacts/{id}": {
       const include = query.get("include")?.split(",") ?? [];
+      const picture = ARTIFACTS.find((held) => held.id === id && held.kind === "image");
+      if (picture !== undefined && query.has("version")) {
+        return Response.json({ ...picture, selected_version: picture.versions[0] });
+      }
       const document = DOCUMENTS.get(id);
       if (document === undefined || !include.includes("text")) return NOT_FOUND();
       if (query.has("version")) {
@@ -880,10 +824,6 @@ function answerFor(
       return DOCUMENTS.has(id)
         ? Response.json({ items: [], limit: 200, offset: 0, total: 0 })
         : NOT_FOUND();
-    case "GET /api/v1/issues/{key}/artifacts/{slug}/blocks":
-      return Response.json([SPEC_BLOCK]);
-    case "GET /api/v1/projects/{key}/artifacts/{slug}/blocks":
-      return Response.json([RUNBOOK_BLOCK]);
     case "GET /api/v1/issues/{key}/results":
       return Response.json(issueResultsBody());
     case "GET /api/v1/search":
@@ -948,7 +888,7 @@ const server = Bun.serve({
       );
     }
     if (asOf.length === 0) {
-      return answerFor(matched.route, matched.params, url.searchParams, false);
+      return answerFor(matched.route, matched.params, url, false);
     }
     if (kind !== "answers") {
       return refusal(
@@ -961,7 +901,7 @@ const server = Bun.serve({
     if (cut === undefined) {
       return refusal(400, DISPATCH_INVALID_AS_OF, `as_of: ${asOf.join(", ")} is not one time`);
     }
-    const answered = answerFor(matched.route, matched.params, url.searchParams, true);
+    const answered = answerFor(matched.route, matched.params, url, true);
     answered.headers.set(DISPATCH_AS_OF_HEADER, headerTime(cut));
     return answered;
   },

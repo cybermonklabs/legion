@@ -697,7 +697,7 @@ async function directReplyCommand(
     );
   }
   const body = await postWithPictures(stringArg(args, "body"), `agent/${hostSession}`, (upload) =>
-    client.agentArtifact(hostSession, upload)
+    client.agentArtifact(hostSession, upload, { freeName: true })
   );
   const reply = await client
     .directReply(id, { body, attempt, actor }, { followUp: true })
@@ -943,7 +943,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
         throw new Error("host session id is required to send pictures in a direct-message reply");
       }
       body = await postWithPictures(written, `agent/${hostSession}`, (upload) =>
-        client.agentArtifact(hostSession, upload)
+        client.agentArtifact(hostSession, upload, { freeName: true })
       );
     }
     const reply = await client
@@ -963,7 +963,7 @@ export async function messageCommand(context: CommandContext): Promise<DispatchT
   }
   const issueKey = issue();
   const body = await postWithPictures(written, issueKey, (upload) =>
-    client.artifact(issueKey, upload)
+    client.artifact(issueKey, upload, { freeName: true })
   );
   const message = await client
     .message(issueKey, {
