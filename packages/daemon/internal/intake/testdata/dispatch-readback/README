@@ -191,7 +191,7 @@ legion_test w1capture_<run>_<epoch>), each NATS server one of the capture's own
             (delivery/pull_request_heads.go, UpsertPullRequestHead), and each writer of a head row
             reads GitHub: the `pull_request` envelope's intake, idle with no App key
             (delivery/intakes.go, startIntakes), the reconcile's read of a pull request, and the
-            read-through a recorded result makes for its commit (api/issues/results.go,
+            read-through a recorded result makes for its commit (api/issues/results/results.go,
             readThroughPullRequests), the one write 83 makes. A later release added a second
             writer, the reconcile's walk of the stored merged pull requests
             (delivery/stored_attribution.go, AttributePullRequests), which reads no GitHub but moves

@@ -662,6 +662,7 @@
 //packages/envoy/internal/dispatch/api/tests/sight:hidden_targets_test	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/access:hidden_targets_test
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/asks:asks_test
 //packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_4
+//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/docs:docs_test_shard_56
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/checks:checks_test
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_6
 //packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_7
@@ -699,6 +700,8 @@
 //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_2	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4
 //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_3	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_5
 //packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_4	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_6
+//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_5	medium	moderate	300	//packages/envoy/internal/dispatch/docs:docs_test_shard_61
+//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_6	medium	moderate	300	//packages/envoy/internal/dispatch/docs:docs_test_shard_60
 //packages/envoy/internal/dispatch/api/tests/plain:norace_test	medium	moderate	300	//packages/envoy/internal/dispatch/api:api_test_shard_44
 //packages/envoy/internal/dispatch/api/tests/plain:plain_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/plain:plain_test
 //packages/envoy/internal/dispatch/api/tests/projects:projects_test_shard_1	medium	moderate	300	//packages/envoy/internal/dispatch/api/tests/projects:projects_test
@@ -795,13 +798,7 @@
 //packages/envoy/internal/dispatch/docs:docs_test_shard_53	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_54	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_55	medium	moderate	300
-//packages/envoy/internal/dispatch/docs:docs_test_shard_56	medium	moderate	300
-//packages/envoy/internal/dispatch/docs:docs_test_shard_57	medium	moderate	300
-//packages/envoy/internal/dispatch/docs:docs_test_shard_58	medium	moderate	300
-//packages/envoy/internal/dispatch/docs:docs_test_shard_59	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_6	medium	moderate	300
-//packages/envoy/internal/dispatch/docs:docs_test_shard_60	medium	moderate	300
-//packages/envoy/internal/dispatch/docs:docs_test_shard_61	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_7	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_8	medium	moderate	300
 //packages/envoy/internal/dispatch/docs:docs_test_shard_9	medium	moderate	300
@@ -845,6 +842,8 @@
 //packages/envoy/internal/dispatch/mergebot/mergebotstore:mergebotstore_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_1	medium	moderate	-	//packages/envoy/internal/dispatch/mergebot:mergebot_test
 //packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2	medium	moderate	-
+//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_3	medium	moderate	-	//packages/envoy/internal/dispatch/docs:docs_test_shard_58
+//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_4	medium	moderate	-	//packages/envoy/internal/dispatch/docs:docs_test_shard_59
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	medium	short	-
 //packages/envoy/internal/dispatch/mergewindow/conflicts:conflicts_test	medium	moderate	-
 //packages/envoy/internal/dispatch/mergewindow/mergewindowtest:mergewindowtest_test	medium	short	-

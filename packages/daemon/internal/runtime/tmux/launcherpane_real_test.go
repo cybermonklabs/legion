@@ -395,6 +395,10 @@ func TestRealTmuxTheLauncherOfAPaneHasTheOneDispatchLoginOfItsAgent(t *testing.T
 			t.Errorf("%s is %q for the launcher and %q for the agent, want %q for both: they must take one login", name, launcher[name], agent[name], want)
 		}
 	}
+	key := agent[shimwire.ProcessKeyFileVariable]
+	if info, err := os.Stat(key); err != nil || info.Mode().Perm() != 0o600 || filepath.Dir(key) != agent["CLAUDE_CONFIG_DIR"] {
+		t.Errorf("the agent's key is %q (%v, %v), want a file in its own directory %q that only its user reads", key, info, err, agent["CLAUDE_CONFIG_DIR"])
+	}
 	if err := l.rt.Stop(testwait.Context(t), loc); err != nil {
 		t.Fatal(err)
 	}
@@ -900,12 +904,12 @@ prlimit --pid "$PPID" --nofile=0: && exit 1
 	}
 }
 
-// The one sudo rule that an operator writes for runtime.tmux.pane_user admits `legion worker-shim *`.
-func TestTheLauncherOfAPaneRunsUnderTheSudoRuleOfAWorkerShim(t *testing.T) {
+// The sudo rule that an operator writes for runtime.tmux.pane_user admits `legion pane-host *`.
+func TestTheLauncherOfAPaneRunsUnderTheSudoRule(t *testing.T) {
 	t.Parallel()
 	command := launcherShellCommand(shimCommand{sudo: "/usr/bin/sudo", paneUser: "legion-pane", legion: "/usr/local/bin/legion", workspace: "/w"},
 		runtime.Locator{Claim: "legion-legion-1-implementer", Tmux: &runtime.TmuxLocator{Generation: 1}}, claim.RoleImplementer, time.Second)
-	if want := " -u legion-pane -- /usr/local/bin/legion worker-shim "; !strings.Contains(command, want) {
+	if want := " -u legion-pane -- /usr/local/bin/legion pane-host "; !strings.Contains(command, want) {
 		t.Errorf("the command of the pane is %q, want %q in it", command, want)
 	}
 }

@@ -312,7 +312,7 @@ func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStop
 		if err != nil {
 			return consumernames.Start{}, err
 		}
-		record, recorded, err := s.resumeRecordBy(ctx, sessionID, state.id, s.client.LastStoredMessage)
+		record, recorded, err := s.resumeRecordBy(ctx, sessionID, state.id, s.client.LastStoredMessage, s.returnOf(sessionID))
 		if err != nil {
 			return consumernames.Start{}, err
 		}

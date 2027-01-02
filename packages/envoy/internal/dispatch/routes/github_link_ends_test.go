@@ -105,7 +105,7 @@ func TestARefreshGitHubRefusesKeepsTheAccountItsGenerationItsProofsAndItsPending
 		account[cleared] = nil
 	}
 
-	read := rig.apiRequest(http.MethodGet, "/api/v2/repositories/acme/widgets/snippet?blob=main/main.go&from=1")
+	read := rig.apiRequest(http.MethodGet, "/api/v2/snippets?repo=acme%2Fwidgets&blob=main/main.go&from=1")
 	if read.Code != http.StatusOK || read.Body.String() != `{"snippet":null}`+"\n" {
 		t.Fatalf("the snippet of a reader whose refresh GitHub refuses: %d %s, want 200 with no snippet", read.Code, read.Body.String())
 	}

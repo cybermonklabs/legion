@@ -15,6 +15,7 @@ import { issueFootReferences } from "./issue-details";
 import { viewportAt } from "./issue-page";
 import { expectOpeningLanded, focusRow } from "./issue-page-g";
 import { focusedRowFacts } from "./issue-page-m";
+import { pressChord } from "./keyboard";
 import {
   COUNT_ROUTE,
   LIST_PANEL,
@@ -120,7 +121,7 @@ async function expectTheFootOfEachView(
     });
     const controls = page.getByRole("button", { name: /^Referenced by/u });
     if (footless) {
-      await expect(controls, `${view} draws the foot`).toHaveCount(0);
+      await expect(controls, `${view} draws the foot`).toHaveCount(view === "artifacts" ? 1 : 0);
       await expect(
         page.getByText(/^Referenced by/u).filter({ visible: true }),
         `${view} draws not its own lists alone`
@@ -312,8 +313,7 @@ for (const [name, view, key, control, to] of [
     await page.goto(`/issues/${issue.key}/${view}`);
     await expectQueriesSettled(page, traffic, () => expect(controlOf(page)).toBeVisible());
     await controlOf(page).focus();
-    await page.keyboard.press("t");
-    await page.keyboard.press(key);
+    await pressChord(page, "t", key);
     await expect(issueFootReferences(page)).toHaveCount(0);
     await expect(page.locator(control).filter({ hasText: to })).toBeFocused();
   });

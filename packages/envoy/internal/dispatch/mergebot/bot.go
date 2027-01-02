@@ -152,7 +152,8 @@ type Bot struct {
 	rulesFailures    map[string]rulesFailure
 	staleBaseNoticed map[string]string
 
-	stagingLogs stagingLogState
+	stagingLogs     stagingLogState
+	buildPassFailed sync.Map
 
 	once           sync.Once
 	wake           chan struct{}
@@ -389,7 +390,7 @@ func (b *Bot) Step(ctx context.Context) {
 			b.recordOutcomes(ctx, repo, now)
 		}
 		if (mode == ModeStage || finishesLanding(mode)) && b.Stagings != nil {
-			claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, b.intervals().Staging)
+			claimed, err := b.claimStagingStep(ctx, repo)
 			if err != nil {
 				b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
 			} else if claimed {
@@ -397,6 +398,15 @@ func (b *Bot) Step(ctx context.Context) {
 			}
 		}
 	}
+}
+
+func (b *Bot) claimStagingStep(ctx context.Context, repo string) (bool, error) {
+	intervals := b.intervals()
+	interval := intervals.Staging
+	if failed, _ := b.buildPassFailed.Load(repo); failed == true {
+		interval += 2 * intervals.Step
+	}
+	return b.Stagings.ClaimStagingStep(ctx, repo, interval)
 }
 
 func (b *Bot) recordGroup(ctx context.Context, repo string, seen evaluated, known groupWaits) (unreadResults bool, err error) {

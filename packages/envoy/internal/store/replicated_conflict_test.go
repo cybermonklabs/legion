@@ -138,7 +138,7 @@ func TestAWriteThatLosesToAReplicatingWriteIsALostRace(t *testing.T) {
 		read := storedRoleClaim(t, reg, role)
 		race := raceRoles(t, cluster, reg)
 
-		release, err := reg.releaseReadExpiredRoleClaim(ctx, role, read, 0)
+		release, err := reg.releaseReadExpiredRoleClaim(ctx, role, read, 0, nil)
 		if err != nil || release != ExpiredRoleClaimSuperseded {
 			t.Fatalf("releaseReadExpiredRoleClaim = %v, %v; want superseded and no error", release, err)
 		}

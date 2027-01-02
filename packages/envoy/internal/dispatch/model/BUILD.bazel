@@ -52,6 +52,7 @@ go_test(
         "legion_model_test.go",
         "node_changed_payload_test.go",
         "person_words_test.go",
+        "platform_model_test.go",
         "record_subjects_test.go",
         "reference_changes_test.go",
         "second_issue_test.go",

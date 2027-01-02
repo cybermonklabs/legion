@@ -517,7 +517,7 @@ func TestTheLockedOrdinaryLookupDoesNotReuseAnotherSessionsGrant(t *testing.T) {
 			t.Fatal(err)
 		}
 		scope := requestScope{enrollmentID: enrollment, session: Session{Request: row.session}}
-		mayWrite, err := lockedForInsert(t.Context(), tx, scope, []string{"AUTO_TOKEN"}, first.LifetimeSeconds, true, record.Target{}, nil, "", nil)
+		mayWrite, err := m.lockedForInsert(t.Context(), tx, scope, []string{"AUTO_TOKEN"}, first.LifetimeSeconds, true, record.Target{}, nil, "", nil)
 		_ = tx.Rollback(t.Context())
 		if err != nil || mayWrite != row.mayWrite {
 			t.Fatalf("locked recheck for %s = %t, %v; want may-write %t", row.session, mayWrite, err, row.mayWrite)

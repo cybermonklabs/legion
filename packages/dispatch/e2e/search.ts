@@ -1,6 +1,5 @@
+import type { SearchResultKind } from "@legion/contracts";
 import { expect, type Page } from "@playwright/test";
-
-import type { SearchResultKind } from "../web/src/api/types";
 import {
   baseUrl,
   createComment,

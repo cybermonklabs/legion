@@ -408,7 +408,6 @@ const carriesOnNativePath: Carries = async ({ identity, rendered }, router) => {
   const message = {
     delivery,
     identity,
-    isDaemonInstruction: false,
     lines: [],
     rendered,
     startsTurn: true,
@@ -425,51 +424,53 @@ const CARRIERS = [
   { path: "the native path", carries: carriesOnNativePath },
 ]
 
-test.each(CARRIERS)("on $path, a message that the mod took and did not answer within the limit goes back while that mod still runs, and may be a repeat", async ({
-  carries,
-}) => {
-  const f = await fixture("late words")
-  const router = routerOn(f, f.runtime, {
-    lateRowMs: 1,
-    deliver: () => Promise.reject(new ModRequestLateError("the mod did not answer in time")),
-  })
-  const work = await carries(f, router)
-  await expect(work.effect).rejects.toBeInstanceOf(ModRequestLateError)
-  expect(f.runtime.mayBeRepeat(f.identity)).toBe(true)
-})
+test.each(CARRIERS)(
+  "on $path, a message that the mod took and did not answer within the limit goes back while that mod still runs, and may be a repeat",
+  async ({ carries }) => {
+    const f = await fixture("late words")
+    const router = routerOn(f, f.runtime, {
+      lateRowMs: 1,
+      deliver: () => Promise.reject(new ModRequestLateError("the mod did not answer in time")),
+    })
+    const work = await carries(f, router)
+    await expect(work.effect).rejects.toBeInstanceOf(ModRequestLateError)
+    expect(f.runtime.mayBeRepeat(f.identity)).toBe(true)
+  },
+)
 
-test.each(CARRIERS)("on $path, a message that a mod took, and whose line is not there, goes back once that mod is gone, and may be a repeat where its line had a name", async ({
-  carries,
-}) => {
-  const f = await fixture("late words")
-  const seat = createModSeat(() => undefined)
-  const router = routerOn(f, f.runtime, {
-    lateRowMs: 1,
-    deliver: async ({ attribute, takenBy }) => {
-      takenBy?.(seat.holder)
-      await attribute?.("55555555-5555-4555-8555-555555555555")
-      return {}
-    },
-  })
-  const work = await carries(f, router)
-  let isOver = false
-  const ended = work.effect.then(
-    () => undefined,
-    (error: unknown) => {
-      isOver = true
-      return error
-    },
-  )
-  await work.admitted
-  await settled()
-  const isEarly = isOver
-  seat.givesUp()
-  expect(await ended).toBeInstanceOf(ModRequestGoneError)
-  expect({ isEarly, mayBeRepeat: f.runtime.mayBeRepeat(f.identity) }).toEqual({
-    isEarly: false,
-    mayBeRepeat: true,
-  })
-})
+test.each(CARRIERS)(
+  "on $path, a message that a mod took, and whose line is not there, goes back once that mod is gone, and may be a repeat where its line had a name",
+  async ({ carries }) => {
+    const f = await fixture("late words")
+    const seat = createModSeat(() => undefined)
+    const router = routerOn(f, f.runtime, {
+      lateRowMs: 1,
+      deliver: async ({ attribute, takenBy }) => {
+        takenBy?.(seat.holder)
+        await attribute?.("55555555-5555-4555-8555-555555555555")
+        return {}
+      },
+    })
+    const work = await carries(f, router)
+    let isOver = false
+    const ended = work.effect.then(
+      () => undefined,
+      (error: unknown) => {
+        isOver = true
+        return error
+      },
+    )
+    await work.admitted
+    await settled()
+    const isEarly = isOver
+    seat.givesUp()
+    expect(await ended).toBeInstanceOf(ModRequestGoneError)
+    expect({ isEarly, mayBeRepeat: f.runtime.mayBeRepeat(f.identity) }).toEqual({
+      isEarly: false,
+      mayBeRepeat: true,
+    })
+  },
+)
 
 const storedPrompt = (uuid: string, content: string) => ({
   type: "user",

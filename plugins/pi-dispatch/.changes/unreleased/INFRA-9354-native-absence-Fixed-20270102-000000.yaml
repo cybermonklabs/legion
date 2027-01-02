@@ -2,7 +2,7 @@ kind: Fixed
 body: |-
   While Envoy can't tell which agents are running, `dispatch priorities`, `dispatch issues` and
   `dispatch read` call no claim takeable on the word of an old record. Such a claim reads
-  `liveness unknown`, with the cause and what to do: no other agent can take it, so try again in a
+  `liveness unknown`, with the cause and what to do: the claim may not be free, so try again in a
   few minutes. A route in that time names the same cause, and no longer says that the Envoy listener
   did not answer.
 time: 2027-01-02T00:00:00Z

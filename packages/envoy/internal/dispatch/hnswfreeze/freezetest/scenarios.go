@@ -681,13 +681,13 @@ func (h Harness) autovacuum(ctx context.Context, which string, threshold int64) 
 		if err = h.completed(ctx, line, "freeze_proof.first", true); err != nil {
 			return err
 		}
-		var alive bool
+		var stillVacuums bool
 		var completedAfter int64
-		if err = h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_activity where pid=$1), (select autovacuum_count from pg_stat_all_tables where relid='freeze_proof.first'::regclass)`, pid).Scan(&alive, &completedAfter); err != nil {
+		if err = h.DB.Pool.QueryRow(ctx, `select exists(select from pg_stat_progress_vacuum where pid=$1 and relid='freeze_proof.first'::regclass), (select autovacuum_count from pg_stat_all_tables where relid='freeze_proof.first'::regclass)`, pid).Scan(&stillVacuums, &completedAfter); err != nil {
 			return err
 		}
-		if alive || completedBefore != completedAfter {
-			return failed("ordinary_cancel", "worker alive=%t; completions %d -> %d", alive, completedBefore, completedAfter)
+		if stillVacuums || completedBefore != completedAfter {
+			return failed("ordinary_cancel", "worker still vacuums the table=%t; completions %d -> %d", stillVacuums, completedBefore, completedAfter)
 		}
 		return h.record("c", map[string]any{"pid": pid, "query": query, "before": completedBefore, "after": completedAfter, "run": line})
 	}

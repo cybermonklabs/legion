@@ -3,6 +3,7 @@ package acpview
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"time"
@@ -26,14 +27,17 @@ type Sessions interface {
 }
 
 // OverRelay dials an agent through Envoy's relay, with dial, when its registration says that it answers
-// ACP, and no other session. A registration that does not come within one second of clk counts as none: a page
-// that hears nothing for two seconds takes the session for a busy one, and says so for as long as that lasts.
+// ACP, and no other session. A registration that cannot be read, or does not come within one second of clk, is
+// an error of its own, since it does not say that nobody serves the session.
 func OverRelay(dial Dial, sessions Sessions, clk clock.Clock) Dial {
 	return func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
 		reading, cancel := clk.WithTimeout(ctx, registrationTimeout)
 		session, err := sessions.Session(reading, sessionID)
 		cancel()
-		if err != nil || !slices.Contains(session.Capabilities, answersACP) {
+		if err != nil && !errors.Is(err, envoy.ErrNotFound) {
+			return nil, fmt.Errorf("read the registration of session %s: %w", sessionID, err)
+		}
+		if !slices.Contains(session.Capabilities, answersACP) {
 			return nil, agentstream.ErrNoResponder
 		}
 		agent, err := dial(ctx, sessionID)

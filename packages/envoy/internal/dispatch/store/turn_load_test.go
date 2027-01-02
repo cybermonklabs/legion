@@ -320,28 +320,44 @@ func TestAWriteThatChecksItsDocumentHoldsUpOnlyThatDocumentsWriters(t *testing.T
 
 func TestAWriteOfSeveralDocumentsHasItsPlaceAtEachFromItsFirstTry(t *testing.T) {
 	t.Parallel()
-	database, issues := openTestStore(t), turnIssues(1)
-	process := newTurnProcess(t, database, "turn-documents", defaultTurnLimits)
-	documents := []string{"first", "second", "third"}
-	checks := make([]func(), len(documents))
-	for index, document := range documents {
-		write := process.granted(process.start(turnRequestContext(t), "the write of the "+document, claimDocuments(issues[0], document)), "the write of the "+document)
-		checks[index] = HoldTurn(write)
-		requireTurnCommit(t, write)
-		LeaveOwners(write)
+	database, issues := openTestStore(t), turnIssues(4)
+	for _, row := range []struct {
+		name   string
+		owners []Owner
+	}{
+		{"one-issue", []Owner{issues[0], issues[0], issues[0]}},
+		{"three-issues", issues[1:4]},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			process := newTurnProcess(t, database, row.name, defaultTurnLimits)
+			documents := []string{"first", "second", "third"}
+			checks, claims := make([]func(), len(documents)), make([]OwnerDocuments, len(documents))
+			for index, document := range documents {
+				write := process.granted(process.start(turnRequestContext(t), "the write of the "+document, claimDocuments(row.owners[index], document)), "the write of the "+document)
+				checks[index], claims[index] = HoldTurn(write), OwnerDocuments{Owner: row.owners[index], Documents: []string{document}}
+				requireTurnCommit(t, write)
+				LeaveOwners(write)
+			}
+			all := process.start(turnRequestContext(t), "the write of all", func(ctx context.Context, tx pgx.Tx) error {
+				if err := LockOwners(ctx, tx, row.owners...); err != nil {
+					return err
+				}
+				return ClaimDocumentsOf(tx, claims...)
+			})
+			process.awaitCounts("the write of all behind three checks", turnCounts{inMemory: 1, working: 3})
+			edits := make([]<-chan turnWriteResult, len(documents))
+			for index, document := range slices.Backward(documents) {
+				edits[index] = process.start(turnRequestContext(t), "the later edit of the "+document, claimDocuments(row.owners[index], document))
+				process.awaitCounts("the later edit of the "+document, turnCounts{inMemory: 1 + len(documents) - index, working: 1 + index})
+				requireTurnCommit(t, process.granted(process.start(turnRequestContext(t), "a write of no document", claimDocuments(row.owners[index])), "a write of no document"))
+				checks[index]()
+			}
+			requireTurnCommit(t, process.granted(all, "the write of all, once no document is checked"))
+			for index, edit := range slices.Backward(edits) {
+				requireTurnCommit(t, process.granted(edit, "the later edit of the "+documents[index]))
+			}
+			process.requireNobodyLeft()
+		})
 	}
-	all := process.start(turnRequestContext(t), "the write of all", claimDocuments(issues[0], documents...))
-	process.awaitCounts("the write of all behind three checks", turnCounts{inMemory: 1, working: 3})
-	edits := make([]<-chan turnWriteResult, len(documents))
-	for index, document := range slices.Backward(documents) {
-		edits[index] = process.start(turnRequestContext(t), "the later edit of the "+document, claimDocuments(issues[0], document))
-		process.awaitCounts("the later edit of the "+document, turnCounts{inMemory: 1 + len(documents) - index, working: 1 + index})
-		requireTurnCommit(t, process.granted(process.start(turnRequestContext(t), "a write of no document", claimDocuments(issues[0])), "a write of no document"))
-		checks[index]()
-	}
-	requireTurnCommit(t, process.granted(all, "the write of all, once no document is checked"))
-	for index, edit := range slices.Backward(edits) {
-		requireTurnCommit(t, process.granted(edit, "the later edit of the "+documents[index]))
-	}
-	process.requireNobodyLeft()
 }

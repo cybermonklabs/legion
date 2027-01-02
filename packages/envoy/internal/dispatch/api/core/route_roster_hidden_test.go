@@ -16,7 +16,7 @@ func TestAHiddenHolderReadsAsAMissingOneWhileNoAbsenceIsKnown(t *testing.T) {
 		{SessionID: "live", State: envoy.StateLive, LastSeen: now.UnixMilli()},
 		{SessionID: "silent", State: envoy.StateUnresponsive, LastSeen: now.Add(-30 * time.Minute).UnixMilli()},
 	})
-	roster.Reason, roster.hidden = model.RouteReasonAbsenceUnknown, map[string]bool{"live": true, "silent": true}
+	roster.Reason, roster.sight = model.RouteReasonAbsenceUnknown, &rosterSight{}
 	reads := func(sessionID string) string {
 		read, err := json.Marshal([]any{
 			roster.Reach(new("session:" + sessionID)),
