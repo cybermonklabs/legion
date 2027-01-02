@@ -3,10 +3,12 @@ package onesource
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -55,13 +57,29 @@ func (s *Station) single(ctx context.Context, build Build, o *opened, pass Pass)
 	alone := slices.DeleteFunc(Writes(), func(w Write) bool { return w.Alone == "" })
 	last := slices.IndexFunc(alone, func(w Write) bool { return w.Name == eventsSeen })
 	for _, some := range [][]Write{slices.Delete(slices.Clone(alone), last, last+1), alone[last : last+1]} {
+		if some = slices.DeleteFunc(some, func(w Write) bool { return beyondNamed(w.Name) && beyondNamed("every request alone") }); len(some) == 0 {
+			continue
+		}
 		found, err := o.Singles(ctx, s.Log, shop, some, pass)
 		if err != nil {
 			return nil, err
 		}
 		items = append(items, found...)
 	}
-	return items, nil
+	for _, item := range items {
+		for id := range item.Plans {
+			fmt.Printf("OF %s %s\n", id, item.Subject)
+		}
+		if item.Takes != nil {
+			for id := range item.Takes.Calls {
+				fmt.Printf("OF %s %s\n", id, item.Subject)
+			}
+			for id := range item.Takes.Within {
+				fmt.Printf("OF %s %s\n", id, item.Subject)
+			}
+		}
+	}
+	return items, onDatabase(ctx, s.Database, func(db *pgx.Conn) error { return sayTexts(ctx, db) })
 }
 
 func (s *Station) ofSingles(ctx context.Context, o *opened, tokens *Tokens) (*Shop, error) {
