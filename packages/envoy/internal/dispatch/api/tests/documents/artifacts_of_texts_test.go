@@ -194,6 +194,41 @@ func (rig textsRig) questions(t *testing.T, login string, named ...string) docum
 	return apitest.DecodeBody[documentsOfTexts](t, rig.get(t, login, "include=questions&"+textsNamed(named...)))
 }
 
+// unseen requires that login gets for text what an id of nothing gets, and returns the answer.
+func (rig textsRig) unseen(t *testing.T, login, text string, named ...string) string {
+	t.Helper()
+	_, id, _ := strings.Cut(text, ":")
+	query := "include=questions&include_deleted=true&" + textsNamed(named...)
+	answer := rig.get(t, login, query).Body.String()
+	if none := rig.get(t, login, strings.ReplaceAll(query, id, apitest.MissingReadID)).Body.String(); strings.ReplaceAll(answer, id, apitest.MissingReadID) != none {
+		t.Errorf("%s asks for %q: the answer is\n%s\nand for a text that is not there\n%s", login, named, answer, none)
+	}
+	return answer
+}
+
+// mixed makes a document of the project own. The ask of its block q2 is of an issue of the project other,
+// and so is the ask that the block of the document copied was copied from.
+func (rig textsRig) mixed(t *testing.T, own, other string) (spec, copied, source string, named []string) {
+	t.Helper()
+	issue, spec, _ := rig.document(t, own, "q1", "q2")
+	elsewhere, _, asks := rig.document(t, other, "origin")
+	apitest.SeedExec(t, rig.database, "the other project's ask at q2", `update asks set issue_key = $2 where block_artifact_id = $1::uuid and block_id = 'q2'`, spec, elsewhere)
+	_, copied, _ = rig.document(t, own)
+	rig.copyOf(t, copied, asks[0])
+	return spec, copied, asks[0], []string{"artifact:" + spec, "artifact:" + copied, "message:" + rig.message(t, issue)}
+}
+
+// requireQuestions names each question of the two documents of mixed that should be there or should not.
+func (answer documentsOfTexts) requireQuestions(t *testing.T, who, spec, copied string, ofSpec, ofCopied []string) {
+	t.Helper()
+	if got := answer.blocks(t, spec); !slices.Equal(got, ofSpec) {
+		t.Errorf("%s: the document has the questions %q, want %q", who, got, ofSpec)
+	}
+	if got := answer.blocks(t, copied); !slices.Equal(got, ofCopied) {
+		t.Errorf("%s: the document with a copied block has the questions %q, want %q", who, got, ofCopied)
+	}
+}
+
 // TestTheDocumentsOfTextsComeOnceWithTheirQuestions: each text leads to its document, which comes once, with
 // its questions in the order of the text, and sources says where each text led, in the order sent.
 func TestTheDocumentsOfTextsComeOnceWithTheirQuestions(t *testing.T) {
@@ -498,31 +533,32 @@ func TestNoTextIsReadAtAPastTime(t *testing.T) {
 func TestAQuestionOfAProjectThatTheCallerDoesNotSeeIsLeftOut(t *testing.T) {
 	t.Parallel()
 	rig := newTextsRig(t)
-	issue, spec, _ := rig.document(t, "OPEN", "q1", "q2")
-	other, _, source := rig.document(t, "CLOSED", "origin")
-	apitest.SeedExec(t, rig.database, "the other project's ask at q2", `update asks set issue_key = $2 where block_artifact_id = $1::uuid and block_id = 'q2'`, spec, other)
-	_, copied, _ := rig.document(t, "OPEN")
-	rig.copyOf(t, copied, source[0])
-	named := []string{"artifact:" + spec, "artifact:" + copied, "message:" + rig.message(t, issue)}
-
+	spec, copied, source, named := rig.mixed(t, "OPEN", "CLOSED")
+	both, copies := []string{"q1", "q2"}, []string{"copy"}
 	open := rig.questions(t, "bob", named...)
-	if got := open.blocks(t, spec); !slices.Equal(got, []string{"q1", "q2"}) {
-		t.Errorf("while both projects are open, the questions are %q, want both", got)
-	}
-	if got := open.blocks(t, copied); !slices.Equal(got, []string{"copy"}) || (*open.Items[1].Questions)[0].ID != source[0] {
-		t.Errorf("while both projects are open, the copy has the questions %+v, want the ask that it was copied from", open.Items[1].Questions)
+	open.requireQuestions(t, "bob, while both projects are open", spec, copied, both, copies)
+	if got := open.questionsOf(t, copied)[0].ID; got != source {
+		t.Errorf("the copied block has the ask %s, want %s, the one that it was copied from", got, source)
 	}
 	rig.sight(t, "CLOSED", "private")
-	hidden := rig.questions(t, "bob", named...)
-	if got := hidden.blocks(t, spec); !slices.Equal(got, []string{"q1"}) {
-		t.Errorf("once the other project is private, the questions are %q, want q1 alone", got)
-	}
-	if got := hidden.blocks(t, copied); len(got) != 0 {
-		t.Errorf("once the other project is private, the copy has the questions %q, want none", got)
-	}
-	if got := rig.questions(t, "alice", named...); len(got.blocks(t, spec)) != 2 || len(got.blocks(t, copied)) != 1 {
-		t.Errorf("the owner of the private project is answered %+v, want every question", got)
-	}
+	rig.questions(t, "bob", named...).requireQuestions(t, "bob, outside the private project", spec, copied, []string{"q1"}, []string{})
+	rig.questions(t, "alice", named...).requireQuestions(t, "alice, who owns the private project", spec, copied, both, copies)
+}
+
+// TestATokenThatListsAProjectGetsTheQuestionsOfThatProject: the token's person sees both projects.
+func TestATokenThatListsAProjectGetsTheQuestionsOfThatProject(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	texts := textsRig{handler: rig.Handler, database: rig.Database, deps: rig.Deps}
+	spec, copied, _, named := texts.mixed(t, apitest.BrokerTestProject, apitest.PrivateTestProject)
+	rig.MakePrivate(t)
+	target := "/api/v2/artifacts?include=questions&" + textsNamed(named...)
+	token := rig.Send(t, apitest.ScopedToken, http.MethodGet, target, nil)
+	apitest.RequireTaken(t, "the token", token, http.StatusOK)
+	apitest.DecodeBody[documentsOfTexts](t, token).requireQuestions(t, "the token that lists the document's project", spec, copied, []string{"q1"}, []string{})
+	person := rig.AsPerson(t, http.MethodGet, target, nil)
+	apitest.RequireTaken(t, "the person", person, http.StatusOK)
+	apitest.DecodeBody[documentsOfTexts](t, person).requireQuestions(t, "the token's person", spec, copied, []string{"q1", "q2"}, []string{"copy"})
 }
 
 // TestAFileOfAConversationIsReadByWhoMayReadTheConversation gives a question to a file of an agent's
@@ -546,9 +582,7 @@ func TestAFileOfAConversationIsReadByWhoMayReadTheConversation(t *testing.T) {
 		if seen := rig.questions(t, "alice", "artifact:"+file); len(seen.Items) != 1 || !slices.Equal(seen.blocks(t, file), []string{"t1"}) || (*seen.Items[0].Questions)[0].Ref != nil {
 			t.Errorf("alice is answered %+v for the %s, want it with its question and a null ref", seen, kind)
 		}
-		if hidden := rig.questions(t, "bob", "artifact:"+file); len(hidden.Items) != 0 || !slices.Equal(hidden.places(), []string{noDocument}) {
-			t.Errorf("bob is answered %+v for the %s, want %s", hidden, kind, noDocument)
-		}
+		rig.unseen(t, "bob", "artifact:"+file, "artifact:"+file)
 	}
 }
 
@@ -576,13 +610,9 @@ func TestADocumentThatTheCallerDoesNotSeeIsOneThatIsNotThere(t *testing.T) {
 		defer rig.sight(t, "UNSEEN", "public")
 		var told []string
 		for _, kind := range slices.Sorted(maps.Keys(texts)) {
-			for _, named := range [][]string{{kind + ":" + texts[kind]}, {kind + ":" + texts[kind], "artifact:" + open}, {"artifact:" + open, kind + ":" + texts[kind]}} {
-				answer := rig.get(t, "bob", "include=questions&include_deleted=true&"+textsNamed(named...)).Body.String()
-				missing := strings.Split(strings.ReplaceAll(strings.Join(named, " "), texts[kind], apitest.MissingReadID), " ")
-				if none := rig.get(t, "bob", "include=questions&include_deleted=true&"+textsNamed(missing...)).Body.String(); strings.ReplaceAll(answer, texts[kind], apitest.MissingReadID) != none {
-					t.Errorf("%q: the unseen text answers\n%s\nand one that is not there\n%s", named, answer, none)
-				}
-				told = append(told, answer)
+			text := kind + ":" + texts[kind]
+			for _, named := range [][]string{{text}, {text, "artifact:" + open}, {"artifact:" + open, text}} {
+				told = append(told, rig.unseen(t, "bob", text, named...))
 			}
 		}
 		return told
@@ -594,6 +624,43 @@ func TestADocumentThatTheCallerDoesNotSeeIsOneThatIsNotThere(t *testing.T) {
 	}
 	if seen := rig.questions(t, "bob", "artifact:"+hidden); len(seen.Items) != 1 {
 		t.Errorf("once bob sees the document: %+v, want it", seen)
+	}
+}
+
+// TestATextOfNoDocumentIsOneThatIsNotThere asks for texts of an issue that has no spec.
+func TestATextOfNoDocumentIsOneThatIsNotThere(t *testing.T) {
+	t.Parallel()
+	rig := newTextsRig(t)
+	_, open, _ := rig.document(t, "BARE", "q1")
+	issue := apitest.CreatedIssue(t, "an issue with no spec", apitest.DispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": "BARE", "title": "An issue with no spec", "force": true}, "alice")).Key
+	ask := uuid.NewString()
+	apitest.SeedExec(t, rig.database, "an ask of "+issue,
+		`insert into asks (id, issue_key, author, question) values ($1::uuid, $2, $3::jsonb, 'Which?')`, ask, issue, apitest.IdPrefixAuthor)
+	for _, text := range []string{"ask:" + ask, "message:" + rig.message(t, issue), "comment:" + rig.comment(t, issue)} {
+		rig.unseen(t, "bob", text, text, "artifact:"+open)
+		if seen := rig.questions(t, "bob", text, "artifact:"+open); !slices.Equal(seen.places(), []string{noDocument, open}) || seen.Total != 1 {
+			t.Errorf("%s: %+v, want %s for it, and the document of the other text", text, seen, noDocument)
+		}
+	}
+}
+
+// TestADocumentHasAllItsQuestions writes the blocks in an order that their ids do not sort in.
+func TestADocumentHasAllItsQuestions(t *testing.T) {
+	t.Parallel()
+	rig := newTextsRig(t)
+	issue, spec, _ := rig.document(t, "LONG")
+	blocks := make([]string, 0, 251)
+	for number := range 251 {
+		blocks = append(blocks, fmt.Sprintf("q%d", 251-number))
+	}
+	rig.write(t, spec, blocks...)
+	apitest.SeedExec(t, rig.database, "the ask of each block", `
+		insert into asks (issue_key, author, question, block_artifact_id, block_id)
+		select $1, $2::jsonb, 'Which?', $3::uuid, block from unnest($4::text[]) block`, issue, apitest.IdPrefixAuthor, spec, blocks)
+	answer := apitest.DecodeBody[documentsOfTexts](t, rig.get(t, "bob", "limit=1&include=questions&"+textsNamed("artifact:"+spec)))
+	if got := answer.blocks(t, spec); !slices.Equal(got, blocks) {
+		t.Errorf("the document has the %d questions %q, want all %d in the order of its text", len(got), got, len(blocks))
 	}
 }
 
@@ -651,18 +718,20 @@ func TestTheRowsOfTheDocumentsOfTextsAreTheRowsOfTheList(t *testing.T) {
 func TestALimitedMemberReadsTheQuestionsOfTheirOwnProject(t *testing.T) {
 	t.Parallel()
 	rig := newTextsRig(t)
-	own, spec, _ := rig.document(t, "OWN", "q1", "q2")
-	other, hidden, source := rig.document(t, "OTHER", "origin")
-	apitest.SeedExec(t, rig.database, "the other project's ask at q2", `update asks set issue_key = $2 where block_artifact_id = $1::uuid and block_id = 'q2'`, spec, other)
+	spec, copied, source, named := rig.mixed(t, "OWN", "OTHER")
+	other, hidden, _ := rig.document(t, "OTHER", "q1")
 	testserver.SeedMember(t, rig.database, rig.deps, "carol@example.com", "restricted", "OWN")
-	named := []string{"artifact:" + spec, "message:" + rig.message(t, own), "artifact:" + hidden, "ask:" + source[0], "message:" + rig.message(t, other)}
+	named = append(named, "artifact:"+hidden, "ask:"+source, "message:"+rig.message(t, other))
 	seen := rig.questions(t, "carol@example.com", named...)
-	if !slices.Equal(seen.places(), []string{spec, spec, noDocument, noDocument, noDocument}) || seen.Total != 1 || !slices.Equal(seen.blocks(t, spec), []string{"q1"}) {
-		t.Errorf("the limited member is answered %+v, want the document of their project with q1 alone", seen)
+	if !slices.Equal(seen.places(), []string{spec, copied, spec, noDocument, noDocument, noDocument}) || seen.Total != 2 {
+		t.Errorf("the limited member is answered %+v, want the two documents of their project", seen)
 	}
-	if full := rig.questions(t, "bob", named...); full.Total != 2 || len(full.blocks(t, spec)) != 2 {
-		t.Errorf("a full member is answered %+v, want both documents and both questions", full)
+	seen.requireQuestions(t, "the limited member", spec, copied, []string{"q1"}, []string{})
+	full := rig.questions(t, "bob", named...)
+	if full.Total != 4 {
+		t.Errorf("a full member is answered %+v, want all four documents", full)
 	}
+	full.requireQuestions(t, "a full member", spec, copied, []string{"q1", "q2"}, []string{"copy"})
 }
 
 // TestMoreTextsThanOneRequestMayNameAreRefused counts each source= as it was sent.
@@ -670,9 +739,13 @@ func TestMoreTextsThanOneRequestMayNameAreRefused(t *testing.T) {
 	t.Parallel()
 	rig := newTextsRig(t)
 	_, spec, _ := rig.document(t, "MANY", "q1")
-	named := slices.Repeat([]string{"artifact:" + spec}, 200)
-	if answer := rig.questions(t, "bob", named...); answer.Total != 1 || len(answer.places()) != 200 {
-		t.Errorf("200 times one text: %d documents and %d sources, want 1 and 200", answer.Total, len(answer.places()))
+	named, places := make([]string, 0, 201), make([]string, 0, 200)
+	for range 199 {
+		named, places = append(named, "message:"+uuid.NewString()), append(places, noDocument)
+	}
+	named, places = append(named, "artifact:"+spec), append(places, spec)
+	if answer := rig.questions(t, "bob", named...); answer.Total != 1 || !slices.Equal(answer.places(), places) {
+		t.Errorf("200 texts: %d documents and the sources %q, want 1 and %q", answer.Total, answer.places(), places)
 	}
 	more := apitest.DispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/artifacts?"+textsNamed(append(named, "artifact:"+spec)...), nil, "bob")
 	apitest.RequireRefused(t, more, http.StatusBadRequest, "CAP_EXCEEDED")
