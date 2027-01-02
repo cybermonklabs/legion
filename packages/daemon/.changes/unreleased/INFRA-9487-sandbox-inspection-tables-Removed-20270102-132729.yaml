@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  The daemon keeps no table of the sandbox lost-work check. Migration
+  `20270102131838_sandbox_inspection_tables_dropped` drops `idle_release_declines`,
+  `workspace_no_reader_observations` and `workspace_release_confirmations` with their rows. No
+  daemon from legion-v50.0.0 on reads or writes them, so a rollback to such a release needs no way
+  back. A rollback to an earlier release runs the way back that ends the migration's header, with
+  every daemon of the database stopped and before that release starts: it creates the three tables
+  empty, with the triggers of the write fence, and deletes the migration's `schema_version` row.
+time: 2027-01-02T13:27:29Z
+custom:
+  Issue: INFRA-9487

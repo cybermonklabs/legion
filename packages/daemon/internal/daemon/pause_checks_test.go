@@ -767,9 +767,6 @@ func TestPauseKeepsThePods(t *testing.T) {
 			return fmt.Sprintf("while the project is paused the runtime deleted the pods of %v and read the workspaces of %v, want only %s's deletion",
 				deleted, read, closed)
 		}
-		if declined := r.count(`select count(*) from idle_release_declines`); declined != 0 {
-			return fmt.Sprintf("%d releases declined while the project is paused, want none", declined)
-		}
 		for _, issue := range []string{stopped, turning} {
 			if n := r.replacedPods(issue); n != 0 {
 				return fmt.Sprintf("%s's update round replaced its pod %d times while the project is paused, want none", issue, n)
