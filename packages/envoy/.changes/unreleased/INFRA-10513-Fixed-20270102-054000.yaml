@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The key fill ends again after a restore of a database whose older search upkeep is removed.
+  The statement that the guide gives for a restore opens each step of the fill again, and the fill
+  stopped itself at `embedding_issue_sources`, a table that is gone. It now ends the step of such a
+  table and goes on.
+time: 2027-01-02T05:40:00Z
+custom:
+    Issue: INFRA-10513

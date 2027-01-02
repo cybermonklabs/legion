@@ -59,9 +59,9 @@ type KeyFillWait func(duty float64, walBytesPerSecond int64, elapsed time.Durati
 // nothing. It inserts the step's row in key_fills, with the name alone, so that no server takes the fill for done before
 // that step has ended. After the fill has ended key_fill_control is not paused, because the walk of later session tuple
 // marks needs that, so the servers of a release that adds a step can begin it without supervision. A release that takes a
-// step out of the fill ends the step's row in a migration: it sets done_at, inserts the row where there is none, and leaves
-// started_at empty, which would say that the fill has begun. Every row without a done_at keeps the fill from being done,
-// and an older server adds a missing row again at each start (NameKeyFillSteps), so the migration does not delete the row.
+// step out of the fill ends the step's row in a migration, with the statement of endKeyFillStep: where the step has not begun,
+// both of its times are the same, which is no beginning. Every row without a done_at keeps the fill from being done, and an
+// older server adds a missing row again at each start (NameKeyFillSteps), so the migration does not delete the row.
 //
 // The steps comment_deliveries_error_author and message_deliveries_error_author run just before the step of their table,
 // and so before events, which takes projects from the deliveries. The steps comment_deliveries_error_receipts and
