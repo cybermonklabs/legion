@@ -615,7 +615,7 @@ func (s LegacyTaskSource) WithDeliveredWork(issue string, generation int64, sele
 		return kept, nil
 	}
 	if len(candidates) == 0 {
-		return s.keepPublishedCompletions(kept, issue, positional, steps, pending, bindings), nil
+		return s.keepPublishedCompletions(kept, issue, positional, steps, pending, bindings, confirmedRename), nil
 	}
 	byID := make(map[string]report.StepRecord)
 	for _, step := range steps {
@@ -711,7 +711,7 @@ func (s LegacyTaskSource) WithDeliveredWork(issue string, generation int64, sele
 		}
 		write.keepResult(run)
 	}
-	return s.keepPublishedCompletions(kept, issue, positional, steps, pending, bindings), nil
+	return s.keepPublishedCompletions(kept, issue, positional, steps, pending, bindings, confirmedRename), nil
 }
 
 func (s LegacyTaskSource) unreportedPositionalRuns(generation int64, selected func(string, string) string) []int {
@@ -753,7 +753,7 @@ func (s LegacyTaskSource) unreportedPositionalRuns(generation int64, selected fu
 }
 
 func (s LegacyTaskSource) keepPublishedCompletions(kept LegacyTaskSource, issue string, candidates []int, steps []report.StepRecord,
-	pending map[string]legacyEndedStep, bindings []LegacyTaskBinding,
+	pending map[string]legacyEndedStep, bindings []LegacyTaskBinding, confirmedRename func(from, to string) bool,
 ) LegacyTaskSource {
 	if len(candidates) == 0 || len(steps) == 0 {
 		return kept
@@ -778,10 +778,24 @@ func (s LegacyTaskSource) keepPublishedCompletions(kept LegacyTaskSource, issue 
 		run := &kept.Runs[i]
 		reason := "duplicate-Step"
 		if step != nil {
-			reason = publishedPassRefusal(issue, original, *step, bindings)
-			if reason == "" && !publicationAgreesWithCompletion(*step, pending[id], *run) {
+			proof := *step
+			proof.EndedAt = cmp.Or(proof.EndedAt, run.Record.EndedAt)
+			proof.Session = cmp.Or(proof.Session, run.Record.Session)
+			proof.Model = cmp.Or(proof.Model, run.Record.Model)
+			if proof.EndCommit == nil && run.EndCommit != "" {
+				proof.EndCommit = &run.EndCommit
+			}
+			if proof.Report == nil && run.Record.Report != "" {
+				proof.Report = &run.Record.Report
+			}
+			reason = publishedPassRefusal(issue, *run, proof, bindings, confirmedRename)
+			if reason == "incomplete-completion" {
+				continue
+			}
+			if reason == "" && !publicationAgreesWithCompletion(proof, pending[id], *run) {
 				reason = "conflicting-completion"
 			}
+			step = &proof
 		}
 		if reason != "" {
 			if run.Record.Result == "passed" {
@@ -805,30 +819,27 @@ func (s LegacyTaskSource) keepPublishedCompletions(kept LegacyTaskSource, issue 
 	return kept
 }
 
-func publishedPassRefusal(issue string, run LegacyTaskRun, step report.StepRecord, bindings []LegacyTaskBinding) string {
+func publishedPassRefusal(issue string, run LegacyTaskRun, step report.StepRecord, bindings []LegacyTaskBinding, confirmedRename func(from, to string) bool) string {
+	// The run has the version it used. Dispatch infers its plan document from publication time.
 	switch {
 	case step.Issue != issue || step.Task != run.Task || step.Step != run.Place || step.Kind != run.Kind ||
 		step.Role != run.Role && (run.Role != "architect" || step.Role != "acceptance") ||
-		step.Agent != run.Claim || step.Generation != run.Generation || run.Record.Type != "" && step.Type != run.Record.Type:
+		step.Agent != run.Claim || step.Generation != run.Generation ||
+		run.Record.Type != "" && step.Type != "" && step.Type != run.Record.Type:
 		return "step-identity"
 	case !sameLegacyTime(run.StartedAt, step.StartedAt):
 		return "start-time"
-	case step.EndedAt == nil || step.EndedAt.Before(*run.StartedAt) ||
-		run.Record.EndedAt != nil && !sameLegacyTime(run.Record.EndedAt, step.EndedAt):
+	case step.EndedAt != nil && (step.EndedAt.Before(*run.StartedAt) ||
+		run.Record.EndedAt != nil && !sameLegacyTime(run.Record.EndedAt, step.EndedAt)):
 		return "end-time"
-	case step.Result != "passed" || step.ReturnedTo != nil:
+	case step.Result != "" && step.Result != "passed" || step.ReturnedTo != nil:
 		return "result"
-	case step.Session == "" || run.Record.Session != "" && run.Record.Session != step.Session:
+	case step.Session != "" && run.Record.Session != "" && run.Record.Session != step.Session:
 		return "reporting-session"
-	case run.Record.Report != "" && run.Record.Report != legacyText(step.Report):
+	case run.Record.Report != "" && step.Report != nil && run.Record.Report != *step.Report:
 		return "handoff"
 	case run.StartCommit != "" && step.StartCommit != nil && *step.StartCommit != run.StartCommit:
 		return "start-commit"
-	}
-	if step.PlanDocument != nil &&
-		(run.PlanVersion != nil && step.PlanDocument.Version != *run.PlanVersion ||
-			run.PlanArtifact != "" && step.PlanDocument.ArtifactID != run.PlanArtifact) {
-		return "plan-version"
 	}
 	if step.Report != nil {
 		if id, err := uuid.Parse(*step.Report); err != nil || id == uuid.Nil {
@@ -836,22 +847,23 @@ func publishedPassRefusal(issue string, run LegacyTaskRun, step report.StepRecor
 		}
 	}
 	head := legacyText(step.EndCommit)
-	if run.EndCommit != head || run.Record.EndCommit != "" && run.Record.EndCommit != head ||
-		head != "" && (!commitid.Valid(head) || commitid.Zero(head)) ||
-		head == "" && (run.Kind != "step" || run.Role != "planner" && run.Role != "architect" && run.Role != "acceptance") {
+	if head != "" && (!commitid.Valid(head) || commitid.Zero(head) ||
+		run.EndCommit != "" && run.EndCommit != head || run.Record.EndCommit != "" && run.Record.EndCommit != head) {
 		return "end-commit"
 	}
-	if (step.Repo == nil) != (step.PullRequest == nil) {
+	repoMatches := func(saved string) bool {
+		return step.Repo == nil || saved == "" || strings.EqualFold(saved, *step.Repo) ||
+			confirmedRename != nil && (confirmedRename(*step.Repo, saved) || confirmedRename(saved, *step.Repo))
+	}
+	if step.Repo != nil && *step.Repo == "" || !repoMatches(run.PRRepo) ||
+		run.GivenPullKnown && !repoMatches(run.GivenPullRepo) ||
+		step.PullRequest != nil && (*step.PullRequest <= 0 || run.PRNumber != 0 && run.PRNumber != *step.PullRequest ||
+			run.GivenPullKnown && run.GivenPullNumber > 0 && run.GivenPullNumber != *step.PullRequest) {
 		return "pull-identity"
 	}
-	if step.Repo != nil {
-		if *step.Repo == "" || *step.PullRequest <= 0 ||
-			run.PRRepo != "" && !strings.EqualFold(run.PRRepo, *step.Repo) ||
-			run.PRNumber != 0 && run.PRNumber != *step.PullRequest ||
-			run.GivenPullKnown && run.GivenPullNumber > 0 &&
-				(!strings.EqualFold(run.GivenPullRepo, *step.Repo) || run.GivenPullNumber != *step.PullRequest) {
-			return "pull-identity"
-		}
+	if step.EndedAt == nil || step.Session == "" || step.Result == "" ||
+		head == "" && (run.Kind != "step" || run.Role != "planner" && run.Role != "architect" && run.Role != "acceptance") {
+		return "incomplete-completion"
 	}
 	var latest, exact uint64
 	for _, binding := range bindings {
@@ -871,9 +883,9 @@ func publishedPassRefusal(issue string, run LegacyTaskRun, step report.StepRecor
 
 func publicationAgreesWithCompletion(step report.StepRecord, pending legacyEndedStep, kept LegacyTaskRun) bool {
 	if pending.Result != nil && (*pending.Result != step.Result || len(pending.conflicts) != 0 ||
-		legacyText(pending.EndCommit) != legacyText(step.EndCommit) ||
-		legacyText(pending.Session) != "" && legacyText(pending.Session) != step.Session ||
-		legacyText(pending.Report) != "" && legacyText(pending.Report) != legacyText(step.Report)) {
+		pending.EndCommit != nil && step.EndCommit != nil && *pending.EndCommit != *step.EndCommit ||
+		legacyText(pending.Session) != "" && step.Session != "" && *pending.Session != step.Session ||
+		legacyText(pending.Report) != "" && step.Report != nil && *pending.Report != *step.Report) {
 		return false
 	}
 	return !kept.AmbiguousCompletion && !kept.FailedWork &&
@@ -1341,8 +1353,8 @@ func (s LegacyTaskSource) uncountedPhase(task string, place int, role string) (L
 	return s.Phases[fallback], true
 }
 
-// WithFinishedUncountedSteps adds a passed run for each step before a running task's position that
-// the earlier release finished with no counted start: the place has no row of its own, and the phase
+// WithFinishedUncountedSteps keeps each completed step that the earlier release ran without
+// counting its start: the place has no row of its own, and the phase
 // row of the step's role at that task and place records the step's completion. The import gives that
 // run a finished attempt, so the task workflow does not run the step again. The run is not open, so
 // no step_starts row is written for it.
