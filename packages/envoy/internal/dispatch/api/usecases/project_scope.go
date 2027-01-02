@@ -129,6 +129,7 @@ func (s *Server) projectScopeRefusal(
 	if err != nil {
 		return fmt.Errorf("read which projects the caller reads: %w", err)
 	}
+	ctx = core.WithHeldViewer(ctx, reads)
 	if conversations.AnswersDelivery(*route) {
 		if bySession, err := conversations.AnsweredBySession(ctx, q, path.PathValue("id"), reads); err != nil || bySession {
 			return err

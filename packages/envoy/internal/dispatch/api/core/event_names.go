@@ -204,7 +204,9 @@ func (cut EventCut) hideResults(sees func(project string) bool, results map[stri
 		hidden = !later || !earlier
 	case contracts.IsDispatchResultEvent(kind):
 		project, named := contracts.IssueProject(cut.text(contracts.DispatchSecondIssueField(kind)))
-		hidden = named && !sees(project)
+		id := cut.text("result_id")
+		_, readable := results[id]
+		hidden = named && !sees(project) || apiform.CanonicalUUID(id) && !readable
 	}
 	return hidden && contracts.HideDispatchResult(cut.payload), nil
 }
@@ -356,15 +358,17 @@ func (s *Server) readableResultRoles(ctx context.Context, q Queryer, viewer mode
 	var ids []string
 	for _, cut := range cuts {
 		var named []string
-		switch cut.event.Type {
-		case model.CheckStateChangedEventType:
+		switch kind := cut.event.Type; {
+		case kind == model.CheckStateChangedEventType:
 			if raw := cut.payload["results"]; raw != nil {
 				if err := json.Unmarshal(raw, &named); err != nil {
 					return nil, fmt.Errorf("decode the results that event %d names: %w", cut.event.ID, err)
 				}
 			}
-		case resultSuperseded:
+		case kind == resultSuperseded:
 			named = []string{cut.text("result_id"), cut.text("supersedes")}
+		case contracts.IsDispatchResultEvent(kind):
+			named = []string{cut.text("result_id")}
 		}
 		for _, id := range named {
 			if apiform.CanonicalUUID(id) {
@@ -376,7 +380,7 @@ func (s *Server) readableResultRoles(ctx context.Context, q Queryer, viewer mode
 		return nil, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
-	rows, err := q.Query(ctx, `select r.id::text, r.role from check_results r where r.id = any($1::uuid[]) and `+access.ResultClause("r", "$2"),
+	rows, err := q.Query(ctx, `select r.id::text, r.role from check_results r where r.id = any($1::uuid[]) and `+access.RepeatedResultClause("r", "$2"),
 		ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read the results that the events name: %w", err)

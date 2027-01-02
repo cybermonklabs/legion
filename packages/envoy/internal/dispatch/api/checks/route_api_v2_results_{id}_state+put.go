@@ -7,12 +7,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPut, Pattern: "/results/{id}/state", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Sight: core.SightPathForAPI, OwnerRules: []ownerrule.Rule{store.OwnerJudgesChecks},
 		Description: "Retract one recorded result, with the reason it is wrong, a bearer " +
 			"naming its session in actor. The retraction is a record of its own: the result is neither updated nor " +
 			"deleted, and both stay readable. Three callers are admitted and every other is 403 RETRACTION_FORBIDDEN: " +
@@ -23,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"any other retraction of a retracted result is 409 RESULT_RETRACTED. A blank reason is 400 " +
 			"RETRACTION_INPUT, any other state 400 STATE_INVALID. 404 RESULT_NOT_FOUND for an id no result has and, " +
 			"before every rule above, for a result whose recording issue's project or check issue's project " +
-			"the caller does not read.",
+			"the caller does not read, and for a carried pass where the caller sees no earlier pass with the same words.",
 		Handler:  (&Server{Server: s}).putResultStateV2,
 		Resource: "state", Kind: core.KindStateForAPI,
 		Body:  core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{"retracted": reflect.TypeFor[RetractResultStateInput]()}},

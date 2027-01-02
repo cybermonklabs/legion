@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  The rule by which the lists show a carried pass holds for the routes that name a result by its id,
+  too. `PUT /api/v2/results/{id}/state`, `PUT /api/v2/results/{id}/supersession` and
+  `POST /api/v1/results/{id}/retract` answer 404 for a carried pass that the lists do not show to the
+  caller, or 403 `PROJECT_SCOPE` to a token that is bound to a project, as for an id that no result has.
+time: 2027-01-02T11:00:00Z
+custom:
+  Issue: INFRA-10471

@@ -200,8 +200,12 @@ func readSupersessionPair(ctx context.Context, q core.Queryer, viewer model.View
 	if err != nil {
 		return displaymodel.CheckResult{}, fmt.Errorf("read the earlier check result: %w", err)
 	}
-	if !core.IssueKeySeen(ctx)(earlier.IssueKey) {
-		return displaymodel.CheckResult{}, invalidSupersessionPair()
+	if earlier.CarriedFrom != nil {
+		if seen, err := core.SeesResult(ctx, q, earlier.ID); err != nil {
+			return displaymodel.CheckResult{}, err
+		} else if !seen {
+			return displaymodel.CheckResult{}, invalidSupersessionPair()
+		}
 	}
 	if callerProject.Tied() {
 		project, private, err := core.IssueProject(ctx, q, earlier.IssueKey)

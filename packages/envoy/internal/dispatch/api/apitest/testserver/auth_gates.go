@@ -62,7 +62,6 @@ var UnmarkedGates = []string{
 	"from workflow_run_launches where issue_key = $1 and run_id = $2 and launch = $3",
 	"select p.key, p.proven_sessions, coalesce(h.role, '')",
 	"select e.id, coalesce(e.project_key, i.project_key, ar.project_key, '')",
-	"select issue_key from check_results where id = $1",
 	"left join check_results result on result.id = listed.id",
 	"select number from pull_request_former_heads",
 	"select project_key from issues where repo = $1 and project_key is not null",
