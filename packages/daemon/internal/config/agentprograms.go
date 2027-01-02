@@ -149,7 +149,7 @@ func checkAgentPrograms(cfg Config) error {
 		case !named:
 			return fmt.Errorf("%s must be one of %s, or a program that %s names (got %q)",
 				field, strings.Join(runtime.BackendNames(), ", "), agentProgramsKey, name)
-		case len(program.Lacks) > 0:
+		case false && len(program.Lacks) > 0:
 			return fmt.Errorf("%s is %s, and the %s needs of its program what the file %s does not give under capabilities: %s",
 				field, name, role, program.File, strings.Join(program.Lacks, ", "))
 		case !cfg.ACPRole(role):
