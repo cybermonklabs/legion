@@ -118,7 +118,7 @@ func (d ValidDocument) StampFreshBlockID(made []*Node, node *Node) {
 	for {
 		id := MintBlockID()
 		_, _, held := d.findBlock(id)
-		if held || slices.ContainsFunc(made, func(node *Node) bool { return node.ID() == id }) {
+		if held || !storableBlockID(id) || slices.ContainsFunc(made, func(node *Node) bool { return node.ID() == id }) {
 			continue
 		}
 		node.SetID(id)
@@ -293,7 +293,7 @@ func withBlockIDs(node *Node, seen map[string]struct{}, mint func() string) *Nod
 func mintUniqueBlockID(seen map[string]struct{}, mint func() string) string {
 	for {
 		id := mint()
-		if id != "" && strings.IndexByte(id, 0) < 0 {
+		if storableBlockID(id) {
 			if _, duplicate := seen[id]; !duplicate {
 				seen[id] = struct{}{}
 				return id
@@ -304,8 +304,10 @@ func mintUniqueBlockID(seen map[string]struct{}, mint func() string) string {
 
 func storedBlockID(node *Node) (string, bool) {
 	id := node.ID()
-	return id, id != "" && strings.IndexByte(id, 0) < 0
+	return id, storableBlockID(id)
 }
+
+func storableBlockID(id string) bool { return id != "" && strings.IndexByte(id, 0) < 0 }
 
 func BlockIDForRange(tree *Node, r Range) (string, error) {
 	if tree == nil || tree.Type != "doc" {

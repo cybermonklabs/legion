@@ -380,7 +380,7 @@ func TestAChildThatIsNotReadHasTheTextItHadBefore(t *testing.T) {
 	}
 }
 
-func TestAContainerIsReadWholeWhereAChildHasNoID(t *testing.T) {
+func TestAContainerWithAChildWithoutAnIDAnswersForItsDocument(t *testing.T) {
 	t.Parallel()
 	doc := parsedDoc(t, "Before.\n\n:::callout{#c1 kind=\"note\" title=\"\"}\nFirst.\n\n> One.\n>\n> Two.\n\nThird.\n\nFourth.\n\nFifth.\n\nSixth.\n\nSeventh.\n:::\n\nAfter.\n\n"+strings.Repeat("A paragraph that no edit changes.\n\n", 10))
 	EnsureBlockIDs(doc)

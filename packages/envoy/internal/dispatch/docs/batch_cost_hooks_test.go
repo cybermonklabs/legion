@@ -230,6 +230,36 @@ func TestAReplacementInAParagraphWithoutAnIDReadsLittleOfTheDocument(t *testing.
 }
 
 //nolint:paralleltest // The count is of the whole process's work.
+func TestAReplacementByManyBlocksReadsEachOfThemAFewTimes(t *testing.T) {
+	read := func(blocks int) int {
+		tree, err := pmdoc.Parse(":::callout{#c1 kind=\"note\" title=\"T\"}\nBefore.\n\nalpha\n\nAfter.\n:::\n\nLast.\n")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var with strings.Builder
+		for block := range blocks {
+			fmt.Fprintf(&with, "New %d.\n\n", block)
+		}
+		start := newBatchTree(tree)
+		var read atomic.Int64
+		defer pmdoc.CountTreeWorkForTest(func(nodes int) { read.Add(int64(nodes)) })()
+		batch, err := applyBatch(start, []model.EditOp{{Op: "replace", Find: "alpha", With: strings.TrimSpace(with.String())}}, nil, notInTransaction)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if held := len(batch.tree.Children[0].Children); held != blocks+2 {
+			t.Fatalf("the callout holds %d blocks, want %d", held, blocks+2)
+		}
+		return int(read.Load())
+	}
+	few, many := read(100), read(400)
+	t.Logf("a replacement by 100 blocks reads %d nodes, by 400 blocks %d", few, many)
+	if many > 5*few {
+		t.Errorf("a replacement by 400 blocks reads %d nodes, and one by 100 blocks %d, want four times as many", many, few)
+	}
+}
+
+//nolint:paralleltest // The count is of the whole process's work.
 func TestAnotherOperationOfABatchReadsLittleOfALargeBlock(t *testing.T) {
 	const parts, more = 900, 40
 	var table, container strings.Builder

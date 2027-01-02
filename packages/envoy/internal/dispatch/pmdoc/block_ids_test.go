@@ -486,7 +486,7 @@ func TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds(t *testing.T) {
 }
 
 func TestAFreshBlockIDIsNoneOfTheTreesOrOfTheMadeBlocks(t *testing.T) {
-	sequence := []string{"held", "held-inside", "made", "fresh"}
+	sequence := []string{"", "zero\x00byte", "held", "held-inside", "made", "fresh"}
 	index := 0
 	SetBlockIDGenerator(func() string {
 		id := sequence[index]

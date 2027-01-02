@@ -339,6 +339,32 @@ func TestAnEditAfterAReplacementWithoutAnIDIsPlacedByTheNewSizes(t *testing.T) {
 	}
 }
 
+func TestABlockThatABatchDeletesAndWritesAgainCountsAsNew(t *testing.T) {
+	t.Parallel()
+	const again = ":::callout{#c1 kind=\"note\" title=\"C\"}\nalpha\n:::"
+	tree, err := pmdoc.Parse(":::callout{#o1 kind=\"note\" title=\"O\"}\nfirst\n:::\n\n" + again + "\n\nlast\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.Children[2].SetID("p3")
+	ops := []model.EditOp{{Op: "delete", Block: "c1"}, {Op: "insert", Into: "block:o1", Markdown: again}, {Op: "delete", Block: "o1"}}
+	want := describedBatch(runBatch(newBatchTree(tree.Clone()), ops, onADocumentOfItsOwn, newBlockReadBacks(), notInTransaction))
+	batch, err := runBatch(newBatchTree(tree), ops, nil, newBlockReadBacks(), notInTransaction)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := describedBatch(batch, err); got != want {
+		t.Errorf("the batch answers\n%s\nwant what it answers where each change reads the whole document\n%s", got, want)
+	}
+	var blocks []string
+	for _, block := range batch.tree.Children {
+		blocks = append(blocks, block.Type+" "+block.ID()+" "+pmdoc.TextContent(block))
+	}
+	if want := []string{"callout c1 alpha", "paragraph p3 last"}; !slices.Equal(blocks, want) {
+		t.Errorf("the document holds the blocks %q, want %q", blocks, want)
+	}
+}
+
 func TestAReplacementLeavesARepeatedIDToTheBlockThatStillHasIt(t *testing.T) {
 	t.Parallel()
 	for _, markdown := range []string{"Zero.\n\nalpha\n", "alpha\n\nZero.\n"} {
