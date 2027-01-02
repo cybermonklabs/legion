@@ -1018,6 +1018,7 @@ tool_harness_test(
     tools = [
         "git",
         "jq",
+        "tar",
     ],
 )
 

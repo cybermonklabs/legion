@@ -115,6 +115,11 @@ done
 registry=127.0.0.1:$port
 printf '[[registry]]\nlocation = "%s"\ninsecure = true\n' "$registry" > "$work/registries.conf"
 export CONTAINERS_REGISTRIES_CONF=$work/registries.conf
+real_skopeo=$(command -v skopeo)
+mkdir "$work/skopeo-bin"
+printf '#!/usr/bin/env bash\nexec %q --registries-conf %q "$@"\n' "$real_skopeo" "$CONTAINERS_REGISTRIES_CONF" > "$work/skopeo-bin/skopeo"
+chmod +x "$work/skopeo-bin/skopeo"
+PATH=$work/skopeo-bin:$PATH
 say "registry on $registry"
 
 say "preparing the previous role $previous_image"
