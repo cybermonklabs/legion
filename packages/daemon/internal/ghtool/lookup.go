@@ -26,6 +26,11 @@ type Found struct {
 }
 
 func Lookup(ctx context.Context, a *Answer, seq int, bounds config.AnswerBounds) (Found, error) {
+	return LookupBounded(ctx, a, seq, ghBounds(bounds))
+}
+
+// LookupBounded checks for the existing marker of a write with no recorded result.
+func LookupBounded(ctx context.Context, a *Answer, seq int, bounds Bounds) (Found, error) {
 	recorded, ok, err := a.host.Calls.AnswerToolCall(ctx, a.question, seq)
 	switch {
 	case err != nil:
@@ -150,18 +155,11 @@ func namedTarget(parsed parsedArgs) (repo, number, selector string, err error) {
 		selector = parsed.positionals[2]
 	}
 	if given := parsed.given("repo"); len(given) > 0 {
-		value := given[len(given)-1].value
-		for _, prefix := range []string{"https://github.com/", "http://github.com/", "github.com/"} {
-			if len(value) > len(prefix) && strings.EqualFold(value[:len(prefix)], prefix) {
-				value = value[len(prefix):]
-				break
-			}
-		}
-		named, err := ghrepo.Parse("its -R", strings.TrimSuffix(value, "/"))
+		named, err := repositoryOf("its -R", given[len(given)-1].value)
 		if err != nil {
 			return "", "", "", err
 		}
-		repo = named.String()
+		repo = named
 	}
 	if m := githubIssueURL.FindStringSubmatch(selector); m != nil {
 		named, err := ghrepo.Parse("its URL's repository", m[1])
@@ -184,7 +182,7 @@ const (
 	headReadLine = "answers: gh head read"
 )
 
-func readLimit(bounds config.AnswerBounds) int {
+func readLimit(bounds Bounds) int {
 	if bounds.GHCalls > 0 && bounds.GHOutputChars > math.MaxInt/bounds.GHCalls {
 		return math.MaxInt
 	}

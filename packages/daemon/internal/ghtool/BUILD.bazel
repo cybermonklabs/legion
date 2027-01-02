@@ -7,11 +7,13 @@ go_library(
         "ghtool.go",
         "leakcheck.go",
         "lookup.go",
+        "messageturn.go",
         "rules.go",
     ],
     importpath = "github.com/sjawhar/legion/daemon/internal/ghtool",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/answercall",
         "//packages/daemon/internal/appauth",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/config",
@@ -23,7 +25,6 @@ go_library(
         "//packages/daemon/internal/procgroup",
         "//packages/daemon/internal/record",
         "//packages/daemon/internal/runtime/shellprefix",
-        "//packages/daemon/internal/store",
         "//packages/envoy/programfile",
     ],
 )
@@ -34,6 +35,7 @@ go_test(
     srcs = [
         "ghtool_test.go",
         "leakcheck_test.go",
+        "messageturn_test.go",
         "standin_test.go",
     ],
     args = ["-test.parallel=16"],  # keep

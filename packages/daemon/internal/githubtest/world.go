@@ -288,6 +288,7 @@ type answer struct {
 	status int
 	body   any
 	write  bool
+	link   string
 }
 
 func (w *World) handler(via string) http.Handler {
@@ -325,6 +326,9 @@ func (w *World) handler(via string) http.Handler {
 		}
 		rw.Header().Set("Content-Type", "application/json; charset=utf-8")
 		rw.Header().Set("X-Github-Api-Version-Selected", "2022-11-28")
+		if reply.link != "" {
+			rw.Header().Set("Link", reply.link)
+		}
 		rw.WriteHeader(reply.status)
 		if reply.body != nil {
 			if err := json.NewEncoder(rw).Encode(reply.body); err != nil {
@@ -345,6 +349,9 @@ const (
 )
 
 func (w *World) route(method, urlPath string, query map[string][]string, body []byte, authorized bool, grant Grant) (reply answer, routed bool) {
+	if method == http.MethodGet && urlPath == "/installation/repositories" {
+		return w.installationRepositories(query, authorized, grant), true
+	}
 	parts := strings.Split(strings.TrimPrefix(urlPath, "/"), "/")
 	if len(parts) < 3 || parts[0] != "repos" {
 		return answer{}, false
@@ -352,7 +359,7 @@ func (w *World) route(method, urlPath string, query map[string][]string, body []
 	owner, name, rest := parts[1], parts[2], parts[3:]
 	var doc string
 	var serve func(*repoState) answer
-	write := method == http.MethodPost
+	write := method == http.MethodPost || method == http.MethodPut
 	switch {
 	case len(rest) == 0 && method == http.MethodGet:
 		doc, serve = docRepo, func(repo *repoState) answer { return answer{status: http.StatusOK, body: w.repoJSON(repo)} }
@@ -363,6 +370,9 @@ func (w *World) route(method, urlPath string, query map[string][]string, body []
 			ref = refs[0]
 		}
 		doc, serve = docContents, func(repo *repoState) answer { return w.contents(repo, file, ref) }
+	case len(rest) >= 2 && rest[0] == "contents" && method == http.MethodPut:
+		file := strings.Join(rest[1:], "/")
+		doc, serve = docContents, func(repo *repoState) answer { return w.staleContentsUpdate(repo, file, body) }
 	case len(rest) == 2 && rest[0] == "pulls" && method == http.MethodGet:
 		doc, serve = docPull, w.withPull(rest[1], docPull, func(repo *repoState, pull *Pull) answer {
 			return answer{status: http.StatusOK, body: w.pullJSON(repo, pull)}
@@ -379,7 +389,7 @@ func (w *World) route(method, urlPath string, query map[string][]string, body []
 		doc, serve = docReviewCreate, w.withPull(rest[1], docReviewCreate, func(repo *repoState, pull *Pull) answer {
 			return w.createReview(repo, pull, body, grant)
 		})
-	case len(rest) == 3 && rest[0] == "issues" && rest[2] == "comments" && (method == http.MethodGet || write):
+	case len(rest) == 3 && rest[0] == "issues" && rest[2] == "comments" && (method == http.MethodGet || method == http.MethodPost):
 		if write {
 			doc = docCommentCreate
 		} else {
@@ -410,6 +420,61 @@ func (w *World) route(method, urlPath string, query map[string][]string, body []
 		return answer{status: http.StatusForbidden, body: refusal(http.StatusForbidden, "Resource not accessible by integration", doc)}, true
 	}
 	return serve(repo), true
+}
+
+func (w *World) installationRepositories(query map[string][]string, authorized bool, grant Grant) answer {
+	if !authorized {
+		return answer{status: http.StatusUnauthorized, body: refusal(http.StatusUnauthorized, "Bad credentials", docRepo)}
+	}
+	var names []string
+	for name, repo := range w.repos {
+		if grant.reaches(repo) {
+			names = append(names, name)
+		}
+	}
+	slices.Sort(names)
+	readPositive := func(name string, fallback int) int {
+		if values := query[name]; len(values) == 1 {
+			if n, err := strconv.Atoi(values[0]); err == nil && n > 0 {
+				return n
+			}
+		}
+		return fallback
+	}
+	perPage := min(readPositive("per_page", 30), 100)
+	page := readPositive("page", 1)
+	start := len(names)
+	if page-1 <= len(names)/perPage {
+		start = (page - 1) * perPage
+	}
+	end := min(start+perPage, len(names))
+	repos := make([]map[string]any, 0, end-start)
+	for _, name := range names[start:end] {
+		repos = append(repos, w.repoJSON(w.repos[name]))
+	}
+	reply := answer{status: http.StatusOK, body: map[string]any{"total_count": len(names), "repositories": repos}}
+	if end < len(names) {
+		reply.link = fmt.Sprintf("<%s/installation/repositories?per_page=%d&page=%d>; rel=\"next\"", w.URL(), perPage, page+1)
+	}
+	return reply
+}
+
+func (w *World) staleContentsUpdate(repo *repoState, file string, body []byte) answer {
+	var request struct {
+		Branch string `json:"branch"`
+		SHA    string `json:"sha"`
+	}
+	if err := json.Unmarshal(body, &request); err != nil {
+		return answer{status: http.StatusBadRequest, body: refusal(http.StatusBadRequest, "Invalid request", docContents)}
+	}
+	if request.Branch == "" {
+		request.Branch = repo.DefaultBranch
+	}
+	content, exists := repo.Files[request.Branch][file]
+	if exists && request.SHA != blobSHA(content) {
+		return answer{status: http.StatusConflict, body: refusal(http.StatusConflict, "The file's SHA does not match", docContents)}
+	}
+	return w.uncaptured("update repository contents", "an update with the file's current SHA or no existing file", docContents)
 }
 
 func (w *World) withPull(number, doc string, serve func(*repoState, *Pull) answer) func(*repoState) answer {

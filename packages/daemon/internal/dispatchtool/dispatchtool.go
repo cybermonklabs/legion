@@ -5,14 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/answercall"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type Host struct {
@@ -33,20 +34,12 @@ type Answer struct {
 	question         string
 	place            Place
 	dir, home, state string
+	readOnly         bool
 }
 
 func Open(host Host, session, question string, place Place) (*Answer, error) {
-	switch {
-	case !filepath.IsAbs(host.Dispatch):
-		return nil, fmt.Errorf("the dispatch tool's dispatch %q is not an absolute path", host.Dispatch)
-	case !filepath.IsAbs(host.BunDir):
-		return nil, fmt.Errorf("the dispatch tool's bun directory %q is not an absolute path", host.BunDir)
-	case !filepath.IsAbs(host.TokenFile):
-		return nil, fmt.Errorf("the dispatch tool's token file %q is not an absolute path", host.TokenFile)
-	case host.URL == "" || host.StateDir == "" || host.Calls == nil || host.Log == nil || host.Now == nil:
-		return nil, errors.New("the dispatch tool's host lacks its Dispatch URL, state directory, recorder, log or clock")
-	case session == "":
-		return nil, fmt.Errorf("the dispatch tool for %s names no session to run as", question)
+	if err := host.problem(session, question); err != nil {
+		return nil, err
 	}
 	dir, err := ghtool.MakeAnswerDir(host.StateDir, question, "dispatch", "home", "state")
 	if err != nil {
@@ -55,8 +48,53 @@ func Open(host Host, session, question string, place Place) (*Answer, error) {
 	return &Answer{host: host, session: session, question: question, place: place, dir: dir, home: filepath.Join(dir, "home"), state: filepath.Join(dir, "state")}, nil
 }
 
+// OpenReadOnly opens the tool for one call of a harness session: it runs only the reads and
+// searches of ReadOnlyCommands, as the session named, with the host's TokenFile, which holds that
+// session's own Dispatch credential. The call gets a directory of its own, so two calls never
+// share or remove each other's.
+func OpenReadOnly(host Host, session, question string) (*Answer, error) {
+	if err := host.problem(session, question); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(host.StateDir, 0o700); err != nil {
+		return nil, fmt.Errorf("the dispatch tool for %s: %w", question, err)
+	}
+	dir, err := os.MkdirTemp(host.StateDir, "answer-dispatch-")
+	if err != nil {
+		return nil, fmt.Errorf("the dispatch tool for %s: %w", question, err)
+	}
+	a := &Answer{host: host, session: session, question: question, dir: dir, home: filepath.Join(dir, "home"), state: filepath.Join(dir, "state"), readOnly: true}
+	for _, sub := range []string{a.home, a.state} {
+		if err := os.Mkdir(sub, 0o700); err != nil {
+			_ = os.RemoveAll(dir)
+			return nil, fmt.Errorf("the dispatch tool for %s: %w", question, err)
+		}
+	}
+	return a, nil
+}
+
+func (host Host) problem(session, question string) error {
+	switch {
+	case !filepath.IsAbs(host.Dispatch):
+		return fmt.Errorf("the dispatch tool's dispatch %q is not an absolute path", host.Dispatch)
+	case !filepath.IsAbs(host.BunDir):
+		return fmt.Errorf("the dispatch tool's bun directory %q is not an absolute path", host.BunDir)
+	case !filepath.IsAbs(host.TokenFile):
+		return fmt.Errorf("the dispatch tool's token file %q is not an absolute path", host.TokenFile)
+	case host.URL == "" || host.StateDir == "" || host.Calls == nil || host.Log == nil || host.Now == nil:
+		return errors.New("the dispatch tool's host lacks its Dispatch URL, state directory, recorder, log or clock")
+	case session == "":
+		return fmt.Errorf("the dispatch tool for %s names no session to run as", question)
+	}
+	return nil
+}
+
 func (a *Answer) Close() error {
-	if err := ghtool.RemoveAnswerDir(a.dir); err != nil {
+	remove := ghtool.RemoveAnswerDir
+	if a.readOnly {
+		remove = os.RemoveAll
+	}
+	if err := remove(a.dir); err != nil {
 		return fmt.Errorf("the dispatch tool for %s: remove %s: %w", a.question, a.dir, err)
 	}
 	return nil
@@ -86,7 +124,11 @@ func (a *Answer) Run(ctx context.Context, call Call) Result {
 	case call.N > bounds.GHCalls:
 		return a.refuse(ctx, call.Seq, argv, started, fmt.Sprintf("this answer has made its %d dispatch calls (answers.bounds.gh_calls, counted apart from its gh calls); answer with what the calls so far found", bounds.GHCalls))
 	}
-	if why := refusal(argv); why != "" {
+	check := refusal
+	if a.readOnly {
+		check = readRefusal
+	}
+	if why := check(argv); why != "" {
 		return a.refuse(ctx, call.Seq, argv, started, why)
 	}
 	if why := aimRefusal(argv, call.Stdin, a.place); why != "" {
@@ -99,7 +141,7 @@ func (a *Answer) Run(ctx context.Context, call Call) Result {
 		return a.refuse(ctx, call.Seq, argv, started, fmt.Sprintf(eventRefusal, longest-markUnits, EventBodyMax, EventBodyMax-markUnits))
 	}
 	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call.Seq, run, started)); err != nil {
-		result := Result{Output: fmt.Sprintf("%sthe call could not be recorded, so it did not run: %v", store.RefusedPrefix, err), Exit: -1}
+		result := Result{Output: fmt.Sprintf("%sthe call could not be recorded, so it did not run: %v", answercall.RefusedPrefix, err), Exit: -1}
 		a.log(call.Seq, run, result)
 		return result
 	}
@@ -146,8 +188,8 @@ func (a *Answer) refuse(ctx context.Context, seq int, argv []string, started tim
 	return result
 }
 
-func (a *Answer) record(seq int, argv []string, started time.Time) store.AnswerToolCall {
-	return store.AnswerToolCall{Question: a.question, Seq: seq, Tool: store.ToolDispatch, Args: argv, StartedAt: started}
+func (a *Answer) record(seq int, argv []string, started time.Time) answercall.Call {
+	return answercall.Call{Question: a.question, Seq: seq, Tool: answercall.Dispatch, Args: argv, StartedAt: started}
 }
 
 func (a *Answer) log(seq int, argv []string, result Result) {

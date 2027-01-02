@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/programfile"
 
+	"github.com/sjawhar/legion/daemon/internal/answercall"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -25,7 +26,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 type Agent struct {
@@ -42,13 +42,13 @@ type Agent struct {
 func (a Agent) Usage() Usage { return Usage{Repository: a.Repository, PullRequest: a.PullRequest} }
 
 type CallRecorder interface {
-	StartAnswerToolCall(ctx context.Context, call store.AnswerToolCall) error
+	StartAnswerToolCall(ctx context.Context, call answercall.Call) error
 	FinishAnswerToolCall(ctx context.Context, question string, seq int, result string, exit *int, at time.Time) error
 }
 
 type Recorder interface {
 	CallRecorder
-	AnswerToolCall(ctx context.Context, question string, seq int) (store.AnswerToolCall, bool, error)
+	AnswerToolCall(ctx context.Context, question string, seq int) (answercall.Call, bool, error)
 }
 
 type Host struct {
@@ -79,9 +79,35 @@ type Answer struct {
 	usage                                 string
 	helpsMu                               sync.Mutex
 	helps                                 map[string]string
+	scoped                                CredentialSource
+	readOnly                              bool
+	claimOnly                             bool
 }
 
 func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer, error) {
+	return open(ctx, host, agent, question, nil, false)
+}
+
+// CredentialSource mints the registered session's credentials: Read a read credential limited to
+// agent.Repository, the claim's repository, and Write a write credential limited to the repository
+// passed to it. It must refuse if its issuer cannot enforce that scope.
+type CredentialSource interface {
+	Read(context.Context, Agent) (ghconfig.Bundle, error)
+	Write(context.Context, Agent, ghrepo.Repository) (ghconfig.Rendered, error)
+}
+
+// OpenScoped uses a separate read credential for probing, verification and reconciliation.
+func OpenScoped(ctx context.Context, host Host, agent Agent, question string, source CredentialSource, readOnly bool) (*Answer, error) {
+	if source == nil || question == "" || agent.Session == "" || host.Credential != nil {
+		return nil, errors.New("the scoped gh tool needs a registered session, an answer id and a scoped credential source")
+	}
+	host.Credential = func(ctx context.Context, _ string, _ claim.Role, _ ghrepo.Repository) (ghconfig.Bundle, error) {
+		return source.Read(ctx, agent)
+	}
+	return open(ctx, host, agent, question, source, readOnly)
+}
+
+func open(ctx context.Context, host Host, agent Agent, question string, source CredentialSource, readOnly bool) (*Answer, error) {
 	switch {
 	case !filepath.IsAbs(host.GH):
 		return nil, fmt.Errorf("the gh tool's gh %q is not an absolute path", host.GH)
@@ -96,12 +122,14 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 	case agent.Repository.IsZero():
 		return nil, fmt.Errorf("the gh tool for %s's %s: the issue's repository is unknown", agent.Issue, agent.Role)
 	}
-	dir, err := MakeAnswerDir(host.StateDir, question, "gh", "home", "work", filepath.Join("xdg", "config"), filepath.Join("xdg", "cache"),
-		filepath.Join("xdg", "data"), filepath.Join("xdg", "state"), "leak-check-copies", "bin")
+	subdirs := []string{"home", "work", filepath.Join("xdg", "config"), filepath.Join("xdg", "cache"),
+		filepath.Join("xdg", "data"), filepath.Join("xdg", "state"), "leak-check-copies", "bin"}
+	dir, err := answerDir(host.StateDir, question, source != nil, subdirs)
 	if err != nil {
 		return nil, err
 	}
-	a := &Answer{host: host, agent: agent, question: question, dir: dir, usage: agent.Usage().String(), helps: map[string]string{}}
+	a := &Answer{host: host, agent: agent, question: question, dir: dir, scoped: source, readOnly: readOnly,
+		usage: agent.Usage().String(), helps: map[string]string{}}
 	a.owners = filepath.Join(a.dir, "owners")
 	a.home, a.cwd = filepath.Join(a.dir, "home"), filepath.Join(a.dir, "work")
 	a.config, a.cache = filepath.Join(a.dir, "xdg", "config"), filepath.Join(a.dir, "xdg", "cache")
@@ -110,7 +138,7 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 	opened := false
 	defer func() {
 		if !opened {
-			_ = RemoveAnswerDir(a.dir)
+			_ = a.removeDir()
 		}
 	}()
 	bundle, err := host.Credential(ctx, agent.Issue, agent.Role, agent.Repository)
@@ -135,10 +163,35 @@ func Open(ctx context.Context, host Host, agent Agent, question string) (*Answer
 }
 
 func (a *Answer) Close() error {
-	if err := RemoveAnswerDir(a.dir); err != nil {
+	if err := a.removeDir(); err != nil {
 		return fmt.Errorf("the gh tool for %s: remove %s: %w", a.question, a.dir, err)
 	}
 	return nil
+}
+
+func (a *Answer) removeDir() error {
+	if a.scoped != nil {
+		return os.RemoveAll(a.dir)
+	}
+	return RemoveAnswerDir(a.dir)
+}
+
+func answerDir(stateDir, question string, scoped bool, subdirs []string) (string, error) {
+	if !scoped {
+		return MakeAnswerDir(stateDir, question, "gh", subdirs...)
+	}
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		return "", err
+	}
+	dir, err := os.MkdirTemp(stateDir, "answer-gh-")
+	if err != nil {
+		return "", err
+	}
+	if err := makeDirs(dir, subdirs); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+	return dir, nil
 }
 
 func MakeAnswerDir(stateDir, question, tool string, subdirs ...string) (string, error) {
@@ -184,6 +237,26 @@ type Call struct {
 	Bounds config.AnswerBounds
 }
 
+// Bounds contains only the limits the GitHub tool enforces.
+type Bounds struct {
+	GHCall        time.Duration
+	GHOutputChars int
+	GHCalls       int
+}
+
+func ghBounds(b config.AnswerBounds) Bounds {
+	return Bounds{GHCall: b.GHCall, GHOutputChars: b.GHOutputChars, GHCalls: b.GHCalls}
+}
+
+// BoundedCall is a numbered GitHub operation, independent of the answer runtime's configuration.
+type BoundedCall struct {
+	Answer *Answer
+	Seq    int
+	N      int
+	Args   string
+	Bounds Bounds
+}
+
 type Result struct {
 	Output string
 	Exit   int
@@ -193,6 +266,11 @@ type Result struct {
 const noRepository = "not a git repository"
 
 func Run(ctx context.Context, call Call) Result {
+	return RunBounded(ctx, BoundedCall{call.Answer, call.Seq, call.N, call.Args, ghBounds(call.Bounds)})
+}
+
+// RunBounded applies the same checks and call journal in both answer runtimes.
+func RunBounded(ctx context.Context, call BoundedCall) Result {
 	a := call.Answer
 	started := a.host.Now()
 	argv, err := DecodeArgs(call.Args, "gh")
@@ -206,6 +284,11 @@ func Run(ctx context.Context, call Call) Result {
 		return a.refuse(ctx, call, argv, started, "the gh tool has no time or output bound (answers.bounds), so it runs nothing")
 	case call.N > call.Bounds.GHCalls:
 		return a.refuse(ctx, call, argv, started, fmt.Sprintf("this answer has made its %d gh calls (answers.bounds.gh_calls); answer with what the calls so far found", call.Bounds.GHCalls))
+	}
+	if a.claimOnly {
+		if why := MessageTurnRefusal(call.Args, a.agent.Repository); why != "" {
+			return a.refuse(ctx, call, argv, started, why)
+		}
 	}
 	words := commandWords(argv)
 	if why := refusal(argv, words, a.usage); why != "" {
@@ -244,12 +327,38 @@ func Run(ctx context.Context, call Call) Result {
 	if target.Watches {
 		return a.refuse(ctx, call, run, started, watchRefusal(target.Command))
 	}
+	var writing bool
+	if a.scoped != nil && !target.PrintsOnly {
+		_, _, writing = writeCommand(run)
+	}
+	if writing {
+		if a.readOnly {
+			return a.refuse(ctx, call, run, started, "this is a read-only turn; a GitHub write needs a separate work assignment")
+		}
+		if repo := targetRepo(target); !strings.EqualFold(repo, a.agent.Repository.String()) {
+			return a.refuse(ctx, call, run, started, "a GitHub write must name the claim's repository "+a.agent.Repository.String())
+		}
+	}
 	if err := a.leakGuard(ctx, check, bytecodeEnv, run, dir); err != nil {
 		return a.guardRefusal(ctx, call, run, started, targetRepo(target), err)
 	}
-	if err := a.host.Calls.StartAnswerToolCall(ctx, a.record(call.Seq, run, owner, started)); err != nil {
-		result := Result{Output: fmt.Sprintf("%sthe call could not be recorded, so it did not run: %v", store.RefusedPrefix, err), Exit: -1}
-		a.log(call.Seq, run, owner, result)
+	app := a.app
+	if writing {
+		credential, err := a.scoped.Write(ctx, a.agent, a.agent.Repository)
+		if err != nil {
+			return a.refuse(ctx, call, run, started, "the claim-only GitHub write credential is unavailable: "+err.Error())
+		}
+		dir = filepath.Join(a.dir, "write")
+		if err := writeCredential(dir, credential, a.host.Now()); err != nil {
+			return a.refuse(ctx, call, run, started, err.Error())
+		}
+		app = appauth.AppRole(credential.App)
+	}
+	row := a.record(call.Seq, run, owner, started)
+	row.App = string(app)
+	if err := a.host.Calls.StartAnswerToolCall(ctx, row); err != nil {
+		result := Result{Output: fmt.Sprintf("%sthe call could not be recorded, so it did not run: %v", answercall.RefusedPrefix, err), Exit: -1}
+		a.log(call.Seq, run, owner, app, result)
 		return result
 	}
 	result := a.runGH(ctx, run, dir, call.Bounds)
@@ -263,7 +372,7 @@ func Run(ctx context.Context, call Call) Result {
 	if err := a.host.Calls.FinishAnswerToolCall(context.WithoutCancel(ctx), a.question, call.Seq, result.Output, exit, a.host.Now()); err != nil {
 		a.host.Log.Error("answers: gh call not finished in its record", "question", a.question, "seq", call.Seq, "error", err)
 	}
-	a.log(call.Seq, run, owner, result)
+	a.log(call.Seq, run, owner, app, result)
 	return result
 }
 
@@ -286,23 +395,23 @@ func (a *Answer) headRefusal(ctx context.Context, pr pullRequest, limit int) str
 func DecodeArgs(raw, name string) ([]string, error) {
 	var argv []string
 	if err := json.Unmarshal([]byte(raw), &argv); err != nil || argv == nil {
-		return nil, fmt.Errorf("%sthe %s tool takes %s's arguments as a JSON array of strings, without `%s` (%q is none)", store.RefusedPrefix, name, name, name, raw)
+		return nil, fmt.Errorf("%sthe %s tool takes %s's arguments as a JSON array of strings, without `%s` (%q is none)", answercall.RefusedPrefix, name, name, name, raw)
 	}
 	return argv, nil
 }
 
-func (a *Answer) refuse(ctx context.Context, call Call, argv []string, started time.Time, why string) Result {
+func (a *Answer) refuse(ctx context.Context, call BoundedCall, argv []string, started time.Time, why string) Result {
 	result := Result{Output: RecordRefusal(ctx, a.host.Calls, a.host.Log, a.host.Now, a.record(call.Seq, argv, "", started), why, call.Bounds.GHOutputChars), Exit: -1}
-	a.log(call.Seq, argv, "", result)
+	a.log(call.Seq, argv, "", a.app, result)
 	return result
 }
 
-func RecordRefusal(ctx context.Context, calls CallRecorder, log *slog.Logger, now func() time.Time, call store.AnswerToolCall, why string, limit int) string {
-	if !strings.HasPrefix(why, store.RefusedPrefix) {
-		why = store.RefusedPrefix + why
+func RecordRefusal(ctx context.Context, calls CallRecorder, log *slog.Logger, now func() time.Time, call answercall.Call, why string, limit int) string {
+	if !strings.HasPrefix(why, answercall.RefusedPrefix) {
+		why = answercall.RefusedPrefix + why
 	}
 	if limit > 0 {
-		why = Cut(why, max(limit, utf8.RuneCountInString(store.RefusedPrefix)))
+		why = Cut(why, max(limit, utf8.RuneCountInString(answercall.RefusedPrefix)))
 	}
 	ctx = context.WithoutCancel(ctx)
 	switch err := calls.StartAnswerToolCall(ctx, call); {
@@ -316,23 +425,23 @@ func RecordRefusal(ctx context.Context, calls CallRecorder, log *slog.Logger, no
 	return why
 }
 
-func (a *Answer) guardRefusal(ctx context.Context, call Call, run []string, started time.Time, repository string, err error) Result {
+func (a *Answer) guardRefusal(ctx context.Context, call BoundedCall, run []string, started time.Time, repository string, err error) Result {
 	a.host.Log.Warn("answers: gh call refused by the leak guard", "question", a.question, "seq", call.Seq,
 		"issue", a.agent.Issue, "role", a.agent.Role, "repository", repository, "why", err.Error())
 	return a.refuse(ctx, call, run, started, err.Error())
 }
 
-func (a *Answer) record(seq int, argv []string, owner string, started time.Time) store.AnswerToolCall {
-	return store.AnswerToolCall{Question: a.question, Seq: seq, Tool: store.ToolGH, Args: argv, App: string(a.app), Owner: owner, StartedAt: started}
+func (a *Answer) record(seq int, argv []string, owner string, started time.Time) answercall.Call {
+	return answercall.Call{Question: a.question, Seq: seq, Tool: answercall.GH, Args: argv, App: string(a.app), Owner: owner, StartedAt: started}
 }
 
-func (a *Answer) log(seq int, argv []string, owner string, result Result) {
+func (a *Answer) log(seq int, argv []string, owner string, app appauth.AppRole, result Result) {
 	writing := false
 	if result.Ran {
 		_, _, writing = writeCommand(argv)
 	}
 	attrs := []any{"question", a.question, "seq", seq, "issue", a.agent.Issue, "role", a.agent.Role,
-		"app", string(a.app), "appID", a.agent.AppID, "owner", owner, "args", argv, "exit", result.Exit, "ran", result.Ran,
+		"app", string(app), "appID", a.agent.AppID, "owner", owner, "args", argv, "exit", result.Exit, "ran", result.Ran,
 		"write", writing}
 	if !result.Ran {
 		attrs = append(attrs, "refused", result.Output)

@@ -9,9 +9,9 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/legion/daemon/internal/answercall"
 	"github.com/sjawhar/legion/daemon/internal/ghtool"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 var ReadCommands = []string{
@@ -20,6 +20,37 @@ var ReadCommands = []string{
 }
 
 var WriteCommands = []string{"comment", "resolve-comment"}
+
+// ReadOnlyCommands are the reads and searches of ReadCommands that Dispatch answers on a GET
+// route: the only commands a read-only answer (OpenReadOnly) runs, and the only Dispatch calls a
+// harness message turn may make. `dispatch related` asks on POST /api/v1/projects/{key}/related,
+// so it is not one of them.
+var ReadOnlyCommands = slices.DeleteFunc(slices.Clone(ReadCommands), func(command string) bool { return command == "related" })
+
+const readOnlyRefusal = "`%s` is none of the commands this tool runs now. A message is not a work assignment, so this turn runs " +
+	"only Dispatch reads and searches: %s. Say in your reply what you would have done."
+
+// MessageTurnRefusal is why args, a dispatch tool call's arguments as a JSON array of strings, are
+// no read or search that a harness message turn may run, and "" when they are one: a command of
+// ReadOnlyCommands that hands dispatch no file of the host.
+func MessageTurnRefusal(args string) string {
+	argv, err := ghtool.DecodeArgs(args, "dispatch")
+	if err != nil {
+		return err.Error()
+	}
+	return readRefusal(argv)
+}
+
+func readRefusal(argv []string) string {
+	if len(argv) == 0 || !slices.Contains(ReadOnlyCommands, argv[0]) {
+		command := "dispatch"
+		if len(argv) > 0 {
+			command += " " + argv[0]
+		}
+		return fmt.Sprintf(readOnlyRefusal, command, strings.Join(ReadOnlyCommands, ", "))
+	}
+	return refusal(argv)
+}
 
 type Place struct {
 	Ask      string
@@ -230,10 +261,10 @@ type Write struct {
 	Exit    *int
 }
 
-func Writes(calls []store.AnswerToolCall) []Write {
+func Writes(calls []answercall.Call) []Write {
 	var written []Write
 	for _, call := range calls {
-		if call.Tool != store.ToolDispatch || call.RefusedBeforeRun() || asksNoWrite(call.Args) {
+		if call.Tool != answercall.Dispatch || call.RefusedBeforeRun() || asksNoWrite(call.Args) {
 			continue
 		}
 		command := ""

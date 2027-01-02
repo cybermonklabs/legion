@@ -59,6 +59,13 @@ func WithAccessLifetime(d time.Duration) Option {
 	return internal.WithAccessLifetime(d)
 }
 
+type GitHubRig = internal.GitHubRig
+
+// NewGitHubRig starts Cipher with its real GitHub App minter pointed at a test server.
+func NewGitHubRig(t *testing.T, base, appID, owner string, repositories []string) *GitHubRig {
+	return internal.NewGitHubRig(t, base, appID, owner, repositories)
+}
+
 type (
 	DelegationRig = internal.DelegationRig
 	TokenResponse = internal.TokenResponse

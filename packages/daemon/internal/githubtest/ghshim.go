@@ -18,6 +18,9 @@ type ShimConfig struct {
 func GhShimBinary(t testing.TB) string {
 	t.Helper()
 	if relative := os.Getenv("LEGION_TEST_GHSHIM"); relative != "" {
+		if filepath.IsAbs(relative) {
+			return relative
+		}
 		root := os.Getenv("TEST_SRCDIR")
 		if root == "" {
 			t.Fatalf("LEGION_TEST_GHSHIM is %s, a runfile path, and TEST_SRCDIR is unset", relative)

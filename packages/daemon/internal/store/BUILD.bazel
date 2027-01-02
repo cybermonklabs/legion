@@ -63,6 +63,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/daemon/internal/store",
     visibility = ["//packages/daemon:__subpackages__"],
     deps = [
+        "//packages/daemon/internal/answercall",
         "//packages/daemon/internal/capabilities",
         "//packages/daemon/internal/claim",
         "//packages/daemon/internal/controller",

@@ -5,38 +5,24 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/answercall"
 )
 
-type AnswerToolCall struct {
-	Question   string
-	Seq        int
-	Tool       string
-	Args       []string
-	App        string
-	Owner      string
-	StartedAt  time.Time
-	Result     *string
-	Exit       *int
-	FinishedAt *time.Time
-}
+type AnswerToolCall = answercall.Call
 
-const RefusedPrefix = "refused: "
-
-func (c AnswerToolCall) RefusedBeforeRun() bool {
-	return c.Exit == nil && c.Result != nil && strings.HasPrefix(*c.Result, RefusedPrefix)
-}
+const RefusedPrefix = answercall.RefusedPrefix
 
 const (
-	ToolGH        = "gh"
-	ToolDispatch  = "dispatch"
-	ToolWebSearch = "web_search"
+	ToolGH        = answercall.GH
+	ToolDispatch  = answercall.Dispatch
+	ToolWebSearch = answercall.WebSearch
 )
 
-var ErrAnswerToolCallRecorded = errors.New("is already recorded")
+var ErrAnswerToolCallRecorded = answercall.ErrRecorded
 
 func (s *Store) StartAnswerToolCall(ctx context.Context, call AnswerToolCall) error {
 	args, err := json.Marshal(call.Args)

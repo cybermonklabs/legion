@@ -1,0 +1,8 @@
+diff --git a/packages/daemon/internal/agentsession/legionbind/answertools/gh_mint_test.go b/packages/daemon/internal/agentsession/legionbind/answertools/gh_mint_test.go
+--- a/packages/daemon/internal/agentsession/legionbind/answertools/gh_mint_test.go
++++ b/packages/daemon/internal/agentsession/legionbind/answertools/gh_mint_test.go
+@@ -52,3 +52,3 @@
+ 	m.writes++
+-	write, err := m.rig.Mint(ctx, "GITHUB_WRITE", repo.Owner(), repo.Name())
++	write, err := m.rig.Mint(ctx, "GITHUB_WRITE", repo.Owner(), repo.Name(), "sibling")
+ 	if err != nil {

@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  A harness role session's message turn can read through three tools: `gh` runs only reads of the
+  claim's repository, with a read credential limited to that repository, and refuses writes, other
+  repositories and shell syntax before it asks Cipher for a credential; `dispatch` runs the dispatch
+  command's GET reads and searches as the session, with the session's own token file, and no write
+  in any turn; `web_search` runs the daemon's Anthropic web search where the agent definition lists
+  it. The harness binding wires them with `answertools.NewGH`, `NewDispatch` and `NewWebSearch`.
+time: 2027-01-02T11:53:44Z
+custom:
+  Issue: INFRA-9156
