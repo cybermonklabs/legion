@@ -1,0 +1,5 @@
+control: messages that wait 38 with a number in the mailbox stream 38 numbers 263 to 310
+  seconds from the first session that comes back: last message in the log -0.01 ; all copies seen in the mailboxes at 1.06 ; the sessions ask from 0 to 0.0
+  nobody answers the calls: seen from 1.01 to 7.45 in 7 looks; somebody still at -0.06 , again at 8.58 ; the next return begins at 8.02
+  messages of any kind got while the sessions were back: 0 ; of the waiting ones got before the next return: 0
+  sessions that the return lines name as without their mail: 38 of 38

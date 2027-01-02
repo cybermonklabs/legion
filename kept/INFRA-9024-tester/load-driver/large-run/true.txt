@@ -1,0 +1,20 @@
+waves of send, seconds from the first return: [(-64.7, -63.2, 43380), (-2.0, -0.1, 43380), (202.0, 202.7, 21690), (485.8, 487.1, 43380)]
+returns begin at [0.0, 273.1, 283.4, 487.2]
+return 1: waiting mail got before the next leave by 21690, not by 0 (of these shown as having all: 0)
+   true time to the last waiting message: n 21690 half 0.08 90% 0.18 99% 0.29 last 2.14
+   true time to its receipt: n 21690 half 0.12 90% 0.26 99% 0.44 last 2.18
+   returns.tsv said all too early for 0 by none
+return 2: waiting mail got before the next leave by 0, not by 21690 (of these shown as having all: 0)
+   true time to the last waiting message: none
+   true time to its receipt: none
+   returns.tsv said all too early for 0 by none
+return 3: waiting mail got before the next leave by 21690, not by 0 (of these shown as having all: 0)
+   true time to the last waiting message: n 21690 half 0.09 90% 0.19 99% 0.35 last 2.69
+   true time to its receipt: n 21690 half 0.12 90% 0.25 99% 0.45 last 2.72
+   returns.tsv said all too early for 0 by none
+return 4: waiting mail got before the next leave by 21690, not by 0 (of these shown as having all: 0)
+   true time to the last waiting message: n 21690 half 79.03 90% 119.84 99% 129.29 last 129.72
+   true time to its receipt: n 21690 half 79.48 90% 122.49 99% 129.54 last 129.84
+   returns.tsv said all too early for 20586 by n 20586 half 52.49 90% 91.08 99% 110.77 last 120.8
+return 3, by 5 s of its start: sessions, and those whose mail was there at once: [(0, 533, 533), (5, 543, 543), (10, 542, 542), (15, 542, 542), (20, 543, 543), (25, 543, 543), (30, 542, 542), (35, 542, 542), (40, 543, 543), (45, 542, 542), (50, 543, 543), (55, 542, 542), (60, 543, 543), (65, 542, 542), (70, 543, 543), (75, 542, 542)]
+live waves: log to host n 43380 half 24.82 90% 54.37 99% 56.99 last 57.07

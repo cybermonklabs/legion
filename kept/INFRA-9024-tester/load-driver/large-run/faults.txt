@@ -1,0 +1,10 @@
+== a line taken out
+mail sent before return 1: 76; in the record 75, lacking 1, with a receipt 75, other number 0
+messages that stand there twice 0 ; of these against the rule 0 []
+sessions that lack mail at the end 1 ; named by the last return 0 ; the same False ; only lacking ['comes-0'] ; only named []
+== a line written twice
+messages that stand there twice 1 ; of these against the rule 1 [(('comes-0', 138, 1798861320088720236, 1798861320140028645, 'a03ac18190f39d674ceec42a80873283e964daa58d90c9167fa8101a6ec090a2'), ('comes-0', 138, 1798861320088720236, 1798861320140028645, 'a03ac18190f39d674ceec42a80873283e964daa58d90c9167fa8101a6ec090a2'))]
+sessions that lack mail at the end 0 ; named by the last return 0 ; the same True ; only lacking [] ; only named []
+== a session wrongly named
+messages that stand there twice 0 ; of these against the rule 0 []
+sessions that lack mail at the end 0 ; named by the last return 1 ; the same False ; only lacking [] ; only named ['stays-8']

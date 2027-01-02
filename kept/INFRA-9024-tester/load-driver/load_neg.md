@@ -1,7 +1,9 @@
-With the read service stopped while all 21,690 sessions came back, the record lacked each of the 21,690 messages that waited, and its return lines named all 21,690 sessions as without their mail. After the read service had started again and the sessions came back once more, none was lacking.
+With the read service stopped while all 21,690 sessions came back, the record lacked each of the 21,690 messages that waited, and its return lines named all 21,690 sessions as without their mail. After the service had started again, each session had its message within 2.7 s of its return.
 
-With so many sessions this does not prove that the stopped read service was the cause. The sessions were back for only about 10 seconds, and for nearly all of them fan-out had probably not put the message into the mailbox by then. In the return at once, with the read service running, the first session also got its answer only after 10 seconds.
+A small observer beside the run asked NATS once a second:
+- All 21,690 copies stood in the mailbox stream 2.3 s before the first session came back. So fan-out was not behind.
+- In each look from 0.9 s after that return until the service started again, NATS said that nobody listens to the read service's calls. So it was stopped, and not only overloaded. In the look just before the return, somebody still listened.
 
-The trial in the same job, with 48 sessions, does prove it. Fan-out brought its live mail to the hosts within 0.01 s there. With the read service running, every session had its waiting mail within 0.3 s of each return. With it stopped, all 38 waiting messages were still lacking after more than 3 s.
+With 21,690 sessions at once, a running service too would have given most of them nothing in the few seconds before they left again. So the clean comparison is the trial in the same job, in which 38 sessions came back: with the service running, all had their mail within 0.2 s of a return at once; with it stopped, none had any in the 3 seconds that they were given.
 
-My judge of the record was tried on copies with a fault each: a missing line, a message that stands twice after its receipt, and a session wrongly named as without mail. It noticed each.
+My judge of the record was tried on copies of the trial's record with a fault each: a missing line, a message that stands twice after its receipt, and a session wrongly named as without mail. It noticed each.

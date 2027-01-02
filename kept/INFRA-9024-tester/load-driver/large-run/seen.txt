@@ -1,0 +1,22 @@
+control: messages that wait 21690 with a number in the mailbox stream 21690 numbers 86871 to 108570
+  seconds from the first session that comes back: last message in the log -70.47 ; all copies seen in the mailboxes at -2.26 ; the sessions ask from 0 to 1.4
+  nobody answers the calls: seen from 0.9 to 9.51 in 9 looks; somebody still at -0.16 , again at 10.53 ; the next return begins at 10.25
+  messages of any kind got while the sessions were back: 0 ; of the waiting ones got before the next return: 0
+  sessions that the return lines name as without their mail: 21690 of 21690
+return at once, the two tables as they stood then: second; sessions without a line for each message; sessions that had really not got one; without a line because only the receipt was open; lacking and NOT shown
+   0.5 21690 21690 0 0
+   9.2 21690 21690 0 0
+   17.9 21690 21690 0 0
+   26.7 21201 21162 39 0
+   35.4 20982 20949 33 0
+   44.3 20738 20707 31 0
+   53.0 20463 20410 53 0
+   61.7 19262 18612 650 0
+   70.4 14683 14609 74 0
+   79.0 11253 11013 240 0
+   87.7 9474 9474 0 0
+   96.3 8231 8231 0 0
+   105.0 6980 6980 0 0
+   113.8 5594 5447 147 0
+   122.6 2507 1346 1161 0
+   131.2 0 0 0 0

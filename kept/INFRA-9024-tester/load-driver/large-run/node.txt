@@ -1,0 +1,14 @@
+2027-01-02T03:49:39Z
+NAME                                                  STATUS   ROLES    AGE   VERSION               INSTANCE-TYPE          GKE-SPOT
+gke-theorem-us-centr-nap-ghmem-180-ls-d5c72a82-zbgm   Ready    <none>   45h   v1.37.4-gke.1117000   c3d-highmem-180-lssd   
+NAME                                                  CPU(cores)   CPU(%)   MEMORY(bytes)   MEMORY(%)   
+gke-theorem-us-centr-nap-ghmem-180-ls-d5c72a82-zbgm   64449m       35%      374388Mi        25%         
+NS            P                                      CPU            START
+builds        legion-rt-297bc-bnr6x                  7              2027-01-02T03:32:46Z
+builds        legion-rt-7nbpf-grfxz                  22             2027-01-02T03:41:56Z
+builds        legion-rt-dll2k-rdgwd                  16             2027-01-02T03:41:59Z
+builds        legion-rt-hw5jt-dsrk6                  30             2027-01-02T02:40:31Z
+builds        legion-rt-lvm6f-ljtfv                  14             2027-01-01T17:25:28Z
+builds        legion-rt-q24k2-hdhtk                  30             2027-01-02T03:41:00Z
+builds        legion-rt-z4xj9-4fcq4                  16             2027-01-02T03:41:31Z
+gmp-system    collector-wc2zv                        4m,1m          2026-12-31T06:31:15Z

@@ -1,0 +1,9 @@
+return at once: first message got at s 4.3 ; messages got 43390 ; last at s 130.0
+live mail (seconds from 1 s before its first message) : copies 43430 , half at s 26.5 , all at s 59.9
+mail before return 1 (seconds from 1 s before its first message) : copies 43410 , half at s 2.6 , all at s 3.6
+mail before the control (seconds from 1 s before its first message) : copies 21700 , half at s 57.0 , all at s 69.9
+mail before the return at once (seconds from 1 s before its first message) : copies 43410 , half at s 81.5 , all at s 131.5
+disk: of 855 s some work waited for it in 16.482515 s, all work in 11.416739 s
+seconds 799 over 100 ms 5 most ms 255.146068
+sent to those that stay 151830 ; to ended ones 70 of which got 0
+connections per session Counter({5: 21690, 1: 10})
