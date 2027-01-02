@@ -45,11 +45,12 @@ body: |-
   - The first App call that GitHub refuses holds every App call of its process at once, in the
     process's memory, with no NATS read and no database read, before the database records the
     refusal: whether the watch was current, the call had the turn, the check before the request
-    gave it the turn, or the call was admitted again after its turn expired. With GitHub's `Date`
-    and the call's turn, the hold lasts GitHub's wait as GitHub's clock reads it (its stated end
-    less its `Date`) plus one second, so GitHub refuses at most 1 App-JWT request per Dispatch
+    gave it the turn, or the call was admitted again after its turn expired. With GitHub's `Date`,
+    the hold lasts GitHub's wait as GitHub's clock reads it (its stated end less its `Date`) plus
+    one second. Where the watch was current, the hold also lasts no less than the wait on the
+    process's clock, as main held it. So GitHub refuses at most 1 App-JWT request per Dispatch
     process per wait that GitHub states, whatever the process's clock reads. That hold ends up to
-    two seconds plus the answer's transit after GitHub's end.
+    two seconds plus the answer's transit after GitHub's end, or at main's end where that is later.
   - Named limit (no `Date`, process clock ahead, watch not current). Trigger: GitHub names an end (a
     reset, or a `Retry-After` date) in an answer with no `Date`, and the Dispatch process's clock is
     d seconds ahead of GitHub's. The process reads the end on its own clock, as main did, so the

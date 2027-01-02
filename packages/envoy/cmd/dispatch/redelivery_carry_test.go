@@ -1668,6 +1668,61 @@ func TestABlindRefusalHoldsForGitHubsWaitWhenTheProcessClockIsAhead(t *testing.T
 	}
 }
 
+// fb20 High 1 (fb17 Q2): while the watch of the hold is current, the first App call GitHub refuses
+// holds its process for GitHub's wait as GitHub's clock reads it, where the answer has GitHub's
+// Date, as a blind refusal does, so a process whose clock is ahead of GitHub's sends no App call
+// before GitHub's end, as main, which recorded the refusal and held the next call, sent none. Here
+// the process's client reads time 30 s ahead, GitHub refuses App calls with its primary limit until
+// a reset 4 to 5 s away, with its Date, every record of the refusal in the rate limits fails, and
+// the client reads the wait as 0. A second App call of the process must be held: 1 request. Fails
+// with the control that holds for the wait on the process's clock
+// (controls/wait/fb20-h1-current-wait.patch): the second call goes out, 2 requests.
+func TestARefusalWhileTheWatchIsCurrentHoldsForGitHubsWaitWhenTheProcessClockIsAhead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	limits := ratelimit.New(storetest.Open(t).Pool)
+	reset := time.Now().Add(4 * time.Second).Truncate(time.Second).Add(time.Second)
+	var requests atomic.Int64
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		if now := time.Now(); now.Before(reset) {
+			w.Header().Set("Date", now.UTC().Format(http.TimeFormat))
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(reset.Unix(), 10))
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"message":"API rate limit exceeded for app ID 1."}`))
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(installationAnswer))
+	}))
+	t.Cleanup(server.Close)
+	holds := newBucketAppHolds(func(context.Context) (bus.KeyValue, error) { return bus.KeyValue{}, errNATSNotConnected }, limits, "", nil)
+	// A beat that confirmed the watch a moment ago, with no watch that could end it.
+	holds.view.Lock()
+	holds.confirmed = time.Now()
+	holds.view.Unlock()
+	ahead := githubapptest.WithRateLimitClock(clocktest.WithNow(clock.Real(), func() time.Time { return time.Now().Add(30 * time.Second) }))
+	first := newAppClient(t, server.URL, slowRecords{Store: limits, fail: true}, holds.read, ahead)
+	var limited *githubapp.RateLimitError
+	if _, err := first.Installed(ctx, "acme", "widgets"); !errors.As(err, &limited) || limited.Held || requests.Load() != 1 {
+		t.Fatalf("UNKNOWN: the first App call answered %v after GitHub got %d requests, want GitHub's primary limit and 1 request", err, requests.Load())
+	}
+	if limited.Wait != 0 {
+		t.Fatalf("UNKNOWN: the first App call's limit waits %s on the process's clock, want 0: a clock 30 s ahead reads GitHub's reset as past", limited.Wait)
+	}
+	if _, found, err := limits.InForce(ctx, githubapp.AppScope); err != nil || found {
+		t.Fatalf("UNKNOWN: the App's ledger holds a limit (%t, %v), want none: its record failed", found, err)
+	}
+	var held *githubapp.RateLimitError
+	if _, err := newAppClient(t, server.URL, limits, holds.read, ahead).Installed(ctx, "acme", "widgets"); !errors.As(err, &held) || !held.Held || requests.Load() != 1 {
+		t.Fatalf("a second App call before GitHub's reset answered %v after GitHub got %d requests, want it held and 1 request", err, requests.Load())
+	}
+	if left := time.Until(reset); held.Wait > left+2500*time.Millisecond {
+		t.Errorf("the process holds for %s, %s before GitHub's reset, want at most 2.5 s past the reset", held.Wait, left)
+	}
+}
+
 // fb12 F4a (A1): while the bucket cannot be read, an App call frees the process's slot as GitHub
 // answers it, after the App holds take a refusal in the answer and before the client records it in
 // the rate limits, so the call queued behind it waits only for GitHub's answer, as the named limit
