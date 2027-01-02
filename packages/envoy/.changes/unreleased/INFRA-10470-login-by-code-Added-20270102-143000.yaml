@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `GET /api/v2/me/credential-requests` with the header `Dispatch-Login-Code` finds one login by the code that a person types.
+  It answers the page of the list, with that login or with no row.
+  No address and no access log holds the code.
+  The look-up needs the scopes `person` and `approve`.
+  A code beside a query key, and an empty code, are `400 INVALID_INPUT`.
+  A box sign-in that is looked up outside a browser is `403 BROWSER_SIGN_IN_REQUIRED`, as before.
+time: 2027-01-02T14:30:00Z
+custom:
+  Issue: INFRA-10470
