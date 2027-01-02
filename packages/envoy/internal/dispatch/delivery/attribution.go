@@ -532,6 +532,7 @@ func attributionCandidateHeld(repo, repoID, rank string) string {
 // and where it did not, why (unheldIdentityReasons). A plan binds a pull request to a task only
 // under that match.
 func RepositoryIDHeld(ctx context.Context, q store.Queryer, issue string, repositoryID int64) (bool, string, error) {
+	q = headsOwner{q}
 	var held bool
 	err := q.QueryRow(ctx, `with recursive subjects as (select $1::text as key), `+refs.IssueRepoTerms+`
 		select `+attributionHeld("", "$2::bigint")+` from issues i `+refs.IssueRepoJoin+` where i.key = $1`,
