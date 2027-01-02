@@ -51,7 +51,7 @@ func (a *Approver) Capabilities(ctx context.Context) (Capabilities, error) {
 	}
 	flight := m.flight.DoChan(metadataPath, func() (_ any, err error) {
 		defer func() {
-			if recovered := recover(); recovered != nil {
+			if recovered := any(nil); recovered != nil {
 				slog.Error("ciphercontrol: the read of the broker's metadata panicked", "panic", recovered, "stack", string(debug.Stack()))
 				err = fmt.Errorf("read %s: the read panicked: %v", metadataPath, recovered)
 			}

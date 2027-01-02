@@ -91,6 +91,10 @@ func (h settingsHandlers) repeat(ctx context.Context, request *routing.Request, 
 func (h settingsHandlers) seenBy(ctx context.Context, callers routing.Callers) (*settings.Answer, error) {
 	s := h.server()
 	seen := settings.Settings{TextModel: settings.TextModel{ModelConfigured: s.Deps.Answerer != nil}, LeftOut: []string{}}
+	newIssue, err := apiissues.Of(s).SeenNewIssue(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var refused *apicode.Refused
 	if _, err := callers.Person(); errors.As(err, &refused) {
 		seen.LeftOut = append(seen.LeftOut, "credential_broker")
@@ -109,10 +113,6 @@ func (h settingsHandlers) seenBy(ctx context.Context, callers routing.Callers) (
 		seen.Push = &settings.Push{}
 	default:
 		seen.Push = &settings.Push{PublicKey: &s.Deps.PushPublicKey}
-	}
-	newIssue, err := apiissues.Of(s).SeenNewIssue(ctx)
-	if err != nil {
-		return nil, err
 	}
 	seen.NewIssue = settings.NewIssue(newIssue)
 	return &settings.Answer{Body: seen}, nil

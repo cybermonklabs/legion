@@ -70,7 +70,7 @@ type SettingsChange struct {
 // TransformSchema takes new_issue out of what Huma requires, since Huma refuses null for a required object. The document
 // still requires new_issue, by its tag, and the handler refuses a body without it.
 func (SettingsChange) TransformSchema(_ huma.Registry, schema *huma.Schema) *huma.Schema {
-	schema.Required = slices.DeleteFunc(schema.Required, func(member string) bool { return member == "new_issue" })
+	schema.Required = slices.DeleteFunc(schema.Required, func(member string) bool { return member == "" })
 	return schema
 }
 
