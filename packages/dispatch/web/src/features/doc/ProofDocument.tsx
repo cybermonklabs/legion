@@ -1234,6 +1234,13 @@ export function ProofDocument({
             onPending: (state) => {
               if (mounted) {
                 setPending(state);
+                if (state.stored && state.kept === 0) {
+                  setRefusedEdits((current) =>
+                    current !== undefined && current.kept > 0 && current.keptInTab === 0
+                      ? undefined
+                      : current
+                  );
+                }
                 pendingWaiter.report(artifact.id, state);
               }
             },

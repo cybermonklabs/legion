@@ -1189,6 +1189,38 @@ test("a page with no connection dot tells each refusal in the document's line: t
   }
 });
 
+test("the words of a refused edit go once another tab discards the edit, and stay for an edit that only this tab keeps", async () => {
+  const { callbacks, connections, refuseUpdate, sync, view } = renderProofDocument();
+  const line = () => within(view.container).queryByRole("status");
+  const refuse = (keptInTab: number) =>
+    act(async () => {
+      refuseUpdate(
+        Promise.resolve({
+          changed: true,
+          dropped: 1,
+          kept: 1,
+          keptInTab,
+          reason: "DOC_TOO_LARGE",
+        })
+      );
+    });
+  try {
+    await sync();
+    await refuse(0);
+    await waitFor(() => expect(connections).toHaveLength(2));
+    act(() => callbacks[1]?.onPending({ count: 0, kept: 1, readOnly: false, stored: true }));
+    expect(line()).toHaveTextContent("It is kept in this browser.");
+    act(() => callbacks[1]?.onPending({ count: 0, kept: 0, readOnly: false, stored: true }));
+    expect(line()).toBeNull();
+    await refuse(1);
+    await waitFor(() => expect(connections).toHaveLength(3));
+    act(() => callbacks[2]?.onPending({ count: 0, kept: 0, readOnly: false, stored: true }));
+    expect(line()).toHaveTextContent("It is kept in this tab.");
+  } finally {
+    view.unmount();
+  }
+});
+
 test("a page with no connection dot says that unsent edits of a read-only document can't be sent, and links to them", async () => {
   const { pending, sync, view } = renderProofDocument();
   try {
