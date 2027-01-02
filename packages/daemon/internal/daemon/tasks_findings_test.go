@@ -419,6 +419,13 @@ func findingInbox(t *testing.T, listener *idleRigListener, bus *nats.Conn, worke
 	if err := bus.Flush(); err != nil {
 		t.Fatal(err)
 	}
+	registerEnvoySession(t, listener, worker)
+	return messages, sub
+}
+
+func registerEnvoySession(t *testing.T, listener *idleRigListener, worker *stepClaimant) {
+	t.Helper()
+	session := worker.session
 	for _, call := range []struct {
 		path string
 		body map[string]any
@@ -431,7 +438,6 @@ func findingInbox(t *testing.T, listener *idleRigListener, bus *nats.Conn, worke
 			t.Fatalf("%s of %s = %d %s", call.path, session, status, answer)
 		}
 	}
-	return messages, sub
 }
 
 func receiveFinding(t *testing.T, inbox <-chan idleRigEnvelope, eventID, text string, unexpected ...string) idleRigEnvelope {
