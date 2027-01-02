@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os/exec"
 	"slices"
@@ -102,7 +103,9 @@ func (s *reachStand) makesRoleStores(t *testing.T) {
 	for name, config := range rolestoretest.Configs() {
 		switch info, err := js.StreamInfo(name, nats.Context(ctx)); {
 		case errors.Is(err, nats.ErrStreamNotFound):
-			config.Replicas, config.Metadata = len(s.todays), map[string]string{bus.StreamIDMetadataKey: id.New()}
+			metadata := map[string]string{bus.StreamIDMetadataKey: id.New()}
+			maps.Copy(metadata, config.Metadata)
+			config.Replicas, config.Metadata = len(s.todays), metadata
 			testnats.CreateStreamOn(t, maker, config)
 		case err != nil:
 			t.Fatalf("read the stream %s: %v", name, err)

@@ -187,8 +187,7 @@ func (s *reachStand) makesReachStores(t *testing.T) {
 	t.Helper()
 	made := []nats.StreamConfig{fanouttest.MailboxStream(64<<20, id.New()), fanouttest.FanoutBucket(id.New())}
 	wanted := []string{topology.SessionRecordsBucket, topology.PrivateProjectsBucket, topology.PresenceBucket, topology.FanoutLivenessBucket, native.TransfersBucket}
-	transfers := topology.Store{Bucket: &nats.KeyValueConfig{Bucket: native.TransfersBucket, History: 1, Storage: nats.FileStorage}}
-	for _, store := range append(topology.Declared(), transfers) {
+	for _, store := range topology.Declared() {
 		if !slices.Contains(wanted, strings.TrimPrefix(store.Name(), "KV_")) {
 			continue
 		}
