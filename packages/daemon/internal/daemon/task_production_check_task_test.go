@@ -110,10 +110,11 @@ func TestAnAddedCheckTaskSettlesOnlyOnItsAssignedResultAtTheProtectedMerge(t *te
 	i.stage("replayed the issue's reports")
 }
 
-// TestACheckTaskInTheInitialPlanSettlesOnItsEarlierResultThroughTheSignedWriter selects the same
-// check tasks in the first plan through Dispatch's signed plan writer. The task with no role has its
-// agent's result before its report; the implementation task reports first.
-func TestACheckTaskInTheInitialPlanSettlesOnItsEarlierResultThroughTheSignedWriter(t *testing.T) {
+// TestACheckTaskInTheInitialPlanSettlesOnItsEarlierResultThroughDispatchsWriter selects the same
+// check tasks in the first plan through Dispatch's plan writer, with the daemon's proven identity and
+// an explicit task list. The task with no role has its agent's result before its report; the
+// implementation task reports first.
+func TestACheckTaskInTheInitialPlanSettlesOnItsEarlierResultThroughDispatchsWriter(t *testing.T) {
 	t.Parallel()
 	s := newProductionStory(t, 1)
 	r := s.r
@@ -123,17 +124,17 @@ func TestACheckTaskInTheInitialPlanSettlesOnItsEarlierResultThroughTheSignedWrit
 		return i.reviewed() + i.checker("verify", "", check, "", i.ref("deliver")) +
 			i.checker("explicit", "implementer", "other", "", i.ref("deliver"))
 	}
-	tasks := i.reviewedTasks(map[string]any{"id": "verify", "needs": []string{"deliver"}},
-		map[string]any{"id": "explicit", "role": "implementer", "needs": []string{"deliver"}})
+	tasks := i.reviewedTasks(prodCTPlanTask("verify", "", "", []string{"deliver"}),
+		prodCTPlanTask("explicit", "implementer", "", []string{"deliver"}))
 	i.upload(document("protected"))
-	if status, body := i.signed(dispatch.ExplicitMerges, tasks); status != http.StatusOK {
-		t.Fatalf("the signed selection of the initial plan = %d %s, want 200", status, body)
+	if status, body := i.written(dispatch.ExplicitMerges, tasks); status != http.StatusOK {
+		t.Fatalf("Dispatch's writer answered the selection of the initial plan with %d %s, want 200", status, body)
 	}
 	approveTypedPlan(r)
 	selected := i.selected(i.version)
 	i.requireCheckTask(selected, "verify", "reviewer", "protected")
 	i.requireCheckTask(selected, "explicit", "implementer", "other")
-	i.stage("selected the initial plan through the signed writer")
+	i.stage("selected the initial plan through Dispatch's writer")
 
 	work := i.throughReview("verify", "explicit")
 	merged := i.deliverReviewed(work, "verify", "explicit")
@@ -154,11 +155,11 @@ func TestACheckTaskInTheInitialPlanSettlesOnItsEarlierResultThroughTheSignedWrit
 	i.stage("the earlier result settled verify at its report; explicit waits")
 
 	i.upload(document("other"))
-	if status, body := i.signed(dispatch.ExplicitMerges, tasks); status != http.StatusOK {
-		t.Fatalf("the signed edit that selects check other = %d %s, want 200", status, body)
+	if status, body := i.written(dispatch.ExplicitMerges, tasks); status != http.StatusOK {
+		t.Fatalf("Dispatch's writer answered the edit that selects check other with %d %s, want 200", status, body)
 	}
 	i.requireCheckTask(i.selected(i.version), "verify", "reviewer", "other")
-	i.requireOriginal(verify, receipt, settled, string(report.TaskPass), "after the signed edit that selects check other")
+	i.requireOriginal(verify, receipt, settled, string(report.TaskPass), "after Dispatch's writer selects check other")
 	i.result(explicit.saved.Session, "protected", merged, "pass")
 	i.pending(explicit, quiet, string(report.TaskWaiting), "after its agent's pass of the other check on the protected revision")
 	_, other := i.result(explicit.saved.Session, "other", merged, "pass")
@@ -180,7 +181,7 @@ func TestACheckTaskInTheInitialPlanSettlesOnItsEarlierResultThroughTheSignedWrit
 }
 
 // TestBothPlanWritersRefuseACheckTaskWithoutOneNamedMerge refuses, through the daemon's relay and
-// Dispatch's signed writer, each check task that has no direct merge, two direct merges in either
+// Dispatch's plan writer, each check task that has no direct merge, two direct merges in either
 // order, an edge that attests the merged work, or a merge that waits on the check, and a check in a
 // document with no task roles. The corrected plan starts its check and its join of both merges.
 func TestBothPlanWritersRefuseACheckTaskWithoutOneNamedMerge(t *testing.T) {
@@ -196,45 +197,45 @@ func TestBothPlanWritersRefuseACheckTaskWithoutOneNamedMerge(t *testing.T) {
 		prodCTTask("deliver", ` role="merger" merge_of="work"`, "Merge the change.") +
 		prodCTTask("side-work", ` role="implementer" workspace="worktree"`, "Implement the side change.") +
 		prodCTTask("side-delivery", ` role="merger" merge_of="side-work"`, "Merge the side change.")
-	mergeTasks := []map[string]any{
-		{"id": "work", "role": "implementer"},
-		{"id": "deliver", "role": "merger", "merge_of": "work"},
-		{"id": "side-work", "role": "implementer"},
-		{"id": "side-delivery", "role": "merger", "merge_of": "side-work"},
+	mergeTasks := []dispatch.WorkflowTask{
+		prodCTPlanTask("work", "implementer", "", nil),
+		prodCTPlanTask("deliver", "merger", "work", nil),
+		prodCTPlanTask("side-work", "implementer", "", nil),
+		prodCTPlanTask("side-delivery", "merger", "side-work", nil),
 	}
 	held := i.relayed(merges)
 	approveTypedPlan(r)
 	prep := prodCTTask("prep", ` role="implementer" workspace="worktree"`, "Prepare the check's fixture.")
-	prepTask := map[string]any{"id": "prep", "role": "implementer"}
+	prepTask := prodCTPlanTask("prep", "implementer", "", nil)
 	for _, arm := range []struct {
 		name, markdown, cause string
-		tasks                 []map[string]any
+		tasks                 []dispatch.WorkflowTask
 		absent                []string
 	}{
 		{"no direct merge", merges + prep + i.checker("verify", "", "protected", "", i.ref("prep")),
 			"needs a named merger for its check",
-			append(slices.Clone(mergeTasks), prepTask, map[string]any{"id": "verify", "needs": []string{"prep"}}), []string{"verify", "prep"}},
+			append(slices.Clone(mergeTasks), prepTask, prodCTPlanTask("verify", "", "", []string{"prep"})), []string{"verify", "prep"}},
 		{"two direct merges, deliver first", merges + i.checker("verify", "", "protected", "", i.ref("deliver")+" "+i.ref("side-delivery")),
 			"needs exactly one named merger for its check",
-			append(slices.Clone(mergeTasks), map[string]any{"id": "verify", "needs": []string{"deliver", "side-delivery"}}), []string{"verify"}},
+			append(slices.Clone(mergeTasks), prodCTPlanTask("verify", "", "", []string{"deliver", "side-delivery"})), []string{"verify"}},
 		{"two direct merges, side-delivery first", merges + i.checker("verify", "", "protected", "", i.ref("side-delivery")+" "+i.ref("deliver")),
 			"needs exactly one named merger for its check",
-			append(slices.Clone(mergeTasks), map[string]any{"id": "verify", "needs": []string{"side-delivery", "deliver"}}), []string{"verify"}},
+			append(slices.Clone(mergeTasks), prodCTPlanTask("verify", "", "", []string{"side-delivery", "deliver"})), []string{"verify"}},
 		{"an attestation of the merged work", merges + i.checker("verify", "", "protected", fmt.Sprintf(" attests=%q", i.ref("work")), i.ref("deliver")),
 			"cannot attest its implementation input work",
-			append(slices.Clone(mergeTasks), map[string]any{"id": "verify", "needs": []string{"deliver"}, "attests": []string{"work"}}), []string{"verify"}},
+			append(slices.Clone(mergeTasks), prodCTPlanTask("verify", "", "", []string{"deliver"}, "work")), []string{"verify"}},
 		{"a merge that waits on its check", merges +
 			prodCTTask("review", fmt.Sprintf(` role="reviewer" needs=%q attests=%q`, i.ref("verify"), i.ref("work")), "Review the change after its check.") +
 			i.checker("verify", "", "protected", "", i.ref("deliver")),
 			"cycle of task dependencies through merge delivery",
-			append(slices.Clone(mergeTasks), map[string]any{"id": "review", "role": "reviewer", "needs": []string{"verify"}, "attests": []string{"work"}},
-				map[string]any{"id": "verify", "needs": []string{"deliver"}}), []string{"verify", "review"}},
+			append(slices.Clone(mergeTasks), prodCTPlanTask("review", "reviewer", "", []string{"verify"}, "work"),
+				prodCTPlanTask("verify", "", "", []string{"deliver"})), []string{"verify", "review"}},
 	} {
 		version := i.upload(arm.markdown)
 		status, body := i.s.r.registerPlan(i.artifact, version)
 		i.refused("the relay of "+arm.name, status, body, "verify", arm.cause, held, arm.absent...)
-		status, body = i.signed(dispatch.ExplicitMerges, arm.tasks)
-		i.refused("the signed writer's "+arm.name, status, body, "verify", arm.cause, held, arm.absent...)
+		status, body = i.written(dispatch.ExplicitMerges, arm.tasks)
+		i.refused("Dispatch's writer of "+arm.name, status, body, "verify", arm.cause, held, arm.absent...)
 	}
 	i.stage("both writers refused each ambiguous check task")
 
@@ -242,12 +243,8 @@ func TestBothPlanWritersRefuseACheckTaskWithoutOneNamedMerge(t *testing.T) {
 	version := i.upload(roleless)
 	status, body := i.s.r.registerPlan(i.artifact, version)
 	i.refused("the relay of a document with no task role", status, body, "verify", "names a check without a task role", held, "verify")
-	status, body = i.signed("", []map[string]any{{"id": "work"}, {"id": "verify", "needs": []string{"work"}}})
-	if status == http.StatusOK {
-		t.Fatalf("the signed writer selected a document with no task role: %s", body)
-	}
-	t.Logf("the signed writer refused the document with no task role: %d %s", status, body)
-	i.refused("the signed writer's document with no task role", status, body, "", "", held, "verify")
+	status, body = i.written("", []dispatch.WorkflowTask{prodCTPlanTask("work", "", "", nil), prodCTPlanTask("verify", "", "", []string{"work"})})
+	i.refused("Dispatch's writer of a document with no task role", status, body, "", "", held, "verify")
 	if assigned, unassigned := s.starts(i.key, claim.RoleReviewer); assigned+unassigned != 0 {
 		t.Fatalf("a refused check task started %d assigned and %d unassigned reviewers", assigned, unassigned)
 	}
@@ -258,10 +255,10 @@ func TestBothPlanWritersRefuseACheckTaskWithoutOneNamedMerge(t *testing.T) {
 	}
 	i.relayed(corrected("Join both delivered changes."))
 	i.upload(corrected("Join both delivered changes on the protected branch."))
-	if status, body := i.signed(dispatch.ExplicitMerges, append(slices.Clone(mergeTasks), prepTask,
-		map[string]any{"id": "verify", "needs": []string{"deliver", "prep"}},
-		map[string]any{"id": "join", "role": "implementer", "needs": []string{"deliver", "side-delivery"}})); status != http.StatusOK {
-		t.Fatalf("the signed writer refused the corrected plan: %d %s", status, body)
+	if status, body := i.written(dispatch.ExplicitMerges, append(slices.Clone(mergeTasks), prepTask,
+		prodCTPlanTask("verify", "", "", []string{"deliver", "prep"}),
+		prodCTPlanTask("join", "implementer", "", []string{"deliver", "side-delivery"}))); status != http.StatusOK {
+		t.Fatalf("Dispatch's writer refused the corrected plan: %d %s", status, body)
 	}
 	fixed := i.selected(i.version)
 	i.requireCheckTask(fixed, "verify", "reviewer", "protected")
@@ -325,11 +322,11 @@ func (i *prodCTIssue) reviewed() string {
 		prodCTTask("deliver", fmt.Sprintf(` role="merger" merge_of="work" needs=%q`, i.ref("review")), "Merge the reviewed change.")
 }
 
-func (i *prodCTIssue) reviewedTasks(checks ...map[string]any) []map[string]any {
-	return append([]map[string]any{
-		{"id": "work", "role": "implementer"},
-		{"id": "review", "role": "reviewer", "needs": []string{"work"}, "attests": []string{"work"}},
-		{"id": "deliver", "role": "merger", "merge_of": "work", "needs": []string{"review"}},
+func (i *prodCTIssue) reviewedTasks(checks ...dispatch.WorkflowTask) []dispatch.WorkflowTask {
+	return append([]dispatch.WorkflowTask{
+		prodCTPlanTask("work", "implementer", "", nil),
+		prodCTPlanTask("review", "reviewer", "", []string{"work"}, "work"),
+		prodCTPlanTask("deliver", "merger", "work", []string{"review"}),
 	}, checks...)
 }
 
@@ -384,37 +381,35 @@ func (i *prodCTIssue) selected(version int) dispatch.WorkflowPlan {
 	return *view.Plan
 }
 
-func (i *prodCTIssue) signed(mode string, tasks []map[string]any) (int, string) {
-	r := i.s.r
-	t := r.t
+func (i *prodCTIssue) written(mode string, tasks []dispatch.WorkflowTask) (int, string) {
+	t := i.s.r.t
 	t.Helper()
-	r.on(i.key)
 	view := readTypedPlan(t, i.s.client, i.key)
-	var custody struct {
-		PlanCustody *struct {
-			Attempt string `json:"attempt"`
-		} `json:"plan_custody"`
-	}
-	r.person(http.MethodGet, "/api/v2/issues/"+i.key+"/workflow", nil, http.StatusOK, &custody)
-	attempt := ""
-	if custody.PlanCustody != nil {
-		attempt = custody.PlanCustody.Attempt
-	}
-	if attempt == "" && view.PlanTask != nil {
-		attempt = view.PlanTask.Attempt
-	}
-	id, group, generation := uuid.NewString(), "owner", int64(1)
+	write := dispatch.TaskPlanWrite{Generation: 1, Source: "owner", Group: "owner", MergeMode: mode, Tasks: tasks,
+		PlanDocument: &dispatch.PlanDocument{ArtifactID: i.artifact, Version: i.version}}
+	id := uuid.NewString()
 	if held := view.Plan; held != nil {
-		id, group, generation = held.ID, held.Group, held.Generation
+		id, write.Group, write.Generation = held.ID, held.Group, uint64(held.Generation)
 	}
-	architect := r.worker(claim.RoleArchitect)
-	body := map[string]any{"source": "owner", "generation": generation, "plan_group": group, "artifact_id": i.artifact,
-		"version": i.version, "plan_attempt": attempt, "architect_session": architect.session, "tasks": tasks}
-	if mode != "" {
-		body["merge_mode"] = mode
+	if held := view.PlanTask; held != nil {
+		for _, owner := range view.Attempts {
+			if owner.ID == held.Attempt && owner.Current && (owner.TeamIssue == "" || owner.TeamIssue == i.key) {
+				write.PlanAttempt, write.ArchitectSession = owner.ID, i.s.r.workerOf(i.key, claim.RoleArchitect).session
+			}
+		}
 	}
-	status, answer := i.as(architect.session, http.MethodPut, "/api/v2/issues/"+i.key+"/plans/"+id, body)
-	return status, string(answer)
+	selected, err := i.s.client.PutTaskPlan(t.Context(), i.key, id, write)
+	var refused *dispatch.Error
+	switch {
+	case err == nil && selected.Version != nil && *selected.Version == i.version:
+		return http.StatusOK, ""
+	case err == nil:
+		return http.StatusConflict, fmt.Sprintf("Dispatch selected %+v", selected)
+	case errors.As(err, &refused):
+		return refused.Status, refused.Code + " " + refused.Message
+	}
+	t.Fatalf("Dispatch's plan writer failed on version %d of %s: %v", i.version, i.key, err)
+	return 0, ""
 }
 
 func (i *prodCTIssue) as(session, method, path string, body any) (int, []byte) {
@@ -429,6 +424,10 @@ func (i *prodCTIssue) as(session, method, path string, body any) (int, []byte) {
 	return dispatchAnswerWithClient(t, client, i.s.r.dispatch.base, method, path, body, func(request *http.Request) {
 		request.Header.Set("Authorization", "DPoP "+token)
 	})
+}
+
+func prodCTPlanTask(id, role, mergeOf string, needs []string, attests ...string) dispatch.WorkflowTask {
+	return dispatch.WorkflowTask{ID: id, Role: role, MergeOf: mergeOf, Needs: needs, Attests: attests}
 }
 
 func (i *prodCTIssue) requireCheckTask(selected dispatch.WorkflowPlan, id, role, check string) {
@@ -584,20 +583,15 @@ func (i *prodCTIssue) launched(id string, role claim.Role, merged string, work a
 	t := r.t
 	t.Helper()
 	task := takeAttestationTask(r, client, id, role, merged, 0)
-	name := briefBranch.FindStringSubmatch(task.message)
-	if len(name) != 2 {
-		t.Fatalf("task %s did not get its own branch: %q", id, task.message)
+	head, only, starts := "", false, 0
+	for _, call := range r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == task.worker.token {
+			head, only, starts = call.Spec.ReviewHead, call.Spec.ReviewCheckoutOnly, starts+1
+		}
 	}
-	branch := name[1]
-	if strings.Contains(task.message, "working-copy --branch") && !strings.Contains(task.message, " --from "+merged) {
-		t.Fatalf("the brief of %s sends its agent to a checkout that is not the protected revision %s: %q", id, merged, task.message)
-	}
-	r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+branch, task.placement.Revision)
-	if err := r.pod.runWorkingCopy(task.worker.token, branch, true); err != nil {
-		t.Fatal(err)
-	}
-	if got := r.inPod(r.taskDir(branch), "rev-parse", "HEAD"); got != merged {
-		t.Fatalf("task %s checked out %s, want the protected revision %s", id, got, merged)
+	if starts != 1 || head != merged || !only || !strings.Contains(task.message, "at revision "+merged) || briefBranch.MatchString(task.message) {
+		t.Fatalf("task %s started %d times with checkout %q (checkout only %t), want one start in a checkout of the protected revision %s: %q",
+			id, starts, head, only, merged, task.message)
 	}
 	view := readTypedPlan(t, client, i.key)
 	attempt := attestationAttempt(t, view, task.start.Run)
@@ -609,8 +603,7 @@ func (i *prodCTIssue) launched(id string, role claim.Role, merged string, work a
 	if slices.ContainsFunc(attempt.Inputs, func(input dispatch.WorkflowInput) bool { return input.Attests }) {
 		t.Fatalf("task %s attests an input of the delivery it checks: %+v", id, attempt.Inputs)
 	}
-	t.Logf("task %s launched once as %s at %s on the delivery of %s; working-copy command %t", id, role, merged, work.start.Run,
-		strings.Contains(task.message, "working-copy --branch"))
+	t.Logf("task %s launched once as %s in a checkout of %s on the delivery of %s", id, role, merged, work.start.Run)
 	return task
 }
 
