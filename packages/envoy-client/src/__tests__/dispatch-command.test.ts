@@ -119,7 +119,7 @@ describe("the dispatch command surface", () => {
 
   test("milestone set help names the task flags accepted by the CLI", () => {
     const help = commandHelp("dispatch_milestone");
-    expect(help).toContain("While Legion holds the plan, its architect can change milestones");
+    expect(help).toContain("While Legion holds the plan, only its architect can change milestones");
     const usage = help.split("\n").find((line) => line.includes("dispatch milestone set"));
     expect(usage).toContain("[--task TASK ... | --clear-tasks]");
     expect(commandFlags("dispatch_milestone")).toContain("--task");
@@ -170,6 +170,32 @@ describe("the dispatch command surface", () => {
       kind: "call",
       args: { issues: [], clear_waits: true, clear_expected: true },
     });
+  });
+
+  test("milestone status takes a blocked reason and an explicit clear flag", async () => {
+    const target = ["milestone", "set", "--issue", "ACME-12", "--id", "first-eval"];
+    expect(
+      parseCommand(
+        [...target, "--status", "blocked", "--status-note", "Waiting for review"],
+        noFiles
+      )
+    ).toMatchObject({
+      kind: "call",
+      args: { status: "blocked", status_note: "Waiting for review" },
+    });
+    expect(parseCommand([...target, "--clear-status"], noFiles)).toMatchObject({
+      kind: "call",
+      args: { status: null },
+    });
+    for (const invalid of ["done", "null"]) {
+      const parsed = parseCommand([...target, "--status", invalid], noFiles);
+      if (parsed.kind !== "call") throw new Error(`the CLI did not parse --status ${invalid}`);
+      const { result, requests } = run(parsed.tool, parsed.args, () => {
+        throw new Error("invalid status reached Dispatch");
+      });
+      await expect(result).rejects.toThrow("status");
+      expect(requests).toEqual([]);
+    }
   });
 
   test("a split milestone name names the extra word and shows how to quote it", () => {

@@ -10,7 +10,7 @@ import (
 
 // RenderOpenAPI renders the OpenAPI documents of a server of the module list (docbuild.Render).
 func RenderOpenAPI() ([]api.OpenAPIFile, error) {
-	return Build(modules, api.EveryRouteDeps()).RenderOpenAPI()
+	return ofServer(api.EveryRouteDeps()).RenderOpenAPI()
 }
 
 // RenderOpenAPI is the package's RenderOpenAPI over the operations of c.
