@@ -401,6 +401,10 @@ const SCOPED_BODY = [
     ),
   },
   {
+    match: routes([["PUT", "/api/v2/comments/{id}/deliveries/{attempt}/state"]]),
+    fields: exclusions(["write_receipt", "state or routing tags (required)"]),
+  },
+  {
     match: routes([
       ["PATCH", "/api/v1/priorities/{id}"],
       ["PATCH", "/api/v2/priorities/{id}"],
