@@ -353,7 +353,7 @@ pull_request_former_heads observation | the commits that an open pull request ha
 pull_request_heads observation | each pull request at GitHub as it stands now: its commit, branches, title, state and issue
 pull_request_item_claim_marks duty | the pull requests whose claims have to be worked out again, with what a deleted row named | nearest pull_request_moves_owed: it says only that a pull request is owed
 pull_request_item_heads observation | every commit and branch that a pull request had, and when a push of its present open time replaced each | replaces pull_request_former_heads
-pull_request_items link | the issues that claim a pull request, kept also after its live row is gone | nearest pull_request_heads: its row goes with the live commit, and the claims outlast it
+pull_request_items link | the issues that claim a pull request, kept also after its live row is gone, and the last stored reading of its commits | nearest pull_request_heads: its row goes with the live commit, and the claims outlast it
 pull_request_link_reads duty | the pull requests that have to be read at GitHub for the issue that they name
 pull_request_moves_owed duty | the pull requests that may be stored under the wrong repository
 pull_request_reviews observation | the newest review of each reviewer on a pull request at GitHub

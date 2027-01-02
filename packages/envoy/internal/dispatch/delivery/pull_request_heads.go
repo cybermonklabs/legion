@@ -544,11 +544,12 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 	if err != nil {
 		return headWritten{}, err
 	}
-	applied, marked, issue, err := upsertHeadRow(ctx, tx, head)
+	row, err := upsertHeadRow(ctx, tx, head)
 	if err != nil {
 		return headWritten{}, err
 	}
-	if applied && stored && !head.AttributionComplete && left != nil && issue == nil {
+	applied = row.applied
+	if applied && stored && !head.AttributionComplete && left != nil && row.issue == nil {
 		records, head.IssueKey, head.AttributionSource = broker != nil, nil, string(sourceNone)
 		head.AttributionReason = "GitHub's id shows another pull request than the one credited to " + *left
 	}
@@ -561,6 +562,11 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 		return headWritten{}, err
 	}
 	if applied {
+		if row.recreated {
+			if _, err := tx.Exec(ctx, forgetCommitKeys, head.Repo, head.Number); err != nil {
+				return headWritten{}, err
+			}
+		}
 		if head.windowClaimRead {
 			if _, err := tx.Exec(ctx, storeWindowClaim, head.Repo, head.Number, head.windowClaimKey,
 				head.windowClaimInRepo, head.HeadSHA, head.EventAt, mergewindow.MergeWindowChannel,
@@ -586,7 +592,7 @@ func writePreparedHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, pr
 			return headWritten{}, err
 		}
 	}
-	if head.attributionCheck != nil && applied && (overtaken || marked) {
+	if head.attributionCheck != nil && applied && (overtaken || row.marked) {
 		if err := oweChangedHeadReads(ctx, tx, head, overtaken); err != nil {
 			return headWritten{}, err
 		}

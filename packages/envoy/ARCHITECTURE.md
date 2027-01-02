@@ -2911,6 +2911,10 @@ The six share one module, which pins their dependency versions, and one image; t
   A commit can have several rows there, one for each branch and repository name that it was seen with, and each says the same times.
   Only an older build reads and writes `pull_request_former_heads`, and triggers keep the two equal until that table goes.
   Three triggers on that table still mark what a replaced commit owes (`check_scope_owe_former_head`, `check_scope_owe_former_head_update`, `check_states_owe_former_head`), so they move to `pull_request_item_heads` before it goes.
+  The item also keeps the last stored reading of the commits: the keys that their messages name, with the commit, the base and the rule that they were read for (`commit_reading_head`, `commit_reading_base`, `commit_reading_version`).
+  A refresh stores a reading, and an event stores none, because its list names no base.
+  The two lists of a reading stand in the item only where `own_inputs` holds others, and `pull_request_item_reading_list` gives them from either place.
+  `store_pull_request_commit_keys` writes a reading into the head row, where an older build looks for it, and a trigger copies each such write into the item until those columns go.
 
 - A pull request whose words were all read once keeps its last decision after a push or an edit until the new words are read, and its item names the commit that is owed (`own_words_owed_head`).
   The keys of its delivery row claim it too, but don't prove that every word was read.
@@ -2931,7 +2935,6 @@ The six share one module, which pins their dependency versions, and one image; t
   Their indexes hold hashes (`item_search_hashes`), because words can name a key or cite an address that is too long for an index entry.
   A moved issue finds the pull requests that name each issue of the moved subtree in the item and the delivery row, through one index of hashes on each of these two tables.
   It finds a head row by the issue of that row alone.
-  A pull request without an item that only a commit ties to the issue gets no mark, because each read works its claims out from its words.
   A project with a new default repository marks the delivery rows of the old and the new one that have an issue and no head row: only whether their own words chose that issue depends on it.
   The save of an issue or a link waits for these searches, so each takes an index, and no function keeps a plan from the time when there were few items.
   Stored claims without a mark count as the claims, so a release that raises `attributiontext.Version` marks every item in its migration.

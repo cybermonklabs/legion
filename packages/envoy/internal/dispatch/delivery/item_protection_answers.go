@@ -74,11 +74,6 @@ type itemAnswerHead struct {
 	MergeCommitSHA      string     `json:"merge_commit_sha"`
 	MergedAt            *time.Time `json:"merged_at"`
 	ReadVia             *string    `json:"read_via"`
-	CommitKeysHead      *string    `json:"commit_keys_head"`
-	CommitKeysBase      *string    `json:"commit_keys_base"`
-	CommitKeysVersion   *int       `json:"commit_keys_version"`
-	CommitKeys          []string   `json:"commit_keys"`
-	CommitTrailerKeys   []string   `json:"commit_trailer_keys"`
 }
 
 func itemEvidenceOf(facts, own attributionFacts, headRepo string, attributor *Attributor, whole bool) *itemHeadEvidence {
@@ -198,12 +193,6 @@ func (a HeadAnswers) itemArgs(ctx context.Context, q store.Queryer, pulls []Pull
 				row.Head.IssueKey, row.Head.AttributionSource = before.issue, before.source
 			}
 			words := evidence.ownInputs(row.Head)
-			if commitsRead {
-				row.Head.CommitKeysHead, row.Head.CommitKeysBase = &row.Head.HeadSHA, &row.Head.BaseRef
-				version := attributiontext.Version
-				row.Head.CommitKeysVersion = &version
-				row.Head.CommitKeys, row.Head.CommitTrailerKeys = words.Inputs.CommitKeys, words.Inputs.CommitTrailerKeys
-			}
 			row.Evidence = &itemWords{itemOwnInputs: words, CommitsRead: commitsRead, Whole: evidence.whole}
 		}
 		rows = append(rows, row)
@@ -214,8 +203,7 @@ func (a HeadAnswers) itemArgs(ctx context.Context, q store.Queryer, pulls []Pull
 const itemHeadRecordColumns = `repo text, number integer, head_sha text, base_ref text, state text, issue_key text,
     event_at timestamptz, checked_at timestamptz, head_ref text, merge_commit_sha text, merged_at timestamptz,
     attribution_rule integer, uncredited_rule integer, pull_request_id bigint,
-    attribution_complete boolean, read_via text, attribution_source text, title text, url text,
-    commit_keys_head text, commit_keys_base text, commit_keys_version integer, commit_keys text[], commit_trailer_keys text[]`
+    attribution_complete boolean, read_via text, attribution_source text, title text, url text`
 
 func itemAnswerRelations() string {
 	version := strconv.Itoa(attributiontext.Version)
@@ -248,9 +236,9 @@ func itemAnswerRelations() string {
         row_number() over item as step, lead(a.place, 1, 0::bigint) over item as next_place
     from jsonb_array_elements($3::jsonb) with ordinality as a(value, place)
     window item as (partition by lower(a.value->'head'->>'repo'), (a.value->'head'->>'number')::integer order by a.place)
-), item_laid (repo, number, next_place, found, held, evidence, followed) as (
+), item_laid (repo, number, next_place, found, held, evidence, followed, read_keys) as (
     select coalesce(h.repo, a.head->>'repo'), (a.head->>'number')::integer, a.place, h.repo is not null,
-        to_jsonb(h), null::jsonb, '[]'::jsonb
+        to_jsonb(h), null::jsonb, '[]'::jsonb, '{}'::text[]
     from item_answer_steps a
     left join lateral (
         select stored.* from public.pull_request_heads stored
@@ -262,15 +250,13 @@ func itemAnswerRelations() string {
     select laid.repo, laid.number, step.next_place, true,
         case when not laid.found then step.head || jsonb_build_object('repo', laid.repo, 'attribution_rule', ` + compare.rule("excluded.issue_key") + `)
             when ` + guard + ` then laid.held || jsonb_build_object(` + strings.Join(updates, ", ") + `)
-                || case when not step.stamp and (step.evidence->>'commits_read')::boolean
-                    then jsonb_build_object('commit_keys_head', excluded.commit_keys_head, 'commit_keys_base', excluded.commit_keys_base,
-                        'commit_keys_version', excluded.commit_keys_version,
-                        'commit_keys', to_jsonb(coalesce(stored.commit_keys, '{}'::text[]) || coalesce(excluded.commit_keys, '{}'::text[])),
-                        'commit_trailer_keys', to_jsonb(coalesce(stored.commit_trailer_keys, '{}'::text[]) || coalesce(excluded.commit_trailer_keys, '{}'::text[]))) else '{}'::jsonb end
             else laid.held end,
         case when (not laid.found or (` + guard + `)) and not step.stamp then step.evidence else laid.evidence end,
         case when (not laid.found or (` + guard + `)) and not step.stamp and excluded.attribution_complete
-            then laid.followed || jsonb_build_array(excluded.issue_key) else laid.followed end
+            then laid.followed || jsonb_build_array(excluded.issue_key) else laid.followed end,
+        case when (not laid.found or (` + guard + `)) and not step.stamp and (step.evidence->>'commits_read')::boolean
+            then laid.read_keys || array(select jsonb_array_elements_text((step.evidence->'inputs'->'CommitKeys') || (step.evidence->'inputs'->'CommitTrailerKeys')))
+            else laid.read_keys end
     from item_laid laid
     join item_answer_steps step on step.place = laid.next_place
     cross join lateral jsonb_to_record(laid.held) as stored(` + itemHeadRecordColumns + `)
@@ -332,7 +318,7 @@ func itemAnswerRelations() string {
 func itemAnswerClaimSources(repo, number string) itemClaimSources {
 	return itemClaimSources{
 		repo: repo, number: number, heads: "item_effective_heads", deliveries: "item_effective_deliveries",
-		saved: "item_effective_saved", words: "item_answer_words",
+		saved: "item_effective_saved", words: "item_answer_words", readKeys: "item_final_answers",
 	}
 }
 

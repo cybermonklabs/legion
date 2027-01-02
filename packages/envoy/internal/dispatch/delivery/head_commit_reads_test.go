@@ -46,8 +46,8 @@ func headReadCommit(sha, message string) map[string]any {
 func storedCommitKeysAt(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) []string {
 	t.Helper()
 	var keys []string
-	err := pool.QueryRow(ctx, `select coalesce(commit_keys, '{}') from pull_request_heads
-		where repo = 'acme/gadgets' and number = $1 and commit_keys_head = $2`, number, head).Scan(&keys)
+	err := pool.QueryRow(ctx, `select `+itemReadingKeys+` from pull_request_items i
+		where i.repo = 'acme/gadgets' and i.number = $1 and i.commit_reading_head = $2`, number, head).Scan(&keys)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -447,14 +447,14 @@ func TestAnIntakeCommitReadStoresNothingItsBaseCannotName(t *testing.T) {
 	if got := readHead(t, ctx, pool, "acme/gadgets", number); creditedTo(got.IssueKey) != own {
 		t.Fatalf("#%d after its first event is credited to %q, want %s, which the list it read names", number, creditedTo(got.IssueKey), own)
 	}
-	var keys []string
-	var base, digest *string
-	if err := pool.QueryRow(ctx, `select commit_keys, commit_keys_base, read_inputs_digest from pull_request_heads
-		where repo = 'acme/gadgets' and number = $1`, number).Scan(&keys, &base, &digest); err != nil {
+	var head, digest *string
+	if err := pool.QueryRow(ctx, `select i.commit_reading_head, h.read_inputs_digest
+		from pull_request_heads h join pull_request_items i on i.repo = h.repo and i.number = h.number
+		where h.repo = 'acme/gadgets' and h.number = $1`, number).Scan(&head, &digest); err != nil {
 		t.Fatalf("read what #%d stores of its read: %v", number, err)
 	}
-	if keys != nil || base != nil {
-		t.Errorf("the intake stored the keys %v under base %v, want none: its list names no base", keys, base)
+	if head != nil {
+		t.Errorf("the intake stored a reading of %s, want none: its list names no base", *head)
 	}
 	if digest == nil || *digest != "" {
 		t.Errorf("the intake stored the read inputs %v, want the mark that stands for none: a digest keeps the next event, and none reads as a row written before digests", digest)

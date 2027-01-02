@@ -179,11 +179,7 @@ begin
             union all
             select i.repo, i.number, key
             from pulls join public.pull_request_items i on i.repo = pulls.repo and i.number = pulls.number
-            cross join lateral unnest(i.own_issue_keys) key
-            union all
-            select pulls.repo, pulls.number, key
-            from pulls join public.pull_request_heads h on regexp_replace(lower(h.repo), '\.git$', '') = pulls.repo and h.number = pulls.number
-            cross join lateral unnest(coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])) key
+            cross join lateral unnest(i.own_issue_keys || ` + itemReadingKeys + ` || ` + itemReadingTrailerKeys + `) key
             union all
             select pulls.repo, pulls.number, key
             from pulls join public.delivery_pull_requests d on regexp_replace(lower(d.repo), '\.git$', '') = pulls.repo and d.number = pulls.number

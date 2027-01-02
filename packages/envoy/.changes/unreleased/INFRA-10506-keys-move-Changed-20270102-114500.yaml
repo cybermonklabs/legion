@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The issue keys that the commits of a pull request name, with the commit and the base that they were read for, stand in `pull_request_items` (`commit_reading_head` and four more columns). `pull_request_heads` keeps its five columns equal for the release before, until a later release deletes them.
+time: 2027-01-02T11:45:00Z
+custom:
+  Issue: INFRA-10506

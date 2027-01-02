@@ -549,18 +549,21 @@ func TestItemClaimsFollowChangedAnswerWordsWithoutChangingTheHeadFold(t *testing
 func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 	t.Parallel()
 	const number = 894
-	const head = `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title,
-			commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version)
-		values ($1, $2, 'first', 'work', 'main', 'open', 'Work', $3, '{}', 'first', 'main', $4)`
+	storeHead := func(t *testing.T, rig *itemProtectionRig, keys ...string) {
+		t.Helper()
+		claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title)
+			values ($1, $2, 'first', 'work', 'main', 'open', 'Work')`, gadgetsRepo, number)
+		storeKeysOfTheCommits(t, rig.pool, gadgetsRepo, number, keys...)
+	}
 	for _, tc := range []struct {
 		name  string
 		store func(*testing.T, *itemProtectionRig)
 	}{
 		{"a key of the stored head's list", func(t *testing.T, rig *itemProtectionRig) {
-			claimMarkExec(t, rig.pool, head, gadgetsRepo, number, []string{hiddenIssue}, attributiontext.Version)
+			storeHead(t, rig, hiddenIssue)
 		}},
 		{"a key of a commit that an event brought", func(t *testing.T, rig *itemProtectionRig) {
-			claimMarkExec(t, rig.pool, head, gadgetsRepo, number, []string{}, attributiontext.Version)
+			storeHead(t, rig)
 			claimMarkExec(t, rig.pool, `select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, number)
 			claimMarkExec(t, rig.pool, `update pull_request_items i set own_inputs = jsonb_build_object('version', $3::integer, 'head_sha', h.head_sha,
 					'base_ref', h.base_ref, 'head_ref', h.head_ref, 'title', h.title, 'read_inputs_digest', h.read_inputs_digest,

@@ -9,7 +9,7 @@ import (
 )
 
 type itemClaimSources struct {
-	repo, number, heads, deliveries, saved, words string
+	repo, number, heads, deliveries, saved, words, readKeys string
 }
 
 func storedItemClaimSources(repo, number string) itemClaimSources {
@@ -35,14 +35,16 @@ var (
         and jsonb_typeof(s.own_inputs->'inputs'->'CommitKeys') = 'array'
         and jsonb_typeof(s.own_inputs->'inputs'->'CommitTrailerKeys') = 'array'`
 
-	itemClaimHeadColumns = `h.repo, h.number, h.head_sha, h.base_ref, h.head_ref, h.title, h.read_inputs_digest, h.issue_key, h.attribution_source,
-        h.commit_keys, h.commit_trailer_keys, coalesce(` + itemClaimCommitsCurrent + `, false) as commits_current`
+	itemClaimHeadColumns = `h.repo, h.number, h.head_sha, h.base_ref, h.head_ref, h.title, h.read_inputs_digest, h.issue_key, h.attribution_source`
+)
 
-	itemClaimCommitsCurrent = `h.commit_keys_head = h.head_sha and h.commit_keys_base = h.base_ref and h.commit_keys_version = ` + strconv.Itoa(attributiontext.Version)
+const (
+	itemReadingKeys        = `public.pull_request_item_reading_list(i.commit_reading_head, i.commit_reading_keys, i.own_inputs, 'CommitKeys')`
+	itemReadingTrailerKeys = `public.pull_request_item_reading_list(i.commit_reading_head, i.commit_reading_trailer_keys, i.own_inputs, 'CommitTrailerKeys')`
 )
 
 func pullRequestItemClaimsQuery(source itemClaimSources) string {
-	words, incomplete, incompleteCited := "", "", ""
+	words, incomplete, incompleteCited, readKeys := "", "", "", ""
 	if source.words != "" {
 		words = `
     union all
@@ -60,6 +62,13 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
         union all
         select w.cited_issues, false from ` + source.words + ` w cross join norm n
         where regexp_replace(lower(w.repo), '\.git$', '') = n.repo and w.number = ` + source.number + ` and not w.complete`
+	}
+	if source.readKeys != "" {
+		readKeys = `
+    union all
+    select a.read_keys, '{}'::text[], null::boolean, null::boolean, false
+    from ` + source.readKeys + ` a cross join norm n
+    where regexp_replace(lower(a.repo), '\.git$', '') = n.repo and a.number = ` + source.number
 	}
 	return `with norm as (
     select lower(` + source.repo + `) as repo
@@ -80,13 +89,15 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     from ` + source.saved + ` s cross join norm n
     where s.repo = n.repo and s.number = ` + source.number + ` and ` + itemClaimInputsWhole + `
 ), kept as materialized (
-    select i.own_issue_keys, i.own_cited_issues, i.own_claims_unread as unread, i.own_words_unread as words_unread, true as observed
+    -- GitHub cuts a long list of commits off. So until the head that stands was read whole, a push takes back no key that an
+    -- older commit named.
+    select i.own_issue_keys || ` + itemReadingKeys + ` || ` + itemReadingTrailerKeys + ` as own_issue_keys, i.own_cited_issues, i.own_claims_unread as unread, i.own_words_unread as words_unread, true as observed
     from public.pull_request_items i cross join norm n
     where i.repo = n.repo and i.number = ` + source.number + `
     union all
     select m.own_issue_keys, m.own_cited_issues, m.own_unread, m.own_words_unread, m.head_sha is not null
     from public.pull_request_item_claim_marks m cross join norm n
-    where m.repo = n.repo and m.number = ` + source.number + `
+    where m.repo = n.repo and m.number = ` + source.number + readKeys + `
 ), words as materialized (
     select false as present, d.url, d.attribution_title_keys as title_keys, d.attribution_cited_issues as cited_issues,
         d.attribution_branch_keys as branch_keys, d.attribution_commit_keys as commit_keys,
@@ -185,12 +196,7 @@ func pullRequestItemClaimsQuery(source itemClaimSources) string {
     from heads h
     cross join decision dec
     cross join lateral public.pull_request_item_named_keys(h.head_ref, h.title) ak
-    -- GitHub cuts a long list of commits off. So until the head that stands was read whole, a push takes back no key that an
-    -- older commit named.
-    cross join lateral unnest(
-        coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
-        || coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[])
-    ) k(key)
+    cross join lateral unnest(coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])) k(key)
     where not dec.words_present
     union
     select k.key

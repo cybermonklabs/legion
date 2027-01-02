@@ -167,8 +167,8 @@ func TestTheLocksTakenFirstHoldTheKeysThatAWholeReadHides(t *testing.T) {
 	for name, names := range map[string]string{
 		"a mark":                            `insert into pull_request_item_claim_marks (repo, number, own_issue_keys) values ($1, $2, array[$3::text])`,
 		"the item":                          `update pull_request_items set own_issue_keys = array[$3::text] where repo = $1 and number = $2`,
-		"a commit of the head":              `update pull_request_heads set commit_keys = array[$3::text] where repo = $1 and number = $2`,
-		"the trailer of a commit":           `update pull_request_heads set commit_trailer_keys = array[$3::text] where repo = $1 and number = $2`,
+		"a commit of the head":              `select store_pull_request_commit_keys(repo, number, head_sha, base_ref, array[$3::text], '{}', 1) from pull_request_heads where repo = $1 and number = $2`,
+		"the trailer of a commit":           `select store_pull_request_commit_keys(repo, number, head_sha, base_ref, '{}', array[$3::text], 1) from pull_request_heads where repo = $1 and number = $2`,
 		"the title of an unread delivery":   `update delivery_pull_requests set title = $3::text || ': work', attribution_head_repo = null where repo = $1 and number = $2`,
 		"the commits of an unread delivery": `update delivery_pull_requests set attribution_commit_keys = array[$3::text], attribution_head_repo = null where repo = $1 and number = $2`,
 	} {

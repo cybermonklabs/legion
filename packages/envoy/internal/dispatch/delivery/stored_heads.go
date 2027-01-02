@@ -555,7 +555,9 @@ const upsertHeadAppliesRepositoryObservation = `(excluded.verified_head_reposito
 	 stored.verified_repository_pull_repository_id, stored.verified_repository_pull_request_id)))`
 
 var upsertHeadQuery = `
-	with written as (insert into pull_request_heads as stored (
+	with before as materialized (
+		select pull_repository_id, pull_request_id from pull_request_heads where lower(repo) = lower($1) and number = $2
+	), written as (insert into pull_request_heads as stored (
 		repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
 		title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, head_before_sha,
 		attribution_complete, read_via, facts_at, pull_repository_id, pull_request_id,
@@ -612,11 +614,6 @@ var upsertHeadQuery = `
 			then excluded.verified_repository_pull_request_id else stored.verified_repository_pull_request_id end,
 		pull_request_author = case when ` + upsertHeadRecreatedRepo + ` then excluded.pull_request_author
 			else coalesce(stored.pull_request_author, excluded.pull_request_author) end,
-		commit_keys_head = case when ` + upsertHeadRecreatedRepo + ` then null else stored.commit_keys_head end,
-		commit_keys_base = case when ` + upsertHeadRecreatedRepo + ` then null else stored.commit_keys_base end,
-		commit_keys = case when ` + upsertHeadRecreatedRepo + ` then null else stored.commit_keys end,
-		commit_trailer_keys = case when ` + upsertHeadRecreatedRepo + ` then null else stored.commit_trailer_keys end,
-		commit_keys_version = case when ` + upsertHeadRecreatedRepo + ` then null else stored.commit_keys_version end,
 		base_sha = case when ` + upsertHeadKeepsBase + ` then stored.base_sha else excluded.base_sha end,
 		base_sha_head = case when ` + upsertHeadKeepsBase + ` then stored.base_sha_head else excluded.base_sha_head end,
 		base_sha_ref = case when ` + upsertHeadKeepsBase + ` then stored.base_sha_ref else excluded.base_sha_ref end,
@@ -628,9 +625,15 @@ var upsertHeadQuery = `
 			else stored.head_before_sha end
 	where ` + upsertHeadGuard + `
 	returning issue_key, $12::timestamptz is not null and stored.checked_at is null and ` + upsertHeadLaterMark + ` as marked)
-	select exists (select from written), coalesce((select marked from written), false), (select issue_key from written)`
+	select exists (select from written), coalesce((select marked from written), false), (select issue_key from written),
+		exists (select from before stored where ` + upsertHeadRecreatedRepo + `)`
 
-func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) (applied, marked bool, issue *string, err error) {
+type headRowWritten struct {
+	applied, marked, recreated bool
+	issue                      *string
+}
+
+func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) (headRowWritten, error) {
 	mergeCommit, mergedAt := "", (*time.Time)(nil)
 	if head.State == "merged" {
 		mergeCommit, mergedAt = head.MergeCommitSHA, head.MergedAt
@@ -646,17 +649,18 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		(head.headRepositoryDeleted && head.PullRepositoryID > 0 && head.PullRequestID > 0 && head.EventAt != nil && head.HeadSHA != "") {
 		repositoryObservation = &head.VerifiedHeadRepository
 	}
-	err = db.QueryRow(ctx, upsertHeadQuery,
+	var written headRowWritten
+	err := db.QueryRow(ctx, upsertHeadQuery,
 		head.Repo, head.Number, head.HeadSHA, head.HeadRef, head.BaseRef, head.State,
 		head.IssueKey, head.AttributionSource, head.Title, head.URL, head.EventAt, head.CheckedAt,
 		head.AttributionComplete, credited, mergeCommit, mergedAt, head.FromEvent, head.Before, head.ReadVia,
 		head.PullRepositoryID, head.PullRequestID, repositoryObservation, head.PullRequestAuthor, baseSHA,
 		head.HeldRepositoryID, head.unreadMarks, uncredited, head.eventOnly, taskMergeObservedAt(ctx, head),
-	).Scan(&applied, &marked, &issue)
+	).Scan(&written.applied, &written.marked, &written.issue, &written.recreated)
 	if err != nil {
-		return false, false, nil, fmt.Errorf("store the head of %s#%d: %w", head.Repo, head.Number, err)
+		return headRowWritten{}, fmt.Errorf("store the head of %s#%d: %w", head.Repo, head.Number, err)
 	}
-	return applied, marked, issue, nil
+	return written, nil
 }
 
 var stampPullRequestHeadChecked = stampPullRequestHeadCheckedAs("")
@@ -739,23 +743,20 @@ func readCommitKeys(at commitHead, messages []string) *headCommitKeys {
 	return &headCommitKeys{head: at.sha, base: at.base, commitKeys: commitKeys{keys: attributiontext.Keys(messages...), trailerKeys: commitTrailerKeys(messages)}}
 }
 
-const storeCommitKeys = `
-	update pull_request_heads set commit_keys_head = $3, commit_keys_base = $4, commit_keys = $5, commit_trailer_keys = $6,
-		commit_keys_version = $7
-	where repo = $1 and number = $2 and head_sha = $3 and base_ref = $4`
+const (
+	storeCommitKeys  = `select store_pull_request_commit_keys($1, $2, $3, $4, $5, $6, $7)`
+	forgetCommitKeys = `select store_pull_request_commit_keys($1, $2, null, null, null, null, null)`
+)
 
 const storeReadInputs = `update pull_request_heads set read_inputs_digest = $3 where repo = $1 and number = $2`
 
 func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, number int, head, base string, pullID int64) (*commitKeys, error) {
 	var keys commitKeys
 	err := db.QueryRow(ctx, `
-		select h.commit_keys, h.commit_trailer_keys, exists (
-			select from pull_request_items i
-			where i.repo = $6 and i.number = h.number and i.own_inputs->>'head_sha' = $3 and i.own_inputs->>'base_ref' = $4
-				and (i.own_inputs->>'version')::integer = $5 and i.own_inputs->'inputs'->'CommitKeys' = to_jsonb(h.commit_keys)
-				and i.own_inputs->'inputs'->'CommitTrailerKeys' = to_jsonb(h.commit_trailer_keys)
-		) from pull_request_heads h
-		where lower(h.repo) = lower($1) and h.number = $2 and h.commit_keys_head = $3 and h.commit_keys_base = $4 and h.commit_keys_version = $5
+		select `+itemReadingKeys+`, `+itemReadingTrailerKeys+`, i.commit_reading_keys is null
+		from pull_request_heads h join pull_request_items i on i.repo = $6 and i.number = h.number
+		where lower(h.repo) = lower($1) and h.number = $2
+			and i.commit_reading_head = $3 and i.commit_reading_base = $4 and i.commit_reading_version = $5
 			and not `+anotherPullRequest("h.pull_request_id", "$7::bigint")+`
 		order by h.repo limit 1`, repoFull, number, head, base, attributiontext.Version, refs.RepoKey(repoFull), pullID).Scan(&keys.keys, &keys.trailerKeys, &keys.whole)
 	switch {

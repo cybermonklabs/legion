@@ -205,12 +205,14 @@ func TestTheWordsOfOnePullRequestTakeABoundedNumberOfLocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	claimMarkExec(t, tx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, commit_keys, commit_trailer_keys)
-		select $1, $2, 'first', 'work', 'main', 'open', 'Work', array(select 'GDGT-' || n from generate_series(1000, 999 + $3::integer) n), '{}'`, gadgetsRepo, number, named)
-	cited := make([]string, named)
+	claimMarkExec(t, tx, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title)
+		values ($1, $2, 'first', 'work', 'main', 'open', 'Work')`, gadgetsRepo, number)
+	listed, cited := make([]string, named), make([]string, named)
 	for index := range cited {
+		listed[index] = fmt.Sprintf("GDGT-%d", index+1000)
 		cited[index] = fmt.Sprintf("https://github.com/acme/cited/issues/%d", index+1)
 	}
+	storeKeysOfTheCommits(t, tx, gadgetsRepo, number, listed...)
 	citingDelivery(t, tx, number, cited)
 	claimMarkExec(t, tx, `select settle_pull_request_item_claim_marks($1, $2)`, gadgetsRepo, number)
 	var keys, addresses int

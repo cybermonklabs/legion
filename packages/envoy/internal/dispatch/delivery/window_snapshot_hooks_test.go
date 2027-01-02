@@ -79,7 +79,7 @@ func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
 		name          string
 		bot           bool
 		before, after cutPull
-		clear         string
+		clear         []string
 		refresh       bool
 		prior         *cutEvent
 		event         *cutEvent
@@ -234,7 +234,9 @@ func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
 			if got := verdictOf(w.peerVerdict(t)); got != cutFree {
 				t.Fatalf("setup: #30 before #20's event is %s, want free", got)
 			}
-			w.clear(t, row.clear)
+			for _, statement := range row.clear {
+				w.h.Exec(statement, cutRepo, 20)
+			}
 			w.show(row.after)
 			if row.refresh {
 				if err := w.h.Attributor.RefreshPullRequestHead(t.Context(), w.h.Store.Pool, w.h.GitHubClient(), nil, nil, cutRepo, 20, time.Now()); err != nil {
@@ -472,17 +474,9 @@ func (w *cutWindow) peerWrites() (posts, patches int) {
 	return posts, patches
 }
 
-func (w *cutWindow) clear(t *testing.T, columns string) {
-	t.Helper()
-	if columns == "" {
-		return
-	}
-	w.h.Exec(`update pull_request_heads set `+columns+` where repo = $1 and number = 20`, cutRepo)
-}
-
-const (
-	clearKeys          = "commit_keys_head = null, commit_keys_base = null, commit_keys = null, commit_trailer_keys = null"
-	clearKeysAndInputs = clearKeys + ", read_inputs_digest = null"
+var (
+	clearKeys          = []string{forgetCommitKeys}
+	clearKeysAndInputs = []string{forgetCommitKeys, `update pull_request_heads set read_inputs_digest = null where repo = $1 and number = $2`}
 )
 
 type cutVerdict struct {

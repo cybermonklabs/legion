@@ -341,13 +341,13 @@ func TestAStoredPullRequestsUnreadWordsAreNotReadAsNamingNobody(t *testing.T) {
 		}
 		var complete, holds bool
 		if err := rig.pool.QueryRow(rig.ctx, `
-			select attribution_complete and coalesce(read_inputs_digest, '') <> '',
-				num_nonnulls(commit_keys_head, commit_keys_base, commit_keys, commit_trailer_keys, commit_keys_version) > 0
-			from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&complete, &holds); err != nil {
-			t.Fatalf("read what the head row holds of its commits: %v", err)
+			select h.attribution_complete and coalesce(h.read_inputs_digest, '') <> '', i.commit_reading_head is not null
+			from pull_request_heads h left join pull_request_items i on i.repo = h.repo and i.number = h.number
+			where h.repo = $1 and h.number = $2`, gadgetsRepo, number).Scan(&complete, &holds); err != nil {
+			t.Fatalf("read what is stored of the commits: %v", err)
 		}
 		if read := listed.Load()+compared.Load() > 0; !complete || holds != read {
-			t.Fatalf("the refresh listed the commits %d times and compared them %d, and the row is a complete read: %t, that holds their keys: %t",
+			t.Fatalf("the refresh listed the commits %d times and compared them %d, and the row is a complete read: %t, whose item holds their keys: %t",
 				listed.Load(), compared.Load(), complete, holds)
 		}
 

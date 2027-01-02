@@ -83,6 +83,7 @@ var ownerRunFunctions = []string{
 	"priority_members_recompute",
 	"pull_request_former_heads_to_items",
 	"pull_request_heads_left_commits",
+	"pull_request_heads_reading_to_item",
 	"pull_request_item_heads_same_commit",
 	"pull_request_item_heads_to_former",
 	"refs_grammar_owe_ask_scope",
