@@ -29,7 +29,7 @@ var priority = resource.Kind[displaymodel.Priority]{
 }
 
 var (
-	List = resource.List[PrioritiesQuery, PrioritiesV2](Operations, priority,
+	List = resource.List[ListInput, PrioritiesV2](Operations, priority,
 		"The live priorities in rank order, each beside the work that advances it, and the two faults of that work. "+
 			"limit=0 answers no priority and, without include, the faults' counts alone.")
 
@@ -52,50 +52,57 @@ var (
 	changedSinceRead = apicode.Refusal{Condition: apicode.PriorityWrittenSinceRead, Code: apicode.PriorityChanged}
 )
 
-type PrioritiesQuery struct {
-	routing.PageQuery `dispatch:"private"`
-	Project           []string `query:"project" description:"Counts the work and the faults of these projects alone. It leaves out no priority."`
-	Include           []string `query:"include,comma" enum:"fault_issues" description:"fault_issues adds to each fault its issues."`
+// ListInput is what a request for the list names.
+type ListInput struct {
+	routing.Chain
+	resource.Page
+	Filters
+}
+
+// Filters are the priorities' own part of that request.
+type Filters struct {
+	Project []string `query:"project,explode" doc:"Counts the work and the faults of these projects alone. It leaves out no priority."`
+	Include []string `query:"include" enum:"fault_issues" doc:"fault_issues adds to each fault its issues."`
 }
 
 type PrioritiesV2 struct {
 	dispatchwire.Page[displaymodel.PriorityRow] `dispatch:"private"`
 
-	WorkUnderNoPriority WorkUnderNoPriorityV2 `json:"work_under_no_priority" description:"The open issues in flight (in_progress, testing, needs_review, retro) that advance no live priority."`
-	PriorityWorkParked  PriorityWorkParkedV2  `json:"priority_work_parked" description:"The open issues in backlog or icebox that state a live priority of their own, one that no issue above them has."`
-	Empty               string                `json:"empty,omitempty" description:"Why the list is empty, where no priority is live."`
+	WorkUnderNoPriority WorkUnderNoPriorityV2 `json:"work_under_no_priority" doc:"The open issues in flight (in_progress, testing, needs_review, retro) that advance no live priority."`
+	PriorityWorkParked  PriorityWorkParkedV2  `json:"priority_work_parked" doc:"The open issues in backlog or icebox that state a live priority of their own, one that no issue above them has."`
+	Empty               string                `json:"empty,omitempty" doc:"Why the list is empty, where no priority is live."`
 }
 
 type WorkUnderNoPriorityV2 struct {
 	Count     int                    `json:"count"`
 	ByProject *map[string]int        `json:"by_project,omitempty"`
-	Issues    *[]model.PriorityIssue `json:"issues,omitempty" description:"The newest 50."`
+	Issues    *[]model.PriorityIssue `json:"issues,omitempty" doc:"The newest 50."`
 }
 
 type PriorityWorkParkedV2 struct {
 	Count      int                    `json:"count"`
-	ByPriority *map[string]int        `json:"by_priority,omitempty" description:"An issue that states two priorities counts under each."`
-	Issues     *[]model.PriorityIssue `json:"issues,omitempty" description:"The newest 50."`
+	ByPriority *map[string]int        `json:"by_priority,omitempty" doc:"An issue that states two priorities counts under each."`
+	Issues     *[]model.PriorityIssue `json:"issues,omitempty" doc:"The newest 50."`
 }
 
 type CreatePriorityInput struct {
-	ID          string       `json:"id" maxLength:"200" pattern:"^([a-z0-9]+(-[a-z0-9]+)*)?$" description:"Any slug but none and any. Without one, the title written as a slug, cut at the end of a word; a title that gives no slug takes priority- and the first 12 hex digits of its SHA-256."`
-	Title       string       `json:"title" required:"true" minLength:"1" maxLength:"1000" description:"Counted in UTF-16 units, as an issue's title is, without the space around it."`
-	Description string       `json:"description" description:"Markdown of any length."`
+	ID          string       `json:"id" maxLength:"200" doc:"A slug, which is words of a to z and 0 to 9 with a hyphen between them, but not none or any. Without one, the title written as a slug, cut at the end of a word; a title that gives no slug takes priority- and the first 12 hex digits of its SHA-256."`
+	Title       string       `json:"title" required:"true" minLength:"1" maxLength:"1000" doc:"Counted in UTF-16 units, as an issue's title is, without the space around it."`
+	Description string       `json:"description" doc:"Markdown of any length."`
 	Owner       string       `json:"owner"`
-	Actor       *model.Actor `json:"actor" description:"The session that writes, for a caller with a bearer token."`
+	Actor       *model.Actor `json:"actor" doc:"The session that writes, for a caller with a bearer token."`
 }
 
 type PatchPriorityInput struct {
-	Title       *string                `json:"title" minLength:"1" maxLength:"1000" description:"Counted in UTF-16 units, as an issue's title is, without the space around it."`
-	Description *string                `json:"description" description:"Markdown of any length."`
+	Title       *string                `json:"title" minLength:"1" maxLength:"1000" doc:"Counted in UTF-16 units, as an issue's title is, without the space around it."`
+	Description *string                `json:"description" doc:"Markdown of any length."`
 	Owner       *string                `json:"owner"`
-	Rank        *wire.RankInput        `json:"rank" description:"The new place in the order, by one live neighbour or both."`
-	Expected    *PatchPriorityExpected `json:"expected" description:"What the edit started from. The write goes ahead only where the priority still holds it, and is 409 PRIORITY_CHANGED, with the values of now, where it does not. The compare and the write are one step, so no other write comes between them. Without it, the write goes over whatever is stored."`
-	Actor       *model.Actor           `json:"actor" description:"The session that writes, for a caller with a bearer token."`
+	Rank        *wire.RankInput        `json:"rank" doc:"The new place in the order, by one live neighbour or both."`
+	Expected    *PatchPriorityExpected `json:"expected" doc:"What the edit started from. The write goes ahead only where the priority still holds it, and is 409 PRIORITY_CHANGED, with the values of now, where it does not. The compare and the write are one step, so no other write comes between them. Without it, the write goes over whatever is stored."`
+	Actor       *model.Actor           `json:"actor" doc:"The session that writes, for a caller with a bearer token."`
 }
 
 type PatchPriorityExpected struct {
-	Title       json.RawMessage `json:"title" description:"A string, or a list of the strings that the write may go over. Only beside a title."`
-	Description json.RawMessage `json:"description" description:"As title. Only beside a description."`
+	Title       json.RawMessage `json:"title" doc:"A string, or a list of the strings that the write may go over. Only beside a title."`
+	Description json.RawMessage `json:"description" doc:"As title. Only beside a description."`
 }

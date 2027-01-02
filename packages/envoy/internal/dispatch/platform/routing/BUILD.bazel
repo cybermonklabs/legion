@@ -21,6 +21,7 @@ go_library(
         "parameters.go",
         "path_form.go",
         "patterns.go",
+        "plain.go",
         "policy.go",
         "problem.go",
         "query.go",
@@ -75,5 +76,21 @@ go_test(
         "//packages/envoy/internal/logtest",
         "@com_github_danielgtaylor_huma_v2//:huma",
         "@com_github_danielgtaylor_huma_v2//adapters/humago",
+    ],
+)
+
+go_test(
+    name = "plain_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "plain2_test.go",
+        "plain_decoded_test.go",
+        "plain_test.go",
+    ],
+    deps = [
+        ":routing",
+        "//packages/envoy/internal/dispatch/app/humaconfig",
+        "@com_github_danielgtaylor_huma_v2//:huma",
     ],
 )
