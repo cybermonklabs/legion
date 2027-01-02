@@ -297,9 +297,9 @@ func (s *Store) SkipMergedFailurePost(ctx context.Context, id int64, index int) 
 		set failure_plan=(failure_plan-'attempted_at') || jsonb_build_object('posted',$2::int+1)
 		where id=$1 and action in ('merge','success_posted') and confirmed_at is null
 		and coalesce((failure_plan->>'posted')::int,0)=$2
-		and exists (select 1 from jsonb_array_elements(layers) layer
-			where layer->>'head' = (failure_plan->'heads')->>$2::int
-			and ((layer->>'observed_merged')::boolean or layer->>'commit' <> ''))`, id, index)
+		and exists (select 1 from jsonb_array_elements(layers) l
+			where l->>'head' = (failure_plan->'heads')->>$2::int
+			and `+layerMerged+`)`, id, index)
 	return oneRow(tag, err, fmt.Sprintf("merge %d cannot skip failure post %d without a recorded merge", id, index))
 }
 
@@ -481,12 +481,14 @@ func (s *Store) MergedHeads(ctx context.Context, repo string, heads []string) ([
 	rows, err := s.pool.Query(ctx, `select distinct l->>'head'
 		from merge_bot_merges a cross join lateral jsonb_array_elements(a.layers) l
 		where a.repo=$1 and l->>'head'=any($2::text[])
-		and ((l->>'observed_merged')::boolean or l->>'commit'<>'')`, repo, heads)
+		and `+layerMerged, repo, heads)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
+
+const layerMerged = `((l->>'observed_merged')::boolean or l->>'commit'<>'')`
 
 func (s *Store) TopHeadMovedAfter(ctx context.Context, repo string, number int, currentHead string, cutoff time.Time) (bool, error) {
 	var found bool

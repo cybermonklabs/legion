@@ -234,7 +234,7 @@ func writeRouteServerConf(t *testing.T, r *clusteredHubRender, dir, routeHost st
 
 func routeServerArgs(t *testing.T, r *clusteredHubRender, dir, host string, client, monitor int) []string {
 	t.Helper()
-	return append(podArgs(t, stringList(t, r.container(t, "nats")["args"]), map[string]string{"/etc/nats-config/": dir + "/"}),
+	return append(r.startArgs(t, dir, dir, r.release+"-0", nil),
 		"-a", host, "-p", strconv.Itoa(client), "-m", strconv.Itoa(monitor), "-P", filepath.Join(dir, "nats.pid"))
 }
 

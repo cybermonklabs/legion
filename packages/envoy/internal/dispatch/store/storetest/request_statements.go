@@ -12,7 +12,6 @@ import (
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // RequestStatements holds the statements that request pools sent as store.RequestRole: each text once, with the
@@ -58,7 +57,7 @@ func observeRequests() {
 			return
 		}
 		if processStatements.add(ctx, sql, args) {
-			if route := store.RouteOf(ctx); route != "" {
+			if route := routeOf(ctx); route != "" {
 				noteRoute(route, true)
 			}
 		}
@@ -109,7 +108,7 @@ func (s *RequestStatements) add(ctx context.Context, sql string, args []any) boo
 			changed = true
 		}
 	}
-	if route := store.RouteOf(ctx); route != "" && !slices.Contains(statement.routes, route) {
+	if route := routeOf(ctx); route != "" && !slices.Contains(statement.routes, route) {
 		statement.routes = append(statement.routes, route)
 		changed = true
 	}

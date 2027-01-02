@@ -60,9 +60,6 @@ const SHARED_TREE_PAIRS: readonly string[] = [
   "AskOptionWithTrees.label",
   "AskResolutionWithTrees.reason",
   "BlockPinRead.text",
-  "BroadcastCreated.body",
-  "BroadcastRead.body",
-  "BroadcastSummary.body",
   "Candidate.first_line",
   "CheckResult.observed",
   "CommentWithTrees.body",
@@ -128,6 +125,7 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
   "AskThreadRow.question",
   "AskWithTrees.question",
   "CheckBlock.text",
+  "CreatedAsk.question",
   "InboxRow.question",
   "IssueAskRow.question",
   "IssueOpenAsk.question",
@@ -143,23 +141,26 @@ const V1_ONLY_TREE_PAIRS: readonly string[] = [
 
 const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "AgentMessageV2.body",
+  "ArtifactReadV2.markdown",
   "ArtifactReferenceV2.excerpt",
   "ArtifactV2.markdown",
-  "AskCreatedV2.question",
-  "AskCreatedV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
   "AskEditV2.question",
   "AskThreadV2.question",
   "AskV2.question",
   "AskWriteV2.question",
-  "AskWriteV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
   "AttemptPlanTaskWithTrees.role_prompt",
   "AttemptPlanTaskWithTrees.text",
+  "BroadcastCreated.body",
+  "BroadcastRead.body",
+  "BroadcastSummary.body",
   "CheckV2.text",
   "CommentBodyBlockV2.text",
   "CommentBodyV2.body",
   "CommentReadV2.body",
   "CommentThreadLogItemV2.body",
   "CommentWriteResponseWithWriteAdvice.body",
+  "CreatedAskV2.question",
+  "CreatedAskV2WithWriteAdviceOrSuggestionsOnlyAdvice.question",
   "GoingRequest.words",
   "GoingRunWithPlan.words",
   "IssueMessageResponseWithWriteAdvice.body",
@@ -177,6 +178,7 @@ const V2_ONLY_TREE_PAIRS: readonly string[] = [
   "MessageReadV2.body",
   "MessageThreadLogItemV2.body",
   "MessageThreadV2.body",
+  "MyThreadV2.subject",
   "PostCorrectionV2.body",
   "ReferenceRowV2.name",
   "ReferenceSummaryRowV2.name",
@@ -1003,7 +1005,7 @@ describe("every committed recording answers what the generated contract declares
     const pointer = schemaPointer(v2.id, "/api/v2/projects/{key}/issues", "get", "200");
     const page = ajv.getSchema(pointer);
     expect(page, pointer).toBeDefined();
-    expect(page?.({ items: [], limit: 50, offset: 0, total: 0 })).toBe(true);
+    expect(page?.({ items: [], limit: 50, offset: 0, total: 0, next: null })).toBe(true);
     expect(page?.({ items: [] })).toBe(false);
   });
 

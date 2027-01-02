@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  Search takes an ask block out of a document's, a file's or an issue's text as the reader of
+  stored documents reads it: from its opening line, with or without attributes, to the line that
+  closes it, also in a quote or a list item. It stopped at the next three colons anywhere, so an
+  ask whose question quoted `:::` or `:::ask{…}` left the rest of its question and options in the
+  text that search indexes, that the related-item and near-copy checks compare and that the
+  reranker reads, an ask of four colons left the agent's reading inside it, an ask with no
+  attributes stayed whole, and a sentence or a fenced code block that showed an opening lost its
+  words up to the next three colons. The reranker reads the new rule at once. What search has
+  stored for an issue, a document or a file takes the new rule when it is next saved, so one that
+  nobody saves again keeps the earlier rule in search, with no end date. The vectors stored with
+  each version and the keyword history keep the earlier rule.
+time: 2027-01-01T15:50:45Z
+custom:
+    Issue: INFRA-5540-search-ask-end

@@ -1579,9 +1579,10 @@
       "status": "completed",
       "endedAt": 1794614358860,
       "isError": false,
-      "output": "No files changed.",
+      "output": "No files changed.\n[image]",
       "toolCallId": "custom-call",
-      "toolName": "apply_patch"
+      "toolName": "apply_patch",
+      "imagesOmitted": 1
     },
     "seq": 1794614360000074,
     "v": 1,

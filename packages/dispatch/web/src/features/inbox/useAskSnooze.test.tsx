@@ -9,7 +9,7 @@ import { jump, onFakeClock, settle } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pickIn } from "../../__tests__/issue-picks";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
-import { answerMyInbox } from "../../__tests__/network";
+import { answerMyInbox, asInboxAnswers } from "../../__tests__/network";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -27,8 +27,8 @@ import { inboxKey, inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { writesOf } from "../writes/useWrites";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
-import { writesOf } from "../writes/write-store";
 import { sameKeyRetryNote } from "../writes/write-words";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { issueAsk } from "./inbox-fixture";
@@ -88,7 +88,7 @@ test("a read of the Inbox asked while a snooze is out waits for its answer, and 
       await settle();
     });
     await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(1));
-    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows)));
   } finally {
     hook.unmount();
     getInbox.mockRestore();
@@ -138,7 +138,7 @@ test("a read of the Inbox asked while a bulk snooze is out waits until the last 
       failed: [{ askId: "ask-2", reason: "snoozed_until is too far", stopped: false }],
     });
     await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(1));
-    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows)));
   } finally {
     hook.unmount();
     getInbox.mockRestore();
@@ -196,7 +196,7 @@ test("a read of the Inbox held behind a snooze goes on the snooze's own event, a
       await settle();
     });
     expect(getInbox.mock.calls.length).toBeGreaterThan(1);
-    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows)));
     expect(hook.result.current.write.pending).toBe(true);
 
     await act(async () => {
@@ -205,7 +205,7 @@ test("a read of the Inbox held behind a snooze goes on the snooze's own event, a
     });
     await waitFor(() => expect(hook.result.current.write.pending).toBe(false));
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(hook.result.current.inbox).toEqual(served.rows);
+    expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows));
   } finally {
     hook.unmount();
     getInbox.mockRestore();
@@ -260,7 +260,7 @@ test("a read of the Inbox held behind a bulk snooze goes once as many snooze eve
       await settle();
     });
     expect(getInbox.mock.calls.length).toBeGreaterThan(1);
-    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows)));
     expect(hook.result.current.write.pending).toBe(true);
 
     await act(async () => {
@@ -270,7 +270,7 @@ test("a read of the Inbox held behind a bulk snooze goes once as many snooze eve
     });
     expect(await submitted).toEqual({ failed: [] });
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(hook.result.current.inbox).toEqual(served.rows);
+    expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows));
   } finally {
     hook.unmount();
     getInbox.mockRestore();
@@ -324,7 +324,7 @@ test("one snooze event ends the hold of one of two snoozes out, and a read of th
       await settle();
     });
     expect(getInbox.mock.calls.length).toBeGreaterThan(1);
-    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows)));
 
     await act(async () => {
       answers.get("ask-1")?.({ snoozed_until: UNTIL });
@@ -334,7 +334,7 @@ test("one snooze event ends the hold of one of two snoozes out, and a read of th
     await waitFor(() => expect(hook.result.current.write.first.pending).toBe(false));
     await waitFor(() => expect(hook.result.current.write.second.pending).toBe(false));
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(hook.result.current.inbox).toEqual(served.rows);
+    expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows));
   } finally {
     hook.unmount();
     getInbox.mockRestore();
@@ -385,7 +385,7 @@ test("a snooze answered before the one pressed ahead of it takes the next snooze
       await settle();
     });
     expect(getInbox.mock.calls.length).toBeGreaterThan(1);
-    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows)));
 
     await act(async () => {
       answers.get("ask-1")?.({ snoozed_until: UNTIL });
@@ -393,7 +393,7 @@ test("a snooze answered before the one pressed ahead of it takes the next snooze
     });
     await waitFor(() => expect(hook.result.current.write.first.pending).toBe(false));
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(hook.result.current.inbox).toEqual(served.rows);
+    expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows));
   } finally {
     hook.unmount();
     getInbox.mockRestore();
@@ -446,7 +446,7 @@ test("a bulk snooze of two asks and a snooze pressed after it hold the Inbox unt
       await settle();
     });
     expect(getInbox.mock.calls.length).toBeGreaterThan(1);
-    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows)));
 
     await act(async () => {
       for (const answer of answers.values()) answer({ snoozed_until: UNTIL });
@@ -455,7 +455,7 @@ test("a bulk snooze of two asks and a snooze pressed after it hold the Inbox unt
     expect(await submitted).toEqual({ failed: [] });
     await waitFor(() => expect(hook.result.current.write.one.pending).toBe(false));
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(hook.result.current.inbox).toEqual(served.rows);
+    expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows));
   } finally {
     hook.unmount();
     getInbox.mockRestore();
@@ -510,7 +510,7 @@ async function snoozePastDeadlineThenAnother(eventAfterAnswer: number): Promise<
       await settle();
     });
     expect(getInbox.mock.calls.length).toBeGreaterThan(1);
-    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows)));
 
     await act(async () => {
       answers.get("ask-2")?.({ snoozed_until: UNTIL });
@@ -518,7 +518,7 @@ async function snoozePastDeadlineThenAnother(eventAfterAnswer: number): Promise<
     });
     await waitFor(() => expect(hook.result.current.write.second.pending).toBe(false));
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(hook.result.current.inbox).toEqual(served.rows);
+    expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows));
   } finally {
     hook.unmount();
     getInbox.mockRestore();
@@ -588,7 +588,7 @@ test("a snooze Dispatch refuses waits for no event, and the next snooze event en
       await settle();
     });
     expect(getInbox.mock.calls.length).toBeGreaterThan(1);
-    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows)));
 
     await act(async () => {
       verdicts.get("ask-2")?.resolve({ snoozed_until: UNTIL });
@@ -596,7 +596,7 @@ test("a snooze Dispatch refuses waits for no event, and the next snooze event en
     });
     await waitFor(() => expect(hook.result.current.write.second.pending).toBe(false));
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(hook.result.current.inbox).toEqual(served.rows);
+    expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows));
   } finally {
     hook.unmount();
     getInbox.mockRestore();
@@ -705,7 +705,7 @@ async function snoozeRefusedAfterLostAnswer(
       await settle();
     });
     expect(getInbox.mock.calls.length).toBeGreaterThan(1);
-    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows)));
 
     await act(async () => {
       verdicts.get("ask-2")?.resolve({ snoozed_until: UNTIL });
@@ -713,7 +713,7 @@ async function snoozeRefusedAfterLostAnswer(
     });
     await waitFor(() => expect(hook.result.current.write.second.pending).toBe(false));
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(hook.result.current.inbox).toEqual(served.rows);
+    expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows));
   } finally {
     hook.unmount();
     getInbox.mockRestore();
@@ -789,7 +789,7 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
       await settle();
     });
     expect(getInbox.mock.calls.length).toBeGreaterThan(1);
-    await waitFor(() => expect(hook.result.current.inbox).toEqual(served.rows));
+    await waitFor(() => expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows)));
 
     await act(async () => {
       verdicts.get("ask-3")?.resolve({ snoozed_until: UNTIL });
@@ -797,7 +797,7 @@ test("a bulk snooze waits for no event of an ask Dispatch refused, and the next 
     });
     await waitFor(() => expect(hook.result.current.write.one.pending).toBe(false));
     await waitFor(() => expect(client.isFetching()).toBe(0));
-    expect(hook.result.current.inbox).toEqual(served.rows);
+    expect(hook.result.current.inbox).toEqual(asInboxAnswers(served.rows));
   } finally {
     hook.unmount();
     getInbox.mockRestore();

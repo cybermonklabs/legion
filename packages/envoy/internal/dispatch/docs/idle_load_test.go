@@ -334,7 +334,7 @@ func TestAWriteThatLosesItsSessionDuringALoadFailsNoRoom(t *testing.T) {
 	go func() {
 		wrote <- joinedWrite(service, func(ctx context.Context) error {
 			tx, _ := txFromContext(ctx)
-			waiting <- store.BackendPID(tx)
+			waiting <- store.ConnForTest(tx).PgConn().PID()
 			_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "replace", Find: "Alpha", With: "Bravo"}}, model.Actor{Kind: "user", ID: "alice"}, nil)
 			return err
 		})

@@ -4,7 +4,7 @@ import { type ReactNode, useContext } from "react";
 import { issueQuery } from "../../api/queries";
 import { usePaintMark } from "../../components/list/paint-mark";
 import { askUrgency } from "../../components/list/urgency-words";
-import { type AskCardHead, askHeadActs, askSettledState } from "../inbox/AskFrameHead";
+import { type AskCardHead, askEndWord, askHeadActs } from "../inbox/AskFrameHead";
 import type { OwnedAsk } from "../inbox/ask-name";
 import { CardHead } from "../inbox/card-head";
 import type { InboxListRow } from "../inbox/list-row";
@@ -29,6 +29,7 @@ export interface ThreadHeadProps {
     row: InboxListRow;
     thread: MyReplyRow;
   };
+  menuSectionOf?: string;
   ofAsk?: boolean;
   openPage: string;
   opening?: boolean;
@@ -44,6 +45,7 @@ export function ThreadHead({
   issueStatus,
   kind,
   mark,
+  menuSectionOf,
   ofAsk = false,
   openPage,
   opening = false,
@@ -65,7 +67,7 @@ export function ThreadHead({
   const showOwner = !inReadingView && owner !== null && !within;
   const shownPriority =
     priority ?? (issueRead.data === undefined ? undefined : issuePriority(issueRead.data));
-  const settled = ask === undefined ? undefined : askSettledState(ask);
+  const endWord = ask === undefined ? undefined : askEndWord(ask);
   const { name, reads } = useControlName(ask, undefined);
   const snoozeState = useAskSnoozeState(
     ask?.id ?? "",
@@ -101,6 +103,7 @@ export function ThreadHead({
               }),
               openPage,
               reference,
+              sectionOf: menuSectionOf,
             },
             snooze: acts?.snooze,
           },
@@ -137,14 +140,14 @@ export function ThreadHead({
                 },
           mark: showOwner && mark !== undefined ? { kind: "thread", ...mark } : undefined,
           status:
-            opening || (status === undefined && settled?.word === undefined)
+            opening || (status === undefined && endWord === undefined)
               ? undefined
               : {
                   issue: status,
                   record:
-                    settled?.word === undefined || ask === undefined
+                    endWord === undefined || ask === undefined
                       ? undefined
-                      : { state: ask.state, version: settled.version, word: settled.word },
+                      : { state: ask.state, word: endWord },
                 },
           urgency: {
             priority:

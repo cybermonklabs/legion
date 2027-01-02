@@ -388,14 +388,17 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	)
 
 	// The write phase: the statements from here on run back to back.
+	if err := rankOrdersBefore.feedBeside(input.Project).LockProjects(r.Context(), tx); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	var written int
 	var projectDefaultAssignee string
 	if err := tx.QueryRow(r.Context(), `
 		update projects
 		set next_number = next_number + 1
 		where key = $1
-		-- default_assignee as it stands: the column names a person and refuses nothing
-		-- (store/migrations/20261111210103_projects_default_assignee_not_null.up.sql), so the
+		-- default_assignee as it stands: the column names a person and refuses nothing, so the
 		-- chain's last step always lands and this statement reads no other table for it.
 		returning next_number - 1, default_assignee
 	`, input.Project).Scan(&written, &projectDefaultAssignee); err != nil {
@@ -449,7 +452,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	if trees != nil {
 		trees.Created(key)
 	}
-	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, nil); err != nil {
+	if err := writeBlockedBy(r.Context(), tx, trees, key, input.Project, callerProject, waits, waits.Targets, nil); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
@@ -638,7 +641,7 @@ func (s *Server) openIssueCreate(
 			return opened, err
 		}
 		repo, number, _ := strings.Cut(reference, "#")
-		if err := lockGitHubIssueLink(ctx, tx, githubIssueLockKey(repo, number)); err != nil {
+		if err := lockGitHubIssueLinks(ctx, tx, []string{githubIssueLockKey(repo, number)}); err != nil {
 			return opened, err
 		}
 		_, err := externalIssueForImport(ctx, tx, input.External, input.Project, repo, number)
@@ -678,19 +681,7 @@ func (s *Server) openIssueCreate(
 		return opened, err
 	}
 	store.ClaimNewOwner(tx, store.IssueOwner(fmt.Sprintf("%s-%d", input.Project, opened.number)))
-	if err := lockFedProject(ctx, tx, input.Project); err != nil {
-		return opened, err
-	}
-	return opened, boardrank.LockLast(ctx, tx, input.Project)
-}
-
-func lockFedProject(ctx context.Context, tx pgx.Tx, project string) error {
-	_, err := store.LockRows(ctx, tx, `
-		select 1 from projects p
-		where p.key = $1
-			and exists (select 1 from project_controllers c where c.project_key = p.key and c.publication_revision is not null)
-		for no key update of p`, project)
-	return err
+	return opened, boardrank.Lock(ctx, tx, input.Project)
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
@@ -910,6 +901,16 @@ func (s *Server) respondWithExistingExternalIssue(
 	advice := documentkit.Of(s.Server).WriteAdvice(
 		r.Context(), adviceReadTx, core.RouteName(r.Context()), existingKey, actor, documentkit.AdviceAsks{}, existingStatus, "", false,
 	)
+	check := searchkit.NotRunRelatedCheck(searchkit.RelatedInput{
+		Project: project,
+		Source:  searchkit.SuggestionSource{Kind: "issue", IssueKey: existingKey, Actor: actor},
+	}, searchkit.RelatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
+	stored := &pgx.Batch{}
+	check.Queue(stored)
+	if err := adviceReadTx.SendBatch(r.Context(), stored).Close(); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if err := adviceReadTx.Commit(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -918,13 +919,8 @@ func (s *Server) respondWithExistingExternalIssue(
 		existing.LastSeq = verified.Seq
 		s.Publish(r.Context(), verified)
 	}
-	suggestions := searchkit.Of(s.Server).RelatedCheckNotRun(r.Context(), searchkit.RelatedInput{
-		Project: project,
-		Source:  searchkit.SuggestionSource{Kind: "issue", IssueKey: existingKey, Actor: actor},
-		Record:  true,
-	}, searchkit.RelatedReasonAlreadyExists, "Dispatch already holds this issue; nothing was created")
 	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &existing)
-	routing.WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, suggestions))
+	routing.WriteJSON(w, http.StatusOK, displaymodel.WithSuggestions(existing, advice, check.Suggestions))
 }
 
 func IsUniqueViolation(err error) bool {

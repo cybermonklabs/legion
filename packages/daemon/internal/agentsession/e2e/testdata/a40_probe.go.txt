@@ -1,0 +1,179 @@
+package main
+
+import (
+	"fmt"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"runtime"
+	"runtime/metrics"
+	"runtime/pprof"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+)
+
+// Linked only into the worker's A40 process by the Go overlay.
+func init() {
+	dir := filepath.Join(os.Getenv("HOME"), "a40-probe")
+	if _, err := os.Stat(dir); err != nil {
+		return
+	}
+	_, forced := os.Stat(filepath.Join(dir, "force-gc"))
+	if forced == nil {
+		// The companion's profiles attribute a few MiB per turn; the default 512 KiB
+		// sampling leaves too few samples of 64 KiB excerpts to tell their owners apart.
+		runtime.MemProfileRate = 16 << 10
+	}
+	pid := strconv.Itoa(os.Getpid())
+	// The collector's percent and soft memory limit, as the role runs with them: read with every
+	// sample, as the driver sets both once it is made, well after init, and moves the limit with its
+	// reservations. Written whole and renamed into place, as the test reads it while the probe samples.
+	policy := []metrics.Sample{{Name: "/gc/gogc:percent"}, {Name: "/gc/gomemlimit:bytes"}}
+	writePolicy := func() {
+		metrics.Read(policy)
+		path := filepath.Join(dir, pid+".policy")
+		if err := os.WriteFile(path+".tmp", fmt.Appendf(nil, "%d %d", policy[0].Value.Uint64(),
+			policy[1].Value.Uint64()), 0o600); err != nil {
+			panic(err)
+		}
+		if err := os.Rename(path+".tmp", path); err != nil {
+			panic(err)
+		}
+	}
+	writePolicy()
+	f, err := os.Create(filepath.Join(dir, pid+".tsv"))
+	if err != nil {
+		panic(err)
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGUSR2)
+	go func() {
+		for range sig {
+			phase, err := os.ReadFile(filepath.Join(dir, "phase"))
+			if err != nil {
+				panic(err)
+			}
+			path := filepath.Join(dir, pid+"-"+string(phase)+".pb.gz")
+			if forced == nil {
+				samples := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}, {Name: "/gc/heap/live:bytes"}}
+				metrics.Read(samples)
+				before := samples[0].Value.Uint64()
+				runtime.GC()
+				metrics.Read(samples)
+				value := fmt.Sprintf("%d %d %d", samples[1].Value.Uint64(), before, samples[0].Value.Uint64())
+				if err := os.WriteFile(path+".live", []byte(value), 0o600); err != nil {
+					panic(err)
+				}
+			}
+			p, err := os.Create(path + ".tmp")
+			if err != nil {
+				panic(err)
+			}
+			if err := pprof.WriteHeapProfile(p); err != nil {
+				panic(err)
+			}
+			if err := p.Close(); err != nil {
+				panic(err)
+			}
+			if err := os.Rename(path+".tmp", path); err != nil {
+				panic(err)
+			}
+		}
+	}()
+	go func() {
+		samples := []metrics.Sample{
+			{Name: "/memory/classes/heap/objects:bytes"},
+			{Name: "/memory/classes/heap/unused:bytes"},
+			{Name: "/memory/classes/heap/released:bytes"},
+			{Name: "/gc/heap/live:bytes"},
+			{Name: "/memory/classes/heap/free:bytes"},
+			{Name: "/memory/classes/heap/stacks:bytes"},
+			{Name: "/memory/classes/os-stacks:bytes"},
+			{Name: "/memory/classes/total:bytes"},
+			{Name: "/gc/cycles/total:gc-cycles"},
+			{Name: "/gc/heap/allocs:bytes"},
+			{Name: "/cpu/classes/gc/total:cpu-seconds"},
+			{Name: "/cpu/classes/user:cpu-seconds"},
+		}
+		// With a cpu-profile file, profile the CPU from the first busy phase to "settled".
+		_, cpu := os.Stat(filepath.Join(dir, "cpu-profile"))
+		var cpuOut *os.File
+		cpuDone := cpu != nil
+		ticker := time.NewTicker(50 * time.Millisecond)
+		defer ticker.Stop()
+		for now := range ticker.C {
+			phase, err := os.ReadFile(filepath.Join(dir, "phase"))
+			if err != nil || len(phase) == 0 {
+				continue
+			}
+			if p := string(phase); !cpuDone {
+				path := filepath.Join(dir, pid+"-cpu.pb.gz")
+				switch {
+				case cpuOut == nil && p != "idle" && p != "settled":
+					if cpuOut, err = os.Create(path + ".tmp"); err != nil {
+						panic(err)
+					}
+					if err := pprof.StartCPUProfile(cpuOut); err != nil {
+						panic(err)
+					}
+				case cpuOut != nil && p == "settled":
+					pprof.StopCPUProfile()
+					if err := cpuOut.Close(); err != nil {
+						panic(err)
+					}
+					if err := os.Rename(path+".tmp", path); err != nil {
+						panic(err)
+					}
+					cpuDone = true
+				}
+			}
+			status, err := os.ReadFile("/proc/self/status")
+			if err != nil {
+				panic(err)
+			}
+			anon := a40ProcBytes(status, "RssAnon:")
+			peak := a40ProcBytes(status, "VmHWM:")
+			metrics.Read(samples)
+			writePolicy()
+			objects, inUse, released := samples[0].Value.Uint64(), samples[0].Value.Uint64()+samples[1].Value.Uint64(), samples[2].Value.Uint64()
+			free, stacks := samples[4].Value.Uint64(), samples[5].Value.Uint64()+samples[6].Value.Uint64()
+			total := samples[7].Value.Uint64()
+			other := total - inUse - released - free - stacks
+			var ticks syscall.Rusage
+			if err := syscall.Getrusage(syscall.RUSAGE_SELF, &ticks); err != nil {
+				panic(err)
+			}
+			cpuMicros := (ticks.Utime.Nano() + ticks.Stime.Nano()) / 1000
+			// The collector's CPU and user Go code's, from the runtime's estimates, so far. Written
+			// whole and renamed into place, as the test reads it while the probe still samples.
+			gccpu := filepath.Join(dir, pid+".gccpu")
+			if err := os.WriteFile(gccpu+".tmp", fmt.Appendf(nil, "%f %f", samples[10].Value.Float64(),
+				samples[11].Value.Float64()), 0o600); err != nil {
+				panic(err)
+			}
+			if err := os.Rename(gccpu+".tmp", gccpu); err != nil {
+				panic(err)
+			}
+			if _, err := fmt.Fprintf(f, "%s %d %d %d %d %d %d %d %d %d %d %d %d %d\n", phase, now.UnixMilli(), anon, peak,
+				inUse, released, objects, samples[3].Value.Uint64(), free, stacks, other, samples[8].Value.Uint64(),
+				samples[9].Value.Uint64(), cpuMicros); err != nil {
+				panic(err)
+			}
+		}
+	}()
+}
+
+func a40ProcBytes(status []byte, name string) uint64 {
+	for line := range strings.SplitSeq(string(status), "\n") {
+		if value, ok := strings.CutPrefix(line, name); ok {
+			kb, err := strconv.ParseUint(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(value), "kB")), 10, 64)
+			if err != nil {
+				panic(err)
+			}
+			return kb * 1024
+		}
+	}
+	panic("/proc/self/status did not report " + name)
+}

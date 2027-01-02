@@ -1,10 +1,12 @@
 package graphstore
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -1156,11 +1159,12 @@ var graphTupleReadIndexes = []string{
 type requiredGraphIndex struct {
 	name, table, keys, predicate string
 	unique                       bool
+	method                       string
 }
 
-// requiredGraphIndexes is the whole index set of the node and tuple store: the four read indexes
-// of graph_tuples, its two partial repeat keys, and the primary key and the one index of
-// graph_nodes. The primary key is checked apart (requireIndexSetInTheCatalog).
+// requiredGraphIndexes are the four read indexes of graph_tuples, its two partial repeat keys, which
+// the store retires (store.RetiredIndexes), and graph_nodes_supertag. The primary key of graph_nodes
+// is checked apart (requireIndexSetInTheCatalog).
 var requiredGraphIndexes = []requiredGraphIndex{
 	{
 		name: "graph_tuples_current", table: "graph_tuples",
@@ -1231,6 +1235,10 @@ var laterGraphNodesIndexes = []requiredGraphIndex{
 		name: "graph_nodes_unlike_absent", table: "graph_nodes",
 		keys: "kind, id", predicate: "(state <> 'live' or visibility <> 'project') and kind <> 'block'",
 	},
+	{
+		name: "graph_nodes_plan_attributes", table: "graph_nodes", method: "gin",
+		keys: "attributes jsonb_path_ops", predicate: "kind = 'plan'",
+	},
 }
 
 // laterGraphTuplesIndexes are the indexes of graph_tuples beside requiredGraphIndexes: the two sets
@@ -1284,6 +1292,23 @@ var laterGraphTuplesIndexes = []requiredGraphIndex{
 			"or (from_kind = 'check' and kind in ('of_issue', 'part_of', 'serves'))))",
 	},
 	{
+		name: "graph_tuples_priority_in", table: "graph_tuples",
+		keys: "to_kind, to_id, kind, from_kind, from_id, seq desc", predicate: "to_kind = 'priority'",
+	},
+	{
+		name: "graph_tuples_advances", table: "graph_tuples",
+		keys: "from_kind, kind, to_kind, from_id, to_id, seq desc", predicate: "kind = 'advances' and to_kind = 'priority'",
+	},
+	{
+		name: "graph_tuples_moved_links", table: "graph_tuples",
+		keys:      "from_kind, from_id, kind, to_kind, to_id, seq desc",
+		predicate: "to_kind <> 'value' and from_kind in ('step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')",
+	},
+	{
+		name: repeatIndex, table: "graph_tuples", unique: true,
+		keys: "source_event, " + repeatDigest(""), predicate: "source_event <> 0",
+	},
+	{
 		name: "graph_tuples_person_nodes_in", table: "graph_tuples",
 		keys:      "to_kind, to_id, kind, from_kind, from_id, seq desc) include (asserted",
 		predicate: "(to_kind = 'session' and kind = 'delivered_to') or (to_kind = 'person' and kind in ('alias_of', 'authored_by'))",
@@ -1305,18 +1330,7 @@ func requireNewIndexesBuiltConcurrently(t *testing.T) {
 	if err != nil {
 		t.Fatalf("load the migrations: %v", err)
 	}
-	covered := map[int]bool{}
-	for _, migration := range migrations {
-		if migration.Baseline != nil {
-			for _, file := range migration.Baseline.Covers {
-				covered[file.Version] = true
-			}
-		}
-	}
-	for _, migration := range migrations {
-		if migration.Baseline != nil || covered[migration.Version] {
-			continue
-		}
+	for _, migration := range pgmigrate.PlanRun(migrations, nil, pgmigrate.Through(math.MaxInt)).Steps {
 		for _, match := range indexDeclaration.FindAllStringSubmatch(lineComment.ReplaceAllString(migration.SQL, ""), -1) {
 			table := sqlName(match[2])
 			if (table == "graph_tuples" || table == "graph_nodes") && (!migration.NonTransactional || match[1] == "") {
@@ -1371,24 +1385,20 @@ func requireIndexSetInTheCatalog(t *testing.T, ctx context.Context, pool *store.
 		}
 		usable[name] = valid
 		predicates[name] = predicate
-		keys := catalogIndexKeys.FindStringSubmatch(definition)
-		if keys == nil {
-			t.Fatalf("read the key list of %s out of the catalog's definition %q", name, definition)
-		}
 		standing[name] = requiredGraphIndex{
 			name: name, table: table, unique: unique,
-			keys: normaliseKeys(strings.ReplaceAll(keys[1], "::text", "")), predicate: normalise(strings.ReplaceAll(predicate, "::text", "")),
+			keys: deparsedKeys(t, name, definition), predicate: normalise(strings.ReplaceAll(predicate, "::text", "")),
 		}
 		if primary {
 			if table == "graph_nodes" {
-				nodesPrimaryKey = normaliseKeys(keys[1])
+				nodesPrimaryKey = standing[name].keys
 			}
 			continue
 		}
 		if table == "graph_tuples" && !slices.ContainsFunc(slices.Concat(requiredGraphIndexes, laterGraphTuplesIndexes), func(want requiredGraphIndex) bool { return want.name == name }) {
 			t.Errorf("the migrated database holds %s on graph_tuples, an index outside the store's index set: %s", name, definition)
 		}
-		if table == "graph_tuples" && keysTheFarEnd.MatchString(standing[name].keys) {
+		if table == "graph_tuples" && name != repeatIndex && keysTheFarEnd.MatchString(standing[name].keys) {
 			for _, alternative := range topLevelAlternatives(standing[name].predicate) {
 				if !strings.Contains(alternative, "to_kind") {
 					t.Errorf("%s keys the far end under a predicate whose alternative %q names no to_kind: a value and an address share that key, and a key over to_id itself refuses the insert of a long value: %s",
@@ -1402,6 +1412,12 @@ func requireIndexSetInTheCatalog(t *testing.T, ctx context.Context, pool *store.
 	}
 	for _, want := range requiredGraphIndexes {
 		got, held := standing[want.name]
+		if store.IndexRetired("public." + want.name) {
+			if held {
+				t.Errorf("the migrated database still holds %s, which the store retires", want.name)
+			}
+			continue
+		}
 		switch {
 		case !held:
 			t.Errorf("the migrated database holds no index %s on %s; the store's reads rest on it, so a migration dropped it or never built it",
@@ -1414,17 +1430,18 @@ func requireIndexSetInTheCatalog(t *testing.T, ctx context.Context, pool *store.
 	}
 	for _, want := range slices.Concat(laterGraphNodesIndexes, laterGraphTuplesIndexes) {
 		got, held := standing[want.name]
+		keys, predicate := deparsedIndex(t, ctx, pool, want)
 		switch {
 		case !held:
 			t.Errorf("the migrated database holds no index %s on %s; a migration dropped it or never built it", want.name, want.table)
 		case !usable[want.name]:
 			t.Errorf("the migrated database holds %s on %s, but not valid, ready and live, so no read plans with it", want.name, want.table)
-		case got.table != want.table || got.keys != want.keys || got.unique != want.unique:
-			t.Errorf("the migrated database holds %s as unique=%v on %s (%s), want unique=%v on %s (%s)",
-				want.name, got.unique, got.table, got.keys, want.unique, want.table, want.keys)
-		case predicates[want.name] != deparsedPredicate(t, ctx, pool, want.table, want.predicate):
+		case got.table != want.table || got.keys != keys || got.unique != want.unique:
+			t.Errorf("the migrated database holds %s as unique=%v on %s (%s), want unique=%v on %s (%s), which is %s as this server writes it back",
+				want.name, got.unique, got.table, got.keys, want.unique, want.table, keys, want.keys)
+		case predicates[want.name] != predicate:
 			t.Errorf("the migrated database holds %s under the predicate %s, want %s, which is %s as this server writes it back",
-				want.name, predicates[want.name], deparsedPredicate(t, ctx, pool, want.table, want.predicate), want.predicate)
+				want.name, predicates[want.name], predicate, want.predicate)
 		}
 	}
 	if nodesPrimaryKey != "kind, id" {
@@ -1435,26 +1452,35 @@ func requireIndexSetInTheCatalog(t *testing.T, ctx context.Context, pool *store.
 		len(standing), len(requiredGraphIndexes)+len(laterGraphNodesIndexes)+len(laterGraphTuplesIndexes))
 }
 
-func deparsedPredicate(t *testing.T, ctx context.Context, pool *store.Pool, table, predicate string) string {
+func deparsedKeys(t *testing.T, name, definition string) string {
+	t.Helper()
+	keys := catalogIndexKeys.FindStringSubmatch(definition)
+	if keys == nil {
+		t.Fatalf("read the key list of %s out of the catalog's definition %q", name, definition)
+	}
+	return normaliseKeys(strings.ReplaceAll(keys[1], "::text", ""))
+}
+
+func deparsedIndex(t *testing.T, ctx context.Context, pool *store.Pool, index requiredGraphIndex) (keys, predicate string) {
 	t.Helper()
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		t.Fatalf("begin the predicate probe: %v", err)
+		t.Fatalf("begin the index probe: %v", err)
 	}
 	defer tx.Rollback(ctx)
 	for _, statement := range []string{
-		`create temporary table predicate_probe (like ` + table + `) on commit drop`,
-		`create index predicate_probe_index on predicate_probe (kind) where ` + predicate,
+		`create temporary table index_probe (like ` + index.table + `) on commit drop`,
+		`create index index_probe_index on index_probe using ` + cmp.Or(index.method, "btree") + ` (` + strings.ReplaceAll(index.keys, `collate "c"`, `collate "C"`) + `) where ` + index.predicate,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
 	}
-	var deparsed string
-	if err := tx.QueryRow(ctx, `select pg_get_expr(indpred, indrelid, true) from pg_index where indexrelid = 'predicate_probe_index'::regclass`).Scan(&deparsed); err != nil {
-		t.Fatalf("read the predicate probe back: %v", err)
+	var definition string
+	if err := tx.QueryRow(ctx, `select pg_get_indexdef(indexrelid), pg_get_expr(indpred, indrelid, true) from pg_index where indexrelid = 'index_probe_index'::regclass`).Scan(&definition, &predicate); err != nil {
+		t.Fatalf("read the index probe back: %v", err)
 	}
-	return deparsed
+	return deparsedKeys(t, index.name, definition), predicate
 }
 
 // catalogIndexKeys cuts the key list out of a definition pg_indexes writes, which reads

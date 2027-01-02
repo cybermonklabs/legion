@@ -9,7 +9,8 @@ import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import { AuthGate } from "./app";
 import type { UnsentChange } from "./features/shell/sign-in-channel";
-import { plainWrite, writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
+import { plainWrite } from "./features/writes/write-kind";
 
 export function renderApp({
   at = "/",

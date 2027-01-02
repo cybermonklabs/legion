@@ -1,8 +1,8 @@
-/** The first page of an issue's Referenced by list, and the next, as today's header and the new
- *  page's Details draw them, against the same surface's rows of today's whole read, for a reader
+/** The first page of an issue's Referenced by list, and the next, as the foot of today's page and
+ *  of the new page draw them, against the same surface's rows of today's whole read, for a reader
  *  who may read every source and one who may not; the count the new page's Show more and its
- *  margin's control name only once a count's read has answered, after a remount too, from the
- *  pages held; Details opened again after its pages left the query cache, which reads up to the
+ *  foot's control name only once a count's read has answered, after a remount too, from the
+ *  pages held; the list opened again after its pages left the query cache, which reads up to the
  *  rows it was asked for, also when it is closed and opened again during that read, and offers
  *  Retry, which reads up to them, when a page of that read fails; and a count newer than the pages
  *  held, which Show more names, whose press past the held rows reads the pages again and goes
@@ -18,21 +18,24 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { showMoreName } from "../web/src/features/issue-page/show-more-fixture";
 import { referencedByRowKey } from "../web/src/features/refs/referenced-by-keys";
-import { createMessage, putProjectAccessPerson } from "./api";
+import { createMessage } from "./api";
 import { holdRequests, untilRoutesSeeRequests } from "./held-press";
-import { issueRead, openDetails, viewportAt } from "./issue-page";
+import { issueRead, viewportAt } from "./issue-page";
 import {
   COUNT_ROUTE,
-  LIST_PANELS,
+  LIST_PANEL,
   LIST_SHOW_MORE,
   type ListSurface,
+  linkOfRow,
   listControl,
   PAGE_ROUTE,
   PAGE_ROWS,
   READERS,
   type Reader,
   type ReferencedBySeed,
+  readAgainForAnAccessChange,
   readerRows,
+  readsAPage,
   seedReferencedBy,
   type WholeEdge,
   widthOf,
@@ -145,12 +148,12 @@ async function firstPageAndNext(
       `${what}: the first page is not the first ${PAGE_ROWS} rows the surface draws of today's whole read, less the rows withheld from the reader`
     ).toEqual(rows.slice(0, PAGE_ROWS).map(referencedByRowKey));
 
-    const panel = page.locator(LIST_PANELS[surface]);
+    const panel = page.locator(LIST_PANEL);
     await expect(panel.locator("[data-reference-rows]")).toHaveCount(PAGE_ROWS);
     await expect
       .poll(() => drawnTimes(panel), { message: `${what} draws other rows than its first page` })
       .toEqual(rows.slice(0, PAGE_ROWS).map((edge) => edge.created_at));
-    const more = panel.locator(LIST_SHOW_MORE[surface]);
+    const more = panel.locator(LIST_SHOW_MORE);
     await expect.poll(held.sent, { message: `${what}: the list sent no count read` }).toBe(true);
     await expect(
       more,
@@ -169,7 +172,7 @@ async function firstPageAndNext(
       more,
       surface === "details"
         ? `${what}: Show more does not name the count less the rows drawn`
-        : `${what}: today's header's Show more names a count`
+        : `${what}: the foot of today's page names a count in Show more`
     ).toHaveText(
       surface === "details" ? showMoreName(rows.length - PAGE_ROWS) : CONTROL_LABELS.show_more
     );
@@ -203,7 +206,7 @@ async function firstPageAndNext(
 }
 
 // SLOW(>=2s): fifty links seeded, then two readers each load the issue and read two pages.
-test("today's header opens Referenced by on its first page from one first-page read, names its count only once the count answers, and Show more reads the next @phone", async ({
+test("the foot of today's page opens Referenced by on its first page from one first-page read, names its count only once the count answers, and Show more reads the next @phone", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
@@ -212,7 +215,7 @@ test("today's header opens Referenced by on its first page from one first-page r
 });
 
 // SLOW(>=2s): fifty links seeded, then two readers each load the issue and read two pages.
-test("the new page's References opens Referenced by on its first page from one first-page read, names its count only once the count answers, and Show more reads the next @phone", async ({
+test("the foot of the new page opens Referenced by on its first page from one first-page read, names its count only once the count answers, and Show more reads the next @phone", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
@@ -222,7 +225,7 @@ test("the new page's References opens Referenced by on its first page from one f
 
 const QUERY_CACHE_LIFETIME_MS = 5 * 60_000;
 
-interface AlicesDetails {
+interface AlicesFoot {
   readonly drawn: Locator;
   readonly more: Locator;
   readonly page: Page;
@@ -231,10 +234,10 @@ interface AlicesDetails {
   readonly seeded: ReferencedBySeed;
 }
 
-async function asAliceInDetails(
+async function asAliceAtTheFoot(
   browser: Browser,
   testInfo: TestInfo,
-  run: (details: AlicesDetails) => Promise<void>
+  run: (foot: AlicesFoot) => Promise<void>
 ): Promise<void> {
   const seeded = await seedReferencedBy();
   const rows = await readerRows(seeded, "alice", "details");
@@ -243,10 +246,10 @@ async function asAliceInDetails(
   try {
     const page = await context.newPage();
     await page.setViewportSize(viewportAt(widthOf(testInfo)));
-    const panel = page.locator(LIST_PANELS.details);
+    const panel = page.locator(LIST_PANEL);
     await run({
       drawn: panel.locator("[data-reference-rows]"),
-      more: panel.locator(LIST_SHOW_MORE.details),
+      more: panel.locator(LIST_SHOW_MORE),
       page,
       panel,
       rows,
@@ -258,7 +261,7 @@ async function asAliceInDetails(
 }
 
 async function readEveryPage(
-  { drawn, more, rows }: Pick<AlicesDetails, "drawn" | "more" | "rows">,
+  { drawn, more, rows }: Pick<AlicesFoot, "drawn" | "more" | "rows">,
   each?: (shown: number) => Promise<void>
 ): Promise<void> {
   for (let shown = PAGE_ROWS; shown < rows.length; shown += PAGE_ROWS) {
@@ -276,10 +279,6 @@ function readsPageAt(offset: number): (request: Request) => boolean {
       url.pathname === PAGE_ROUTE && (url.searchParams.get("offset") ?? "0") === String(offset)
     );
   };
-}
-
-function readsAPage(request: Request): boolean {
-  return new URL(request.url()).pathname === PAGE_ROUTE;
 }
 
 function watchPageReads(page: Page): string[] {
@@ -342,7 +341,6 @@ async function remountByLinkAndBack(
   await page.goBack();
   await expect.poll(() => page.url(), { message: "Back did not return to the issue" }).toBe(here);
   await issueRead(page);
-  await openDetails(page);
   await expect(panel, "the remount kept Referenced by open").toHaveCount(0);
 }
 
@@ -351,7 +349,7 @@ test("the new page's Show more names no number after a remount with every page h
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
-  await asAliceInDetails(browser, testInfo, async ({ drawn, more, page, panel, rows, seeded }) => {
+  await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, panel, rows, seeded }) => {
     const held = await holdTheCount(page);
     const control = await listControl(page, seeded, "details");
     await control.click();
@@ -384,7 +382,7 @@ test("the new page's Show more names a count that answered at once after a remou
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
-  await asAliceInDetails(browser, testInfo, async ({ drawn, more, page, panel, rows, seeded }) => {
+  await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, panel, rows, seeded }) => {
     const control = await listControl(page, seeded, "details");
     await control.click();
     await expect(drawn).toHaveCount(PAGE_ROWS);
@@ -427,11 +425,11 @@ test("the new page's Show more names a count that answered at once after a remou
 });
 
 // SLOW(>=2s): fifty links seeded, two pages read, the page's clock run past the query cache's lifetime, the list opened again.
-test("the new page's Details opened again after its pages left the query cache reads up to the rows it was asked for, and no page after", async ({
+test("the list at the new page's foot opened again after its pages left the query cache reads up to the rows it was asked for, and no page after", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
-  await asAliceInDetails(browser, testInfo, async ({ drawn, more, page, panel, seeded }) => {
+  await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, panel, seeded }) => {
     const traffic = await watchLoad(page);
     const control = await listControl(page, seeded, "details");
     await control.click();
@@ -454,7 +452,7 @@ test("the new page's Details opened again after its pages left the query cache r
     await first.release();
     await expect(
       drawn,
-      `opened again after its pages left the query cache, Details draws other than the ${2 * PAGE_ROWS} rows it was asked for`
+      `opened again after its pages left the query cache, the list draws other than the ${2 * PAGE_ROWS} rows it was asked for`
     ).toHaveCount(2 * PAGE_ROWS);
     await expectNothingLater(page, traffic, () => expect(drawn).toHaveCount(2 * PAGE_ROWS));
     expect(
@@ -465,11 +463,11 @@ test("the new page's Details opened again after its pages left the query cache r
 });
 
 // SLOW(>=2s): fifty links seeded, three pages read, the page's clock run past the query cache's lifetime, the list closed and opened again while its second page's read is held.
-test("the new page's Details closed and opened again while its refill's read of the second page is out reads up to the rows it was asked for from that read's answer, and no page after", async ({
+test("the list at the new page's foot closed and opened again while its refill's read of the second page is out reads up to the rows it was asked for from that read's answer, and no page after", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
-  await asAliceInDetails(browser, testInfo, async ({ drawn, more, page, panel, rows, seeded }) => {
+  await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, panel, rows, seeded }) => {
     const asked = Math.min(rows.length, 3 * PAGE_ROWS);
     const traffic = await watchLoad(page);
     const control = await listControl(page, seeded, "details");
@@ -494,7 +492,7 @@ test("the new page's Details closed and opened again while its refill's read of 
     await second.release();
     await expect(
       drawn,
-      `opened again while its refill's second page was out, Details draws other than the ${asked} rows it was asked for`
+      `opened again while its refill's second page was out, the list draws other than the ${asked} rows it was asked for`
     ).toHaveCount(asked);
     await expectNothingLater(page, traffic, () => expect(drawn).toHaveCount(asked));
     expect(
@@ -505,11 +503,11 @@ test("the new page's Details closed and opened again while its refill's read of 
 });
 
 // SLOW(>=2s): fifty links seeded, two pages read, the page's clock run past the query cache's lifetime, the second page's read failing, then Retry.
-test("the new page's Details opened again after its pages left the query cache, with its second page's read failing, says Referenced by unavailable with Retry, and Retry reads up to the rows it was asked for and no page after", async ({
+test("the list at the new page's foot opened again after its pages left the query cache, with its second page's read failing, says Referenced by unavailable with Retry, and Retry reads up to the rows it was asked for and no page after", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
-  await asAliceInDetails(browser, testInfo, async ({ drawn, more, page, panel, rows, seeded }) => {
+  await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, panel, rows, seeded }) => {
     const traffic = await watchLoad(page);
     const control = await listControl(page, seeded, "details");
     await control.click();
@@ -535,11 +533,11 @@ test("the new page's Details opened again after its pages left the query cache, 
     const retry = panel.getByRole("button", { name: CONTROL_LABELS.retry });
     await expect(
       retry,
-      "opened again with its second page's read failing, Details offers no Retry"
+      "opened again with its second page's read failing, the list offers no Retry"
     ).toBeVisible();
     await expect(
       panel.getByText("Referenced by unavailable."),
-      "opened again with its second page's read failing, Details draws no failure line"
+      "opened again with its second page's read failing, the list draws no failure line"
     ).toBeVisible();
     await expect(drawn).toHaveCount(PAGE_ROWS);
     await expect(more, "Show more stands beside Retry").toHaveCount(0);
@@ -549,14 +547,15 @@ test("the new page's Details opened again after its pages left the query cache, 
     await retry.click();
     await expect(
       drawn,
-      `Retry drew other than the ${2 * PAGE_ROWS} rows Details was asked for`
+      `Retry drew other than the ${2 * PAGE_ROWS} rows the list was asked for`
     ).toHaveCount(2 * PAGE_ROWS);
     await expect(retry).toHaveCount(0);
     await expect(more).toHaveText(showMoreName(rows.length - 2 * PAGE_ROWS));
     await expectNothingLater(page, traffic, () => expect(drawn).toHaveCount(2 * PAGE_ROWS));
-    expect(reads, "Retry read other pages than those up to the rows Details was asked for").toEqual(
-      pageReadsAt("details", [PAGE_ROWS])
-    );
+    expect(
+      reads,
+      "Retry read other pages than those up to the rows the list was asked for"
+    ).toEqual(pageReadsAt("details", [PAGE_ROWS]));
   });
 });
 
@@ -565,7 +564,7 @@ test("the new page's Show more names a newer count one row above the pages held,
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
-  await asAliceInDetails(browser, testInfo, async ({ drawn, more, page, rows, seeded }) => {
+  await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, rows, seeded }) => {
     const control = await listControl(page, seeded, "details");
     await control.click();
     await readEveryPage({ drawn, more, rows });
@@ -602,7 +601,7 @@ test("the new page's Show more under a count one row above every page held reads
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
-  await asAliceInDetails(browser, testInfo, async ({ drawn, more, page, rows, seeded }) => {
+  await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, rows, seeded }) => {
     const counts = await countsOneAbove(page);
     const reads = watchPageReads(page);
     const control = await listControl(page, seeded, "details");
@@ -642,23 +641,12 @@ test("the new page's Show more under a count one row above every page held reads
   });
 });
 
-function linkOfRow(row: Locator): Locator {
-  return row.locator("xpath=ancestor::*[@data-reference-card]").getByRole("link").first();
-}
-
-async function readAgainForAnAccessChange(page: Page, drawn: Locator): Promise<void> {
-  const pages = await holdRequests(page, "GET", /reference-rows/u, readsAPage);
-  await putProjectAccessPerson("PRIV", "bob@example.com", { login: "alice" });
-  await expect(drawn, "the change of access dropped no row").toHaveCount(0);
-  await pages.release();
-}
-
 // SLOW(>=2s): fifty links seeded, a list read again after a change of access.
 test("the row of the new page's Referenced by that holds the keyboard focus has it again, where it stood on the screen, once the list is read again after a change of access @phone", async ({
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
-  await asAliceInDetails(browser, testInfo, async ({ drawn, page, seeded }) => {
+  await asAliceAtTheFoot(browser, testInfo, async ({ drawn, page, seeded }) => {
     await (await listControl(page, seeded, "details")).click();
     await expect(drawn).toHaveCount(PAGE_ROWS);
     const link = linkOfRow(drawn.nth(PAGE_ROWS - 5));
@@ -680,7 +668,7 @@ test("the new page stays where its reader wheeled to, away from the row of Refer
   browser,
 }, testInfo) => {
   test.setTimeout(60_000);
-  await asAliceInDetails(browser, testInfo, async ({ drawn, more, page, rows, seeded }) => {
+  await asAliceAtTheFoot(browser, testInfo, async ({ drawn, more, page, rows, seeded }) => {
     await (await listControl(page, seeded, "details")).click();
     await readEveryPage({ drawn, more, rows });
     const link = linkOfRow(drawn.nth(4));

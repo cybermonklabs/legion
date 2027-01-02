@@ -51,14 +51,20 @@ function readersBlock(drawn: HTMLElement | null): ReadersBlock | undefined {
   return index === 0 && top >= 0 ? undefined : { index, top };
 }
 
+function scrollsItself(box: HTMLElement): boolean {
+  const overflow = window.getComputedStyle(box).overflowY;
+  return (overflow === "auto" || overflow === "scroll") && box.scrollHeight > box.clientHeight;
+}
+
 export function whatScrolls(element: HTMLElement): HTMLElement | null {
   for (let box = element.parentElement; box !== null; box = box.parentElement) {
-    const overflow = window.getComputedStyle(box).overflowY;
-    if ((overflow === "auto" || overflow === "scroll") && box.scrollHeight > box.clientHeight) {
-      return box;
-    }
+    if (scrollsItself(box)) return box;
   }
   return null;
+}
+
+export function whatScrollsAt(element: HTMLElement): HTMLElement | null {
+  return scrollsItself(element) ? element : whatScrolls(element);
 }
 
 export function whereTheReaderIs(scroller: HTMLElement | null): number {
