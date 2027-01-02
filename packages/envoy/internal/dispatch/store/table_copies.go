@@ -85,6 +85,8 @@ type OpenTableCopyItem struct {
 	Detail string `json:"detail"`
 }
 
+func (i OpenTableCopyItem) text() string { return i.Kind + " " + i.ID }
+
 // MarkTableCopyOpen stores items in table_copy_open for the copy name. Each item stands once in items:
 // PostgreSQL refuses a second one with the same kind and id. An item that stands in the table for the
 // same reason takes the new detail, and one that stands there for another reason stays as it is. The
