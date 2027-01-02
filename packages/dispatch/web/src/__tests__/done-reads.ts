@@ -53,7 +53,6 @@ export function planFacts(key: string, overrides: Partial<PlanFacts> = {}): Plan
 
 export interface DoneServer {
   access: "granted" | "hidden" | { readonly status: 403 | 404 };
-  builds: readonly string[];
   facts: (key: string) => PlanFacts;
   failing: boolean;
   failingProjects: 400 | 503 | undefined;
@@ -63,7 +62,6 @@ export interface DoneServer {
     readonly wholes?: Promise<void>;
   };
   issues: IssueSummary[];
-  older: boolean;
   readonly pages: URLSearchParams[];
   readonly projectReads: number[];
   readonly trees: (string | null)[];
@@ -100,13 +98,11 @@ export function answerDoneReads(
 ): DoneServer {
   const server: DoneServer = {
     access: "granted",
-    builds: ["/assets/index-current.js"],
     facts: (key) => planFacts(key),
     failing: false,
     failingProjects: undefined,
     hold: {},
     issues: [],
-    older: false,
     ...initial,
     pages: [],
     projectReads: [],
@@ -144,14 +140,6 @@ export function answerDoneReads(
     }),
     http.get("/api/v1/projects/:key/architecture-sources", () => Response.json([])),
     http.get("/api/v1/me/state", () => Response.json({})),
-    http.get("/api/v2/dashboard-builds", () => {
-      return Response.json({
-        items: server.builds.map((entry, index) => ({ entry, serving: index === 0 })),
-        limit: 50,
-        offset: 0,
-        total: server.builds.length,
-      });
-    }),
     http.get("/api/v1/issues", async ({ request }) => {
       const params = new URL(request.url).searchParams;
       server.wholes.push(params);
@@ -172,9 +160,6 @@ export function answerDoneReads(
       server.pages.push(params);
       server.trees.push(request.headers.get("Dispatch-Trees"));
       if (params.has("include")) await server.hold.pages;
-      if (server.older && (params.has("include") || params.get("sort") === "-closed_at")) {
-        return Response.json({ code: "INVALID_QUERY", error: "unknown value" }, { status: 400 });
-      }
       const matching = readable(params)
         .filter(({ closed_at: at }) =>
           inWindow(at, params.get("closed_from"), params.get("closed_to"))

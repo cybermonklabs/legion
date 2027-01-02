@@ -1,0 +1,5 @@
+kind: Fixed
+body: A project's done issues show their plan, duration, attempts, failures, fixes and rating also while a deploy runs and after one was taken back. Before, these columns could stay empty until the page was loaded again.
+time: 2027-01-02T01:22:00Z
+custom:
+  Issue: INFRA-10522

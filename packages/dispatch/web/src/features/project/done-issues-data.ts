@@ -1,14 +1,7 @@
-import {
-  hashKey,
-  type QueryKey,
-  queryOptions,
-  type UseQueryOptions,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useMemo, useState } from "react";
+import { hashKey, type QueryKey, type UseQueryOptions, useQuery } from "@tanstack/react-query";
+import { useLayoutEffect, useMemo, useState } from "react";
 
-import { isInvalidQuery, isMissingOrForbidden } from "../../api/client";
+import { isMissingOrForbidden } from "../../api/client";
 import {
   donePageQuery,
   everyDoneIssueQuery,
@@ -17,26 +10,12 @@ import {
   planFactsQuery,
 } from "../../api/done-issues";
 import { type ClosedWindow, holdsNoMoment, readWindow } from "../../lib/closed-window";
-import { readDeployment } from "../shell/DeploymentResilience";
 import type { ListingRead } from "./issues-table-data";
 import { columnFilterSpec, narrowsNothing, type View } from "./issues-table-model";
 import { DONE_SORT } from "./issues-table-view";
 import { useStillListed } from "./still-listed";
 
 const NO_FACTS: FactsByKey = {};
-const ASK_AGAIN_MS = 60_000;
-
-const donePartsQuery = () =>
-  queryOptions({
-    queryKey: ["done-parts"],
-    queryFn: (): Promise<"refused" | "served" | "waiting"> =>
-      readDeployment().then(
-        (deployment) => (deployment === "same" || deployment === "changed" ? "served" : "waiting"),
-        () => "waiting"
-      ),
-    refetchInterval: ({ state }) => (state.data === "waiting" ? ASK_AGAIN_MS : false),
-    staleTime: ({ state }) => (state.data === "waiting" ? 0 : Number.POSITIVE_INFINITY),
-  });
 
 function inServerOrder(view: View, flagged: boolean): boolean {
   return (
@@ -69,14 +48,6 @@ function useLastShown<Data, Key extends QueryKey>(
   return { read, shown: read.data ?? held };
 }
 
-function useServedUntilRefused(error: Error | null): void {
-  const client = useQueryClient();
-  const refused = isInvalidQuery(error);
-  useEffect(() => {
-    if (refused) client.setQueryData(donePartsQuery().queryKey, "refused");
-  }, [client, refused]);
-}
-
 function useNotReadable(error: Error | null, onNotReadable: (() => void) | undefined): void {
   const refused = isMissingOrForbidden(error);
   useLayoutEffect(() => {
@@ -86,7 +57,6 @@ function useNotReadable(error: Error | null, onNotReadable: (() => void) | undef
 
 export interface DoneIssues {
   readonly facts: FactsByKey;
-  readonly factsServed: boolean;
   readonly read: ListingRead | undefined;
   readonly serverPage: { readonly rowCount: number } | undefined;
 }
@@ -111,11 +81,9 @@ export function useDoneIssues(
   const impossible = holdsNoMoment(window);
   const asks = enabled && !impossible;
   const ordered = inServerOrder(view, flagged);
-  const parts = useQuery({ ...donePartsQuery(), enabled: asks }).data;
-  const served = parts === "served";
-  const paging = asks && ordered && served;
+  const paging = asks && ordered;
   const counting = openFilter !== undefined && columnFilterSpec(openFilter)?.kind === "picks";
-  const readsEvery = asks && (!ordered || (parts !== undefined && !served) || counting);
+  const readsEvery = asks && (!ordered || counting);
   const within = hashKey([project, window]);
 
   const { read: page, shown } = useLastShown(
@@ -147,7 +115,6 @@ export function useDoneIssues(
   const failedCount =
     source === page && uncounted !== undefined && every.isError ? every : undefined;
   const error = paging || readsEvery ? (source.error ?? failedCount?.error ?? null) : null;
-  useServedUntilRefused(error);
   useNotReadable(error, onNotReadable);
 
   const none = answer?.total === 0 ? answer : undefined;
@@ -159,7 +126,7 @@ export function useDoneIssues(
     () => (answer?.items ?? []).filter(({ status }) => status === "done"),
     [answer]
   );
-  const isError = projects.failed || (error !== null && !isInvalidQuery(error));
+  const isError = projects.failed || error !== null;
   const { refetch } = source;
   const recount = failedCount?.refetch;
   const readProjects = projects.failed ? projects.refetch : undefined;
@@ -180,7 +147,6 @@ export function useDoneIssues(
       () => (paging && shown !== undefined ? factsOf(shown.items) : NO_FACTS),
       [paging, shown]
     ),
-    factsServed: served,
     read: enabled ? issues : undefined,
     serverPage: rowCount === undefined ? undefined : { rowCount },
   };
@@ -188,20 +154,19 @@ export function useDoneIssues(
 
 export function usePlanFacts(
   project: string,
-  { facts, factsServed }: Pick<DoneIssues, "facts" | "factsServed">,
+  facts: FactsByKey,
   keys: readonly string[],
   onNotReadable: (() => void) | undefined
 ): { readonly facts: FactsByKey; readonly failed: boolean; readonly refetch: () => unknown } {
-  const asked = factsServed ? keys.filter((key) => facts[key] === undefined).sort() : [];
+  const asked = keys.filter((key) => facts[key] === undefined).sort();
   const { read, shown } = useLastShown(
     { ...planFactsQuery(project, asked), enabled: asked.length > 0 },
     project
   );
-  useServedUntilRefused(read.error);
   useNotReadable(read.error, onNotReadable);
   return {
     facts: useMemo(() => ({ ...shown, ...facts }), [facts, shown]),
-    failed: read.isError && !isInvalidQuery(read.error),
+    failed: read.isError,
     refetch: read.refetch,
   };
 }

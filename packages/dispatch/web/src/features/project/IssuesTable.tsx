@@ -469,7 +469,7 @@ export function IssuesTable({
   const { table } = model;
   // The issues this page of the table lists, in its order: its rows, not its group headings.
   const leaves = () => model.displayRows.flatMap(({ row }) => (row.getIsGrouped() ? [] : [row.id]));
-  const planFacts = usePlanFacts(project ?? "", done, inDone ? leaves() : [], onNotReadable);
+  const planFacts = usePlanFacts(project ?? "", done.facts, inDone ? leaves() : [], onNotReadable);
   const factsPress = useReadPress(false, () => planFacts.refetch());
   // The List's own stop: its named table, which is drawn with no row as well.
   const tableStop = () => model.layout.scrollRef.current?.querySelector("table") ?? null;
