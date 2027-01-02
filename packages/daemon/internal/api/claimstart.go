@@ -102,12 +102,10 @@ func (s *server) retryHeldTask(w http.ResponseWriter, r *http.Request, m *superv
 		s.operationFailure(w, r, by, "retry", token, err)
 		return 0, "", false, false
 	}
-	if launch != nil {
-		if err := s.endRetriedTaskWaits(r.Context(), *launch); err != nil {
-			s.logRequestFailure(r, err, "api: end the task waits of a launch the operator retries", "claim", token)
-			s.refuse(w, r, http.StatusServiceUnavailable, fmt.Sprintf("could not end the wait of %s's launch before its retry, so nothing changed: %v", token, err))
-			return 0, "", false, false
-		}
+	if err := s.endRetriedTaskWaits(r.Context(), token, issues); err != nil {
+		s.logRequestFailure(r, err, "api: end the task waits of a launch the operator retries", "claim", token)
+		s.refuse(w, r, http.StatusServiceUnavailable, fmt.Sprintf("could not end the wait of %s's launch before its retry, so nothing changed: %v", token, err))
+		return 0, "", false, false
 	}
 	if launch != nil && (c.StopHolds() || fresh) && s.endStoppedTaskLaunch != nil {
 		if err := s.endTheStoppedLaunch(r.Context(), c, *launch); err != nil {
@@ -144,23 +142,32 @@ func (s *server) endTheStoppedLaunch(ctx context.Context, c supervise.Claim, lau
 	return err
 }
 
-func (s *server) endRetriedTaskWaits(ctx context.Context, launch claim.TaskLaunch) error {
+func (s *server) endRetriedTaskWaits(ctx context.Context, token claim.Token, issues []string) error {
 	client, ok := s.dispatch.(dispatch.TaskWaitClient)
 	if !ok || s.pool == nil {
 		return nil
 	}
-	saved, found, err := store.TaskWaitLaunch(ctx, s.pool, launch.Issue, launch.Task, launch.Attempt, launch.Launch)
-	if err != nil || !found {
-		return err
-	}
-	snapshot, err := client.WorkflowSnapshot(ctx, launch.Issue)
-	if err != nil {
-		return err
-	}
-	for _, wait := range snapshot.TaskWaits() {
-		if wait.Current && wait.Task == launch.Task && wait.Attempt == launch.Attempt && wait.Launch == launch.Launch {
-			if _, err := client.EndTaskWait(ctx, launch.Issue, wait.ID, report.TaskWaitEnd{TaskWaitProof: saved.TaskWaitProof()}); err != nil {
-				return fmt.Errorf("end the wait %s of launch %d of %s: %w", wait.ID, launch.Launch, launch.Issue, err)
+	for _, issue := range issues {
+		snapshot, err := client.WorkflowSnapshot(ctx, issue)
+		if dispatch.Missing(err) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("read the waits of %s: %w", issue, err)
+		}
+		for _, wait := range snapshot.TaskWaits() {
+			if !wait.Current {
+				continue
+			}
+			launch, found, err := store.TaskWaitLaunch(ctx, s.pool, issue, wait.Task, wait.Attempt, wait.Launch)
+			if err != nil {
+				return err
+			}
+			if !found || launch.Claim != token || launch.Session != wait.Session {
+				continue
+			}
+			if _, err := client.EndTaskWait(ctx, issue, wait.ID, report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof()}); err != nil {
+				return fmt.Errorf("end the wait %s of launch %d of %s: %w", wait.ID, wait.Launch, issue, err)
 			}
 		}
 	}
