@@ -12,8 +12,13 @@ import {
   timelineTasks,
 } from "./timeline-arithmetic";
 
+interface ForecastFinish {
+  readonly at: number;
+  readonly sooner?: true;
+}
+
 export type MilestoneForecast =
-  | { readonly at: number; readonly late: boolean }
+  | (ForecastFinish & { readonly late: boolean })
   | { readonly missing: string };
 
 interface ForecastReads {
@@ -48,11 +53,7 @@ type ForecastWaits = MilestoneRead["waits_for"] & {
   readonly omitted_milestones?: number;
 };
 
-type ForecastPart =
-  | { readonly at: number; readonly earliest: number | undefined }
-  | { readonly missing: string }
-  | "pending"
-  | undefined;
+type ForecastPart = ForecastFinish | { readonly missing: string } | "pending" | undefined;
 
 const MIN_MEASURED_STEPS = 3;
 
@@ -99,7 +100,7 @@ function claimWork(
   const ends = targets.map((task) => planned.get(task.key)?.to);
   if (ends.some((end) => end === undefined)) return { missing: "claim steps cannot be ordered" };
   const at = Math.max(...ends.flatMap((end) => end ?? []));
-  return { at, earliest: at };
+  return { at };
 }
 
 function claimDone(task: ForecastTask): boolean {
@@ -107,15 +108,19 @@ function claimDone(task: ForecastTask): boolean {
 }
 
 function latestPart(parts: readonly ForecastPart[]): ForecastPart {
-  let at: number | undefined;
-  let earliest: number | undefined;
+  let latest: ForecastFinish | undefined;
   for (const part of parts) {
     if (part === undefined) continue;
     if (part === "pending" || "missing" in part) return part;
-    at = Math.max(at ?? part.at, part.at);
-    if (part.earliest !== undefined) earliest = Math.max(earliest ?? part.earliest, part.earliest);
+    if (
+      latest === undefined ||
+      part.at > latest.at ||
+      (part.at === latest.at && latest.sooner === true)
+    ) {
+      latest = part;
+    }
   }
-  return at === undefined ? undefined : { at, earliest };
+  return latest;
 }
 
 function workOf(read: IssueTimeline, now: number, named?: readonly string[]): ForecastPart {
@@ -177,7 +182,9 @@ function workOf(read: IssueTimeline, now: number, named?: readonly string[]): Fo
     claim,
     finish === undefined
       ? { missing: `${read.issue_key} has unfinished tasks without a forecast` }
-      : { at: finish.at, earliest: finish.sooner ? undefined : finish.early },
+      : finish.sooner
+        ? { at: finish.at, sooner: true }
+        : { at: finish.at },
   ]);
 }
 
@@ -286,8 +293,8 @@ export function milestoneForecasts(
     else {
       const end = milestone.due_date === null ? undefined : dayEnd(milestone.due_date, clock);
       result.set(milestone.id, {
-        at: part.at,
-        late: end !== undefined && part.earliest !== undefined && part.earliest >= end,
+        ...part,
+        late: end !== undefined && part.sooner !== true && part.at >= end,
       });
     }
   }
@@ -310,7 +317,7 @@ export function milestoneForecastWords(
     .filter((part) => part.type !== "literal")
     .map((part) => part.value)
     .join(" ");
-  return `At the speed so far: ${day}`;
+  return `At the speed so far: ${day}${forecast.sooner === true ? " or sooner" : ""}`;
 }
 
 const forecastReadOptions = {

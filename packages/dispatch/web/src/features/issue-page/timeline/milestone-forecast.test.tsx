@@ -310,18 +310,19 @@ test("an uncertain finish for one part does not hide a different part that will 
   });
 });
 
-test("a measured Legion estimate keeps its ratio and only a finish after the due day is late", () => {
+test("a plain Legion forecast compares its displayed median day with the due day", () => {
   const deadline = forecastMilestone({ tasks: ["finish"], due_date: "2026-11-24" });
-  function forRatio(ratio: number) {
+  function forRatio(median: number, q25: number) {
     return timelineRead([timelineTask("finish", { estimate_minutes: 120 })], {
-      estimate_ratio: { median: ratio, project: "CORE", q25: ratio, q75: ratio, tasks: 5 },
+      estimate_ratio: { median, project: "CORE", q25, q75: median, tasks: 5 },
     });
   }
-  for (const [ratio, hours, late] of [
-    [2, 4, false],
-    [3, 6, true],
+  for (const [median, q25, hours, late] of [
+    [2, 2, 4, false],
+    [3, 3, 6, true],
+    [3, 2, 6, true],
   ] as const) {
-    expect(askForecast([deadline], { [CORE]: forRatio(ratio) }).get("deliver")).toEqual({
+    expect(askForecast([deadline], { [CORE]: forRatio(median, q25) }).get("deliver")).toEqual({
       at: TIMELINE_NOW + hours * HOUR,
       late,
     });
@@ -329,6 +330,14 @@ test("a measured Legion estimate keeps its ratio and only a finish after the due
   expect(
     milestoneForecastWords({ at: Date.parse("2026-01-05T12:00:00Z"), late: false }, "UTC")
   ).toBe("At the speed so far: Mon 5 Jan");
+});
+
+test("a finish shown as or sooner is uncolored after the due day", () => {
+  const deadline = forecastMilestone({ tasks: ["finish"], due_date: "2026-11-24" });
+  const uncertain = { ...work(CORE, 6), omitted_folded_agent_spans: 1 };
+  const forecast = askForecast([deadline], { [CORE]: uncertain }).get("deliver");
+  expect(forecast).toEqual({ at: TIMELINE_NOW + 6 * HOUR, late: false, sooner: true });
+  expect(milestoneForecastWords(forecast, "UTC")).toBe("At the speed so far: Wed 25 Nov or sooner");
 });
 
 test("twelve linked timelines use at most four requests at a time and reuse the cache until a timeline refresh", async () => {
