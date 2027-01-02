@@ -31,7 +31,7 @@ import (
 const daemonGrantAccount = "system:serviceaccount:legion-example:legion-daemon"
 
 var daemonGrantCalls = []daemonGrantCall{
-	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "none: the intake asks for the info of no stream",
+	{"publish", "$JS.API.STREAM.INFO.ENVOY_NOTIFICATIONS", "publish.Publisher.Stored, where no stream answers a lane's publish (the intake asks for the info of no stream)",
 		"TestTheIntakeLosesNoWorkWhileNATSRefusesTheStreamsInfo"},
 	{"publish", "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS", "Lag (GetMsg by sequence)",
 		"TestTheConsumersRunUnderTheAuthServicesDaemonGrant"},

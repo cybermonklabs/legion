@@ -1211,7 +1211,8 @@ Where the disk lacks entries of that list and the transcript there holds no word
   The first side can have the message although no answer came, the two sides share no record of a key, and a role's holder on one side is not its holder on the other, so a second try could deliver twice or clear a session that still holds its role.
   A sender asks it one thing about that side, `WaitsForAnswer`: whether the daemon keeps for every role message what it waits for, and alerts on it, or only for a message past its hour.
   The controller's check (`internal/controller/liveness.go`) asks the same side: the listener with a request of its own, and the role service through the senders' client.
-  The state topic, the worker topic and a direct message to a session are no role messages, and go to the listener on every stack.
+  A direct message to a session is no role message, and goes to the listener on every stack.
+  The messages of the state topic and the worker topic are none either, and the daemon stores them in Envoy's stream itself (`notify.Lanes`).
 
 - A role message that its side keeps for a suspended agent (`stored`), or that it kept and nobody read (`ended`, a `410` from the listener), is over: the daemon sends it no second time, and no record says that a session has it (`unreadEnd` in `internal/daemon/outbox.go`).
   A decision that such a message named stays owed, so a later catch-up names it again: told twice is better than lost.

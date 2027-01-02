@@ -2,11 +2,12 @@ package record
 
 import (
 	"context"
-	"regexp"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/publish"
 
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -49,8 +50,8 @@ func TestAStateOrWorkerRowKeepsTheNonceOfItsFirstClaim(t *testing.T) {
 	nonces := map[string]OutboxKind{}
 	for _, kind := range []OutboxKind{OutboxKindStateChange, OutboxKindWorkerEvent} {
 		first := claim(kind, now)
-		if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(first.PublishNonce) {
-			t.Fatalf("the first claim of the %s row gives the nonce %q, want 32 lowercase hexadecimal digits", kind, first.PublishNonce)
+		if _, err := publish.ParseNonce(first.PublishNonce); err != nil {
+			t.Fatalf("the first claim of the %s row gives no nonce that a publish takes: %v", kind, err)
 		}
 		if other, taken := nonces[first.PublishNonce]; taken {
 			t.Fatalf("the %s row and the %s row share the nonce %s", kind, other, first.PublishNonce)
