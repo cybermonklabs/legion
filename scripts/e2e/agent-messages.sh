@@ -94,7 +94,7 @@ open_sleep() {
 }
 
 self_test() {
-  local work faults=0
+  local work faults=0 form found reading
   work=$(mktemp -d)
   # expect CASE WANT [FILE JSON]...: with the files of the good run of CASE but for these, the judge says WANT.
   expect() {
@@ -197,10 +197,9 @@ self_test() {
   expect unknown-case "UNKNOWN no judge knows the case unknown-case"
 
   local sleeps='[{"at":100,"id":"a","kind":"call","text":"{\"command\":\"sleep 100 # 1\"}"},{"at":200,"id":"a","kind":"result","text":""},{"at":290,"id":"b","kind":"call","text":"{\"command\":\"sleep 100 # 2\",\"pty\":true}"},{"at":295,"id":"d","kind":"call","text":"{\"command\":\"sleep 10\"}"}]'
-  local found
-  for case in '300|"b"' '291|' '340|' '210|'; do
-    found=$(open_sleep "${case%%|*}" <<<"$sleeps") || found=''
-    [ "$found" = "${case#*|}" ] || { printf 'FAIL self-test open_sleep at %s: want "%s", got "%s"\n' "${case%%|*}" "${case#*|}" "$found" >&2; faults=1; }
+  for reading in '300|"b"' '291|' '340|' '210|'; do
+    found=$(open_sleep "${reading%%|*}" <<<"$sleeps") || found=''
+    [ "$found" = "${reading#*|}" ] || { printf 'FAIL self-test open_sleep at %s: want "%s", got "%s"\n' "${reading%%|*}" "${reading#*|}" "$found" >&2; faults=1; }
   done
   found=$(open_sleep 300 <<<'[{"at":290,"id":"b","kind":"call","text":"{\"command\":\"sleep 100\"}"}]') || found=''
   [ "$found" = '"b"' ] || { printf 'FAIL self-test open_sleep without a number: got "%s"\n' "$found" >&2; faults=1; }
