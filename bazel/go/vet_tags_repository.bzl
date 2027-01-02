@@ -70,15 +70,15 @@ def _unwatchable(ctx, root):
     # The walk never watches the root as a tree, so what its hidden directories hold does not count.
     found = ctx.execute(
         ["find", root, "-path", root + "/.*", "-prune", "-o"] +
-        ["(", "-name", "node_modules", "-o", "-name", ".git", ")", "-print", "-prune", "-o"] +
-        ["!", "-type", "f", "!", "-type", "d", "-print"],
+        ["(", "-name", "node_modules", "-o", "-name", ".git", ")", "-print0", "-prune", "-o"] +
+        ["!", "-type", "f", "!", "-type", "d", "-print0"],
         quiet = True,
     )
     if found.return_code != 0:
         return None
     unwatchable = {}
-    for line in found.stdout.splitlines():
-        names = line[len(root) + 1:].split("/")
+    for found_path in found.stdout.split("\0")[:-1]:
+        names = found_path[len(root) + 1:].split("/")
         for end in range(1, len(names) + 1):
             unwatchable["/".join(names[:end])] = True
     return unwatchable
@@ -96,7 +96,8 @@ def _walk(ctx, not_vet_tags):
 
     # On a large checkout that CI made for one job, each directory first gets one watch of its whole
     # tree, which Bazel reads in parallel. The watches below stay, and they are then answered from
-    # memory instead of one after the other.
+    # memory instead of one after the other. These jobs change no checkout after Bazel has read it: a
+    # symbolic link to a directory above itself that came later would fail the fetch, not this walk.
     unwatchable = None
     if ctx.getenv("RUNNER_ENVIRONMENT") == "github-hosted" and workflow in [
         "cybermonklabs/legion/.github/workflows/ci.yaml",

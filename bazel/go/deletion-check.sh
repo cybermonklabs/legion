@@ -194,6 +194,11 @@ scenario() {
     # A tree watch that follows this cycle fails the first fetch.
     mkdir "$workspace/kept/deep/sibling/testdata" && ln -s .. "$workspace/kept/deep/sibling/testdata/cycle" ||
       cannot_run "could not create a symlink cycle in testdata"
+    # A name with a newline must not hide the link below it.
+    mkdir -p "$workspace/kept/deep/two"$'\n'"lines/testdata" && ln -s .. "$workspace/kept/deep/two"$'\n'"lines/testdata/cycle" ||
+      cannot_run "could not create a symlink cycle below a name with a newline"
+  else
+    unset RUNNER_ENVIRONMENT GITHUB_WORKFLOW_REF
   fi
   if [[ $kind == workspace_packages && $mode == rule ]]; then
     mkdir -p "$workspace/kept/x.go" &&
