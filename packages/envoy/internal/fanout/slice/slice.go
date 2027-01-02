@@ -3,7 +3,6 @@
 package slice
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -150,18 +149,13 @@ type Row struct {
 	Revision uint64
 }
 
-// StoredList is an entry on a session's list subject: as route reads it, and as the log stores it.
+// StoredList is an entry on a session's list subject: as route reads it, and as the log stores it. One that
+// History gave has neither Raw nor Origin.
 type StoredList struct {
 	Entry  route.ListEntry
 	Raw    json.RawMessage
 	Origin ListOrigin
-
-	from uint64
 }
-
-// ownSeq is the number at which the log holds the list. An entry of History counts from another one, at which another
-// message can stand.
-func (l StoredList) ownSeq() uint64 { return cmp.Or(l.Entry.OwnSeq, l.Entry.Seq) }
 
 // ListOrigin is what an entry says of its own origin, and route has no use for: the number in its
 // Envoy-List-Before, its first_write, the number of the list in its rests_on, and its from, the log number

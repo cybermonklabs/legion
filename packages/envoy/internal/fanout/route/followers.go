@@ -9,8 +9,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
-// Begin lets each loaded entry count whose number is at or below seq, where the log's next message is not
-// read yet or has ended by its age.
+// Begin puts each loaded entry in force that counts from seq or from a lower number, where the log's next
+// message is not read yet or has ended by its age.
 func (s *State) Begin(seq uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

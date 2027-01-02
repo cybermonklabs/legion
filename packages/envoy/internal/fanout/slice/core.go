@@ -259,12 +259,12 @@ func (c *core) load(start Start) {
 }
 
 func (c *core) isNewer(named *native.FanoutListEntry, list StoredList) bool {
-	return named == nil || named.LogID != c.logID || named.LogSeq < list.ownSeq()
+	return named == nil || named.LogID != c.logID || named.LogSeq < list.Entry.Seq
 }
 
 func (c *core) accepted(list StoredList) native.FanoutListEntry {
 	return native.FanoutListEntry{
-		LogSeq: list.ownSeq(), WriteID: list.Entry.WriteID, FirstSeq: list.firstSeq(), WriteBefore: list.Entry.WriteBefore,
+		LogSeq: list.Entry.Seq, WriteID: list.Entry.WriteID, FirstSeq: list.firstSeq(), WriteBefore: list.Entry.WriteBefore,
 		StoredAt: list.Entry.StoredAt, LogID: c.logID, RecordsID: c.cfg.RecordsID,
 	}
 }
@@ -644,11 +644,11 @@ func (c *core) judgeAgain(s *session, o *openCopy) error {
 func (c *core) verdictAgain(s *session, o *openCopy) (route.Verdict, error) {
 	own := route.ListEntry{
 		Session: s.name, Kind: route.EntryList, Topics: []string{contracts.PublicForm(o.m.Subject)},
-		Rights: o.rights, Change: o.copy.Change, FirstSeq: o.copy.ListSeq, Seq: o.m.Seq,
+		Rights: o.rights, Change: o.copy.Change, FirstSeq: o.copy.ListSeq, CountsFrom: o.m.Seq,
 	}
 	entries := []route.ListEntry{own}
 	for i, name := range slices.Backward(o.replaced) {
-		entries = append(entries, route.ListEntry{Session: name, Kind: route.EntryHandover, Successor: entries[len(entries)-1].Session, FirstSeq: uint64(i) + 1, Seq: o.m.Seq})
+		entries = append(entries, route.ListEntry{Session: name, Kind: route.EntryHandover, Successor: entries[len(entries)-1].Session, FirstSeq: uint64(i) + 1, CountsFrom: o.m.Seq})
 	}
 	again := route.New(c.d.Lists, c.d.Visible, c.d.Routing...)
 	again.Owns(func(session string) bool { return session == s.name })
