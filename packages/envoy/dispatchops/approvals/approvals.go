@@ -202,8 +202,8 @@ type ApprovalRequestV2 struct {
 	ArtifactID     string                                `json:"artifact_id"`
 	Version        int                                   `json:"version"`
 	Approval       displaymodel.ArtifactApprovalWithTree `json:"approval"`
-	Coverage       []string                              `json:"coverage"`
-	CoverageUnread bool                                  `json:"coverage_unread,omitempty"`
+	Coverage       []string                              `json:"coverage_renamed"`
+	CoverageUnread bool                                  `json:"coverage_renamed_unread,omitempty"`
 	IndexOwed      *displaymodel.IndexOwed               `json:"index_owed,omitempty"`
 	SpecForm       *core.SpecFormSummary                 `json:"spec_form,omitempty"`
 }
