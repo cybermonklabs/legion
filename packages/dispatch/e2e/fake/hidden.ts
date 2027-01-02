@@ -1,13 +1,28 @@
-import { createRequire } from "node:module";
-import { fileURLToPath } from "node:url";
-
 import { type Ask, type Endpoint, segmentOf, taken } from "./endpoint";
+import * as agentMessages from "./endpoints/agent-messages";
+import * as agents from "./endpoints/agents";
+import * as issueTabs from "./endpoints/issue-tabs";
+import * as issueThreads from "./endpoints/issue-threads";
+import * as issues from "./endpoints/issues";
+import * as search from "./endpoints/search";
+import * as shell from "./endpoints/shell";
+import * as threads from "./endpoints/threads";
 
 const PARAMETER = /^\{[^{}]+\}$/u;
 const NO_LITERAL = "\u0000";
 const LITERAL_READS: readonly ((part: string) => string)[] = [(part) => part, segmentOf];
 const SHARED_DIRECTORY = "e2e/fake/endpoints";
-const SHARED = fileURLToPath(new URL("./endpoints/", import.meta.url));
+
+export const SHARED_MODULES: Readonly<Record<string, object>> = {
+  "agent-messages.ts": agentMessages,
+  "agents.ts": agents,
+  "issue-tabs.ts": issueTabs,
+  "issue-threads.ts": issueThreads,
+  "issues.ts": issues,
+  "search.ts": search,
+  "shell.ts": shell,
+  "threads.ts": threads,
+};
 
 interface SharedName {
   readonly name: string;
@@ -88,16 +103,7 @@ function namesIn(file: string, exported: unknown, names: Map<Endpoint, SharedNam
 
 function sharedNames(): Map<Endpoint, SharedName[]> {
   const names = new Map<Endpoint, SharedName[]>();
-  const load = createRequire(import.meta.url);
-  const loaded = Object.keys(load.cache)
-    .filter((path) => path.startsWith(SHARED) && !path.slice(SHARED.length).includes("/"))
-    .filter((path) => path.endsWith(".ts") && !path.endsWith(".test.ts"))
-    .sort();
-  for (const path of loaded) {
-    try {
-      namesIn(path.slice(SHARED.length), load(path), names);
-    } catch {}
-  }
+  for (const [file, exported] of Object.entries(SHARED_MODULES)) namesIn(file, exported, names);
   return names;
 }
 

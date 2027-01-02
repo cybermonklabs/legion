@@ -1,11 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
 import { DISPATCH_AS_OF_HEADER } from "@legion/contracts/dispatch-api-limits";
 
 import { type Ask, answers, type Endpoint, getEndpoint, respond } from "./endpoint";
 import { agentStates } from "./endpoints/agents";
 import { shellEndpoints } from "./endpoints/shell";
 import { threadEndpoints } from "./endpoints/threads";
-import { hiddenEndpoints, replacing } from "./hidden";
+import { hiddenEndpoints, replacing, SHARED_MODULES } from "./hidden";
 import { DEFAULT_SCENARIO, scenarios } from "./scenarios";
 import { type Fake, startFake } from "./server";
 import { person, world } from "./world";
@@ -224,4 +226,11 @@ test("every scenario bun run ui can start lists no hidden endpoint", () => {
     const make = scenarios[name] as (typeof scenarios)[string];
     expect({ hidden: hiddenEndpoints(make().endpoints, name), name }).toEqual({ hidden: [], name });
   }
+});
+
+test("the shared endpoint modules that a message names are the files of endpoints/", () => {
+  const files = readdirSync(join(import.meta.dir, "endpoints"))
+    .filter((file) => file.endsWith(".ts") && !file.endsWith(".test.ts"))
+    .sort();
+  expect(Object.keys(SHARED_MODULES)).toEqual(files);
 });
