@@ -42,11 +42,13 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives",
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
         "//packages/envoy/internal/dispatch/apptest:__pkg__",
         "//packages/envoy/internal/dispatch/apptest/callerfixture:__pkg__",
     ],
     deps = [
+        "//dispatch/internal/reviewer",
         "//packages/envoy/checknames",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken/ciphertokentest",
@@ -79,7 +81,6 @@ go_library(
         "//packages/envoy/internal/dispatch/outbox",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/refs",
-        "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/facts",

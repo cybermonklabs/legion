@@ -507,6 +507,7 @@ go_binary(
     embed = [":listener_lib"],
     race = "off",
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/daemon/internal/intake:__pkg__",
         "//packages/daemon/internal/testbuild:__pkg__",
@@ -2945,6 +2946,7 @@ exports_files(
 exports_files(
     ["testdata/stalled-session-read-answer.json"],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )

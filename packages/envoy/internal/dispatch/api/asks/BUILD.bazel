@@ -56,8 +56,12 @@ go_library(
         "v2_projects.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/asks",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/reviewer",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
         "//packages/envoy/internal/contracts",
@@ -88,7 +92,6 @@ go_library(
         "//packages/envoy/internal/dispatch/platform/ownhistory",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/pmdoc",
-        "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/texttrees",
         "//packages/envoy/internal/dispatch/usecases/asking",

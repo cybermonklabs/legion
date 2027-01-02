@@ -9,13 +9,16 @@ go_library(
         "writer.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/changeplan",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/goingtools",
         "//packages/envoy/agentloop",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/dispatch/goingplan",
-        "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelpace",
         "//packages/envoy/internal/dispatch/text",

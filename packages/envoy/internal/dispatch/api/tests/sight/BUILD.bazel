@@ -32,6 +32,7 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//dispatch/internal/reviewer",
         "//packages/envoy/checknames",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertoken",
@@ -95,7 +96,6 @@ go_test(
         "//packages/envoy/internal/dispatch/podview",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/rerank",
-        "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/roles",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/sessionanswers",

@@ -30,7 +30,7 @@ paths:
   - packages/envoy/cmd/merge-window-replay
   - packages/envoy/cmd/merge-groups
   - packages/envoy/internal/dispatch/cievents
-  - packages/envoy/internal/dispatch/lanerepair
+  - dispatch/internal/lanerepair
   - packages/envoy/internal/dispatch/delivery
   - packages/envoy/internal/dispatch/mergewindow
   - packages/envoy/internal/dispatch/mergebot

@@ -63,8 +63,12 @@ go_library(
         "write_credential.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/going",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/goingtools",
         "//packages/envoy/agentloop",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchbody/lineending",
@@ -100,7 +104,6 @@ go_library(
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/goingplan",
         "//packages/envoy/internal/dispatch/goingrun",
-        "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/httpanswer",
         "//packages/envoy/internal/dispatch/identity",

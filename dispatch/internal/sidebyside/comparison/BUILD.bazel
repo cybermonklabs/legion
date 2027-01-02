@@ -1,0 +1,53 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "comparison",
+    srcs = [
+        "ages.go",
+        "answers.go",
+        "clock.go",
+        "comparison.go",
+        "fields.go",
+        "forms.go",
+        "lists.go",
+        "marks.go",
+        "passed.go",
+        "published.go",
+        "rewritten.go",
+        "rows.go",
+        "sealed.go",
+        "texts.go",
+        "values.go",
+        "writing.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/sidebyside/comparison",
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
+    deps = [
+        "//dispatch/internal/sidebyside",
+        "//packages/envoy/internal/dispatch/api/continuation",
+    ],
+)
+
+go_test(
+    name = "comparison_test",
+    size = "small",
+    srcs = [
+        "ages_test.go",
+        "answers_test.go",
+        "clock_test.go",
+        "comparison_test.go",
+        "lists_test.go",
+        "passed_test.go",
+        "rows_test.go",
+        "texts_test.go",
+    ],
+    embed = [":comparison"],
+    deps = [
+        "//dispatch/internal/sidebyside",
+        "//packages/envoy/internal/dispatch/api/continuation",
+        "@com_github_google_uuid//:uuid",
+    ],
+)

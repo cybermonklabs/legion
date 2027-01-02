@@ -54,8 +54,12 @@ go_library(
         "write_credential.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/usecases",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/api/platform",
         "//packages/envoy/ciphertoken",
         "//packages/envoy/clock",
         "//packages/envoy/dispatchwire/invocations",
@@ -80,7 +84,6 @@ go_library(
         "//packages/envoy/internal/dispatch/api/issues/lists",
         "//packages/envoy/internal/dispatch/api/issues/results",
         "//packages/envoy/internal/dispatch/api/legion",
-        "//packages/envoy/internal/dispatch/api/platform",
         "//packages/envoy/internal/dispatch/api/search",
         "//packages/envoy/internal/dispatch/api/search/searchkit",
         "//packages/envoy/internal/dispatch/apirefusal",

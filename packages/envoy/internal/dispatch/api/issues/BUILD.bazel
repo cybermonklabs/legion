@@ -273,7 +273,10 @@ go_library(
         "workflow_tasks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/issues",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/attributiontext",
         "//packages/envoy/ciphertoken",
@@ -363,6 +366,7 @@ go_test(
     embed = [":issues"],
     shards = 1,  # keep
     deps = [
+        "//dispatch/internal/reviewer",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/api/core",
@@ -370,7 +374,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api/graph/graphkit",
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/model",
-        "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/workflowstore",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

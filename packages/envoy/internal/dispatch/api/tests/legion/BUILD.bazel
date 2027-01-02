@@ -28,6 +28,8 @@ go_test(
         "source_tree",
     ],  # keep
     deps = [
+        "//dispatch/internal/api/platform",
+        "//dispatch/internal/reviewer",
         "//packages/envoy/cipheroauth",
         "//packages/envoy/ciphertest",
         "//packages/envoy/ciphertoken",
@@ -60,7 +62,6 @@ go_test(
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
         "//packages/envoy/internal/dispatch/api/legion",
-        "//packages/envoy/internal/dispatch/api/platform",
         "//packages/envoy/internal/dispatch/api/search/searchkit",
         "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/apirefusal",
@@ -101,7 +102,6 @@ go_test(
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/processes/processestest",
         "//packages/envoy/internal/dispatch/refs",
-        "//packages/envoy/internal/dispatch/reviewer",
         "//packages/envoy/internal/dispatch/routes",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",

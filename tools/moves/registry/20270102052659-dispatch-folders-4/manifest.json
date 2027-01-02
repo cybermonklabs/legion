@@ -1,0 +1,69 @@
+{
+  "id": "20270102052659-dispatch-folders-4",
+  "kind": "file_rename",
+  "sources": [
+    "packages/envoy/internal/dispatch/api/allroutes",
+    "packages/envoy/internal/dispatch/api/platform",
+    "packages/envoy/internal/dispatch/githubsend",
+    "packages/envoy/internal/dispatch/goingtools",
+    "packages/envoy/internal/dispatch/lanerepair",
+    "packages/envoy/internal/dispatch/push",
+    "packages/envoy/internal/dispatch/redeliver",
+    "packages/envoy/internal/dispatch/reviewer",
+    "packages/envoy/internal/dispatch/sidebyside"
+  ],
+  "destinations": [
+    "dispatch/internal/api/allroutes",
+    "dispatch/internal/api/platform",
+    "dispatch/internal/githubsend",
+    "dispatch/internal/goingtools",
+    "dispatch/internal/lanerepair",
+    "dispatch/internal/push",
+    "dispatch/internal/redeliver",
+    "dispatch/internal/reviewer",
+    "dispatch/internal/sidebyside"
+  ],
+  "non_go_targets": [
+    "**/BUILD.bazel",
+    ".dispatch/architecture/dispatch-api.md",
+    ".dispatch/architecture/dispatch-delivery.md",
+    ".dispatch/architecture/dispatch-going.md",
+    ".dispatch/architecture/dispatch-push.md",
+    ".dispatch/architecture/dispatch-redeliver.md",
+    ".gitattributes",
+    "bazel/casecap/fragments/dispatch/internal/lanerepair/lanerepair_test.tsv",
+    "bazel/casecap/fragments/dispatch/internal/redeliver/redeliver_test.tsv",
+    "bazel/casecap/fragments/dispatch/internal/reviewer/reviewer_test.tsv",
+    "bazel/casecap/fragments/packages/envoy/internal/dispatch/lanerepair/lanerepair_test.tsv",
+    "bazel/casecap/fragments/packages/envoy/internal/dispatch/redeliver/redeliver_test.tsv",
+    "bazel/casecap/fragments/packages/envoy/internal/dispatch/reviewer/reviewer_test.tsv",
+    "bazel/go/module_proxy.bzl",
+    "bazel/slow-tests.tsv",
+    "bazel/test-case-exceptions.tsv",
+    "bazel/test-size-exceptions.tsv",
+    "packages/daemon/go.mod",
+    "packages/dispatch/e2e/tools/replay/changes.json",
+    "packages/envoy/alerts/check/go.mod",
+    "packages/envoy/cmd/dispatch-side-by-side/procs.go",
+    "packages/envoy/cmd/dispatch-side-by-side/procs_test.go",
+    "packages/envoy/cmd/dispatch/v1_bytes_built_test.go",
+    "packages/envoy/docker/intake-receiver.Dockerfile",
+    "packages/envoy/go.mod",
+    "packages/envoy/infra/go.mod",
+    "packages/envoy/loadtest/cluster/cluster.sh",
+    "packages/envoy/loadtest/job/issue-list-run.sh",
+    "packages/pi-legion/scripts/skill-scenarios/served-parsers-build.sh",
+    "scripts/e2e/dispatch-github-verified.sh",
+    "scripts/e2e/envoy-role-epoch-two-builds.sh",
+    "scripts/e2e/results-many-heads.sh",
+    "tools/go.mod",
+    "tools/inventory/receipts/capture.py",
+    "tools/inventory/receipts/publication.go"
+  ],
+  "reads": [
+    "**"
+  ],
+  "writes": [
+    "**"
+  ]
+}

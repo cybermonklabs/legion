@@ -17,12 +17,15 @@ go_library(
         "undo.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/goingplan",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/goingtools",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/goingrun",
-        "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/toolspec",
         "@com_github_jackc_pgx_v5//:pgx",
@@ -41,9 +44,9 @@ go_test(
     ],
     embed = [":goingplan"],
     deps = [
+        "//dispatch/internal/goingtools",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/dispatch/goingrun",
-        "//packages/envoy/internal/dispatch/goingtools",
         "//packages/envoy/internal/dispatch/model",
     ],
 )

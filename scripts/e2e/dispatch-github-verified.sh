@@ -701,8 +701,9 @@ step chromium "$every" "$web" chromium_launch
 # $dispatch_tree is the serving commit, which may be from before store/integration and github.
 store_tests=(./internal/dispatch/store/)
 [ ! -d "$envoy/internal/dispatch/store/integration" ] || store_tests+=(./internal/dispatch/store/integration/)
+at() { if [ -d "$dispatch_tree/dispatch/internal/$1" ]; then echo "../../dispatch/internal/$1/"; else echo "./internal/dispatch/$1/"; fi; }
 github_tests=(./internal/dispatch/githubapp/)
-[ ! -d "$envoy/internal/dispatch/github" ] || github_tests+=(./internal/dispatch/github/)
+[ ! -d "$envoy/$(at github)" ] || github_tests+=("$(at github)")
 step go-store 'c-snippet, c-github-account' "$envoy" go_tests -count=1 -v -timeout 300s \
   -run 'GitHub|Refresh|Link|Migration|^TestTheCheckRowsAgreeWithTheirGoCode$|^TestEveryPredicateCheckAgreesWithItsGoCode$' \
   "${store_tests[@]}"

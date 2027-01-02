@@ -51,8 +51,13 @@ go_library(
         "workflow_runs.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/cievents",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//dispatch/internal/githubsend",
+        "//dispatch/internal/lanerepair",
         "//packages/envoy/cievidence",
         "//packages/envoy/clock",
         "//packages/envoy/githubbody",
@@ -63,8 +68,6 @@ go_library(
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/githubapp",
         "//packages/envoy/internal/dispatch/githubreads",
-        "//packages/envoy/internal/dispatch/githubsend",
-        "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/retry",
@@ -153,6 +156,8 @@ go_test(
     ],
     services = ["postgres_dispatch"],  # keep
     deps = [
+        "//dispatch/internal/githubsend",
+        "//dispatch/internal/lanerepair",
         "//packages/envoy/cievidence",
         "//packages/envoy/cirecord",
         "//packages/envoy/cirecord/cirecordtest",
@@ -169,8 +174,6 @@ go_test(
         "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
-        "//packages/envoy/internal/dispatch/githubsend",
-        "//packages/envoy/internal/dispatch/lanerepair",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
