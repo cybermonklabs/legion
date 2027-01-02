@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The key fill no longer walks the table `comment_thread_follows`, and a comment that changes its
+  project passes its keys on to that table no more. A migration ends the table's step in
+  `key_fills`, also while a fill runs. Who follows a thread is read from the graph, as before.
+time: 2027-01-02T03:15:00Z
+custom:
+    Issue: INFRA-10513

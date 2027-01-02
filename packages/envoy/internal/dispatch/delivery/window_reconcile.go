@@ -51,9 +51,8 @@ type WindowReconcile struct {
 	rulesMu             sync.Mutex
 	readinessWaitMu     sync.Mutex
 	readinessWaitWarned map[string]time.Time
-	readinessDueMu      sync.Mutex
-	readinessDueAt      map[string]time.Time
-	readinessComplete   map[string]bool
+	readinessScheduleMu sync.Mutex
+	readinessSchedules  map[string]windowReadinessSchedule
 	rules               *BranchRulesReader
 	events              WindowEventFeed
 	verdictAppID        string
@@ -182,11 +181,11 @@ const (
 //     subjects without waiting for the ordinary census and never records repository coverage.
 //   - With readiness enabled, readGitHubReadinessAtStart makes one complete read at start, tried
 //     again after a failed read with waits that double from one second up to five minutes, and,
-//     after a try that ran, sooner when a repository whose last read was complete is due again
-//     (a try that the lease refused waits its whole wait), until every readiness repository holds
-//     coverage. Then runGitHubReadinessSweep uses sweepLeases on its own schedule. A sweep reads
-//     each readiness repository on its own, at the same time as the others: at start and on each
-//     try again at once, and on the schedule once five minutes have passed since its last read
+//     after a try that ran, sooner when a repository whose last read renewed its coverage is due
+//     again (a try that the lease refused waits its whole wait), until every readiness repository
+//     holds coverage. Then runGitHubReadinessSweep uses sweepLeases on its own schedule. A sweep
+//     reads each readiness repository on its own, at the same time as the others: at start and on
+//     each try again at once, and on the schedule once five minutes have passed since its last read
 //     began. While the first read of another repository of the sweep has not ended, a repository
 //     whose read has ended reads again on that same rule. The sweep ends when its last first read
 //     ends: it cancels each second read still running, its completion stamp and a wait to ask

@@ -14,9 +14,9 @@ import {
   ListboxAction,
   ListboxFoot,
   ListboxHead,
-  ListboxNote,
   ListboxOption,
   ListboxSearch,
+  ListboxStatus,
   Menu,
   MenuItem,
   MenuPopup,
@@ -55,26 +55,27 @@ function LabelRows() {
     setSelected((was) =>
       was.includes(label) ? was.filter((other) => other !== label) : [...was, label]
     );
-  const list = useListbox({ labelOf: itself, normalize: fold, onPick: toggle, options: LABELS });
+  const list = useListbox({
+    id: "label",
+    labelOf: itself,
+    normalize: fold,
+    onPick: toggle,
+    options: LABELS,
+  });
   return (
     <>
-      <ListboxHead htmlFor="label-search">
+      <ListboxHead htmlFor={list.searchProps.id}>
         <ListboxSearch
-          aria-activedescendant={list.active === undefined ? undefined : `label-${list.active}`}
-          aria-controls="label-rows"
+          {...list.searchProps}
           aria-label="Search labels"
-          id="label-search"
-          onChange={(event) => list.search(event.target.value)}
-          onKeyDown={(event) => list.keys(event)}
           placeholder="Search labels"
-          value={list.query}
         />
       </ListboxHead>
-      <Listbox aria-label="Labels" id="label-rows" multiple>
+      <Listbox aria-label="Labels" id={list.optionsId} multiple>
         {list.visible.map((label) => (
           <ListboxOption
             active={label === list.active}
-            id={`label-${label}`}
+            id={list.rowId(label)}
             key={label}
             mark="box"
             onClick={() => toggle(label)}
@@ -85,7 +86,7 @@ function LabelRows() {
           </ListboxOption>
         ))}
       </Listbox>
-      {list.visible.length > 0 ? null : <ListboxNote>No matching labels</ListboxNote>}
+      <ListboxStatus>{list.visible.length > 0 ? undefined : "No matching labels"}</ListboxStatus>
       <ListboxFoot>
         <ListboxAction afterMark onClick={() => setSelected([])}>
           Clear labels
@@ -206,7 +207,7 @@ export function Page() {
         </SelectPopup>
       </Select>
       <Popover>
-        <PopoverTrigger aria-haspopup="listbox">Labels</PopoverTrigger>
+        <PopoverTrigger>Labels</PopoverTrigger>
         <PopoverPopup align="start" aria-label="Labels" className="w-48">
           <LabelRows />
         </PopoverPopup>
