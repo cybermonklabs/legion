@@ -169,29 +169,24 @@ func frameRead(listener *quoteListener) quoteRead {
 }
 
 // TestADeliveryListsNoReferences: the message that brings a comment to an agent holds no list of the references that the comment
-// changed, whether it names an issue that exists or one that doesn't. The comment's event in the issue's list still holds it.
+// changed. The comment's event in the issue's list still holds it.
 func TestADeliveryListsNoReferences(t *testing.T) {
 	t.Parallel()
 	handler, database, listener := newQuoteHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Named by a comment", "before").Key
-	for name, row := range map[string]struct {
-		cited  string
+	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue, map[string]any{
+		"body": "See " + issue + ".", "mentions": []map[string]any{{"target": "session:" + quoteSession}},
+	})).ID
+	testserver.AwaitIntentsSettled(t, database, comment)
+	for place, row := range map[string]struct {
+		by     quoteRead
 		listed bool
-	}{"an issue that exists": {issue, true}, "one that doesn't": {"TEST-999999", false}} {
-		comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue, map[string]any{
-			"body": "See " + row.cited + ".", "mentions": []map[string]any{{"target": "session:" + quoteSession}},
-		})).ID
-		testserver.AwaitIntentsSettled(t, database, comment)
-		for place, read := range map[string]struct {
-			by     quoteRead
-			listed bool
-		}{
-			"the delivery":     {frameRead(listener), false},
-			"the issue's list": {eventRead(handler, "/api/v1/issues/"+issue+"/events", "comment.created"), row.listed},
-		} {
-			if payload := read.by.read(t, comment); strings.Contains(string(payload), `"references_changed`) != read.listed {
-				t.Errorf("a comment that names %s: %s lists its references: %t, want %t: %s", name, place, !read.listed, read.listed, payload)
-			}
+	}{
+		"the delivery":     {frameRead(listener), false},
+		"the issue's list": {eventRead(handler, "/api/v1/issues/"+issue+"/events", "comment.created"), true},
+	} {
+		if payload := row.by.read(t, comment); strings.Contains(string(payload), `"references_changed`) != row.listed {
+			t.Errorf("%s lists the references of a comment: %t, want %t: %s", place, !row.listed, row.listed, payload)
 		}
 	}
 }

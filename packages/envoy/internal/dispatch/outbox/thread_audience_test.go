@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -33,6 +34,33 @@ func TestAgentTopicEnvelopeOmitsStoredThreadAudience(t *testing.T) {
 	}
 	if string(event.Payload.(json.RawMessage)) != `{"body":"Read this.","thread_logins":["subscriber@example.com"],"details":{"thread_logins":[]}}` {
 		t.Errorf("the stored payload was modified: %s", event.Payload)
+	}
+}
+
+// TestAMessageKeepsTheStoredOrderOfItsFields: an event is published with the same bytes whether or not its stored text holds a field
+// that no message carries.
+func TestAMessageKeepsTheStoredOrderOfItsFields(t *testing.T) {
+	t.Parallel()
+	const shown = `"name":"plan.md","diff":{"b":1,"a":2},"version":3,"artifact_id":"a"`
+	key := "COVE-1"
+	publish := func(stored string) string {
+		t.Helper()
+		frame, err := envelope(model.Event{ID: 7, Type: "artifact.version", IssueKey: &key, Project: "COVE", Payload: json.RawMessage(stored)}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return frame.Payload
+	}
+	want := publish(`{` + shown + `}`)
+	if !strings.Contains(want, `"payload":{`+shown+`}`) {
+		t.Fatalf("the message of an event with no such field is %s, want the stored text %s", want, shown)
+	}
+	for _, field := range unpublishedFields {
+		for place, stored := range map[string]string{"first": `{"` + field + `":[{"id":"b"}],` + shown + `}`, "last": `{` + shown + `,"` + field + `":[{"id":"b"}]}`} {
+			if got := publish(stored); got != want {
+				t.Errorf("with %s %s the message is\n%s, want\n%s", field, place, got, want)
+			}
+		}
 	}
 }
 

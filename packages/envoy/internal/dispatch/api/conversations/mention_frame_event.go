@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -45,7 +46,7 @@ func mentionFrameEvent(created model.Event, stored model.Comment) (model.Event, 
 				return model.Event{}, err
 			}
 		}
-		for _, name := range append(contracts.ReferenceListFields(), "body_truncated") {
+		for _, name := range slices.Concat(contracts.StoredOnlyFields(), contracts.ReferenceListFields(), []string{"body_truncated"}) {
 			delete(members, name)
 		}
 		if truncated {

@@ -2645,19 +2645,6 @@ var unpublishedFields = slices.Concat(
 	contracts.StoredOnlyFields(), contracts.ReferenceListFields(), contracts.StrategicPriorityFields(), []string{"thread_logins"},
 )
 
-func withoutUnpublished(fields map[string]json.RawMessage) (kept map[string]json.RawMessage, changed bool) {
-	for _, name := range unpublishedFields {
-		if _, held := fields[name]; !held {
-			continue
-		}
-		if !changed {
-			kept, changed = maps.Clone(fields), true
-		}
-		delete(kept, name)
-	}
-	return kept, changed
-}
-
 func topicPayload(payload any) (any, error) {
 	raw, encoded := payload.(json.RawMessage)
 	if stored, ok := payload.(interface{ StoredJSON() json.RawMessage }); ok {
@@ -2674,14 +2661,8 @@ func topicPayload(payload any) (any, error) {
 	if len(raw) == 0 || raw[0] != '{' {
 		return payload, nil
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return nil, err
-	}
-	if kept, changed := withoutUnpublished(fields); changed {
-		return kept, nil
-	}
-	return payload, nil
+	kept, err := contracts.WithoutMembers(raw, unpublishedFields...)
+	return json.RawMessage(kept), err
 }
 
 func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {

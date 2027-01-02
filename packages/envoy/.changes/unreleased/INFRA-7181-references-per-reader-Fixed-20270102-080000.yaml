@@ -3,9 +3,11 @@ body: |-
   `references_changed` of an event is counted against its limit of 100 items of a kind for each reader,
   by what that reader may see. Dispatch's answers and its live socket carry the list. A message to the hub
   no longer does: a subscriber's copy of an event has no `references_changed`, `references_changed_truncated`
-  or `references_changed_truncated_kinds`. The repeat of a refused change of an issue under its
+  or `references_changed_truncated_kinds`. The fields that a message does carry stand in the order of the
+  stored event. The repeat of a refused change of an issue under its
   `Idempotency-Key` leaves out its reason where the reason holds a name that is spelled like an issue of a
-  project that the caller doesn't see, whether that project exists or not.
+  project that the caller doesn't see, whether that project exists or not. It keeps a reason that only says
+  that the one issue the request named isn't found.
 time: 2027-01-02T08:00:00Z
 custom:
     Issue: INFRA-7181
