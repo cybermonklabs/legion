@@ -5,11 +5,9 @@ package closes_test
 import (
 	"net/http"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -20,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestACloseReadsNoOrder(t *testing.T) {
+func TestCloseReadsAsIs(t *testing.T) {
 	t.Parallel()
 	const closesUntilAPlanIsKept, spread, ceiling = 7, 50, 300
 	orders := map[string]int{"FEW": 20, "MANY": 5_000}
@@ -39,15 +37,6 @@ func TestACloseReadsNoOrder(t *testing.T) {
 	single := storetest.Reopened(t, database, func(config *pgxpool.Config) {
 		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
 		config.ConnConfig.RuntimeParams["jit"] = "off"
-		for name, value := range map[string]string{"session_preload_libraries": "auto_explain", "auto_explain.log_min_duration": "0", "auto_explain.log_analyze": "on",
-			"auto_explain.log_nested_statements": "on", "auto_explain.log_level": "notice", "client_min_messages": "notice", "auto_explain.log_timing": "off"} {
-			config.ConnConfig.RuntimeParams[name] = value
-		}
-		config.ConnConfig.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
-			if strings.Contains(notice.Message, "Seq Scan on issues") {
-				t.Logf("SCAN %s", notice.Message)
-			}
-		}
 	})
 	closer, _ := otherProcess(t, single, docs.Deps{Settle: time.Hour})
 	for at, route := range routes {
@@ -58,7 +47,7 @@ func TestACloseReadsNoOrder(t *testing.T) {
 					before := apitest.TableRowsRead(t, single, "issues")
 					apitest.RequireTaken(t, "close "+issue, route.send(t, closer, issue, "done"), http.StatusOK)
 					after := apitest.TableRowsRead(t, single, "issues")
-					t.Logf("CLOSE %s read %d", issue, after-before)
+					t.Logf("CLOSE %s %s read %d", t.Name(), issue, after-before)
 					read[project] = max(read[project], after-before)
 				}
 			}
@@ -68,7 +57,51 @@ func TestACloseReadsNoOrder(t *testing.T) {
 			}
 		})
 	}
-	t.Errorf("DIAGNOSIS: show the log")
+}
+
+func TestCloseReadsSeedersEnded(t *testing.T) {
+	t.Parallel()
+	const closesUntilAPlanIsKept, spread, ceiling = 7, 50, 300
+	orders := map[string]int{"FEW": 20, "MANY": 5_000}
+	routes := []closeRoute{patchRoute, stateRoute}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	closing := map[string][]string{}
+	for project, size := range orders {
+		closing[project] = apitest.CreateListedIssues(t, handler, project, len(routes)*closesUntilAPlanIsKept)
+		apitest.SeedExec(t, database, "the order of "+project, `
+			insert into issues (key, project_key, number, title, status, created_by, rank)
+			select $1 || '-' || n, $1, n, 'In the order', 'todo', '{"kind":"user","id":"alice"}', 'm' || lpad(n::text, 5, '0')
+			  from generate_series(1001, 1000 + $2::int) n`, project, size)
+		apitest.SeedExec(t, database, "the issues to close", `update issues set status = 'in_progress' where key = any($1)`, closing[project])
+	}
+	apitest.SeedExec(t, database, "the tables' statistics", `analyze issues, issue_links, events`)
+	apitest.SeedExec(t, database, "the end of the other connections", `
+		select pg_terminate_backend(pid, 5000) from pg_stat_activity
+		 where datname = current_database() and backend_type = 'client backend' and pid <> pg_backend_pid()`)
+	apitest.SeedExec(t, database, "the reads of this connection", `select pg_stat_force_next_flush()`)
+	single := storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.MaxConns, config.MinConns, config.MinIdleConns = 1, 0, 0
+		config.ConnConfig.RuntimeParams["jit"] = "off"
+	})
+	closer, _ := otherProcess(t, single, docs.Deps{Settle: time.Hour})
+	for at, route := range routes {
+		t.Run([]string{"PATCH", "PUT state"}[at], func(t *testing.T) {
+			read := map[string]int64{}
+			for project := range orders {
+				for _, issue := range closing[project][at*closesUntilAPlanIsKept:][:closesUntilAPlanIsKept] {
+					before := apitest.TableRowsRead(t, single, "issues")
+					apitest.RequireTaken(t, "close "+issue, route.send(t, closer, issue, "done"), http.StatusOK)
+					after := apitest.TableRowsRead(t, single, "issues")
+					t.Logf("CLOSE %s %s read %d", t.Name(), issue, after-before)
+					read[project] = max(read[project], after-before)
+				}
+			}
+			if few, many := read["FEW"], read["MANY"]; few <= 0 || many <= 0 || max(few, many) > ceiling || max(few, many)-min(few, many) > spread {
+				t.Errorf("a close read up to %d rows of issues with %d in the order and up to %d with %d, want each above zero and at most %d, and the two at most %d apart",
+					few, orders["FEW"], many, orders["MANY"], ceiling, spread)
+			}
+		})
+	}
 }
 
 func TestAnArchitectsCloseStagesTheOrdersThatItMoves(t *testing.T) {
