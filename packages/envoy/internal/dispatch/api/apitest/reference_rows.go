@@ -10,7 +10,9 @@ import (
 )
 
 func ReferenceRowsEdgeKinds() []string {
-	return append(slices.Clone(blockwire.GraphEdgeKinds), pmdoc.LinkKinds()...)
+	return slices.DeleteFunc(append(slices.Clone(blockwire.GraphEdgeKinds), pmdoc.LinkKinds()...), func(kind string) bool {
+		return slices.ContainsFunc(blockwire.RenamedEdges, func(edge blockwire.RenamedEdge) bool { return edge.Old == kind })
+	})
 }
 
 var ReferenceRowsNodeKinds = []string{

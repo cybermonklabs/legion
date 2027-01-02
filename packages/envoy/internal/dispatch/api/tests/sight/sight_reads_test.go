@@ -441,7 +441,7 @@ var sightKinds = map[string]string{
 	"GET /api/v1/people/{login}/nodes":      "comment constraint lens lens_block risk",
 	"GET /api/v1/reference-reads":           "doc file",
 	"GET /api/v2/reference-reads":           "doc file",
-	"GET /api/v2/reference-rows":            "attached_to blocked_by child_of mentions part_of session",
+	"GET /api/v2/reference-rows":            "mentions needs part_of session",
 	"GET /api/v1/reference-targets":         "block comment issue",
 	"GET /api/v2/reference-targets":         "block comment issue",
 	"GET /api/v1/references":                "mentions session",
