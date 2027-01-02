@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 const Kind identity.Kind = "google"
@@ -124,10 +125,16 @@ type Config struct {
 	// is listed.
 	ServicesByAccount map[string]string
 	NATSAudience      string
-	// RolesDecide is a broker whose role front enforces (identity.Shared.RolesDecide): a machine's
-	// exchange is held to its service-<name> role beside its entry (machineHeldToRoles). It is no
-	// setting.
+	// RolesDecide is a broker whose role front decides the VM family (identity.Shared.RoleFront,
+	// identity.RoleVMs): a machine's exchange is held to its service-<name> role beside its entry
+	// (machineHeldToRoles). It is no setting.
 	RolesDecide bool
+	// RoleFront is the broker's role front (identity.Shared.RoleFront): under enforce, every
+	// Google-issued credential this provider verifies, a machine's or a signing-in machine's token
+	// at the exchange and an API or NATS caller's identity token, is refused when its account is
+	// a workload principal (identity.RefuseWorkloadCredential), whatever the families. It is no
+	// setting of its own.
+	RoleFront rolefront.Front
 }
 
 type Provider struct {

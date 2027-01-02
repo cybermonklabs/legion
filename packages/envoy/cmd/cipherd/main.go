@@ -385,7 +385,7 @@ func main() {
 	enr, err := enroll.New(&enroll.Service{
 		Store: st, Lease: lease, Carry: time.Duration(cfg.SessionCarrySeconds) * time.Second, Skew: time.Duration(cfg.ProofSkewSeconds) * time.Second, Pod: pod, Issuers: identities.Issuers,
 		ServiceLogins: cfg.ServiceLogins, ServicesByAccount: cfg.ServicesByAccount, ServiceEnrollers: cfg.ServiceEnrollers,
-		PodEnrollmentRegistrars: cfg.PodEnrollmentRegistrars, ServiceFromRoles: cfg.RoleFront.Enforced(),
+		PodEnrollmentRegistrars: cfg.PodEnrollmentRegistrars, ServiceFromRoles: cfg.RoleFront.Decides(identity.RoleServices),
 		Subjects: identities.Registry, Policy: exchangePolicy, PodOperators: cfg.PodOperators, Persons: persons, Projects: projectAccess,
 	}, requests.PendingEnder{})
 	fatal(err)

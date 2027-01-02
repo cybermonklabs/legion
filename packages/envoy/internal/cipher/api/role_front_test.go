@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/rolefront"
@@ -27,18 +28,18 @@ func roleGroup(role string) string {
 	return strings.ReplaceAll(roleGroupForm, "{role}", role)
 }
 
-func enforcedFront(t *testing.T) rolefront.Front {
+func enforcedFront(t *testing.T, families ...identity.RoleFamily) identity.RoleFront {
 	t.Helper()
 	front, err := rolefront.Enforce(roleGroupForm, "wp-")
 	if err != nil {
 		t.Fatalf("rolefront.Enforce: %v", err)
 	}
-	return front
+	return identity.NewRoleFront(front, families...)
 }
 
-func withRoleFront(t *testing.T) func(*api.Deps) {
+func withRoleFront(t *testing.T, families ...identity.RoleFamily) func(*api.Deps) {
 	t.Helper()
-	front := enforcedFront(t)
+	front := enforcedFront(t, families...)
 	return func(d *api.Deps) { d.RoleFront = front }
 }
 
@@ -234,14 +235,21 @@ const rolePodPrincipal = "wp-example-worker@example-project.iam.gserviceaccount.
 
 func newEnforcingServer(t *testing.T, adjust func(*api.Deps)) *testServer {
 	t.Helper()
-	front := enforcedFront(t)
+	return newFamiliesServer(t, nil, adjust)
+}
+
+// newFamiliesServer is a test server whose role front enforces and decides families, every family
+// for none, wired as cipherd wires one (enroll.Service.ServiceFromRoles, identity.Shared.RoleFront).
+func newFamiliesServer(t *testing.T, families []identity.RoleFamily, adjust func(*api.Deps)) *testServer {
+	t.Helper()
+	front := enforcedFront(t, families...)
 	return newProfiledTestServer(t, "", func(d *api.Deps) {
 		d.RoleFront = front
-		d.Enroll.ServiceFromRoles = true
+		d.Enroll.ServiceFromRoles = front.Decides(identity.RoleServices)
 		if adjust != nil {
 			adjust(d)
 		}
-	}, ciphertest.WithRolesDecide())
+	}, ciphertest.WithRoleFront(front))
 }
 
 func TestARegistrarIsItsRoleUnderAnEnforcingFront(t *testing.T) {

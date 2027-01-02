@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 type token struct {
@@ -36,11 +37,14 @@ func (v tokens) verify(ctx context.Context, raw string) (token, error) {
 const (
 	noVerifiedAccount = "the Google identity token names no verified account, so it names no caller (ask for it with format=full)"
 	noVerifiedEmail   = "the Google identity token carries no verified email"
+
+	workloadPrincipalCaller = "the Google identity token is a workload principal's, which acts only through the role front"
 )
 
 type callerVerifier struct {
 	issuer string
 	tokens tokens
+	front  rolefront.Front
 }
 
 func (p *Provider) CallerVerifier(audiences []string) identity.CallerVerifier {
@@ -48,7 +52,7 @@ func (p *Provider) CallerVerifier(audiences []string) identity.CallerVerifier {
 		return nil
 	}
 	verifier, _ := oidc.NewWithKeysFor(p.config.Issuer, audiences, p.config.Keys)
-	return callerVerifier{issuer: p.config.Issuer, tokens: tokens{verifier: verifier}}
+	return callerVerifier{issuer: p.config.Issuer, tokens: tokens{verifier: verifier}, front: p.config.RoleFront}
 }
 
 func (v callerVerifier) Kind() identity.Kind { return Kind }
@@ -62,6 +66,9 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 	}
 	if verified.Identity.Account == "" || !verified.Identity.EmailVerified {
 		return identity.Caller{}, &identity.NoAccountError{Reason: noVerifiedAccount, Brief: noVerifiedEmail}
+	}
+	if err := identity.RefuseWorkloadCredential(v.front, verified.Identity.Account); err != nil {
+		return identity.Caller{}, &identity.NoAccountError{Reason: err.Error(), Brief: workloadPrincipalCaller}
 	}
 	return identity.Caller{
 		Account: identity.Account{Kind: Kind, Address: verified.Identity.Account}, Subject: verified.Subject,

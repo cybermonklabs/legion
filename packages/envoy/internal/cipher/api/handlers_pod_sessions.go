@@ -298,7 +298,7 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 // the pod accounts it names, and refusePodOutsideRegistrar holds the pod to the registrar's
 // project. It writes nothing and reports false with the front off.
 func (s *server) refuseNoRegistrarRole(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount) bool {
-	if !s.deps.RoleFront.Enforced() {
+	if !s.deps.RoleFront.Decides(identity.RoleRegistrars) {
 		return false
 	}
 	roles, ok := s.roles(w, r)
@@ -324,14 +324,14 @@ func (s *server) refuseNoRegistrarRole(w http.ResponseWriter, r *http.Request, r
 // reports false with the front off.
 func (s *server) refusePodOutsideRegistrar(w http.ResponseWriter, r *http.Request, registrar machine.ServiceAccount, account string) bool {
 	front := s.deps.RoleFront
-	if !front.Enforced() {
+	if !front.Decides(identity.RoleRegistrars) {
 		return false
 	}
 	own, ok := s.roles(w, r)
 	if !ok {
 		return true
 	}
-	pod := identity.ReadFrontRoles(front, r.Header, rolefront.SubjectRolesHeader, rolefront.SubjectPrincipalHeader)
+	pod := identity.ReadFrontRoles(front.Front, r.Header, rolefront.SubjectRolesHeader, rolefront.SubjectPrincipalHeader)
 	if pod.Err != nil {
 		writeError(w, http.StatusForbidden, "ROLE_HEADER_REFUSED", pod.Err.Error())
 		return true
