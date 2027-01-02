@@ -168,6 +168,22 @@ test("Keep at the side moves the bar's open conversation to the panel and stops 
   }
 });
 
+test("Enter on Keep at the side moves the bar's open conversation to the panel, and the focus goes with it", async () => {
+  const shell = openShell();
+  try {
+    await startInTheBar(shell, "set DEMO-15 to P1");
+    await give(shell, "run-1", "call", { label: "Reading DEMO-15" });
+    act(() => screen.getByRole("button", { name: "Keep at the side" }).focus());
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    expect(bar()).toBeNull();
+    expect(within(panel()).getByTestId("plan-run").textContent).toContain("set DEMO-15 to P1");
+    expect(panel().contains(document.activeElement)).toBe(true);
+  } finally {
+    shell.restore();
+  }
+});
+
 test("Keep at the side brings every turn of the bar's conversation to the panel", async () => {
   const shell = openShell();
   try {
