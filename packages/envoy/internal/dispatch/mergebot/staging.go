@@ -713,7 +713,7 @@ func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdi
 			continue
 		}
 		if m, found := memberNumber(s.Members, left[i].Number); found {
-			left[i].IssueKey = b.evaluatedDepartureIssue(s.Repo, m, left[i].Head)
+			left[i].IssueKey = b.evaluatedDepartureIssue(s, m, left[i].Head)
 		}
 	}
 	mode := b.endMode(s)
@@ -731,7 +731,7 @@ func (b *Bot) retireBuild(s Staging, ended bool, err error) {
 func (b *Bot) departureIssueChanges(s Staging) map[int]string {
 	var changes map[int]string
 	for _, m := range s.Members {
-		if issue := b.evaluatedDepartureIssue(s.Repo, m, m.Head); issue != m.Rank.IssueKey {
+		if issue := b.evaluatedDepartureIssue(s, m, m.Head); issue != m.Rank.IssueKey {
 			if changes == nil {
 				changes = make(map[int]string)
 			}

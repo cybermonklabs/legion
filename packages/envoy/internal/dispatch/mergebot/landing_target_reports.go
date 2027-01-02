@@ -75,7 +75,7 @@ func (l *landing) proveGroupTargets(ctx context.Context, members []memberGroupTa
 				continue
 			}
 			left := stagingLeft(l.s, m, LeftCheckNotProven, run, check.ID, nil)
-			left.IssueKey = l.b.evaluatedDepartureIssue(l.s.Repo, m, left.Head)
+			left.IssueKey = l.b.evaluatedDepartureIssue(l.s, m, left.Head)
 			departures = append(departures, left)
 			failures = append(failures, fmt.Sprintf("#%d's check %s", m.Number, check.ID))
 			break

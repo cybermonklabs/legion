@@ -22,8 +22,12 @@ func claimMatchesStagedHead(member Member, head string, rank mergewindow.Deliver
 	return head != "" && head == member.Head && rank.Known
 }
 
-func (b *Bot) evaluatedDepartureIssue(repo string, member Member, head string) string {
-	for _, pr := range b.latest[repo].snapshot.PullRequests {
+func (b *Bot) evaluatedDepartureIssue(s Staging, member Member, head string) string {
+	seen := b.latest[s.Repo]
+	if read := seen.evaluation.InputReadAt; !read.IsZero() && read.Before(s.StartedAt) {
+		return member.Rank.IssueKey
+	}
+	for _, pr := range seen.snapshot.PullRequests {
 		if pr.Number == member.Number && pr.Head == head {
 			return departureIssue(member, head, pr.Rank)
 		}
