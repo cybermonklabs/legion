@@ -107,7 +107,7 @@ test("a count that goes leaves its place held and empty, on the issue it was sho
     expect(room()).toHaveAttribute("data-kept", "2");
     view.rerender(row("CORE-2", 0));
     expect(room()).toHaveAttribute("aria-hidden", "true");
-    expect(room()).toHaveAttribute("data-kept", "");
+    expect(room()).not.toHaveAttribute("data-kept");
   } finally {
     view.unmount();
   }

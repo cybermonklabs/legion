@@ -34,7 +34,7 @@ export function TabCount({
       aria-hidden="true"
       className={`${FIGURE} ${roomOf(kept?.length ?? 2)}`}
       data-count-room=""
-      data-kept={kept ?? ""}
+      data-kept={kept}
     />
   );
 }
