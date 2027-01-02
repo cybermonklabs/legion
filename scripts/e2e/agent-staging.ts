@@ -24,7 +24,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts serve
       the pass-through: a pod in front of the services that AGENT_STAGING_DOORS names
   agent-staging.ts on ISSUE DOOR ACTION [--from pod|daemon] [--match 'METHOD PATH-REGEX']
-                   [--body REGEX] [--times N] [--instead NOBODY-1]
+                   [--body REGEX] [--times N] [--seconds N] [--instead NOBODY-1]
   agent-staging.ts off ISSUE [DOOR]
   agent-staging.ts met ISSUE
   agent-staging.ts do ISSUE kill agent|envoy-agent|launcher [ROLE]
@@ -37,6 +37,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE restart CLAIM N
   agent-staging.ts read ISSUE work|pod|agents|conversation|saved|sent|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
+  agent-staging.ts read ISSUE comments [ROLE]
   agent-staging.ts read ISSUE daemon-pods|pods|claims
   agent-staging.ts read ISSUE records CLAIM
   agent-staging.ts read ISSUE commit SHA
@@ -77,9 +78,12 @@ type Order = {
   match?: string;
   body?: string;
   times: number;
+  seconds: number;
 };
 type Fault = Order & {
   until: number;
+  first?: number;
+  last?: number;
   requests: number;
   most: number;
   keys: Map<string, number>;
@@ -135,15 +139,22 @@ function meets(fault: Order, seen: Seen): boolean {
   return !fault.body || new RegExp(fault.body).test(seen.body);
 }
 
-function note(fault: Fault, seen: Seen, key: string | undefined) {
+function count(fault: Fault) {
   fault.requests++;
+  fault.last = Date.now() / 1000;
+  fault.first ??= fault.last;
+}
+
+function note(fault: Fault, seen: Seen, key: string | undefined) {
+  count(fault);
   if (fault.body)
     fault.most = Math.max(fault.most, seen.body.match(new RegExp(fault.body, "g"))?.length ?? 0);
   if (key) fault.keys.set(key, (fault.keys.get(key) ?? 0) + 1);
 }
 
-function spent(fault: Fault): boolean {
-  return fault.times > 0 && fault.requests >= fault.times;
+function spent({ times, requests, seconds, first }: Fault): boolean {
+  if (times > 0 && requests >= times) return true;
+  return seconds > 0 && first !== undefined && Date.now() / 1000 >= first + seconds;
 }
 
 function strongest(met: Fault[]): Fault | undefined {
@@ -239,7 +250,7 @@ class PassThrough {
         door === fault.door &&
         this.pods.get(address)?.issue === fault.issue
       ) {
-        fault.requests++;
+        count(fault);
         if (fault.action === "refuse") socket.destroy();
         else this.unanswered.set(socket, fault);
       }
@@ -260,10 +271,12 @@ class PassThrough {
   met(owner: string) {
     return this.faults
       .filter((fault) => fault.owner === owner)
-      .map(({ door, action, requests, most, keys }) => ({
+      .map(({ door, action, requests, first = null, last = null, most, keys }) => ({
         door,
         action,
         requests,
+        first,
+        last,
         most,
         same: Math.max(0, ...keys.values()),
       }));
@@ -727,9 +740,11 @@ async function filesOf(pod: Pod, find: string): Promise<[string, string][]> {
 
 type Workflow = {
   attempts: {
+    task_key?: string;
     definition: { role: string };
     launches: { agent_key?: string; session?: string; ended_at?: string | null }[];
   }[];
+  tasks?: { key: string; cancelled?: boolean }[];
 };
 function targetMode(): "staging" | "scratch" {
   const mode = process.env.STAGING_RUN_TARGET ?? "staging";
@@ -772,9 +787,14 @@ async function workOf(issue: string): Promise<Workflow> {
   return JSON.parse(await dispatch("api", "--path", `/api/v2/issues/${issue}/workflow`));
 }
 
+// The default plan can start this task before the architect's plan replaces it; its agent is cancelled within seconds.
+// When the architect leaves the default plan as it is, the agent of this task does the work.
+const replaced = "default/implementer";
+
 function agentsIn(work: Workflow, role: string): string[] {
+  const gone = work.tasks?.some(({ key, cancelled }) => key === replaced && cancelled);
   const keys = work.attempts
-    .filter((attempt) => attempt.definition.role === role)
+    .filter((each) => each.definition.role === role && !(gone && each.task_key === replaced))
     .flatMap((attempt) => attempt.launches.map((launch) => launch.agent_key ?? ""));
   const found = [...new Set([role, ...keys])].filter((key) => key !== "");
   if (found.some((key) => !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(key)))
@@ -789,13 +809,6 @@ function sessionOf(work: Workflow, agent: string): string | null {
   return (named.findLast((launch) => !launch.ended_at) ?? named.at(-1))?.session ?? null;
 }
 
-// The plan can have an agent of the same role whose task is over, so an agent with an open launch comes first.
-function sessionToTell(work: Workflow, agents: string[]): string | null {
-  const launches = work.attempts
-    .flatMap((attempt) => attempt.launches)
-    .filter((launch) => agents.includes(launch.agent_key ?? "") && launch.session);
-  return (launches.findLast((launch) => !launch.ended_at) ?? launches.at(-1))?.session ?? null;
-}
 function sessionsOf(work: Workflow, agents: string[]): { all: string[]; runs: boolean } {
   const launches = work.attempts
     .flatMap((attempt) => attempt.launches)
@@ -1955,6 +1968,8 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
       return settingOfDaemon();
     case "starts":
       return startsOf(issue);
+    case "comments":
+      return commentsTo(issue, role);
     case "reports":
       return reportsOf(issue);
     case "daemon":
@@ -1982,10 +1997,31 @@ async function holderOf(issue: string, role: string): Promise<string | undefined
   return claims.find((each) => slotOf(each, issue) === role)?.session;
 }
 
-async function say(issue: string, text: string, role: string) {
+async function sessionOfRole(issue: string, role: string): Promise<string> {
   const work = await workOf(issue);
-  const to = sessionToTell(work, agentsIn(work, role)) ?? (await holderOf(issue, role));
-  if (!to || text === "") throw new Error(`there is no session of the ${role}, or no text for it`);
+  const found =
+    agentsIn(work, role)
+      .map((agent) => sessionOf(work, agent))
+      .findLast((session) => session !== null) ?? (await holderOf(issue, role));
+  if (!found) throw new Error(`there is no session of the ${role}`);
+  return found;
+}
+
+async function commentsTo(issue: string, role: string) {
+  const to = `session:${await sessionOfRole(issue, role)}`;
+  const path = `/api/v2/issues/${issue}/comments?limit=200`;
+  const { items } = JSON.parse(await dispatch("api", "--path", path)) as {
+    items: { body: string; deliveries: { target: string; state: string }[] }[];
+  };
+  return items.flatMap(({ body, deliveries }) => {
+    const last = deliveries.findLast(({ target }) => target === to);
+    return last ? [{ text: body, state: last.state }] : [];
+  });
+}
+
+async function say(issue: string, text: string, role: string) {
+  if (text === "") throw new Error(`there is no text for the ${role}`);
+  const to = await sessionOfRole(issue, role);
   await dispatch("comment", "--issue", issue, "--body", text, "--mention", `session:${to}`);
 }
 
@@ -2154,10 +2190,11 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
     ) ?? [];
   if (!doors.includes(door as Door) || !name || rest.length > 0)
     throw new Error(`no fault is called ${words.join(" ")}`);
-  const { from, match, body, times = "0", instead = issue } = options;
+  const { from, match, body, times = "0", seconds = "0", instead = issue } = options;
   if (from !== undefined && from !== "pod" && from !== "daemon")
     throw new Error("--from is pod or daemon");
   if (!/^\d+$/.test(times)) throw new Error("--times is a number");
+  if (!/^\d+$/.test(seconds)) throw new Error("--seconds is a number");
   if (instead !== issue && instead !== nobody) throw new Error(`--instead is ${nobody} alone`);
   const bytes = ["count", "lose-answer", "refuse"];
   if (streams.includes(door as Door) && (!bytes.includes(name) || from || match || body))
@@ -2176,6 +2213,7 @@ function orderOf(issue: string, words: string[], options: Record<string, string>
     match,
     body,
     times: Number(times),
+    seconds: Number(seconds),
   };
 }
 
@@ -2199,6 +2237,7 @@ async function call(argv: string[]): Promise<unknown> {
       match: option,
       body: option,
       times: option,
+      seconds: option,
       instead: option,
       lose: option,
     },
@@ -2386,10 +2425,20 @@ async function selfTest() {
   await send(dispatchPort, "/yes", "word", "l");
   await send(dispatchPort, "/yes", "word", "l");
   same("refused, and counted by both", await send(dispatchPort, "/no", "word", "l"), "no answer");
-  same("what was met", through.met("T-1"), [
-    { door: "dispatch", action: "refuse", requests: 2, most: 0, same: 1 },
-    { door: "dispatch", action: "count", requests: 4, most: 2, same: 3 },
-  ]);
+  const met = through.met("T-1");
+  same(
+    "what was met",
+    met.map(({ first: _first, last: _last, ...one }) => one),
+    [
+      { door: "dispatch", action: "refuse", requests: 2, most: 0, same: 1 },
+      { door: "dispatch", action: "count", requests: 4, most: 2, same: 3 },
+    ]
+  );
+  same(
+    "when it was met",
+    met.map(({ first, last }) => first !== null && last !== null && first <= last),
+    [true, true]
+  );
   through.off("T-2");
   same("the end of another issue's faults", through.met("T-1").length, 2);
   await turn(through, { verb: "off", issue: "T-1", door: "envoy", before: "127.0.0.1" });
@@ -2406,6 +2455,13 @@ async function selfTest() {
   through.off("T-1");
   await fault("dispatch status:529");
   same("a status", (await send(dispatchPort, "/a")).slice(0, 4), "529 ");
+  through.off("T-1");
+  await fault("dispatch status:503", { seconds: "1" });
+  await Bun.sleep(1100);
+  same("a second that has not begun", (await send(dispatchPort, "/a")).slice(0, 4), "503 ");
+  await Bun.sleep(1100);
+  same("after the second", await send(dispatchPort, "/a"), "200 POST /a ");
+  same("what the second met", through.met("T-1")[0].requests, 1);
   through.off("T-1");
   await fault("dispatch delay:1");
   const began = Date.now();
@@ -3386,15 +3442,6 @@ async function selfTest() {
     ].map((processes) => programsIn(processes).map(({ program, pids }) => [program, pids])),
     [[["claude-code", [7]]], [["agent-secrets, dispatch", [7, 8]]]]
   );
-  const opened = { agent_key: "a", session: "s1" };
-  const over = { agent_key: "b", session: "s2", ended_at: "x" };
-  same(
-    "the session that a message goes to",
-    [launched(opened, over), launched({ ...opened, ended_at: "x" }, over), launched()].map((work) =>
-      sessionToTell(work, ["a", "b"])
-    ),
-    ["s1", "s2", null]
-  );
   const claimOf = (slot: string, role: string, session?: string) =>
     ({ token: `legion-p-x-1-${slot}`, role, session }) as Claim;
   same(
@@ -3444,6 +3491,7 @@ async function selfTest() {
     { type: "plugin_note", plugin: "claude-envoy", content: [], heldContent: ["later"] },
     { type: "plugin_note", plugin: "other", content: ["no"] },
     { type: "other", plugin: "claude-envoy", content: ["no"] },
+    { type: "file", content: { path: "no" } },
   ].map((attachment, index) =>
     JSON.stringify({ type: "attachment", uuid: `n${index}`, attachment })
   );
@@ -3520,19 +3568,28 @@ async function selfTest() {
     { at: 9.5, id: "t", kind: "result", name: "Bash", text: "a" },
     { at: null, id: "5", kind: "message", name: "", text: "more" },
   ]);
-  same(
-    "the agents of a role",
+  const replacedBy = (cancelled: boolean) =>
     agentsIn(
       {
         attempts: [
           { definition: { role: "implementer" }, launches: [{ agent_key: "task-1f" }, {}] },
           { definition: { role: "tester" }, launches: [{ agent_key: "task-2f" }] },
+          {
+            task_key: "default/implementer",
+            definition: { role: "implementer" },
+            launches: [{ agent_key: "task-3f", session: "s3" }],
+          },
         ],
+        tasks: [{ key: "default/implementer", cancelled }],
       },
       "implementer"
-    ),
-    ["implementer", "task-1f"]
-  );
+    );
+  same("the agents of a role", replacedBy(true), ["implementer", "task-1f"]);
+  same("the agent of a default plan that stays", replacedBy(false), [
+    "implementer",
+    "task-1f",
+    "task-3f",
+  ]);
   const deployment = (replicas: number, updatedReplicas: number, observedGeneration: number) =>
     serves({
       metadata: { generation: 4 },
