@@ -782,6 +782,14 @@ test("an addressed task is landed, the keys move through the rows and the links 
       if (phone) {
         await page.keyboard.press("Shift+M");
         await expect(phoneDetails(page), "Shift+M does not open the phone's Details").toBeVisible();
+        console.log(
+          "PROBE-OPEN",
+          task,
+          await page.evaluate(() => {
+            const a = document.activeElement;
+            return `${a?.tagName} ${a?.getAttribute("aria-label") ?? ""} ${a?.textContent?.slice(0, 30) ?? ""} dialog=${a?.closest('[role="dialog"]') !== null} open=${[...document.querySelectorAll("[data-timeline-open]")].map((d) => d.closest("[data-timeline-task]")?.getAttribute("data-timeline-task")).join(",")}`;
+          })
+        );
       }
       await expect(focusedNodeFacts(page)).toHaveAttribute(
         "data-focused-node",
@@ -791,6 +799,15 @@ test("an addressed task is landed, the keys move through the rows and the links 
         await page.keyboard.press("Shift+M");
         await expect(phoneDetails(page), "Shift+M does not close the phone's Details").toBeHidden();
         await expect(row(page, task), `closing Details leaves ${task}`).toBeFocused();
+        console.log(
+          "PROBE-CLOSED",
+          task,
+          await page.evaluate(() =>
+            [...document.querySelectorAll("[data-timeline-open]")]
+              .map((d) => d.closest("[data-timeline-task]")?.getAttribute("data-timeline-task"))
+              .join(",")
+          )
+        );
       }
     };
     if (!phone) await openDetails(page);
