@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  After a restart or a `/resume`, the agent is woken once for the Envoy messages that it had no time to
+  read before the program stopped. Before, such a message stood in the conversation, and nothing started
+  a turn for it. A run with a prompt of its own (`omp -p`) gets no such wake, since its prompt's turn
+  reads them. A message that comes before that prompt starts no turn there either.
+time: 2027-01-01T23:30:00Z
+custom:
+  Issue: INFRA-8612

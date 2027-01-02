@@ -3,7 +3,7 @@ import { useState } from "react";
 
 export const title = "Segmented controls";
 
-const SIZES: readonly BarSize[] = ["comfortable", "compact", "toolbar"];
+const SIZES: readonly (BarSize | "page")[] = ["comfortable", "compact", "toolbar", "page"];
 
 const LAYOUTS: readonly [Segment, Segment, Segment] = [
   { label: "Table", value: "table" },

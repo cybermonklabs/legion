@@ -41,6 +41,8 @@
 # An independent evaluation imports nothing of the code that it evaluates: nothing of the
 # Envoy module but its own package.
 # revive refuses each import of test support from production code.
+# A package that stands in dispatch/internal keeps its rows here: they name it by the path internal/dispatch/<package>,
+# and the tests put it there before they run.
 version: "2"
 run:
   tests: false
@@ -2468,6 +2470,7 @@ linters:
             - "!**/internal/dispatch/api/access/*.go"
             - "!**/internal/dispatch/api/allroutes/*.go"
             - "!**/internal/dispatch/api/apitest/*.go"
+            - "!**/internal/dispatch/api/apitest/issuestatetest/*.go"
             - "!**/internal/dispatch/api/apitest/issuestest/*.go"
             - "!**/internal/dispatch/api/apitest/testserver/*.go"
             - "!**/internal/dispatch/api/asks/*.go"
@@ -2764,6 +2767,7 @@ linters:
             - "**/internal/dispatch/itemblocks/**"
             - "**/internal/dispatch/rank/**"
             - "**/internal/dispatch/bytelru/**"
+            - "**/internal/dispatch/credentialtext/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/processor/**"
@@ -2823,6 +2827,7 @@ linters:
             - "github.com/sjawhar/envoy/dispatchwire/report$"
             - "github.com/sjawhar/envoy/internal/dispatch/blockwire$"
             - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
+            - "github.com/sjawhar/envoy/internal/dispatch/credentialtext$"
             - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
             - "github.com/sjawhar/envoy/internal/dispatch/reponame$"
             - "github.com/sjawhar/envoy/internal/dispatch/itemblocks$"
@@ -2857,6 +2862,7 @@ linters:
             - "**/internal/dispatch/itemblocks/**"
             - "**/internal/dispatch/rank/**"
             - "**/internal/dispatch/bytelru/**"
+            - "**/internal/dispatch/credentialtext/**"
             - "**/internal/dispatch/reponame/**"
             - "**/internal/dispatch/memorybudget/**"
             - "**/internal/dispatch/processor/**"
@@ -2903,6 +2909,7 @@ linters:
             - "github.com/sjawhar/envoy/internal/contracts/keyshape$"
             - "github.com/sjawhar/envoy/internal/dispatch/blockwire$"
             - "github.com/sjawhar/envoy/internal/dispatch/bytelru$"
+            - "github.com/sjawhar/envoy/internal/dispatch/credentialtext$"
             - "github.com/sjawhar/envoy/internal/dispatch/filetext$"
             - "github.com/sjawhar/envoy/internal/dispatch/reponame$"
             - "github.com/sjawhar/envoy/internal/dispatch/itemblocks$"
@@ -2967,13 +2974,13 @@ linters:
         - name: imports-blocklist
           arguments:
             - 'github.com/sjawhar/envoy/([^"]*/)?(test[^/"]*|[^/"]*test)(/[^"]*)?'
-            - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)(/[^"]*)?'
+            - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/(fixtureenv|going/eval|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|linequery|skewpostgres|wirecheck))(/[^"]*)?'
             - 'github.com/sjawhar/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed|dispatch-side-by-side)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)(/[^"]*)?'
           exclude:
             - '~/packages/envoy/(.*/)?(test[^/]*|[^/]*test)/'
-            - '~/packages/envoy/internal/dispatch/(answerswindow|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)/'
+            - '~/packages/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)/'
             - '~/packages/envoy/(fixtureenv|going/eval|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|linequery|skewpostgres|wirecheck))/'
             - '~/packages/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed|dispatch-side-by-side)/'
             - '~/packages/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)/'

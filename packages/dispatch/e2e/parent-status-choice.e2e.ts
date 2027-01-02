@@ -3,7 +3,7 @@
  *  wrote */
 import type { StatusChangeEntry, StatusChangeInput } from "../web/src/api/types";
 import type { ParentStatusOption } from "../web/src/features/issue/parent-status/useParentStatusMove";
-import { statusText } from "../web/src/features/project/board-model";
+import { statusText } from "../web/src/lib/issue-status";
 import {
   changeIssueStatus,
   createIssue,

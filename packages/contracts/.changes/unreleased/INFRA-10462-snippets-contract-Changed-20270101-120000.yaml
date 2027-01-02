@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  In the Dispatch OpenAPI documents, the query parameter `from` of `GET /api/v2/snippets` is required, and so are `blob` and `from` of `GET /api/v2/repositories/{owner}/{repo}/snippet` and `GET /api/v1/repositories/{owner}/{repo}/snippet`. A program that is typed by these documents and leaves one out no longer compiles; the server refused such a request already. Each member of `DispatchLimits` and `DispatchLimitSet` has a description of what it bounds.
+time: 2027-01-01T12:00:00.000000000Z
+custom:
+  Issue: INFRA-10462
