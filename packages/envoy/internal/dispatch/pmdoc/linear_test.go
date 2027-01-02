@@ -690,22 +690,27 @@ func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 
 func updateShapes() []countedShape {
 	var shapes []countedShape
-	for _, test := range []struct{ name, from, to, unit string }{
-		{"seeding paragraphs", "", "a\n\n", "block"},
-		{"seeding a quote of rules", "", "> ***\n", "block"},
-		{"replacing headings with paragraphs", "#\n", "a\n\n", "block"},
-		{"replacing every other heading with a paragraph", "#\n\na\n\n", "a\n\na\n\n", "block pair"},
-		{"replacing a quote of headings with a quote of rules", "> #\n", "> ***\n", "block"},
+	for _, test := range []struct {
+		name     string
+		from, to func(blocks int) *Node
+		unit     string
+		bytes    int
+	}{
+		{"seeding paragraphs", nil, repeated(wordParagraph), "block", len("a\n\n")},
+		{"seeding a quote of rules", nil, quoted(rule), "block", len("> ***\n")},
+		{"replacing headings with paragraphs", repeated(emptyHeading), repeated(wordParagraph), "block", len("a\n\n")},
+		{"replacing every other heading with a paragraph", repeated(emptyHeading, wordParagraph), repeated(wordParagraph, wordParagraph), "block pair", len("a\n\na\n\n")},
+		{"replacing a quote of headings with a quote of rules", quoted(emptyHeading), quoted(rule), "block", len("> ***\n")},
 	} {
 		leaf := linearShape(test.name, "Update", test.unit)
 		leaf.prepare = func(t *testing.T, blocks int) (int, int, func() countedResult) {
 			doc := crdt.New(crdt.WithClientID(1))
 			fragment := doc.GetXmlFragment("prosemirror")
-			if test.from != "" {
-				writeUpdate(t, doc, fragment, repeatedBlocks(t, test.from, blocks))
+			if test.from != nil {
+				writeUpdate(t, doc, fragment, test.from(blocks))
 			}
-			want := repeatedBlocks(t, test.to, blocks)
-			return blocks, len(test.to) * blocks, func() countedResult {
+			want := test.to(blocks)
+			return blocks, test.bytes * blocks, func() countedResult {
 				return countedUpdate(t, doc, fragment, want, blocks)
 			}
 		}
@@ -735,8 +740,8 @@ const (
 func alternatingShape() countedShape {
 	leaf := linearShape("replacing every other block", "Update", "block")
 	seed := func(t *testing.T, blocks int) (*crdt.Doc, *crdt.YXmlFragment, *Node) {
-		doc, fragment := writeTree(t, repeatedBlocks(t, "#\n\na\n\n", blocks/2), crdt.WithClientID(1))
-		return doc, fragment, repeatedBlocks(t, "a\n\n", blocks)
+		doc, fragment := writeTree(t, repeated(emptyHeading, wordParagraph)(blocks/2), crdt.WithClientID(1))
+		return doc, fragment, repeated(wordParagraph)(blocks)
 	}
 	leaf.prepare = func(t *testing.T, blocks int) (int, int, func() countedResult) {
 		doc, fragment, want := seed(t, blocks)
@@ -784,14 +789,32 @@ func requireUpdateReadBack(t *testing.T, fragment *crdt.YXmlFragment, want *Node
 	}
 }
 
-func repeatedBlocks(t *testing.T, unit string, blocks int) *Node {
-	t.Helper()
-	tree, err := ParseRendering(strings.Repeat(unit, blocks))
-	if err != nil {
-		t.Fatalf("parse %d of %q: %v", blocks, unit, err)
+func repeated(blocks ...func() *Node) func(times int) *Node {
+	return func(times int) *Node {
+		doc := synthDoc()
+		for range times {
+			for _, block := range blocks {
+				doc.Children = append(doc.Children, block())
+			}
+		}
+		EnsureBlockIDs(doc)
+		return doc
 	}
-	return tree
 }
+
+func quoted(block func() *Node) func(times int) *Node {
+	return func(times int) *Node {
+		doc := synthDoc(&Node{Type: "blockquote", Children: repeated(block)(times).Children})
+		EnsureBlockIDs(doc)
+		return doc
+	}
+}
+
+func wordParagraph() *Node { return paragraph("a") }
+
+func emptyHeading() *Node { return heading(1, "") }
+
+func rule() *Node { return &Node{Type: "hr"} }
 
 func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
 	t.Helper()

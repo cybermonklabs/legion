@@ -11,11 +11,7 @@ func TestFindPlainMatchesTheTextAloneOverlapsIncluded(t *testing.T) {
 	t.Parallel()
 	parse := func(t *testing.T, markdown string) *Node {
 		t.Helper()
-		doc, err := Parse(markdown)
-		if err != nil {
-			t.Fatalf("parse %q: %v", markdown, err)
-		}
-		return doc
+		return recorded(t, markdown)
 	}
 
 	overlapping := NewQuoteFinder(parse(t, "aaa\n"))

@@ -44,7 +44,11 @@ func TestDisplayJSONBoundedEmptyAndNegativeLimits(t *testing.T) {
 			t.Fatalf("negative limit with %q: got %s, fits %v", markdown, got, fits)
 		}
 	}
-	if got, fits := ReadForDisplay("text", DisplayLatest).DisplayJSONBounded(-1); fits || got != nil {
+}
+
+func TestATreesDisplayJSONTakesNoNegativeLimit(t *testing.T) {
+	t.Parallel()
+	if got, fits := synthDoc(paragraph("text")).DisplayJSONBounded(-1); fits || got != nil {
 		t.Fatalf("negative parsed-tree limit: got %s, fits %v", got, fits)
 	}
 }

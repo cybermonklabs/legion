@@ -1,0 +1,9 @@
+TestEachUploadOfACorpusAlignsWithinTheBudget	for the task deletion: it reads texts that stand outside the repository (build tag corpus), so neither a recording nor drawn blocks work
+TestUpdateIsLinearInTheBlockCount	for the task deletion: the rows of countedRows that measure the reader, the writer and the display go with the Go copy, and with them the shapes in linear_test.go, heavy_bodies_test.go, marks_order_test.go, nesting_test.go and display_body_test.go
+TestEveryOperationAnswersAsOverADocumentOfItsOwn	the places that stay are held by TestEveryPlaceAnswersAsOverADocumentOfItsOwn
+TestEveryPlaceAnswersAsOverADocumentOfItsOwn	holds the places of TestEveryOperationAnswersAsOverADocumentOfItsOwn after drawn changes
+TestTheWalksOfTypedBlocksVisitEachWaitingOrCreditedOneInOrder	holds WalkAskBlocks and WalkCreditedBlocks, which else only tests of the Go copy call
+TestTheReadOfAPeersUpdateHoldsItsSpanAsANumber	holds the read of TestRenderWritesASpanAsAPeersUpdateCarriesIt
+TestFindQuoteFindsThePipeOfACell	holds the place of TestRenderTableEscapedPipeMapsToFlattenedText
+TestAnEditBeforeTheRaiseHoldsASizeThatTheReleaseBeforeWrites	holds the size of TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt
+TestATreesDisplayJSONTakesNoNegativeLimit	holds the limit of TestDisplayJSONBoundedEmptyAndNegativeLimits

@@ -1,0 +1,654 @@
+file	test	what it gets	packages of the declarations it calls	note
+agree_with_readback_test.go	TestAKeptReadBackAnswersAsANewOne	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+agree_with_readback_test.go	TestListSpreadsSettleAsByTheWholeReadBack	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+alignment_capped20000_test.go	TestTwentyThousandShrunkCappedUploadsAgreeWithTheReadingOracle	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+alignment_corpus_test.go	TestEachUploadOfACorpusAlignsWithinTheBudget	goes with the Go copy	blockmatch doctree yjs	for the task deletion: it reads texts that stand outside the repository (build tag corpus), so neither a recording nor drawn blocks work
+alignment_cost_test.go	TestAnEditedTableWaitsForTheLooseReadBeforeItStandsIn	recorded	blockmatch doctree yjs	its part on Markdown stands in TestTheDrawnBlocksAreTheReadersBlocks and TestMostShortParagraphsIsWhatOneUploadMayHold
+alignment_cost_test.go	TestAnUploadOfManyTiedReadingsAllocatesAtMostTwiceWhatOneOfTwoDoes	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestTheDrawnBlocksAreTheReadersBlocks and TestMostShortParagraphsIsWhatOneUploadMayHold
+alignment_cost_test.go	TestAnUploadWhoseLinksPassTheBudgetAllocatesNoneOfThem	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestTheDrawnBlocksAreTheReadersBlocks and TestMostShortParagraphsIsWhatOneUploadMayHold
+alignment_cost_test.go	TestEachCostShapeAlignsWithinTheBoundAndKeepsTheIDsOfItsUniqueBlocks	recorded	blockmatch doctree yjs	its part on Markdown stands in TestTheDrawnBlocksAreTheReadersBlocks and TestMostShortParagraphsIsWhatOneUploadMayHold
+alignment_cost_test.go	TestSmallAmbiguousPartsShareTheUploadsSearchStorage	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestTheDrawnBlocksAreTheReadersBlocks and TestMostShortParagraphsIsWhatOneUploadMayHold
+alignment_cost_test.go	TestTheSearchOfAChangedShapeTakesAtMostFourTimesTheStepsOfTheUnchangedOne	drawn as blocks	blockmatch doctree	its part on Markdown stands in TestTheDrawnBlocksAreTheReadersBlocks and TestMostShortParagraphsIsWhatOneUploadMayHold
+alignment_drawn40_test.go	TestTheUploadAlignmentHoldsItsInvariantsOnFortyBlockCappedDraws	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+alignment_fallback_oracle_test.go	TestFallbackOracleOriginalContextFixtures	recorded	blockmatch doctree	
+alignment_generated_test.go	TestTheDrawnDocumentsReachTheMovesPathWithinCaps	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+alignment_generated_test.go	TestTheReferenceClassesAgreeWithUnchangedNode	recorded	blockmatch doctree yjs	
+alignment_generated_test.go	TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheEighthTenthOfTheDrawnDocuments	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+alignment_generated_test.go	TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheFifthTenthOfTheDrawnDocuments	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+alignment_generated_test.go	TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheFirstTenthOfTheDrawnDocuments	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+alignment_generated_test.go	TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheFourthTenthOfTheDrawnDocuments	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+alignment_generated_test.go	TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheLastTenthOfTheDrawnDocuments	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+alignment_generated_test.go	TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheNinthTenthOfTheDrawnDocuments	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+alignment_generated_test.go	TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheSecondTenthOfTheDrawnDocuments	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+alignment_generated_test.go	TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheSeventhTenthOfTheDrawnDocuments	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+alignment_generated_test.go	TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheSixthTenthOfTheDrawnDocuments	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+alignment_generated_test.go	TestTheUploadAlignmentHoldsItsInvariantsAndTheReadingsOnTheThirdTenthOfTheDrawnDocuments	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+alignment_id_contract_test.go	TestPhaseIDOracleFallbackDiffersFromStrictBest	recorded	blockmatch doctree	its part on Markdown stands in TestTheOraclesDrawnTreesAreTheReadersBlocks
+alignment_id_contract_test.go	TestPhaseIDOracleKeepsCompletedTiesBesideFallbackAndDegradation	recorded	blockmatch doctree	its part on Markdown stands in TestTheOraclesDrawnTreesAreTheReadersBlocks
+alignment_id_contract_test.go	TestPhaseIDOracleRetainsOriginalDrawnFallbackTrees	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestTheOraclesDrawnTreesAreTheReadersBlocks
+alignment_oracle_bounds_test.go	TestTheStandInOracleRequiresDroppedValueAndForcedPlaces	recorded	blockmatch doctree	
+alignment_oracle_test.go	TestEachShrunkSeedStandsWhereEveryDecidingReadingKeepsItsBlock	recorded	blockmatch doctree yjs	its part on Markdown stands in TestTheOraclesDrawnTreesAreTheReadersBlocks
+alignment_oracle_test.go	TestEveryStandInIsWhereEveryBestReadingKeepsItsBlock	drawn as blocks	blockmatch doctree	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+alignment_oracle_test.go	TestTheIndependentReadingsHoldTheTailOfAMoveAcrossRules	recorded	blockmatch doctree yjs	its part on Markdown stands in TestTheOraclesDrawnTreesAreTheReadersBlocks
+alignment_oracle_test.go	TestTheNetsFailAPartReportedDegradedWithinItsShare	drawn as blocks	blockmatch doctree	its part on Markdown stands in TestTheOraclesDrawnTreesAreTheReadersBlocks
+alignment_oracle_test.go	TestTheOraclesPrunedSearchReadsTheSameReadingsAsTheUnprunedOne	recorded	blockmatch doctree	its part on Markdown stands in TestTheOraclesDrawnTreesAreTheReadersBlocks
+alignment_oracle_test.go	TestTheReadingOracleRefusesEveryKnownBreakAndKeepsEachDecidedStandIn	recorded	blockmatch doctree	its part on Markdown stands in TestTheOraclesDrawnTreesAreTheReadersBlocks
+alignment_rows_hooks_test.go	TestACutPrefixBudgetExhaustionGrantsNoCutSuffixStandIns	recorded	blockmatch doctree yjs	
+alignment_rows_hooks_test.go	TestAMoveAcrossRulesKeepsTheIDsAndStandInsOfTheUnchangedTail	recorded	blockmatch doctree yjs	
+alignment_rows_test.go	TestAnUploadKeepsTheIDsEachAlignmentRowNames	recorded	blockmatch doctree yjs	
+alignment_rows_test.go	TestTheStandInsOfEachRowAtBudgetZeroAreAmongTheRowsOwn	recorded	blockmatch doctree yjs	
+attribute_encodings_test.go	TestEveryAttributeEncodingIsTheBases	recorded	doctree yjs	its part on Markdown stands in attribute_encodings_markdown_test.go
+autolink_backslash_test.go	TestRenderAutolinkBackslash	goes with the Go copy	doctree	tests the writer
+beside_markdown_test.go	TestABlockPointerAttributeIsWrittenInMarkdown	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestACalloutWithoutKindAndTitleIsWrittenWithTheirDefaults	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestAChangedTypedTextIsNoUnchangedUploadedBlock	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestAGeneratedUploadIsReadAndMatchedAsItsBlocks	goes with the Go copy	blockmatch doctree yjs	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestAHeadingLevelTheEditorCannotHoldReadsBackAsAHeading	goes with the Go copy	yjs	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestARenderedTaskWithoutTextCountsAsNoTask	goes with the Go copy	doctree typedblocks	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestAStoredRenderingNamesAnEnumValueThisBuildDoesNotListByItsAttribute	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestATreeAtTheDepthBoundRenders	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestATreeWithAnchorMarksRendersAsTheTreeWithout	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestAZeroValidDocumentRendersAsANilTree	goes with the Go copy		new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestAnEditOfTheZeroValidDocumentWantsADocument	goes with the Go copy	docplaces	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestHoldsWaitingOpenerFindsAnOpenerInEachRendering	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestMarksCoveringGivesEachOfTwoMarksOfOneTypeOnOneRun	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestMinutesAttributeIsWrittenInMarkdownAsAPlainCount	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestMostShortParagraphsIsWhatOneUploadMayHold	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestStripAnchorMarksSharesNothingWithTheTreeThatARenderingReads	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestTheDisplayReadOfAnImageHasItsWire	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestTheDisplayReadsEncodingFillsBackAndDecodes	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestTheDrawnBlocksAreTheReadersBlocks	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestTheLargeDrawnDocumentsAreTheReadersBlocks	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestTheMatchOfRecordedBlocksIsTheReadersCarry	goes with the Go copy	blockmatch doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestTheOraclesDrawnTreesAreTheReadersBlocks	goes with the Go copy	blockmatch doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestTheRandomDocumentsOfTheReadingsAreTheReadersBlocks	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestTheReaderCountsTheTasksOfEachTaskForm	goes with the Go copy	typedblocks	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestTheReaderNamesATypedBlocksUndeclaredAttributesSorted	goes with the Go copy		new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestTheReaderRefusesAnIssueAttributeThatNamesNoOneIssue	goes with the Go copy		new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestTheRemovalOfAnEditIsTheOneWhoseUncoveredBlocksAreAsked	goes with the Go copy	docplaces doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestTheRendererDrawsTheTablesThatShareOneSpanBudget	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestTheRendererWritesTheMarkdownOfTheRecordedRulesTests	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+beside_markdown_test.go	TestWaitingOpenersFindTheBlockInItsRendering	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+block_ids_hooks_test.go	TestParseWrittenAsReplacementMakesNoRefusalALiveDocumentRelaxes	goes with the Go copy	doctree	tests the reader
+block_ids_test.go	TestParseWithBlockIDsStampsFromItsCallersGeneratorAlone	goes with the Go copy	doctree	tests the reader
+block_ids_test.go	TestRepeatedBlockIDJudgesOnlyWhatTheWriteAdds	recorded	doctree	
+block_ids_test.go	TestWithBlockIDsGivesTheIDsOfEnsureBlockIDsAndSharesTheRest	recorded	doctree	
+block_indexes_test.go	TestBlockIndexesAnswerTwoBlockIndexLookups	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+block_path_test.go	TestBlockPathOfPlacesBlocksInTablesAndContainers	recorded	docplaces	
+block_path_test.go	TestTableRowsColumnIsTheIndexDeleteTableColumnTakes	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+block_path_test.go	TestTablesShareOneSpanBudgetInDocumentOrder	drawn as blocks	docplaces doctree	its part on Markdown stands in TestTheRendererDrawsTheTablesThatShareOneSpanBudget
+block_runs_test.go	TestRunsSpliceToTheWholeRender	goes with the Go copy	doctree	tests the writer
+block_work_hooks_test.go	TestCountBlockWorkReportsARenderAndItsParse	goes with the Go copy	doctree	tests the edits that take or write Markdown
+blocks_test.go	TestBlockRangeCoversTheBlock	recorded	docplaces doctree	
+blocks_test.go	TestDeleteBlockKeepingKeepsTheBlocksHeldDoesNotName	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+blocks_test.go	TestDeleteBlockLeavesAnEmptyParagraphWhenTheDocumentEmpties	goes with the Go copy	doctree	tests the edits that take or write Markdown
+blocks_test.go	TestDeleteTextblockHoistsANestedListIntoTheParentBulletsPlace	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+blocks_test.go	TestDeleteTextblockRefusesABulletWithOtherContentAndNamesTheItem	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+blocks_test.go	TestDeleteTextblockRemovesTheBlockWhoseWholeTextIsDeleted	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+blocks_test.go	TestMoveBlockBesideTheHolderThatItIsTheWholeOf	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+blocks_test.go	TestMoveBlockOntoAListsOwnBlockTakesTheItemIntoIt	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+blocks_test.go	TestMoveBlockRejectsABlockThatCannotStandAtDocumentLevel	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+blocks_test.go	TestMoveBlockRejectsAListAnchorTheMoveEmpties	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+blocks_test.go	TestMoveBlockRejectsAQuoteAnchorTheMoveEmpties	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+blocks_test.go	TestMoveBlockRejectsAnAnchorInsideTheMovedBlock	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+blocks_test.go	TestMoveBlockRelocatesAListItemInsideTheAnchorsList	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+blocks_test.go	TestMoveBlockRelocatesTheBlockWithItsIdentity	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+blocks_test.go	TestMoveBlockTakesTheItemAParagraphIsTheWholeOf	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+blocks_test.go	TestPadTablesDoesNotTreatAFollowingTableAsCutAfterAnAttributeFallback	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+blocks_test.go	TestPadTablesPlacesOnlyTheCellsOfTheRowsTheSpliceCut	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+blocks_test.go	TestSpliceKeepsTheEmptyRowOfATableItKeepsWhole	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+carried_shadow_test.go	TestSettingListSpreadReplacesAMalformedValue	recorded	doctree yjs	
+carry_block_ids_hooks_test.go	TestTheSearchsPoolsAndBoundsKeepTheAnswerOfEachStandInRow	recorded	blockmatch doctree	
+carry_block_ids_hooks_test.go	TestTheStandInsOfAnUploadGrowWithTheBlocksAMovePassesNotTheirSquare	drawn as blocks	blockmatch	
+carry_block_ids_test.go	TestABlockOfAWholeContentUniqueInBothTextsKeepsItsIDAtEveryBudget	recorded	blockmatch doctree	its part on Markdown stands in TestTheMatchOfRecordedBlocksIsTheReadersCarry
+carry_block_ids_test.go	TestAnUploadGivesAChangedLeafAFreshID	recorded	doctree yjs	its part on Markdown stands in TestTheMatchOfRecordedBlocksIsTheReadersCarry
+carry_block_ids_test.go	TestAnUploadKeepsAnUntypedContainersIDWhenItsContentsChange	recorded	doctree yjs	its part on Markdown stands in TestTheMatchOfRecordedBlocksIsTheReadersCarry
+carry_block_ids_test.go	TestAnUploadKeepsBothIDsOfAHeading	recorded	blockmatch doctree yjs	its part on Markdown stands in TestTheMatchOfRecordedBlocksIsTheReadersCarry
+carry_block_ids_test.go	TestAnUploadKeepsTheIDsOfTheBlocksItLeavesUnchanged	recorded	doctree yjs	its part on Markdown stands in TestTheMatchOfRecordedBlocksIsTheReadersCarry
+carry_block_ids_test.go	TestAnUploadNamingAHeldTypedBlocksIDOnAnotherBlockIsRefused	goes with the Go copy	yjs	new: the part on Markdown of a test of this list
+carry_block_ids_test.go	TestAnUploadSupplyingAnAnchorSpanKeepsTheOriginalParagraphsIDAndStandIn	recorded	blockmatch doctree yjs	its part on Markdown stands in TestTheMatchOfRecordedBlocksIsTheReadersCarry
+carry_block_ids_test.go	TestAnUploadedBlockStandsForALiveBlockOnlyWhereNoOtherCould	recorded	blockmatch	its part on Markdown stands in TestTheMatchOfRecordedBlocksIsTheReadersCarry
+carry_block_ids_test.go	TestThePairingOfAnUploadGrowsWithTheDocumentNotItsSquare	drawn as blocks	blockmatch doctree	its part on Markdown stands in TestTheMatchOfRecordedBlocksIsTheReadersCarry
+carry_block_ids_test.go	TestTheParseAnswersTheStandInsOfItsOwnAlignment	recorded	blockmatch doctree yjs	its part on Markdown stands in TestTheMatchOfRecordedBlocksIsTheReadersCarry
+carry_block_ids_test.go	TestTheParsesStandInsRefuseATreeWhoseBlocksStandElsewhere	recorded	blockmatch doctree yjs	its part on Markdown stands in TestTheMatchOfRecordedBlocksIsTheReadersCarry
+carry_fallback_test.go	TestAFallenBackPartCarriesIDsAsTheUpdatePairsItsChildren	recorded	blockmatch doctree	its part on Markdown stands in TestTheMatchOfRecordedBlocksIsTheReadersCarry
+change_request_release_test.go	TestThisBuildReadsTheDefectReferenceAndTheTaskFormAndCreatesNeither	goes with the Go copy	doctree	tests the reader
+changed_reading_test.go	TestARowThatIsNotReadHasTheLineItHadBefore	goes with the Go copy	doctree	tests the reading back of a written text
+changed_reading_test.go	TestTheChangedBlocksReadAsTheWholeDocumentDoes	goes with the Go copy	doctree	tests the reading back of a written text
+changed_reading_test.go	TestWhichBlocksAnEditReadsBack	goes with the Go copy	doctree	tests the edits that take or write Markdown
+code_held_lines_test.go	TestCodesHeldLinesInATypedBlockSpaceNoItem	goes with the Go copy	doctree	tests the reader
+comment_trials_test.go	TestCommentTrialWrites	drawn as blocks	doctree yjs	its part on Markdown stands in TestTheLargeDrawnDocumentsAreTheReadersBlocks
+container_children_test.go	TestAChildThatIsNotReadHasTheTextItHadBefore	goes with the Go copy	doctree	tests the reading back of a written text
+container_children_test.go	TestAContainersChangedChildrenAnswerForItsDocument	goes with the Go copy	doctree	tests the edits that take or write Markdown
+container_children_test.go	TestLaterOperationsCopyNoTextOfAnEarlierPlace	goes with the Go copy	doctree	tests the edits that take or write Markdown
+container_children_test.go	TestWhichRowsOfATableAreRead	goes with the Go copy	doctree	tests the reading back of a written text
+core_attrs_test.go	TestATableCellsColspanHasOneTypeInEveryTree	recorded	doctree	
+core_attrs_test.go	TestTheParsedAndTheDecodedTableTreesAreEqual	recorded	doctree	
+core_number_bounds_test.go	TestAHeadingLevelTheEditorCannotHoldNeverReachesTheRenderer	drawn as blocks	docplaces yjs	its part on Markdown stands in TestAHeadingLevelTheEditorCannotHoldReadsBackAsAHeading
+core_number_bounds_test.go	TestATableCellWithANonfiniteColspanRendersOneColumn	goes with the Go copy	yjs	tests the writer
+core_number_bounds_test.go	TestAnOrderedListStartTheMarkdownCannotCarryRendersAList	goes with the Go copy	yjs	tests the writer
+counted_work_test.go	TestHeavyBodiesCountedHelper	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+decision_card_test.go	TestFindDecisionCardAnswersWhatTheParsedTreeHolds	goes with the Go copy	typedblocks	tests the reader
+decision_reading_test.go	TestADecisionHoldsAnyBlocksItsUncertaintyHasNoDefaultAndReplacedReadsFalse	goes with the Go copy	doctree	tests the reader
+decision_reading_test.go	TestALiveDecisionKeepsItsReadingWhateverOrderItsBlocksStandIn	goes with the Go copy	doctree	tests the writer
+decision_reading_test.go	TestAReadingStandsOnlyAfterTheContentOfItsParent	goes with the Go copy	doctree	tests the writer
+decision_reading_test.go	TestAnAskAttributeNamesOneAskOfAnIssue	goes with the Go copy	doctree	tests the writer
+differential_gate_test.go	TestDifferentialCompare	goes with the Go copy	doctree	tests the reader
+differential_test.go	TestDifferentialDump	goes with the Go copy	doctree	tests the writer
+directive_fence_test.go	TestTypedFencesReadTheSameInTheEngineAndHere	goes with the Go copy	doctree	tests the reading back of a written text
+directive_like_text_test.go	TestDirectiveLikeTextReadsBackFromEitherWriter	goes with the Go copy	doctree	tests the writer
+display_answer_test.go	TestTheDisplayOfAnAnswerKeepsItsSingleLineBreaks	goes with the Go copy	doctree	tests the reader for display
+display_body_test.go	TestDisplayBodyDrawsAnHTMLCommentAsNothingAndOtherRawHTMLAsText	goes with the Go copy	doctree	tests the reader for display
+display_body_test.go	TestDisplayBodyDrawsCommentsWrittenAgainstEachOtherAsNothing	goes with the Go copy	doctree	tests the reader for display
+display_body_test.go	TestDisplayBodyIsLinearInItsComments	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+display_body_test.go	TestDisplayBodyKeepsATypedBlockOnlyACommentBlockBroke	goes with the Go copy	doctree	tests the reader for display
+display_body_test.go	TestDisplayBodyKeepsTheMarksAndTheDocumentReadingKeepsTheComment	goes with the Go copy	doctree	tests the reader for display
+display_body_test.go	TestDisplayBodyReadsEachAskReplyWithoutItsFooter	goes with the Go copy	doctree	tests the reader for display
+display_bounded_hooks_test.go	TestDisplayJSONBoundedColdAndWarmLimits	goes with the Go copy	doctree excerpt	tests the reader for display
+display_cache_heap_test.go	TestEachWayIntoTheDisplayCacheChargesATreeItsArrayItsKeyAndItsEntry	goes with the Go copy	doctree excerpt	tests the reader for display
+display_cache_heap_test.go	TestTheDisplayCacheHoldsNoMoreLiveHeapThanItsBound	goes with the Go copy	doctree excerpt	tests the reader for display
+display_encode_test.go	TestNodeDisplayJSONBoundedCountsEscapedStyledLinkExactly	recorded	doctree	
+display_encode_test.go	TestNodeDisplayJSONBoundedRefusesBeforeExpandedConversion	recorded	doctree	
+display_encode_test.go	TestTheDisplayEncodingLeavesOutOnlyWhatTheSchemaFillsBack	recorded	doctree	its part on Markdown stands in TestTheDisplayReadsEncodingFillsBackAndDecodes
+display_encode_test.go	TestTheDisplayEncodingWritesATypedBlockWhole	recorded	doctree	
+display_encode_test.go	TestTheDisplayEncodingWritesNoDefaultAttribute	recorded	doctree	
+display_encode_test.go	TestTheDisplayWireOfAnImage	recorded	doctree	its part on Markdown stands in TestTheDisplayReadOfAnImageHasItsWire
+display_json_test.go	TestATreesDisplayJSONTakesNoNegativeLimit	drawn as blocks	doctree	new: holds the limit of TestDisplayJSONBoundedEmptyAndNegativeLimits
+display_json_test.go	TestDisplayJSONBoundedEmptyAndNegativeLimits	goes with the Go copy	doctree	tests the reader for display
+display_json_test.go	TestDisplayJSONIsTheDisplayReadsTreeAndIsKept	goes with the Go copy	doctree	tests the reader for display
+display_json_test.go	TestTheDisplayCacheTakesItsShareOfTheLimitTheProcessStartedWith	goes with the Go copy	doctree excerpt	tests the reader
+display_links_test.go	TestADisplayReadPastItsLinkBoundDrawsTheTextAsWritten	goes with the Go copy	doctree	tests the reader for display
+display_links_test.go	TestADisplayReadPastItsLinkBoundInLinksAroundImagesDrawsTheTextAsWritten	goes with the Go copy	doctree	tests the reader for display
+display_links_test.go	TestADisplayReadsBlocksShareItsLinkBound	goes with the Go copy	doctree	tests the reader for display
+display_schema_install_test.go	TestADisplayReadAfterASchemaInstallAnswersTheInstalledSchemasTree	goes with the Go copy	doctree	tests the reader for display
+display_schema_install_test.go	TestADisplayReadUnderACapturedSchemaLeavesTheKeepToItsCaller	goes with the Go copy	doctree excerpt	tests the reader for display
+display_schema_install_test.go	TestAnUnchangedSchemaInstallReusesEveryDisplayMode	goes with the Go copy	doctree	tests the reader
+display_test.go	TestReadForDisplayEndsAnUnknownBlocksLinesAtEveryLineEnding	goes with the Go copy	doctree	tests the reader for display
+display_test.go	TestReadForDisplayMatchesItsFixtures	goes with the Go copy	doctree	tests the reader for display
+display_test.go	TestReadForDisplayRefusesNothingTheWriterRefuses	goes with the Go copy	doctree	tests the reader for display
+display_test.go	TestReadForDisplayReplacesANulAsEveryOtherReaderDoes	goes with the Go copy	doctree	tests the reader for display
+display_test.go	TestReadForDisplayShowsADocumentPastTheElementLimitAsItsText	goes with the Go copy	doctree	tests the reader for display
+display_test.go	TestReadForDisplayShowsARefusedBlockAsItsTextAndKeepsTheOthers	goes with the Go copy	doctree	tests the reader for display
+display_tree_decode_test.go	TestADisplayTreeDecodesToTheTreeItWasEncodedFrom	recorded	doctree	its part on Markdown stands in TestTheDisplayReadsEncodingFillsBackAndDecodes
+display_tree_version_test.go	TestDisplayTreeVersionGoldenHoldsTheCorpus	goes with the Go copy	doctree	tests the reader for display
+earlier_manifests_hooks_test.go	TestAServerOfAnEarlierVersionRefusesADocumentHoldingAFieldItDoesNotKnow	goes with the Go copy	doctree	tests the reader
+edit_quote_finder_test.go	TestAnEditFinderAnswersAsASearchOfTheWholeText	recorded	docplaces doctree	
+edit_quote_finder_test.go	TestAnEditFinderCountsNoMatchThatSpansTextblocks	recorded	docplaces	
+edit_quote_finder_test.go	TestAnEditFinderCountsTheSpaceBehindATextThatNoTextEnds	recorded	docplaces	
+edit_quote_finder_test.go	TestAnEditFinderResolvesAQuoteOfSpansAloneToTheFirst	recorded	docplaces	
+edit_quote_finder_test.go	TestThePlacesOfAListsItemsShareTheAttributesOfTheList	recorded	docplaces	
+edited_read_test.go	TestTheReadAfterAWriteMakesOnlyTheNodesOnItsPath	recorded	docplaces doctree yjs	
+elements_test.go	TestATableRowInsertIsChargedItsRowsAlone	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+elements_test.go	TestATableThePaddingRefusesMeasuresPastTheLimit	goes with the Go copy	doctree	tests the reader
+elements_test.go	TestEveryNodeOfTheSchemaWeighsWhatItMakes	goes with the Go copy	doctree	tests the reader
+elements_test.go	TestMeasureDocumentCountsWhatAnUploadCounts	goes with the Go copy	doctree	tests the reader
+email_readback_test.go	TestAnEmailAutolinkIsAMailLinkInGoAndTheEngine	goes with the Go copy	doctree	tests the writer
+email_readback_test.go	TestEmailReadingsAgreeWithTheEngine	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderEscapesASetextUnderlineAfterAHardBreak	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderEscapesBlockFormsWhereTheyOpenABlock	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderEscapesBlockMarkerLinesInsideParagraphs	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderEscapesBracketsInLinkText	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderEscapesSetextUnderlinesInsideParagraphs	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderKeepsABackslashBeforeACarriageReturn	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderKeepsAsterisksAndUnderscoresThatWouldPair	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderKeepsBracketsInABareURL	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderKeepsCRLFImageAltTextWithoutLoneCR	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderKeepsHeadingAndTaskTextThatReadsAsSyntax	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderKeepsImageAltText	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderKeepsLeadingWhitespaceOnAParagraph	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderKeepsMarksAroundTextEndingInABackslash	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderKeepsStruckTextBeginningWithATilde	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderKeepsTheBlocksAfterALineThatWouldOpenAFenceOrCloseATypedBlock	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderKeepsTildesAsTheyWereWritten	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderKeepsWhitespaceAtAMarksEdges	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderKeepsWhitespaceAtATextblocksEdges	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderLeavesABlockFinalBackslashAlone	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderLeavesPairedBracketsInLinkTextAlone	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestRenderWritesALeadingRuleAsAsterisksOnlyWhereDashesAreMisread	goes with the Go copy	doctree	tests the writer
+escape_test.go	TestTheReadBackFailsARenderingThatLosesALinkedImagesLink	goes with the Go copy	doctree	tests the writer
+fence_cases_test.go	TestQuestionBlocksAndSearchSnippetsReadTheFenceCases	goes with the Go copy	doctree	tests the reader for display
+fenced_code_test.go	TestFencedCodeDropsAWhitespaceLineShortOfTheFenceIndent	goes with the Go copy	doctree	tests the reader
+find_marks_test.go	TestFindMarksMatchesFindMarkOnCorpus	recorded	docplaces doctree	
+find_marks_test.go	TestFindMarksMatchesFindMarkOnRealSizeDocuments	drawn as blocks	docplaces doctree	its part on Markdown stands in TestTheLargeDrawnDocumentsAreTheReadersBlocks
+find_plain_test.go	TestFindPlainMatchesTheTextAloneOverlapsIncluded	recorded	docplaces	
+find_test.go	TestAMarkNotAllowedWhereItsTextStandsIsTheOnlyErrMarkNotAllowed	recorded	docplaces doctree yjs	
+find_test.go	TestBlockQuoteRangeUsesTheBlockAndUTF16Offsets	recorded	docplaces doctree	
+find_test.go	TestFindHeadingMatchesTitleAcrossLevels	goes with the Go copy	docplaces	tests the reader
+find_test.go	TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun	drawn as blocks	docplaces doctree	its part on Markdown stands in TestMarksCoveringGivesEachOfTwoMarksOfOneTypeOnOneRun
+find_test.go	TestFindMarkSpansTextblocks	recorded	docplaces doctree yjs	
+find_test.go	TestFindQuoteDisambiguatesByOccurrenceAndNearest	recorded	docplaces	
+find_test.go	TestFindQuoteDoesNotStripLiteralMarkdownCharacters	recorded	docplaces	
+find_test.go	TestFindQuoteFindsThePipeOfACell	recorded	docplaces doctree	new: holds the place of TestRenderTableEscapedPipeMapsToFlattenedText
+find_test.go	TestFindQuoteHeadingMarkerMatchesWholeTitlesOnly	recorded	docplaces doctree	
+find_test.go	TestFindQuoteHeadingMarkerToleratesInlineMarkdownAndWhitespace	recorded	docplaces	
+find_test.go	TestFindQuoteMatchesHeadingWrittenWithATXMarker	recorded	docplaces	
+find_test.go	TestFindQuoteMissNamesThreeNearestBlocksInOrder	recorded	docplaces	
+find_test.go	TestFindQuoteMissWithOneBlockNamesOne	recorded	docplaces	
+find_test.go	TestFindQuoteReadsNoTablePaddingInAQuote	recorded	docplaces	
+find_test.go	TestFindQuoteStripsInlineMarkdownFromQuote	recorded	docplaces	
+find_test.go	TestMarkRangeKeepsAnotherMarkOfTheTypeOnTheSameText	recorded	docplaces doctree yjs	
+find_test.go	TestMarkRangeSupportsCodeBlocksAndMultipleBlocks	recorded	docplaces doctree yjs	
+find_test.go	TestMarkRangeThenFindMark	recorded	docplaces doctree yjs	
+find_test.go	TestMatchesListsEveryMatch	recorded	docplaces	
+find_test.go	TestSpliceAcrossBlocksReplacesBlocks	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+find_test.go	TestSpliceAcrossTextblocksKeepsPartialBoundaries	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+find_test.go	TestSpliceAtBlockBoundariesAndDeletes	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+find_test.go	TestSpliceBlockReplacementDoesNotFlattenIntoParagraph	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+find_test.go	TestSpliceCrossListItemsReplacesOnlySelectedItems	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+find_test.go	TestSpliceDoesNotJoinTextblocksWithDifferentAttrs	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+find_test.go	TestSpliceInlineKeepsNeighbourMarks	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+find_test.go	TestSpliceMatchesEngineReplaceRange	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+find_test.go	TestSpliceNestedTextblocks	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+find_work_hooks_test.go	TestAQuoteWithALongSpaceIsReadOnceForAllItsPlaces	drawn as blocks	docplaces	
+find_work_hooks_test.go	TestAnAmbiguousQuoteReadsTheTextOnceForAllItsPlaces	recorded	docplaces	
+find_work_hooks_test.go	TestAnEditFindsItsQuoteWithNoCopyOfTheText	drawn as blocks	docplaces	
+find_work_hooks_test.go	TestAnEditQuoteThatTheFrontMatterRepeatsReadsTheFrontMatterOnce	recorded	docplaces	
+find_work_hooks_test.go	TestTheFinderOfManyCommentsPassesOverTheDocumentOnce	recorded	docplaces doctree	
+footnoted_reading_test.go	TestAPartReadsItsReferencesAsTheDocumentDoes	goes with the Go copy	doctree	tests the reading back of a written text
+footnoted_reading_test.go	TestAnEditOfAReferenceCountsWhatTheWholeTextMakes	goes with the Go copy	doctree	tests the reading back of a written text
+footnoted_reading_test.go	TestDefinitionsAreMeasuredBeforeTheyStandBesideAText	goes with the Go copy	doctree	tests the edits that take or write Markdown
+footnoted_reading_test.go	TestManyChangesBesideManyFootnotesAreReadByTheirBlocks	goes with the Go copy	doctree	tests the reading back of a written text
+footnoted_reading_test.go	TestTheChangedBlocksAnswerForADocumentWithFootnotes	goes with the Go copy	doctree	tests the edits that take or write Markdown
+footnoted_reading_test.go	TestTheOperationsOfAnEditIndexTheFootnotesOnce	goes with the Go copy	doctree	tests the edits that take or write Markdown
+footnotes_test.go	TestABlocksTextIsNotCopiedForEachPieceOfIt	drawn as blocks	doctree	
+footnotes_test.go	TestATextWritesTheDefinedLabelsItsCallsHoldUpToCase	goes with the Go copy	doctree	tests the reader
+footnotes_test.go	TestStandInDefinitionsReadBackAsTheLabelsTheyStandFor	goes with the Go copy	doctree	tests the reader for display
+fragment_test.go	TestACheckOfASnippetFailsACodeTextItJoinsAcrossCodeItsSourceDraws	goes with the Go copy	excerpt	tests the reader for display
+fragment_test.go	TestASearchSnippetKeepsALaterParagraphsLeadingUFEFF	goes with the Go copy	doctree	tests the reader for display
+fragment_test.go	TestASearchSnippetPutsInFrontOnlyAFenceLineTheDisplayReadOpens	goes with the Go copy	excerpt	tests the reader for display
+fragment_test.go	TestASearchSnippetReadsAHitThreeTimesAtMost	goes with the Go copy	excerpt	tests the reader for display
+frozen_test.go	TestAnAmbiguousQuoteNamesItsPlacesLikeFrozenContext16	drawn as blocks	docplaces	
+hard_break_before_html_grid_test.go	TestAHardBreakBeforeInlineHTMLIsIndentedExactlyWhereGoRefusesTheLine	goes with the Go copy	doctree	tests the writer
+hard_break_before_html_test.go	TestADelimiterRowInHTMLOnAHardBreaksLineIsJudgedAfterTheMarkedTextAsWritten	goes with the Go copy	doctree	tests the writer
+hard_break_before_html_test.go	TestBothWritersKeepAHardBreakBeforeInlineHTML	goes with the Go copy	doctree	tests the writer
+hard_break_before_html_test.go	TestBothWritersKeepAHardBreakBeforeInlineHTMLInASetextHeadingAsInAParagraph	goes with the Go copy	doctree	tests the writer
+hard_break_before_html_test.go	TestInlineHTMLAfterAHardBreakInAnATXHeadingOrATableCellIsWrittenAsItIs	goes with the Go copy	doctree	tests the writer
+hard_break_before_html_test.go	TestInlineHTMLOnALineNoHardBreakOpensIsWrittenAsItIs	goes with the Go copy	doctree	tests the writer
+headline_tags_test.go	TestACutLinkMendLeavesACodeSpanByteForByte	goes with the Go copy	excerpt	tests the excerpt of a search hit, which the task display-search-excerpt replaces with its tests
+headline_tags_test.go	TestASearchSnippetKeepsTheTextItsHeadlineReadAsATag	goes with the Go copy	doctree	tests the reader for display
+heavy_bodies_test.go	TestHeavyBodiesAtTheBlockCapAreStoredOrRefusedWithinTheirStepsAndBytesPerCharacter	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+heavy_bodies_test.go	TestHeavyBodiesAtTheBlockCapParseInWorkProportionalToTheirLength	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+heavy_bodies_test.go	TestHeavyBodiesAtTheBodyCapParseAndEncodeInWorkProportionalToTheirLength	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+helper_contracts_test.go	TestAttributeEqualityCallerContracts	recorded	doctree yjs	
+image_links_test.go	TestWithoutImageLinksTakesTheLinksOffImagesAlone	recorded	doctree typedblocks	
+indented_code_test.go	TestIndentedCodeKeepsTheWhitespaceLinesTheEngineKeeps	goes with the Go copy	doctree	tests the reader
+insert_test.go	TestASpliceAfterAListItemsTextWritesNoEmptyParagraph	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+insert_test.go	TestBlockInsertAtParagraphAnchorFollowsEnclosingParagraph	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+insert_test.go	TestBlockInsertAtTableCellAnchorFollowsEnclosingTable	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+insert_test.go	TestListBoundaryOfATargetInNoListIsBlockBoundary	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+insert_test.go	TestListBoundaryOnTheListsOwnBlockTakesTheContentAsAnItem	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+insert_test.go	TestListBoundaryPlacesContentBesideTheAnchoredItem	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+insert_test.go	TestMoveBlockFindsItsAnchorAgainOnceTheBlockIsOut	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+insert_test.go	TestMoveBlockLandsWhereAnInsertAnchoredThereLands	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+insert_test.go	TestMoveBlockRefusesABlockItsParentCannotHold	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+insert_test.go	TestTableRowInsertAfterCellAnchorExtendsContainingTable	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+insert_test.go	TestTableRowInsertAnswersAsTheDocumentWrite	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+insert_test.go	TestTableRowInsertBeforeCellAnchorExtendsContainingTable	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+insert_test.go	TestTableRowInsertPadsRowsToContainingTableWidth	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+insert_test.go	TestTableRowInsertRejectsRowsWiderThanContainingTable	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+issue_attribute_hooks_test.go	TestTheTaskIssueIsReadAtNAndCreatedFromALaterVersion	goes with the Go copy	doctree	tests the reader
+issue_attribute_test.go	TestAnIssueAttributeNamesExactlyOneIssue	drawn as blocks	doctree	its part on Markdown stands in TestTheReaderRefusesAnIssueAttributeThatNamesNoOneIssue
+issue_attribute_test.go	TestEveryIssueAttributeReaderPreservesItsReference	goes with the Go copy	doctree	tests the writer
+layout_inserted_deleted_test.go	TestSpliceDeclinesADeletionThatChangesAKeptBlockOrTheSpanTotal	goes with the Go copy	doctree	tests the writer
+layout_inserted_deleted_test.go	TestSpliceOfInsertedAndDeletedBlocksEqualsTheWholeRender	goes with the Go copy	doctree	tests the writer
+layout_splice_test.go	TestSpliceDeclineKeepsTheCallersWholeRender	goes with the Go copy	docplaces doctree	tests the writer
+layout_splice_test.go	TestSpliceOfGeneratedNestedLiteralsEqualsTheWholeRender	goes with the Go copy	doctree	tests the writer
+layout_splice_test.go	TestSpliceTakesClosedFirstFrontMatterInsertionAndDeletion	goes with the Go copy	doctree	tests the writer
+layout_splice_test.go	TestSpliceTakesTheAllowedStructuralChanges	goes with the Go copy	doctree	tests the writer
+layout_test.go	TestIncrementalRenderGuards	goes with the Go copy	doctree	tests the writer
+layout_test.go	TestIncrementalRenderLayoutRecordsBlocksAndSize	goes with the Go copy	typedblocks	tests the writer
+layout_test.go	TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument	goes with the Go copy	doctree	tests the writer
+layout_test.go	TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures	goes with the Go copy	doctree	tests the writer
+layout_test.go	TestIncrementalRenderReadsBlocksAsTheWholeRead	goes with the Go copy	doctree yjs	tests the writer
+layout_test.go	TestSpliceDeclinesWhereTheOldTableCannotBeRead	goes with the Go copy	doctree	tests the writer
+linear_test.go	TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+linear_test.go	TestBareURLShapesParseAndRenderLinearly	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+linear_test.go	TestParseAndRenderAreLinearOnDelimiterAndOpenerHeavyText	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+linear_test.go	TestParseIsLinearInATableOfEscapedPipes	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+linear_test.go	TestParseIsLinearInFootnoteReferences	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+linear_test.go	TestParseIsLinearInLinkTitlesAndFootnoteLabels	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+linear_test.go	TestRenderIsLinearOnRunsFootnoteLabelsAndLineFeeds	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+linear_test.go	TestSearchSnippetIsLinearInItsSource	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+linear_test.go	TestUnclosedRawHTMLShapesParseAndRenderLinearly	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+linear_test.go	TestUpdateIsLinearInTheBlockCount	drawn as blocks	doctree excerpt yjs	for the task deletion: the rows of countedRows that measure the reader, the writer and the display go with the Go copy, and with them the shapes in linear_test.go, heavy_bodies_test.go, marks_order_test.go, nesting_test.go and display_body_test.go
+link_definitions_test.go	TestAReferenceDefinitionInATypedBlockSettlesBeforeIDCarry	goes with the Go copy	blockmatch doctree yjs	tests the reader
+link_definitions_test.go	TestATypedLineThatReadsAsADefinitionStaysText	goes with the Go copy	doctree	tests the writer
+link_definitions_test.go	TestAWriteSpellsAReferenceLinkInline	goes with the Go copy	doctree	tests the reader
+linkify_test.go	TestLinkifyReadsWhatTheEngineReads	goes with the Go copy	doctree	tests the reader
+list_spacing_test.go	TestAListInADefinitionInATypedBlockIsReadSpreadAsTheBrowserReadsItOrRefused	goes with the Go copy	doctree	tests the reader
+list_spacing_test.go	TestQuotedItemsAreTightWhereTheirTypedBlocksEndInBlankLines	goes with the Go copy	doctree	tests the reader
+list_spacing_test.go	TestQuotedListsAreSpreadWhereTheBrowserEditorsExitLands	goes with the Go copy	doctree	tests the reader
+lone_cr_compat_test.go	TestLoneCRCompatibility	goes with the Go copy	doctree	tests the writer
+lone_cr_test.go	TestCRLFOffsetsCountTheStoredBytes	goes with the Go copy	doctree	tests the writer
+lone_cr_test.go	TestLoneCRFallbackKeepsAcceptedTexts	goes with the Go copy	doctree	tests the writer
+lone_cr_test.go	TestLoneCRReadersMatchLineFeeds	goes with the Go copy	doctree	tests the writer
+manifest_hooks_test.go	TestAFragmentBesideARepeatedSizedIDKeepsASizeEitherHolderHolds	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+manifest_hooks_test.go	TestANodeAttributeCountsTowardTheCreatableVersionWhereCreatedButForAPicturesLink	goes with the Go copy	doctree	tests the reader
+manifest_hooks_test.go	TestAStoredPlanTaskSizeIsKeptBeforeTheRaise	goes with the Go copy	doctree typedblocks	tests the writer
+manifest_hooks_test.go	TestATestProcessCreatesAStagedElementOnlyWhenTold	goes with the Go copy	doctree	tests the reader
+manifest_hooks_test.go	TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt	goes with the Go copy	doctree typedblocks yjs	tests the writer
+manifest_hooks_test.go	TestAdmitDeclared	goes with the Go copy	doctree	tests the reader
+manifest_hooks_test.go	TestAnEditBeforeTheRaiseHoldsASizeThatTheReleaseBeforeWrites	recorded	doctree typedblocks yjs	new: holds the size of TestAWriteBeforeTheRaiseSetsASizeAsTheReleaseBeforeWritesIt
+manifest_hooks_test.go	TestAnEditUnderAnotherSchemaValidatesTheBlocksItLeaves	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+manifest_hooks_test.go	TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated	goes with the Go copy	doctree yjs	tests the edits that take or write Markdown
+manifest_hooks_test.go	TestCheckBranchesAreReadAtNAndCreatedFromALaterVersion	goes with the Go copy	doctree	tests the reader
+manifest_hooks_test.go	TestDocumentSinceIsTheHighestSinceTheDocumentHolds	drawn as blocks	doctree	
+manifest_hooks_test.go	TestPlanTaskSizeIsReadAt16AndCreatedAt19	goes with the Go copy	doctree	tests the writer
+manifest_hooks_test.go	TestTheAttributeCIRepoIsUnknownToABuildOneVersionBack	goes with the Go copy	doctree	tests the reader
+manifest_hooks_test.go	TestTheAttributeVersionFiveAddsIsUnknownToABuildAtVersionFour	goes with the Go copy	doctree	tests the reader
+manifest_hooks_test.go	TestTheAttributeVersionFourAddsIsUnknownToABuildAtVersionThree	goes with the Go copy	doctree	tests the reader
+manifest_hooks_test.go	TestTheCheckMarksAreReadAtNAndWrittenFromNPlusOne	goes with the Go copy	doctree	tests the reader
+manifest_hooks_test.go	TestTheImagesLinkAndLinkTitleAreNodeAttributesReadAndCreatedAtN	goes with the Go copy	doctree	tests the reader
+manifest_hooks_test.go	TestThePlanRoleIsReadAtNAndCreatedFromALaterVersion	goes with the Go copy	doctree	tests the reader
+manifest_hooks_test.go	TestTheTaskOwnerIsReadAtNAndWrittenFromNPlusOne	goes with the Go copy	doctree	tests the reader
+manifest_hooks_test.go	TestTheTaskParentIsReadAtNAndWrittenFromNPlusOne	goes with the Go copy	doctree	tests the reader
+manifest_hooks_test.go	TestTheTypedBlocksThisVersionAddsAreUnknownToABuildAtTheVersionBefore	goes with the Go copy	doctree	tests the reader
+manifest_hooks_test.go	TestThisBuildCreatesTheDecisionGroupAndTheFiveElementsOf19	goes with the Go copy	doctree	tests the reader
+manifest_hooks_test.go	TestThisBuildCreatesTheTaskMerges	goes with the Go copy	doctree	tests the reader
+manifest_test.go	TestABlocksAttributesAreWalkedInOneOrder	recorded	doctree	
+manifest_test.go	TestAPlanTaskWritesItsSizeInMarkdownAsWholeMinutes	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+manifest_test.go	TestATypedBlockMissingADefaultedAttributeReadsAsItsDefault	recorded	doctree yjs	its part on Markdown stands in TestACalloutWithoutKindAndTitleIsWrittenWithTheirDefaults
+manifest_test.go	TestAWriteSetsOrChangesASizeOnlyAsAnIntegerFrom1To10000	goes with the Go copy	doctree typedblocks	tests the writer
+manifest_test.go	TestAnEnumDefaultANewerStoreMovedInstallsAsThisBuildsOwn	recorded	doctree	
+manifest_test.go	TestPlanTaskSizeIsWholeMinutes	recorded	doctree yjs	its part on Markdown stands in TestAPlanTaskWritesItsSizeInMarkdownAsWholeMinutes
+mark_identity_test.go	TestMarkIdentityKeysEqualExactlyWhenSameMarkDoes	goes with the Go copy	doctree	tests the writer
+marks_order_test.go	TestEveryMarkListKeepsTheExchangeSortsOrder	goes with the Go copy	doctree	tests the writer
+marks_order_test.go	TestOrderMarksByReachMatchesAScanUnderEverySpelling	goes with the Go copy	doctree	tests the writer
+marks_order_test.go	TestOrderMarksByReachWithInterleavedRuns	goes with the Go copy	doctree	tests the writer
+marks_order_test.go	TestOrderMarksMatchesAScanForNeighbouringTexts	goes with the Go copy	doctree	tests the writer
+marks_order_test.go	TestRenderWritesATextUnderManyMarksInNLogNWork	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+marks_order_test.go	TestVisibleMarksKeepsTheExchangeSortsOrderOfMarksCyclingThreeKinds	goes with the Go copy	doctree	tests the writer
+membership_test.go	TestCountAndOrderRulesAreNotJudged	recorded	doctree	
+membership_test.go	TestTheBoundaryRowsOfTheSpec	recorded	doctree	
+multiblock_test.go	TestMultiblockRangeIsTheTextblocksTheEditorReads	recorded	docplaces	
+nesting_test.go	TestTreesDeeperThanTheBoundAreOutsideTheSchema	drawn as blocks	doctree yjs	its part on Markdown stands in TestATreeAtTheDepthBoundRenders
+node_test.go	TestAStoredEnumValueThisBuildDoesNotListIsNamedByItsAttribute	drawn as blocks	doctree yjs	its part on Markdown stands in TestAStoredRenderingNamesAnEnumValueThisBuildDoesNotListByItsAttribute
+node_token_test.go	TestTokenJSONIsWhatEncodingJSONMakesOfTheRepresentation	recorded	doctree	
+node_token_test.go	TestTokenJSONTracksMarksButNotIdentityOrServerState	recorded	doctree	
+operations_generated_test.go	TestEveryOperationAnswersAsOverADocumentOfItsOwn	goes with the Go copy	docplaces doctree	the places that stay are held by TestEveryPlaceAnswersAsOverADocumentOfItsOwn
+operations_generated_test.go	TestEveryPlaceAnswersAsOverADocumentOfItsOwn	goes with the Go copy	docplaces doctree	new: holds the places of TestEveryOperationAnswersAsOverADocumentOfItsOwn after drawn changes
+ordered_list_marker_bound_test.go	TestAnOrderedListAtTheLargestStartKeepsItsItems	goes with the Go copy	doctree	tests the writer
+other_list_marker_test.go	TestWithOtherListMarkerIsWhatTheRendererWritesForASecondList	goes with the Go copy	doctree	tests the writer
+parse_nul_test.go	TestEveryReaderReadsNulAsReplacement	goes with the Go copy	doctree	tests the writer
+parse_nul_test.go	TestParseInlineReadsNulAsReplacement	goes with the Go copy	doctree	tests the writer
+parse_test.go	TestAPieceKeepsItsLeadingByteOrderMark	goes with the Go copy	doctree	tests the reader
+parse_test.go	TestAPieceReadAloneReadsAsInItsText	goes with the Go copy	doctree text	tests the reader for display
+parse_test.go	TestASecondByteOrderMarkIsText	goes with the Go copy	doctree	tests the reader for display
+parse_test.go	TestAWholeTextDropsOneLeadingByteOrderMark	goes with the Go copy	doctree	tests the reader for display
+parse_test.go	TestParseJoinsSoftLineBreaksWithSpaces	goes with the Go copy	doctree	tests the writer
+parse_test.go	TestParseKeepsALinkedImagesLink	goes with the Go copy	doctree	tests the reader for display
+parse_test.go	TestParseKeepsRawHTMLInAnImageAltText	goes with the Go copy	doctree	tests the reader
+parse_test.go	TestParseMatchesMilkdownForFixtures	goes with the Go copy	doctree	tests the reader
+parse_test.go	TestParseOpensAnItemAfterIndentedCodeWhereTheContainerOpenedEarlier	goes with the Go copy	doctree	tests the reader
+parse_test.go	TestParsePreservesInlineHTMLAtom	goes with the Go copy	doctree	tests the reader
+parse_test.go	TestParsePreservesLiteralEscapesInsideCodeSpan	goes with the Go copy	doctree	tests the reader
+parse_test.go	TestParseReadsAFootnoteDefinitionEndingInABlock	goes with the Go copy	doctree	tests the writer
+parse_test.go	TestParseReadsAWhitespaceLineUnderAWiderFenceAsEmptyCode	goes with the Go copy	doctree	tests the reader
+parse_test.go	TestParseWithSourceStartsPlacesEveryTopLevelBlock	goes with the Go copy	doctree	tests the reader
+parse_test.go	TestRenderParseRoundTrip	goes with the Go copy	doctree	tests the writer
+parts_headline_test.go	TestPartsHeadlineIsSetBackIntoASourceHoldingATag	goes with the Go copy	excerpt	tests the excerpt of a search hit, which the task display-search-excerpt replaces with its tests
+path_copy_test.go	TestAPromotedHeaderCellOwnsItsAttributes	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+path_copy_test.go	TestARefusedOperationChangesNoneOfItsInput	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+path_copy_test.go	TestAnOperationSharesEveryTopLevelBlockItLeavesAndChangesNoneOfItsInput	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+path_copy_test.go	TestMovingTheLeadingMarkKeepsEveryBlockAndLeavesTheInputAlone	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+pointers_hooks_test.go	TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs	drawn as blocks	doctree yjs	its part on Markdown stands in TestABlockPointerAttributeIsWrittenInMarkdown
+pointers_hooks_test.go	TestCheckBlockPointersRefusesATargetItMayNotName	recorded	typedblocks	
+pointers_hooks_test.go	TestQualifiedNeedsFollowTheWriterSchema	recorded	doctree typedblocks	
+pointers_test.go	TestBuiltInBlockTargetsAreTheBlocksTheBlockListHolds	goes with the Go copy	doctree	tests the writer
+pointers_test.go	TestCheckBlockPointersAsksForARetryOnlyWhereNoPointerIsRefusedForGood	recorded	typedblocks	
+pointers_test.go	TestOnlyTheRequirementNodesAWriteAddsAreResolved	recorded	typedblocks	
+proof_writer_lists_test.go	TestTheProofWriterKeepsEveryListItemWhereTheTreeHasIt	goes with the Go copy	doctree	tests the writer
+proven_blocks_hooks_test.go	TestADrawnEditReadsNoMoreTextThanOneThatKnowsNothing	goes with the Go copy	doctree	tests the edits that take or write Markdown
+proven_blocks_hooks_test.go	TestAnEditBesideABlockThatJoinsItsNeighbourReadsTheWholeText	goes with the Go copy	doctree	tests the edits that take or write Markdown
+proven_blocks_hooks_test.go	TestAnEditReadsNoMoreTextThanOneThatKnowsNothing	goes with the Go copy	doctree	tests the edits that take or write Markdown
+proven_blocks_hooks_test.go	TestAnEditThatGoesOnReadsNoBlockOnceMore	goes with the Go copy	doctree	tests the edits that take or write Markdown
+proven_blocks_hooks_test.go	TestAnOperationReadsNoDefinitionThatItsBlocksDoNotName	goes with the Go copy	doctree	tests the edits that take or write Markdown
+proven_blocks_test.go	TestTheChangedBlocksAnswerForTheOperationsOfAnEdit	goes with the Go copy	doctree	tests the edits that take or write Markdown
+proven_blocks_test.go	TestTheMarkersBeforeABlockAreCountedOnFromTheLastOne	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+question_blocks_test.go	TestQuestionBlocksReadTheAskBlocksPmdocReads	goes with the Go copy	doctree	tests the reader
+quoted_blank_depth_test.go	TestAnUnclosedTypedBlocksTabBlankLinesFollowTheBrowserAtEveryQuoteDepth	goes with the Go copy	doctree	tests the reader
+quoted_blank_tab_fill_test.go	TestATabFillInsideAQuotedItemFollowsTheBrowser	goes with the Go copy	doctree	tests the reader
+read_in_view_test.go	TestReadInViewReadsWhatTheRemoteApplyLeavesInsideTheApplyCheck	recorded	yjs	
+read_in_view_test.go	TestReadsInAViewEqualTheLockingReads	recorded	docplaces doctree yjs	
+read_unshared_test.go	TestReadUnsharedReadsWhatReadReads	recorded	docplaces doctree yjs	
+readback_attributes_test.go	TestNodesWhoseAttributesAreAlikeHoldNoDifference	goes with the Go copy	doctree	tests the reading back of a written text
+readback_hooks_test.go	TestAKeptReadBackAnswersOnlyUnderTheSchemaItWasReadWith	goes with the Go copy	doctree	tests the reading back of a written text
+readback_hooks_test.go	TestTheChangedBlocksDecideOnlyUnderTheSchemaTheDocumentWasReadWith	goes with the Go copy	doctree	tests the reading back of a written text
+readback_hooks_test.go	TestTheThreeChecksParseTheSameMarkdownOnce	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+readback_test.go	TestABlockThatEditsAddPastTheAlignmentIsRefusedInTheWordsOfItsOwnComparison	goes with the Go copy	doctree	tests the reading back of a written text
+readback_test.go	TestADocumentOfEmptyParagraphsAloneReadsBack	goes with the Go copy	doctree	tests the reading back of a written text
+readback_test.go	TestAHeadingsIDIsLeftOutOfTheReadBack	goes with the Go copy	doctree	tests the reading back of a written text
+readback_test.go	TestAHeadingsIDLeavesTheBlocksPairedAsTheyWere	goes with the Go copy	doctree	tests the reading back of a written text
+readback_test.go	TestAMarksMarkerIsLeftOutOfTheReadBack	goes with the Go copy	doctree	tests the reading back of a written text
+readback_test.go	TestAPartOfEmptyParagraphsAloneReadsBack	goes with the Go copy	doctree	tests the reading back of a written text
+readback_test.go	TestARefusedUploadReadsAlikeWithAndWithoutTheIDThatAPageGaveAHeading	goes with the Go copy	doctree	tests the reader
+readback_test.go	TestARefusedWriteIsLoggedWithNoTextOfTheDocument	goes with the Go copy	doctree	tests the reading back of a written text
+readback_test.go	TestAnEditBesideMisreadBlocksQuotesThemForNoOtherBlock	goes with the Go copy	doctree	tests the reading back of a written text
+readback_test.go	TestAnEditedCellKeepsEachOldDifference	goes with the Go copy	doctree	tests the reading back of a written text
+readback_test.go	TestAnEditsTableCellsTakeTheAlignmentTheirMarkdownReadsBackWith	goes with the Go copy	doctree	tests the reading back of a written text
+readback_test.go	TestAnUnpairedBlockIsRefusedInTheWordsOfItsOwnComparison	goes with the Go copy	doctree	tests the reading back of a written text
+readback_test.go	TestEmptyParagraphsWhoseTextDoesNotParseAreRefused	goes with the Go copy	doctree	tests the reading back of a written text
+readback_test.go	TestMisreadBlocksAreFoundWithNoCopyOfTheirText	goes with the Go copy	doctree	tests the reading back of a written text
+readback_test.go	TestParsePadsAShortRowAndStoresWhatReadsBackAlike	goes with the Go copy	doctree	tests the writer
+readback_test.go	TestRefuseMisreadWriteReadsStoredSpansBackOnABudgetOfTheirOwn	goes with the Go copy	doctree	tests the reading back of a written text
+readback_test.go	TestRenderKeepsABackslashInsideABareURL	goes with the Go copy	doctree	tests the writer
+reading_id_choice_test.go	TestWholeStrictReadingIDChoiceOnDecidedRowsAndDrawnTrees	recorded	blockmatch doctree	its part on Markdown stands in TestTheRandomDocumentsOfTheReadingsAreTheReadersBlocks
+reading_id_choice_test.go	TestWholeStrictReadingIDChoiceTieFixtures	recorded	blockmatch doctree	its part on Markdown stands in TestTheRandomDocumentsOfTheReadingsAreTheReadersBlocks
+reading_meter_test.go	TestEachWalkOfTheMovesPathIsChargedForEveryBlockItVisits	recorded	blockmatch	
+reading_meter_test.go	TestTheLinkCandidatesOfALiveQuoteChargeTenUnitsForEachBlockOfItForEachUploadedCopy	recorded	blockmatch	
+reading_moves_order_test.go	TestAMovesShareThatRunsOutInsideItsSettleChargesAndPairsAlikeOnEveryRun	recorded	blockmatch doctree yjs	
+reading_preset_test.go	TestTheSearchFromTheChainsAgreedPairsReadsTheWholeSearchesReadings	recorded	blockmatch doctree	
+reading_record_test.go	TestAReadingRecordHoldsUnderTheSchemaItWasMadeWith	goes with the Go copy	doctree	tests the edits that take or write Markdown
+reading_record_test.go	TestAReadingRecordIsTheReadingOfItsTextAlone	goes with the Go copy	doctree	tests the reading back of a written text
+reading_record_test.go	TestAReadingRecordPastTheReadersLimitsSaysNothing	goes with the Go copy	doctree	tests the reading back of a written text
+reading_record_test.go	TestAWholeReadingOfAMisreadTextHoldsNoReasonForEachBlock	goes with the Go copy	doctree	tests the reading back of a written text
+readings_shortcut_test.go	TestAnEverydayEditOfTwoHundredCopiesLeavesEachUnchangedCopyStandingInOnlyAtItsOwnPlace	drawn as blocks	blockmatch doctree yjs	its part on Markdown stands in TestTheRandomDocumentsOfTheReadingsAreTheReadersBlocks
+readings_shortcut_test.go	TestEachReadingsSearchShapeIsReadWhollyWithinTheCodesBudget	drawn as blocks	blockmatch doctree	its part on Markdown stands in TestTheRandomDocumentsOfTheReadingsAreTheReadersBlocks
+readings_shortcut_test.go	TestEitherOrderOfThePooledRowsLeavesTheSameSharesAndStandInsWhereAPartRunsOutAmongThePoolsHosts	recorded	blockmatch doctree	its part on Markdown stands in TestTheRandomDocumentsOfTheReadingsAreTheReadersBlocks
+readings_shortcut_test.go	TestTheReadingsSearchShapesStandInWhereEveryReadingAgrees	recorded	blockmatch doctree	its part on Markdown stands in TestTheRandomDocumentsOfTheReadingsAreTheReadersBlocks
+readings_shortcut_test.go	TestWithHeadroomTheShortenedSearchCompletesAndReadsTheWholeSearchesReadingsOnTheDrawnDocuments	recorded	blockmatch doctree yjs	its part on Markdown stands in TestAGeneratedUploadIsReadAndMatchedAsItsBlocks
+readings_shortcut_test.go	TestWithHeadroomTheShortenedSearchCompletesAndReadsTheWholeSearchesReadingsOnTheReadingsSearchShapes	recorded	blockmatch doctree	its part on Markdown stands in TestTheRandomDocumentsOfTheReadingsAreTheReadersBlocks
+reanchor_test.go	TestMarkWriterRefusesInMarkRangesOrder	recorded	docplaces doctree yjs	
+reanchor_test.go	TestQuoteFinderAnswersLikeFindQuote	recorded	docplaces	
+reanchor_test.go	TestReanchorReuseMatchesPerCall	recorded	docplaces doctree yjs	its part on Markdown stands in TestTheLargeDrawnDocumentsAreTheReadersBlocks
+recorded_blocks_test.go	TestTheRecordedBlocksAreTheReadersBlocks	goes with the Go copy	doctree	new: the part on Markdown of a test of this list
+refusals_test.go	TestParseInlineReadsHTMLADocumentIsRefusedFor	goes with the Go copy	doctree	tests the reader
+refusals_test.go	TestParseRefusesACodeLanguageTheBrowserDecodes	goes with the Go copy	doctree	tests the reader
+render_lone_cr_test.go	TestRenderMovesACodeLanguagesLaterLinesIntoTheCode	goes with the Go copy	doctree	tests the writer
+render_lone_cr_test.go	TestRenderWritesATitlesLoneCRAsItsReference	goes with the Go copy	doctree	tests the writer
+render_nul_test.go	TestRenderWritesNoNul	goes with the Go copy	doctree	tests the writer
+render_readback_test.go	TestALineFeedAReferenceNamesReadsAsTheEngineReadsIt	goes with the Go copy	doctree	tests the reader
+render_readback_test.go	TestALinkReadFromABareAddressAfterPunctuationIsWrittenBack	goes with the Go copy	doctree	tests the writer
+render_readback_test.go	TestAWWWLinkTheBareTextWouldLoseIsWrittenAsALink	goes with the Go copy	doctree	tests the writer
+render_readback_test.go	TestAnImageAddressEndingInABackslashRendersAndReadsBack	goes with the Go copy	doctree	tests the reading back of a written text
+render_readback_test.go	TestBareURLMarkdownComesBackFromAWriteAsWritten	goes with the Go copy	doctree	tests the writer
+render_readback_test.go	TestEveryEscapeAndReferenceReadsAsTheEngineReadsIt	goes with the Go copy	doctree	tests the reader
+render_readback_test.go	TestEveryNameTheEngineKnowsReadsAsTheEngineReadsIt	goes with the Go copy	doctree	tests the reader
+render_readback_test.go	TestGeneratedEscapesAndReferencesReadAsTheEngineReadsThem	goes with the Go copy	doctree	tests the reader
+render_readback_test.go	TestReferencesInEveryValueRenderAndReadBackInBothParsers	goes with the Go copy	doctree	tests the writer
+render_readback_test.go	TestRenderReadsBackInBothParsersAsTheEditorShowsIt	goes with the Go copy	doctree	tests the writer
+render_readback_test.go	TestURLReadingsAgreeWithTheEngine	goes with the Go copy	doctree	tests the writer
+render_table_test.go	TestAReadBackReadsATableInItsShapeWhenItsRowsHoldAsManyCells	goes with the Go copy	doctree	tests the reader
+render_table_test.go	TestBlockChecksSpendNoSpanBudgetForEachBlock	goes with the Go copy	doctree	tests the reader
+render_table_test.go	TestRenderBoundsAbsurdTableSpans	goes with the Go copy	doctree	tests the writer
+render_table_test.go	TestRenderWritesACodePipeAfterAnOddRunOfBackslashesAsTextAfterTheCode	goes with the Go copy	doctree	tests the reading back of a written text
+render_table_test.go	TestRenderWritesAColspanAsWideAsTheEditorDraws	goes with the Go copy	doctree	tests the writer
+render_table_test.go	TestRenderWritesASpanAsAPeersUpdateCarriesIt	goes with the Go copy	doctree yjs	tests the writer
+render_table_test.go	TestRenderWritesTableCellPipesAsTheBrowserEditorReadsThem	goes with the Go copy	doctree	tests the writer
+render_table_test.go	TestTableCodePipesNamesTheCellAndWhatToWriteInstead	goes with the Go copy	doctree	tests the writer
+render_table_test.go	TestTheReadOfAPeersUpdateHoldsItsSpanAsANumber	drawn as blocks	doctree yjs	new: holds the read of TestRenderWritesASpanAsAPeersUpdateCarriesIt
+render_test.go	TestABareEmailLinkIsWhatTheTransformLinksWhole	goes with the Go copy	doctree	tests the writer
+render_test.go	TestALineBreakThatEndsItsTextblockIsLeftOut	goes with the Go copy	doctree	tests the writer
+render_test.go	TestNoUnrenderedSchemaMarkChangesTheMarkdown	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderBareURLLinkAsAutolinkLiteral	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderDoesNotEscapeExplicitURLLinkLabel	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderEmphasisAndEmoji	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderEmptyDocumentPreservesProofParagraph	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderEscapesImageDelimiters	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderEscapesLinkDelimiters	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderEscapesLiteralMarkdownText	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderEscapesOrderedListLookingParagraphs	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderFencesCodeBlockContainingFence	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderFencesInlineCodeContainingBackticks	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderHardBreakUsesBackslash	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderIsTheSameWhereverAnAnchorMarkSplitsText	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderKeepsBlankCodeLinesInFootnoteDefinitions	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderKeepsNonAutolinkURLAsExplicitLink	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderKeepsTextAroundFootnoteReferences	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderKeepsTheBlocksOfATightListItem	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderLeavesOrdinaryProseUnescaped	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderMatchesMilkdownForFixtures	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderPadsInlineCodeSurroundedBySpaces	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderParseRoundTripPreservesNonTableEntities	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderParseRoundTripPreservesTableCellPipes	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderPrefixesACodeSpanLineHoldingOneHTMLTag	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderPrefixesNestedCodeBlockLines	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderTableAutolinkPreservesHref	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderTableEscapedPipeMapsToFlattenedText	goes with the Go copy	docplaces doctree	tests the writer
+render_test.go	TestRenderTableHTMLPipeCanonicalizesToEntity	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderTableLinkDestinationPreservesLiteralBackslashBeforePipe	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderWritesAByteOrderMarkPastTheRenderingsStartAsItIs	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderWritesALeadingByteOrderMarkOfTheTextAsAReference	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderWritesALinkedImage	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem	goes with the Go copy	doctree	tests the reading back of a written text
+render_test.go	TestRenderWritesAnEmptyTaskItemAsAnEmptyItem	goes with the Go copy	doctree	tests the writer
+render_test.go	TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList	goes with the Go copy	doctree	tests the reading back of a written text
+render_test.go	TestTwoTreesRenderAsOneWhereOnlyAnchorMarksTellThemApart	recorded	doctree	its part on Markdown stands in TestATreeWithAnchorMarksRendersAsTheTreeWithout
+render_written_test.go	TestAsWrittenIsTheOldPipelineOnEveryBranch	goes with the Go copy	doctree	tests the writer
+render_written_test.go	TestAsWrittenIsTheOldPipelineOnRealSizeDocuments	goes with the Go copy	doctree	tests the writer
+render_written_test.go	TestAsWrittenJoinsABlocksTextOnce	goes with the Go copy	doctree	tests the writer
+render_written_test.go	TestAsWrittenSharesWhatItWritesAsItIs	goes with the Go copy	doctree	tests the writer
+render_written_test.go	TestRenderAndReadBackLeaveTheirInputUntouched	goes with the Go copy	doctree	tests the reading back of a written text
+render_written_test.go	TestWrittenMarksDoesNotAliasABareURLsMarks	goes with the Go copy	doctree	tests the writer
+renderer_version_test.go	TestRendererVersionGoldenHoldsTheCorpus	goes with the Go copy	doctree	tests the writer
+run_segments_test.go	TestAnEditBesideARunWrittenBySegmentsKeepsEveryOtherBlocksBytes	goes with the Go copy	doctree	tests the reading back of a written text
+scattered_replace_bench_test.go	TestReplacingEveryOtherBlockKeepsTheKeptBlocksItems	drawn as blocks	docplaces doctree yjs	
+schema_order_test.go	TestTypedAttributesRenderInDeclarationOrder	goes with the Go copy	doctree	tests the writer
+schema_test.go	TestAParentHoldsAtMostOneReference	goes with the Go copy	doctree	tests the reader
+search_origins_test.go	TestSearchTaskCommentOriginsRejectsBrokenProvenance	goes with the Go copy	excerpt	tests the reader for display
+served_schema_test.go	TestAnElementIsCreatedFromTheLaterOfTheStoresVersionAndThisBuilds	goes with the Go copy	doctree typedblocks	tests the reader
+span_escape_test.go	TestSpanEscapeReadsAProofMarkInsideAnAsk	goes with the Go copy	doctree	tests the writer
+span_escape_test.go	TestSpanEscapeReadsBackNestedShapesUnderEachMark	goes with the Go copy	doctree	tests the writer
+span_escape_test.go	TestSpanEscapeReadsBackUnderEachMark	goes with the Go copy	doctree	tests the writer
+staged_manifest_bytes_hooks_test.go	TestUseStagedBlockForTestPreservesManifestJSONAndNormalizesAttributes	goes with the Go copy	doctree	tests the reader
+strikethrough_test.go	TestTildeRunsReadAsTheEngineReadsThem	goes with the Go copy	doctree	tests the reader
+strip_anchor_marks_test.go	TestStripAnchorMarksSharesNothingWithItsDocument	drawn as blocks	doctree	its part on Markdown stands in TestStripAnchorMarksSharesNothingWithTheTreeThatARenderingReads
+sublist_opening_with_a_block_test.go	TestEachWriterKeepsASublistWhoseFirstItemOpensWithABlock	goes with the Go copy	doctree	tests the writer
+table_rows_test.go	TestADeletedRowLeavesTheRowBesideItAsItWas	goes with the Go copy	doctree	tests the edits that take or write Markdown
+table_rows_test.go	TestARowPutInAgainWithOtherIDsCountsAsChanged	goes with the Go copy	doctree	tests the edits that take or write Markdown
+table_rows_test.go	TestATableWithARowOnTwoLinesReadsBackWhole	goes with the Go copy	doctree	tests the edits that take or write Markdown
+table_rows_test.go	TestATablesChangedRowsAnswerForItsDocument	goes with the Go copy	doctree	tests the edits that take or write Markdown
+table_rows_test.go	TestATablesChangedRowsReadBackAsTheWholeTable	goes with the Go copy	doctree	tests the edits that take or write Markdown
+table_rows_test.go	TestTablePairsSettleAsTheWholeTables	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+table_test.go	TestParseEndsACellAtAPipeAfterAnEvenRunOfBackslashes	goes with the Go copy	doctree	tests the writer
+table_test.go	TestParseKeepsAnEscapedClosingPipeInTheLastCell	goes with the Go copy	doctree	tests the reader
+table_test.go	TestParseReadsASplitRowEndingInAnEscapedPipe	goes with the Go copy	doctree	tests the reader
+table_test.go	TestParseRefusesARowHoldingMoreCellsThanItsTable	goes with the Go copy	doctree	tests the reader
+table_test.go	TestUnescapeTablePipesLeavesTheTreeGoldmarksTransformerDoes	goes with the Go copy	excerpt	tests the reader
+task_form_comments_test.go	TestADefinitionOfTheBoxAfterATaskReadsAsNoLink	goes with the Go copy	doctree	tests the reader for display
+task_form_comments_test.go	TestATaskFormReadingReadsTheCompleteParseAndNoneTheGuardStopped	goes with the Go copy	doctree	tests the reader for display
+task_form_comments_test.go	TestATreeWithoutATaskFormCommentIsTheDisplayTreeLessThatNode	goes with the Go copy	doctree excerpt	tests the reader for display
+task_form_test.go	TestTaskBoxQuotesAgree	recorded	docplaces doctree typedblocks	its part on Markdown stands in TestTheReaderCountsTheTasksOfEachTaskForm
+task_form_test.go	TestTaskFormInventory	recorded	doctree typedblocks	
+task_form_test.go	TestTaskFormReadings	goes with the Go copy	doctree typedblocks	tests the reader for display
+task_form_test.go	TestTaskHeadingBoxReadsAsText	goes with the Go copy	doctree typedblocks	tests the reader for display
+task_form_test.go	TestTaskMarkerParserAtEndOfInput	goes with the Go copy	doctree	tests the reader
+tasks_test.go	TestCountTasks	recorded	typedblocks	
+tasks_test.go	TestCountTasksMarkdownAgreesWithCountTasks	goes with the Go copy	typedblocks	tests the edits that take or write Markdown
+tasks_test.go	TestCountTasksMarkdownDropsOneLeadingByteOrderMark	goes with the Go copy	typedblocks	tests the edits that take or write Markdown
+tasks_test.go	TestCountTasksSkipsAnEmptiedTaskHoldingBlocks	drawn as blocks	doctree typedblocks	its part on Markdown stands in TestARenderedTaskWithoutTextCountsAsNoTask
+tasks_test.go	TestCountTasksSkipsAnEmptyTaskItem	drawn as blocks	doctree typedblocks	its part on Markdown stands in TestARenderedTaskWithoutTextCountsAsNoTask
+title_lines_test.go	TestATitlesLineFeedReadsBackInEveryBlock	goes with the Go copy	doctree	tests the writer
+token_stream_test.go	TestWritingATokenAllocatesNoCopyOfTheDocument	drawn as blocks	docplaces	
+token_test.go	TestEncodeTokenJSONIsWhatEncodingJSONMakesOfEveryDocument	recorded	doctree	
+token_test.go	TestEncodeTokenJSONLeavesOutServerOwnedAttributes	recorded	doctree	
+token_work_hooks_test.go	TestComparingTwoTokensReadsEachBlockOnce	recorded	doctree	
+typed_block_parity_test.go	TestTypedBlockParity	goes with the Go copy	doctree	tests the writer
+typed_blocks_hooks_test.go	TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged	goes with the Go copy	doctree typedblocks yjs	tests the reader for display
+typed_blocks_hooks_test.go	TestMinutesAttributeRefusesInvalidForms	drawn as blocks	doctree typedblocks	
+typed_blocks_hooks_test.go	TestMinutesAttributeValueRoundTrips	drawn as blocks	doctree typedblocks yjs	its part on Markdown stands in TestMinutesAttributeIsWrittenInMarkdownAsAPlainCount
+typed_blocks_test.go	TestATypedBlockIDReadsBackAsWritten	goes with the Go copy	doctree	tests the writer
+typed_blocks_test.go	TestAskContentErrorNamesTheAskByItsQuestion	recorded	doctree	
+typed_blocks_test.go	TestAskDirectiveRoundTripsOpenAndAnsweredState	goes with the Go copy	doctree	tests the writer
+typed_blocks_test.go	TestEveryTypedBlockIsValidInEachStateOfItsAttributes	recorded	doctree	
+typed_blocks_test.go	TestParseMintsAnOmittedTypedBlockID	goes with the Go copy	doctree	tests the reader
+typed_blocks_test.go	TestRetypeBlockKeepsTheBlockIdentityAndParagraphBody	goes with the Go copy	doctree	tests the edits that take or write Markdown
+typed_blocks_test.go	TestSetBlockAttributesChangesOnlyTheRequestedTypedBlock	recorded	typedblocks	
+typed_blocks_test.go	TestTheTypedBlockIDSpellingsTheReaderTakesAndRefuses	goes with the Go copy	doctree	tests the reader
+typed_blocks_test.go	TestTheWalksOfTypedBlocksVisitEachWaitingOrCreditedOneInOrder	recorded	doctree typedblocks	new: holds WalkAskBlocks and WalkCreditedBlocks, which else only tests of the Go copy call
+typed_blocks_test.go	TestTypedBlockDirectiveRoundTrips	goes with the Go copy	doctree	tests the writer
+typed_blocks_test.go	TestTypedBlockFenceOutgrowsTheColonLinesItHolds	goes with the Go copy	doctree	tests the writer
+typed_blocks_test.go	TestTypedBlockNamesItsUndeclaredAttributesSorted	drawn as blocks	doctree	its part on Markdown stands in TestTheReaderNamesATypedBlocksUndeclaredAttributesSorted
+typed_blocks_test.go	TestTypedBlockOpeningWrittenAsTextOnPurposeIsKept	goes with the Go copy	doctree	tests the reader
+typed_blocks_test.go	TestTypedStringArrayAttributesRoundTripThroughYjs	recorded	yjs	
+typed_blocks_test.go	TestTypedStringArrayAttributesUpdateAfterYjsReload	recorded	typedblocks yjs	
+typed_blocks_test.go	TestTypedStringArrayAttributesUpdateAnExistingYjsBlock	recorded	typedblocks yjs	
+typed_nesting_test.go	TestParseForWriteRefusesDeeplyNestedBareDirectivesQuickly	goes with the Go copy	doctree excerpt yjs	tests the reader for display
+typed_nesting_test.go	TestReadBackRefusalNamesTheTypedBlockNesting	goes with the Go copy	doctree	tests the reader
+typed_splice_test.go	TestSpliceKeepsATypedBlockAReplacementOfItsTypeUnderAnotherIDLandsIn	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+typed_splice_test.go	TestSpliceKeepsAnAskItsReplacementDoesNotFit	goes with the Go copy	docplaces doctree	tests the edits that take or write Markdown
+typed_splice_test.go	TestSpliceRewritesATypedBlockAReplacementOfItsTypeCovers	goes with the Go copy	docplaces	tests the edits that take or write Markdown
+typed_upload_test.go	TestAnUploadLeavesTypedTextUnchanged	goes with the Go copy	doctree	tests the writer
+typed_upload_test.go	TestAnUploadThatChangesTypedTextGivesItsBlockAnotherID	recorded	doctree	its part on Markdown stands in TestAChangedTypedTextIsNoUnchangedUploadedBlock
+unchanged_elements_hooks_test.go	TestAWriteAnswersNoTreeThatHoldsBlocksReadUnderOtherRules	recorded	docplaces doctree yjs	
+unchanged_elements_hooks_test.go	TestAnEditOfOneBlockListsNothingInTheOthers	drawn as blocks	docplaces doctree yjs	
+unchanged_elements_hooks_test.go	TestAnEditOfOneCellListsTheOtherRowsAndNotTheirCells	drawn as blocks	docplaces doctree yjs	
+unchanged_elements_test.go	TestAReadAfterAChangeTakesEachUntouchedBlockFromTheReadBefore	recorded	docplaces doctree yjs	
+unchanged_elements_test.go	TestAReadCallsInexactEachNodeThatDiffersFromItsElement	recorded	docplaces doctree yjs	
+unchanged_elements_test.go	TestAReadOfAnOddAttributeCallsInexactEachNodeThatDiffersFromItsElement	recorded	docplaces doctree yjs	
+unchanged_elements_test.go	TestAWriteIntoAnInexactDocumentStoresTheSameUpdate	recorded	docplaces doctree yjs	
+unchanged_elements_test.go	TestAWriteSkipsWhatTheEditLeftAlone	recorded	docplaces doctree yjs	
+unchanged_elements_test.go	TestAWriteThatSkipsUnchangedBlocksStoresTheSameUpdate	recorded	docplaces doctree yjs	
+unchanged_elements_test.go	TestOnlyADocumentReadFromItsElementsSaysWhichNodesAreInexact	recorded	yjs	
+unchanged_rows_test.go	TestAWriteThatSkipsUnchangedRowsStoresTheSameUpdate	drawn as blocks	docplaces doctree yjs	
+uncovered_blocks_test.go	TestUncoveredBlocksIsWhatOfARemovalTheGuardDoesNotCover	recorded	docplaces doctree	its part on Markdown stands in TestTheRemovalOfAnEditIsTheOneWhoseUncoveredBlocksAreAsked
+update_runs_test.go	TestAWordTypedAtAnEdgeStandsOutsideTheNewText	recorded	doctree yjs	
+update_runs_test.go	TestUpdateWritesEachRunWithItsMarks	recorded	doctree yjs	
+update_test.go	TestALinkedImageKeepsItsLinkThroughALiveUpdate	recorded	doctree yjs	
+update_test.go	TestALiveNullReadsAbsentWhereTheAttributeHasNoWrittenDefault	recorded	doctree yjs	
+update_test.go	TestNullAttributesSurviveABrowserEdit	recorded	doctree yjs	
+update_test.go	TestUpdateAppliesMarksToInsertedTextAtRunBoundary	recorded	doctree yjs	
+update_test.go	TestUpdatePreservesMarksAcrossAstralEdit	recorded	doctree yjs	
+update_test.go	TestUpdateRewritesEmojiThatShareHalfOfAPair	recorded	doctree yjs	
+update_text_equality_test.go	TestEqualYTextPTextAnswersTheDeltaComparison	recorded	doctree yjs	
+valid_document_test.go	TestAZeroValidDocumentRefusesAsItsExportedCounterpartsRefuseANilTree	drawn as blocks	docplaces doctree	its part on Markdown stands in TestAZeroValidDocumentRendersAsANilTree
+valid_layout_test.go	TestValidDocumentRenderWithLayoutIsTheValidatingRender	goes with the Go copy	docplaces doctree	tests the writer
+valid_methods_test.go	TestTheZeroValidDocumentWantsADocument	drawn as blocks	docplaces	its part on Markdown stands in TestAnEditOfTheZeroValidDocumentWantsADocument
+valid_methods_test.go	TestValidDocumentQuoteFinderAnswersFindQuote	recorded	docplaces doctree	
+version_block_ids_test.go	TestAVersionsBlocksTakeIDsDerivedFromTheArtifactAndTheirContent	recorded	doctree	
+version_block_ids_test.go	TestAVersionsTextBlockIsReadByTheIDTheVersionGivesIt	goes with the Go copy	doctree	tests the reader
+version_source_test.go	TestNestedTypedSourceRangesDoNotNormalize	goes with the Go copy	doctree	tests the reader
+version_source_test.go	TestSourceRangesKeepCRLFAndMultibyteBytes	goes with the Go copy	doctree	tests the reader
+version_source_test.go	TestTypedSourceRangesCountTheByteOrderMark	goes with the Go copy	doctree	tests the reader
+version_source_test.go	TestTypedSourceRangesCutOriginalBytes	goes with the Go copy	doctree	tests the reader
+waiting_openers_test.go	TestAQuestionBlockScanReadsItsLinesUnderOneSchema	goes with the Go copy	doctree	tests the reader
+waiting_openers_test.go	TestHoldsWaitingOpenerFindsAnOpenerWhereverTheRendererWritesOne	recorded	doctree typedblocks	its part on Markdown stands in TestHoldsWaitingOpenerFindsAnOpenerInEachRendering
+waiting_openers_test.go	TestWaitingOpenersFindTheBlockAsItsMarkdownIsWrittenAndRendered	drawn as blocks	doctree	its part on Markdown stands in TestWaitingOpenersFindTheBlockInItsRendering
+walk_test.go	TestWalkMatchesTheReferenceWalk	recorded	docplaces doctree	its part on Markdown stands in TestTheLargeDrawnDocumentsAreTheReadersBlocks
+walk_test.go	TestWalkMatchesTheReferenceWalkOnACorpus	recorded	docplaces doctree yjs	
+web_fixtures_test.go	TestWebDisplayFixture	goes with the Go copy	doctree	tests the reader for display
+whole_addresses_test.go	TestABarePersonAddressIsStoredAsWritten	goes with the Go copy	doctree	tests the reader
+whole_addresses_test.go	TestALastBlankThatNoLinkKeepsOutOfATypedAddressIsLeftOut	goes with the Go copy	doctree	tests the writer
+whole_addresses_test.go	TestATypedAddressBesideABlankOrALineBreakKeepsBoth	goes with the Go copy	doctree	tests the writer
+whole_addresses_test.go	TestATypedAddressIsStoredWithoutABackslash	goes with the Go copy	doctree	tests the writer
+whole_addresses_test.go	TestAnUnderscoreThatEndsATypedAddressIsStoredAsTyped	goes with the Go copy	doctree	tests the writer
+whole_addresses_test.go	TestNoAutolinkStartsInsideAnAddress	goes with the Go copy	doctree	tests the reader
+whole_addresses_test.go	TestTextBesideATypedAddressKeepsItsBackslash	goes with the Go copy	doctree	tests the writer
+whole_addresses_test.go	TestTildesAroundATypedAddressStayText	goes with the Go copy	doctree	tests the writer
+workspace_attribute_test.go	TestTheTaskWorkspaceIsReadAtNAndCreatedFromALaterVersion	goes with the Go copy	doctree	tests the reader
+workspace_attribute_test.go	TestThisBuildReadsATasksWorkspaceAndRefusesToCreateIt	goes with the Go copy	doctree	tests the reader
+write_back_test.go	TestACodeLanguageReadsBackFromItsMarkdownAsWritten	goes with the Go copy	doctree	tests the writer
+write_back_test.go	TestWriteBackKeepsABackslashBeforeWhiteSpaceInAFootnoteLabel	goes with the Go copy	doctree	tests the writer
+write_back_test.go	TestWriteBackKeepsCarriageReturnsInLinksAndImages	goes with the Go copy	docplaces doctree	tests the writer
+writer_spelling_test.go	TestTheWriterSpellsEveryTreeItReadsAsTheEngine	goes with the Go copy	doctree	tests the writer
+ytext_ranges_test.go	TestYTextRangesMatchesFrozenOnDocuments	recorded	doctree yjs	its part on Markdown stands in TestTheLargeDrawnDocumentsAreTheReadersBlocks
+(no test)	Attrs.mapStrings, MarkAttrs.mapStrings	for the task deletion: no test that stays calls this function	doctree	only the settling of written strings calls them
+(no test)	BlockIDRepairCount	for the task deletion: no test that stays calls this function	doctree	only tests of the edits that take Markdown call it
+(no test)	DocumentSize.TooHeavy	for the task deletion: no test that stays calls this function	doctree	only tests that measure an uploaded Markdown text call it
+(no test)	FootnoteLabelKey	for the task deletion: no test that stays calls this function	doctree	only the test of a reading record calls it
+(no test)	RefusalClass	for the task deletion: no test that stays calls this function	doctree	only TestEachUploadOfACorpusAlignsWithinTheBudget calls it
+(no test)	SchemaCreatable	for the task deletion: no test that stays calls this function	doctree	only tests that read the newer element from Markdown call it
+(no test)	AskWrittenContentError, typedBlockNames, EmptyDocument	for the task deletion: no test that stays calls this function	doctree	only tests of the reader, the writer and the block edits call them
+(no test)	parseStoredTypedAttributeValue	for the task deletion: no test that stays calls this function	doctree	only TestMinutesAttributeReadsStoredCountsAndKeepsThoseAWriteLeavesUnchanged calls it
+(no test)	PieceMarkdown	for the task deletion: no test that stays calls this function	text	only TestAPieceReadAloneReadsAsInItsText calls it
+(no test)	null and absent attributes	for the task deletion: what the JSON of a document does not keep	doctree	the editor writes null for an attribute of its schema that a block does not hold, so a fixture of testdata/fixtures.json gives null where the Go reader gives no attribute: the id of html and of an image, shaped, link and linkTitle, and the attributes of a record mark. Where that differs for a text, recorded.json holds the reader's own blocks.

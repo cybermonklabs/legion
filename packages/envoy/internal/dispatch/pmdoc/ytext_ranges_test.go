@@ -166,15 +166,15 @@ func TestYTextRangesMatchesFrozenOnDocuments(t *testing.T) {
 	t.Parallel()
 	type document struct {
 		name     string
-		markdown string
+		tree     func() *Node
 		realSize bool
 	}
 	var documents []document
 	for _, corpus := range corpusMarkdown(t) {
-		documents = append(documents, document{name: corpus.name, markdown: corpus.markdown})
+		documents = append(documents, document{name: corpus.name, tree: func() *Node { return recorded(t, corpus.markdown) }})
 	}
 	for _, size := range realSizeDocuments {
-		documents = append(documents, document{name: size.name, markdown: realSizeMarkdown(size.bytes, size.seed), realSize: true})
+		documents = append(documents, document{name: size.name, tree: func() *Node { return realSizeDocument(size.sections, size.seed) }, realSize: true})
 	}
 	for _, document := range documents {
 		t.Run(document.name, func(t *testing.T) {
@@ -184,10 +184,7 @@ func TestYTextRangesMatchesFrozenOnDocuments(t *testing.T) {
 				if marks > 0 {
 					name = fmt.Sprintf("%s at %d marks", document.name, marks)
 				}
-				tree, err := Parse(document.markdown)
-				if err != nil {
-					t.Fatalf("%s: %v", name, err)
-				}
+				tree := document.tree()
 				if marks > 0 {
 					placeAnchorMarks(tree, marks, int64(marks))
 				}

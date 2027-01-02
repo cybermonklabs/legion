@@ -255,7 +255,7 @@ func TestDeleteTextblockRefusesABulletWithOtherContentAndNamesTheItem(t *testing
 
 func TestBlockRangeCoversTheBlock(t *testing.T) {
 	sequentialBlockIDs(t)
-	doc := parseFixture(t, "Intro.\n\n- item\n")
+	doc := recorded(t, "Intro.\n\n- item\n")
 	r, err := blockRange(doc, "b2")
 	if err != nil {
 		t.Fatal(err)

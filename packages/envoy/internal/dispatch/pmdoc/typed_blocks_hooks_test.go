@@ -16,6 +16,24 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
+func timedBlock(duration any) *Node {
+	block := &Node{Type: "timed", Attrs: Attrs{BlockID: Some("timed-1"), Block: BlockValues{}}, Children: []*Node{paragraph("Body.")}}
+	if duration != nil {
+		block.Attrs.Block["duration"] = duration
+	}
+	return synthDoc(block)
+}
+
+func storedTimedBlock(t *testing.T) *Node {
+	t.Helper()
+	_, fragment := writeTree(t, timedBlock(nil))
+	stored, err := Read(fragment)
+	if err != nil {
+		t.Fatalf("read a timed block written without a duration: %v", err)
+	}
+	return stored
+}
+
 func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 	useTestBlockSchema(t, minutesTestSchema(nil))
 	attr := BlockAttributeSchema{Kind: BlockAttributeMinutes}
@@ -25,13 +43,7 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 			if err != nil || value != row.Minutes {
 				t.Fatalf("parse minutes %q = %v, %v; want %v", row.Written, value, err, row.Minutes)
 			}
-			tree, err := Parse(":::timed{#timed-1 duration=\"" + row.Written + "\"}\nBody.\n:::\n")
-			if err != nil {
-				t.Fatalf("parse fixture markdown: %v", err)
-			}
-			if got := tree.Children[0].Attrs.Block["duration"]; got != row.Minutes {
-				t.Fatalf("parsed duration = %v (%T), want %v", got, got, row.Minutes)
-			}
+			tree := timedBlock(value)
 			for _, value := range []any{row.Minutes, int64(row.Minutes)} {
 				if err := validateAttributeValue("timed", "duration", attr, value); err != nil {
 					t.Fatalf("validate %v (%T): %v", value, value, err)
@@ -71,18 +83,6 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 			if err != nil || !tree.EqualWithBlockIDs(read) {
 				t.Fatalf("read numeric attribute from Yjs: %v", err)
 			}
-			rendered, err := Render(read)
-			if err != nil {
-				t.Fatalf("render numeric attribute: %v", err)
-			}
-			want := fmt.Sprintf(":::timed{#timed-1 duration=\"%.0f\"}\nBody.\n:::\n", row.Minutes)
-			if rendered != want {
-				t.Fatalf("canonical minutes = %q, want %q", rendered, want)
-			}
-			back, err := Parse(rendered)
-			if err != nil || !tree.Equal(back) {
-				t.Fatalf("parse canonical minutes: %v", err)
-			}
 			reloadedFragment := reloaded.GetXmlFragment("prosemirror")
 			for _, next := range []float64{90, 1, contracts.MinutesAttributeMax} {
 				edited, err := SetBlockAttributes(read, "timed-1", map[string]any{"duration": next})
@@ -108,43 +108,21 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 		})
 	}
 	t.Run("omitted", func(t *testing.T) {
-		tree, err := Parse(":::timed{#timed-1}\nBody.\n:::\n")
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got, held := tree.Children[0].Attrs.Block["duration"]; held {
+		if got, held := storedTimedBlock(t).Children[0].Attrs.Block["duration"]; held {
 			t.Fatalf("omitted duration with no default = %v (%T), want absent", got, got)
-		}
-		if rendered, err := Render(tree); err != nil || strings.Contains(rendered, "duration=") {
-			t.Fatalf("omitted duration rendered as %q: %v", rendered, err)
 		}
 	})
 	for _, value := range []float64{1, 45, contracts.MinutesAttributeMax} {
 		t.Run(fmt.Sprintf("default_%.0f", value), func(t *testing.T) {
 			useTestBlockSchema(t, minutesTestSchema(value))
-			tree, err := Parse(":::timed{#timed-1}\nBody.\n:::\n")
-			if err != nil {
-				t.Fatal(err)
-			}
-			if got := tree.Children[0].Attrs.Block["duration"]; got != value {
+			if got := storedTimedBlock(t).Children[0].Attrs.Block["duration"]; got != value {
 				t.Fatalf("numeric default = %v (%T), want %v", got, got, value)
-			}
-			rendered, err := Render(tree)
-			if err != nil {
-				t.Fatal(err)
-			}
-			back, err := Parse(rendered)
-			if err != nil || !tree.Equal(back) {
-				t.Fatalf("numeric default round trip: %v", err)
 			}
 		})
 	}
 	t.Run("explicit_least_value_replaces_default", func(t *testing.T) {
 		useTestBlockSchema(t, minutesTestSchema(float64(45)))
-		tree, err := Parse(":::timed{#timed-1}\nBody.\n:::\n")
-		if err != nil {
-			t.Fatal(err)
-		}
+		tree := storedTimedBlock(t)
 		if got := tree.Children[0].Attrs.Block["duration"]; got != float64(45) {
 			t.Fatalf("initial duration = %v, want numeric default 45", got)
 		}
@@ -181,21 +159,6 @@ func TestMinutesAttributeValueRoundTrips(t *testing.T) {
 		if got, ok := coreNumber(read.Children[0].Attrs.Block["duration"]); !ok || got != 1 {
 			t.Fatalf("Yjs changed explicit 1 to %v with default 45", got)
 		}
-		rendered, err := Render(read)
-		if err != nil {
-			t.Fatal(err)
-		}
-		const want = ":::timed{#timed-1 duration=\"1\"}\nBody.\n:::\n"
-		if rendered != want {
-			t.Fatalf("explicit 1 rendered as %q, want %q", rendered, want)
-		}
-		back, err := Parse(rendered)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := back.Children[0].Attrs.Block["duration"]; got != float64(1) {
-			t.Fatalf("Markdown changed explicit 1 to %v with default 45", got)
-		}
 	})
 }
 
@@ -205,10 +168,6 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 	for _, raw := range minutesTestCorpus(t).Invalid {
 		if _, err := parseTypedAttributeValue("timed", "duration", attr, raw); err == nil || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("parse %q = %v; want a refusal naming duration", raw, err)
-		}
-		encoded := escapeDirectiveAttribute(raw)
-		if _, err := Parse(":::timed{#timed-1 duration=\"" + encoded + "\"}\nBody.\n:::\n"); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "duration") {
-			t.Errorf("markdown duration %q = %v; want ErrSchema naming duration", raw, err)
 		}
 	}
 	for _, value := range []any{
@@ -226,10 +185,7 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 				t.Errorf("default %v (%T) = %v; want a refusal naming duration", value, value, err)
 			}
 		}
-		tree, err := Parse(":::timed{#timed-1}\nBody.\n:::\n")
-		if err != nil {
-			t.Fatal(err)
-		}
+		tree := storedTimedBlock(t)
 		tree.Children[0].Attrs.Block["duration"] = value
 		if err := tree.Validate(); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "duration") {
 			t.Errorf("tree duration %v (%T) = %v; want ErrSchema naming duration", value, value, err)
@@ -249,10 +205,7 @@ func TestMinutesAttributeRefusesInvalidForms(t *testing.T) {
 		if err := validateBlockSchema(minutesTestSchema(value)); err == nil || !strings.Contains(err.Error(), minutesAttributeRule) {
 			t.Errorf("default %v (%T) = %v; want the refusal saying %s", value, value, err, minutesAttributeRule)
 		}
-		tree, err := Parse(":::timed{#timed-1}\nBody.\n:::\n")
-		if err != nil {
-			t.Fatal(err)
-		}
+		tree := storedTimedBlock(t)
 		if _, err := SetBlockAttributes(tree, "timed-1", map[string]any{"duration": value}); !errors.Is(err, ErrSchema) || !strings.HasSuffix(err.Error(), `attribute "duration" `+minutesAttributeRule) {
 			t.Errorf("setting duration %v (%T) = %v; want the refusal saying %s", value, value, err, minutesAttributeRule)
 		}

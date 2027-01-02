@@ -1,0 +1,352 @@
+name	kind	why it goes	calling file	in	plan task	note
+AddMarks	func	goes	packages/envoy/internal/dispatch/docs/accept.go	acceptedSuggestionTree	edits-path	stays on the Go rules until the deletion (switch.json)
+AddMarks	func	goes	packages/envoy/internal/dispatch/docs/edits.go	markBlockReplacement,markInlineReplacement	edits-path	stays on the Go rules until the deletion (switch.json)
+AddSpanMarks	func	goes	packages/envoy/internal/dispatch/docs/accept.go	acceptedSuggestionTree	edits-path	stays on the Go rules until the deletion (switch.json)
+AddSpanMarks	func	goes	packages/envoy/internal/dispatch/docs/edits.go	markInlineReplacement	edits-path	stays on the Go rules until the deletion (switch.json)
+AdmitDeclared	func	goes	packages/envoy/going/eval/grade.go	blockPlaces	reading-stored-texts	a tool or a test hook, not the running server
+AdmitDeclared	func	goes	packages/envoy/internal/dispatch/docs/node_version_source_testhooks.go	ReadLegacySourceView	reading-stored-texts	a tool or a test hook, not the running server
+AdmitDeclared	func	goes	packages/envoy/internal/dispatch/docs/version_reads.go	readsAs	reading-writer	
+AdmitDeclared	func	goes	packages/envoy/internal/dispatch/docs/window_source.go	windowText	reading-stored-texts	
+AdmitDeclared	func	goes	packages/envoy/internal/dispatch/specform/extract.go	ExtractStoredDocument	reading-stored-texts	
+AdmitDeclared	func	goes	packages/envoy/internal/dispatch/versions/versions.go	Admit	reading-stored-texts	
+AgreeWithReadBack	func	goes	packages/envoy/internal/dispatch/docs/accept.go	settleAccepted	edits-path	stays on the Go rules until the deletion (switch.json)
+AgreeWithReadBack	func	goes	packages/envoy/internal/dispatch/docs/edits.go	writeInsert	edits-path	stays on the Go rules until the deletion (switch.json)
+AnchorsOnTextOf	func	goes	packages/envoy/internal/dispatch/docs/accept.go	acceptedSuggestionTree	edits-path	stays on the Go rules until the deletion (switch.json)
+AnswerAttributeSpans	func	goes	packages/envoy/internal/dispatch/refs/resolver.go	DocumentIndexed	small-texts	
+AnswerSpan	type	goes	packages/envoy/internal/dispatch/refs/resolver.go	inAnswerSpan	small-texts	
+BlockReadBack	type	goes	packages/envoy/internal/dispatch/docs/accept.go	across,of,ofPair	edits-path	stays on the Go rules until the deletion (switch.json)
+BlocksOver	func	goes	packages/envoy/internal/dispatch/docs/edits.go	writtenOver	edits-path	stays on the Go rules until the deletion (switch.json)
+CodeSpanPadded	func	goes	packages/envoy/internal/dispatch/docs/ask_inline_code.go	codeSpansOf	reading-asks	reads code in a question by hand, with CodeSpans and WithoutBacktickEscapes
+ContainingTextblock	func	go_copy_seams	packages/envoy/internal/dispatch/docs/accept.go	acceptRefusal,acceptedCode,acceptedSuggestionTree,padsLikeTheBrowser,refuseCutLink	edits-path	stays on the Go rules until the deletion (switch.json)
+ContainingTextblock	func	go_copy_seams	packages/envoy/internal/dispatch/docs/edits.go	splitHalves	edits-path	stays on the Go rules until the deletion (switch.json)
+ContainingTextblock	func	go_copy_seams	packages/envoy/internal/dispatch/docs/reject.go	rejectedInsert	edits-path	stays on the Go rules until the deletion (switch.json)
+CountTasksMarkdown	func	goes	packages/envoy/internal/dispatch/api/issues/issue_as_of.go	TasksAtTheCut	reading-stored-texts	the tasks of a stored version; reading-stored-texts names docs/task_progress.go alone
+CountTasksMarkdown	func	goes	packages/envoy/internal/dispatch/docs/task_progress.go	countTaskProgress	reading-stored-texts	
+CrossesNoSpan	const	goes	packages/envoy/internal/dispatch/docs/edits.go	crossedSpan,findKeepingRange,refuseCrossing	edits-path	stays on the Go rules until the deletion (switch.json)
+Crossing	type	goes	packages/envoy/internal/dispatch/docs/edit_refusals.go		edits-path	stays on the Go rules until the deletion (switch.json)
+Crossing	type	goes	packages/envoy/internal/dispatch/docs/edits.go	crossedSpan,findKeepingRange,refuseCrossing	edits-path	stays on the Go rules until the deletion (switch.json)
+CutRows	type	goes	packages/envoy/internal/dispatch/docs/accept.go	padCutTables	edits-path	stays on the Go rules until the deletion (switch.json)
+CutsLinkWrittenAsItsText	const	goes	packages/envoy/internal/dispatch/docs/edit_refusals.go	Error	edits-path	stays on the Go rules until the deletion (switch.json)
+CutsLinkWrittenAsItsText	const	goes	packages/envoy/internal/dispatch/docs/edits.go	refuseCrossing	edits-path	stays on the Go rules until the deletion (switch.json)
+DefinedFootnoteLabels	func	goes	packages/envoy/internal/dispatch/docs/batch_tree.go	runBatch	edits-path	stays on the Go rules until the deletion (switch.json)
+DeleteBlock	func	goes	packages/envoy/internal/dispatch/docs/accept.go	acceptRefusal	edits-path	stays on the Go rules until the deletion (switch.json)
+DisplayExactUnder	func	goes	packages/envoy/internal/dispatch/texttrees/reader.go	judgedExactUnder	display-reads-reader	
+DisplayJSONBounded	func	goes	packages/envoy/internal/dispatch/api/core/block_footnotes.go	BoundedBlockTree	display-reads-single	
+DisplayJSONBounded	func	goes	packages/envoy/internal/dispatch/api/issues/issue_tree_text.go	Prepare	display-reads-single	
+DisplayJSONOf	func	goes	packages/envoy/internal/dispatch/api/core/going_answer_tree.go	EndingWithTree	display-reads-single	
+DisplayJSONUnder	func	goes	packages/envoy/internal/dispatch/texttrees/reader.go	BuildUnder	display-reads-reader	
+DisplayJSONUnder	func	goes	packages/envoy/internal/dispatch/texttrees/texttrees.go	appendStoredTree	display-reads-reader	
+DisplayJSONWithout	func	goes	packages/envoy/internal/dispatch/api/graph/graph_excerpt_comments.go	excerptTreeWithout	display-search-others	
+DisplaySearchSnippetJSON	func	goes	packages/envoy/internal/dispatch/api/search/searchkit/search_rows.go	scanSearchPage	display-search-page	
+DisplaySnippetJSON	func	goes	packages/envoy/internal/dispatch/api/search/searchkit/search_rows.go	scanSearchPage	display-search-page	
+FindDecisionCard	func	goes	packages/envoy/internal/dispatch/itemblocks/bounds.go	decisionCard	small-texts	
+FindQuote	func	go_copy_seams	packages/envoy/internal/dispatch/docs/edit_previews.go	previewSuggestion	reading-quotes	the finder takes a reader; the deletion then names docplaces
+FindQuote	func	go_copy_seams	packages/envoy/internal/dispatch/docs/marks.go	markQuoteInTxn	reading-quotes	the finder takes a reader; the deletion then names docplaces
+FirstListMarker	func	goes	packages/envoy/internal/dispatch/refs/blocks.go	FirstMarkerSum	display-writes-lists	
+FootnoteLabelKeys	type	goes	packages/envoy/internal/dispatch/api/graph/graphkit/block_footnotes.go	footnotesCalledIn	reading-checks	
+FootnoteLabelKeys.Written	method	goes	packages/envoy/internal/dispatch/api/graph/graphkit/block_footnotes.go	footnotesCalledIn	reading-checks	
+FragmentReadsAs	func	goes	packages/envoy/internal/dispatch/refs/blocks_respelled.go	respelledBlocks	reading-writer	KeepRespelled
+HeadingMarker	func	goes	packages/envoy/internal/dispatch/docs/edits.go	replacementMarkdown	edits-path	stays on the Go rules until the deletion (switch.json)
+KeyFootnoteLabels	func	goes	packages/envoy/internal/dispatch/api/graph/graphkit/block_footnotes.go	footnotesCalledIn	reading-checks	
+Layout	type	goes	packages/envoy/internal/dispatch/docs/ledger_texts.go		reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout	type	goes	packages/envoy/internal/dispatch/docs/mutation.go		reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout	type	goes	packages/envoy/internal/dispatch/docs/replica.go	layoutRenderingWith	reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout	type	goes	packages/envoy/internal/dispatch/docs/settlement.go		reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout	type	goes	packages/envoy/internal/dispatch/docs/tree.go	documentRenderingValidWithLayout,documentRenderingWithLayout,renderTreeWithLayout	reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout	type	goes	packages/envoy/internal/dispatch/docs/version_writes.go	queueVersionInsert	reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout.Reading	method	goes	packages/envoy/internal/dispatch/docs/mutation.go	runLiveOperation,writtenRendering	reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout.Reading	method	goes	packages/envoy/internal/dispatch/docs/tree.go	checkedInput	reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout.ReadingRecord	method	goes	packages/envoy/internal/dispatch/docs/settlement_version.go	storeReading	reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout.ReadingRecord	method	goes	packages/envoy/internal/dispatch/docs/version_writes.go	queueVersionInsert	reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout.Splice	method	goes	packages/envoy/internal/dispatch/docs/edit_batches.go	splicedRendering	reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout.Splice	method	goes	packages/envoy/internal/dispatch/docs/replica.go	splice	reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout.WithReading	method	goes	packages/envoy/internal/dispatch/docs/mutation.go	runLiveOperation,writtenRendering	reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout.WithReading	method	goes	packages/envoy/internal/dispatch/docs/preloaded_edit.go	bringForward,readPreloaded	reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout.WithReading	method	goes	packages/envoy/internal/dispatch/docs/replica.go	withSettledReading	reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout.WithReading	method	goes	packages/envoy/internal/dispatch/docs/settlement_version.go	storeReading	reading-open	Layout and RenderedDocument move into doctext at the deletion
+Layout.WithReading	method	goes	packages/envoy/internal/dispatch/docs/tree.go	readAs	reading-open	Layout and RenderedDocument move into doctext at the deletion
+LeavesEdgeOnSpace	const	goes	packages/envoy/internal/dispatch/docs/edit_refusals.go	Error	edits-path	stays on the Go rules until the deletion (switch.json)
+LeavesEdgeOnSpace	const	goes	packages/envoy/internal/dispatch/docs/edits.go	crossedSpan	edits-path	stays on the Go rules until the deletion (switch.json)
+LineFeedAttrs	func	goes	packages/envoy/internal/dispatch/docs/edits.go	applyOperation	edits-path	stays on the Go rules until the deletion (switch.json)
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/access/agent_tokens.go	createAgentTokenFrom	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/checks/results_retract.go	RetractionReason,RetractionUnchangedBy	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/checks/results_supersession.go	measurementContext,putResultSupersessionV2	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/conversations/comment_actions.go	editCommentAs	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/core/checkkit/results_rows.go	block	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/core/conversationkit/comment_create.go	ValidateAndWriteComment	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/core/conversationkit/messages.go	MessageBody	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/documents/artifact_edits.go	ApplyEdits	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/documents/artifact_uploads.go	storeUpload	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/documents/artifact_versions.go	NameVersion	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/documents/reviews.go	ApprovalSummaryOf,recordReview	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/issues/handoffs.go	HandoffBodyText	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/issues/issuekit/issue_create_read.go	ReadIssueCreate	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/issues/issuekit/issue_fold.go	parseIssueFold	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/issues/priorities.go	createPriorityV2,patchExpected,patchPriorityFrom,priorityChangedRefusal	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/issues/workflow_reports.go	acceptRunReport,putRunReportReturn	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/api/usecases/delegation_policy.go	delegatedCommentRefusal	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/asks/routes/end.go	AnswerOf,DeclineChangesNothing,DeclineOf,RepeatsAnswer,ResolutionChangesNothing,ResolutionOf	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/asks/routes/open.go	linedOptions	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/asks/routes/reword.go	EditOf	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/docs/edit_previews.go	previewSuggestion	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/docs/marks.go	applySuggestion	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/docs/version_reads.go	VersionBlocks,VersionRenderingBlocks	deletion	the caller names lineending.ToLF; no owner needed
+LineFeeds	func	goes	packages/envoy/internal/dispatch/usecases/asking/approval.go	renewalOf	deletion	the caller names lineending.ToLF; no owner needed
+ListContent	func	goes	packages/envoy/internal/dispatch/docs/edits.go	applyOperation	edits-path	stays on the Go rules until the deletion (switch.json)
+MarksCovering	func	goes	packages/envoy/internal/dispatch/docs/accept.go	acceptedSuggestionTree	edits-path	stays on the Go rules until the deletion (switch.json)
+MayHold	func	goes	packages/envoy/internal/dispatch/docs/version_reads.go	holdsRendering	reading-writer	
+MeasureDocument	func	goes	packages/envoy/internal/dispatch/docs/growth.go	renderingOf	reading-stored-texts	
+MeasureRendering	func	goes	packages/envoy/internal/dispatch/docs/edit_batches.go	measure	reading-open	
+NewMisread	func	goes	packages/envoy/internal/dispatch/docs/accept.go	refuseMisreadAccept	edits-path	stays on the Go rules until the deletion (switch.json)
+NewQuoteFinder	func	go_copy_seams	packages/envoy/internal/dispatch/api/core/reply_blocks.go	SetQuote	deletion	reads no quote as Markdown; has to name the finder of docplaces
+NewQuoteFinder	func	go_copy_seams	packages/envoy/internal/dispatch/docs/anchor_refresh.go	placesOfAnchors	deletion	reads no quote as Markdown; has to name the finder of docplaces
+NewQuoteFinder	func	go_copy_seams	packages/envoy/internal/dispatch/docs/decided_ask_anchors.go	onlyPlaceIn,putAnchorsBack	deletion	reads no quote as Markdown; has to name the finder of docplaces
+NewQuoteFinder	func	go_copy_seams	packages/envoy/internal/dispatch/docs/marks.go	readAnchored	reading-quotes	the finder takes a reader; the deletion then names docplaces
+NewQuoteFinder	func	go_copy_seams	packages/envoy/internal/dispatch/docs/own_places.go	decidePlaces	deletion	reads no quote as Markdown; has to name the finder of docplaces
+NewQuoteFinder	func	go_copy_seams	packages/envoy/internal/dispatch/docs/whole_text_writes.go	ReplaceText	reading-open	
+NewSpanBudget	func	goes	packages/envoy/internal/dispatch/docs/ask_blocks.go	newAskMarkdown	reading-asks	
+NewWriteBudget	func	goes	packages/envoy/internal/dispatch/docs/accept.go	acceptedSuggestionTree	edits-path	stays on the Go rules until the deletion (switch.json)
+NewWriteBudget	func	goes	packages/envoy/internal/dispatch/docs/ask_block_text.go	SetAskBlockText,writeDecidedWording	reading-asks	
+NewWriteBudget	func	goes	packages/envoy/internal/dispatch/docs/ask_option_merge.go	editedOptionList	reading-asks	
+NewWriteBudget	func	goes	packages/envoy/internal/dispatch/docs/batch_tree.go	runBatchWithFootnotes	edits-path	stays on the Go rules until the deletion (switch.json)
+NewWriteBudget	func	goes	packages/envoy/internal/dispatch/docs/edits.go	readReplacementWith,renderedInlineText,writtenOver	edits-path	stays on the Go rules until the deletion (switch.json)
+NewWriteBudget	func	goes	packages/envoy/internal/dispatch/docs/reject.go	rejectedInsert	edits-path	stays on the Go rules until the deletion (switch.json)
+Node.RendersAs	method	goes (newer than the table)	packages/envoy/internal/dispatch/docs/mutation.go	writtenRendering	reading-open	
+OtherRenderer	func	goes	packages/envoy/internal/dispatch/docs/approval_carry.go	approvedVersion	reading-stored-texts	
+OtherRenderer	func	goes	packages/envoy/internal/dispatch/docs/storedorder.go	foldStoredOrder	reading-writer	
+OtherRenderer	func	goes	packages/envoy/internal/dispatch/docs/version_reads.go	holdsRendering,holdsRenderingUnder	reading-writer	
+OtherRenderer	func	goes	packages/envoy/internal/dispatch/docs/version_writes.go	snapshotVersion	reading-open	
+OtherRenderer	func	goes	packages/envoy/internal/dispatch/refs/blocks.go	storedBlocks	reading-writer	
+PadTables	func	goes	packages/envoy/internal/dispatch/docs/accept.go	padCutTables	edits-path	stays on the Go rules until the deletion (switch.json)
+Parse	func	goes	packages/envoy/going/eval/grade.go	blockPlaces	reading-stored-texts	a tool or a test hook, not the running server
+Parse	func	goes	packages/envoy/going/eval/write.go	writeDocumentVersion	reading-stored-texts	a tool or a test hook, not the running server
+Parse	func	goes	packages/envoy/internal/dispatch/api/core/reply_blocks.go	SetQuote	small-texts	
+Parse	func	goes	packages/envoy/internal/dispatch/docs/ask_block_text.go	AskBlockWording	reading-asks	
+Parse	func	goes	packages/envoy/internal/dispatch/docs/ask_option_keep.go	LostOptionWords	reading-asks	
+Parse	func	goes	packages/envoy/internal/dispatch/docs/testhooks.go	DocumentReadWeightForTest	reading-stored-texts	a tool or a test hook, not the running server
+Parse	func	goes	packages/envoy/internal/dispatch/docs/tree.go	askRefusalInstead	reading-open	
+Parse	func	goes	packages/envoy/internal/dispatch/itemblocks/bounds.go	checkDecisionBlocks	small-texts	
+ParseFragmentHolding	func	goes	packages/envoy/internal/dispatch/docs/ask_block_text.go	parsedBlockBody,questionMarkdownBlocks	reading-asks	
+ParseFragmentIntoReferring	func	goes	packages/envoy/internal/dispatch/docs/tree.go	parseFragmentIntoInputReferring	reading-open	
+ParseFragmentReadingDefinitions	func	goes	packages/envoy/internal/dispatch/docs/edits.go	readReplacementWith	edits-path	stays on the Go rules until the deletion (switch.json)
+ParseFragmentReferring	func	goes	packages/envoy/internal/dispatch/docs/tree.go	parseFragmentInputReferring	reading-open	
+ParseInline	func	goes	packages/envoy/internal/dispatch/docs/edits.go	renderedInlineText	edits-path	stays on the Go rules until the deletion (switch.json)
+ParseInlineReferring	func	goes	packages/envoy/internal/dispatch/docs/edits.go	inlineReplacement	edits-path	stays on the Go rules until the deletion (switch.json)
+ParseRendering	func	goes	packages/envoy/cmd/dispatch-seed/write_docs.go	drawDocument	reading-stored-texts	a tool or a test hook, not the running server
+ParseRendering	func	goes	packages/envoy/cmd/dispatch/load_card_corpus.go	loadedSchemaVersion	reading-stored-texts	a tool or a test hook, not the running server
+ParseRendering	func	goes	packages/envoy/internal/dispatch/api/core/documentkit/coverage.go	ParseTypedBlocks	reading-checks	
+ParseRendering	func	goes	packages/envoy/internal/dispatch/api/core/documentkit/write_advice.go	readDocumentBlocks	reading-checks	
+ParseRendering	func	goes	packages/envoy/internal/dispatch/api/core/reference_targets.go	BlockTextContent	reading-checks	
+ParseRendering	func	goes	packages/envoy/internal/dispatch/api/graph/graphkit/block_footnotes.go	footnoteParseUnder	reading-checks	
+ParseRendering	func	goes	packages/envoy/internal/dispatch/decisionread/decisions.go	changed	reading-stored-texts	
+ParseRendering	func	goes	packages/envoy/internal/dispatch/docs/approval_carry.go	carryNewestApproval	reading-stored-texts	
+ParseRendering	func	goes	packages/envoy/internal/dispatch/docs/approval_carry_cases.go	provedByItsText	reading-stored-texts	
+ParseRendering	func	goes	packages/envoy/internal/dispatch/docs/ask_block_text.go	verifyAskBlockRoundTrip	reading-asks	
+ParseRendering	func	goes	packages/envoy/internal/dispatch/docs/closed_version_blocks.go	closedVersionBlocks	reading-stored-texts	
+ParseRendering	func	goes	packages/envoy/internal/dispatch/docs/reference_excerpts.go	versionTree	reading-open	
+ParseRendering	func	goes	packages/envoy/internal/dispatch/docs/testhooks.go	SeedStoredVersionForTest	reading-stored-texts	a tool or a test hook, not the running server
+ParseRendering	func	goes	packages/envoy/internal/dispatch/specform/extract.go	ExtractDocument	reading-stored-texts	
+ParseRendering	func	goes	packages/envoy/internal/dispatch/versions/versions.go	Tree	reading-stored-texts	
+ParseRenderingWithBlockIDs	func	goes	packages/envoy/internal/dispatch/docs/version_reads.go	VersionRenderingBlocks	reading-writer	
+ParseTypedDirectiveOpen	func	goes	packages/envoy/internal/dispatch/api/core/block_containers.go	FencePrefix	deletion	the caller names text.ParseDirectiveOpen; no owner needed
+ParseTypedDirectiveOpen	func	goes	packages/envoy/internal/dispatch/api/core/checkkit/results_check_words.go	EqualCheckWords	deletion	the caller names text.ParseDirectiveOpen; no owner needed
+ParseTypedDirectiveOpen	func	goes	packages/envoy/internal/dispatch/api/core/reference_targets.go	BlockTextContent	deletion	the caller names text.ParseDirectiveOpen; no owner needed
+ParseTypedDirectiveOpen	func	goes	packages/envoy/internal/dispatch/api/issues/results/results_settled_check.go	resolveCheckPin	deletion	the caller names text.ParseDirectiveOpen; no owner needed
+ParseVersionRendering	func	goes	packages/envoy/internal/dispatch/docs/version_reads.go	VersionBlocks	reading-writer	
+ParseWithBlockIDs	func	goes	packages/envoy/cmd/dispatch-seed/write_docs.go	renderVersion	reading-stored-texts	a tool or a test hook, not the running server
+ParseWithSourceStarts	func	goes	packages/envoy/internal/dispatch/itemblocks/split.go	split	small-texts	
+ParseWritten	func	goes	packages/envoy/internal/dispatch/api/graph/graphkit/duplicates.go	storedMarkdown	reading-checks	
+ParseWritten	func	goes	packages/envoy/internal/dispatch/docs/tree.go	parseWrittenReplacing	reading-open	
+ParseWritten	func	goes	packages/envoy/internal/dispatch/docs/whole_text_writes.go	ReplaceText	reading-open	
+ParseWrittenAsReplacement	func	goes	packages/envoy/internal/dispatch/docs/whole_text_writes.go	ReplacementRendering	reading-open	
+ParseWrittenOver	func	goes	packages/envoy/internal/dispatch/docs/rebuild.go	RebuildDocument	reading-open	
+ParseWrittenToCheck	func	goes	packages/envoy/internal/dispatch/docs/whole_text_writes.go	SeedRendering	reading-open	
+ParseWrittenWithoutImageLinks	func	goes	packages/envoy/internal/dispatch/docs/image_links_fit.go	withoutImageLinksWhereTooLarge	edits-path	fitWithoutImageLinks
+PlainTextEscapeWeight	func	goes	packages/envoy/internal/dispatch/api/asks/route_api_v1_asks_{id}+patch.go		reading-asks	two weights that the refusal and the help of PATCH /asks quote
+PlainTextLineFeedWeight	func	goes	packages/envoy/internal/dispatch/api/asks/route_api_v1_asks_{id}+patch.go		reading-asks	two weights that the refusal and the help of PATCH /asks quote
+QuestionBlock	type	goes	packages/envoy/internal/dispatch/refs/question_blocks_cache.go	detachedQuestionBlocks,estimateQuestionBlocksBytes,keep,versionBlocks	small-texts	
+QuestionBlock	type	goes	packages/envoy/internal/dispatch/refs/question_map.go		small-texts	
+QuestionBlocks	func	goes	packages/envoy/internal/dispatch/refs/question_blocks_cache.go	versionBlocks	small-texts	
+QuestionBlocks	func	goes	packages/envoy/internal/dispatch/refs/question_map.go	documentQuestionsStatement	small-texts	
+QuestionBlocks	func	goes	packages/envoy/internal/dispatch/refs/scope_questions.go	noteDifferencesBetween	small-texts	
+QuoteFinder	type	go_copy_seams	packages/envoy/internal/dispatch/docs/batch_tree.go	finder	edits-path	stays on the Go rules until the deletion (switch.json)
+QuoteFinder	type	go_copy_seams	packages/envoy/internal/dispatch/docs/upload_anchors.go		deletion	reads no quote as Markdown; has to name the finder of docplaces
+QuoteFinder.EachPlainIn	method	go_copy_seams	packages/envoy/internal/dispatch/docs/upload_anchors.go	atTheSameEnd,quoteStandsForTheMark	deletion	reads no quote as Markdown; has to name the finder of docplaces
+QuoteFinder.EndsBetweenWordsAs	method	go_copy_seams	packages/envoy/internal/dispatch/docs/upload_anchors.go	placesOf	deletion	reads no quote as Markdown; has to name the finder of docplaces
+QuoteFinder.FindListItem	method	go_copy_seams	packages/envoy/internal/dispatch/docs/edits.go	resolveEditQuote	edits-path	stays on the Go rules until the deletion (switch.json)
+QuoteFinder.FindPlain	method	go_copy_seams	packages/envoy/internal/dispatch/api/core/reply_blocks.go	SetQuote	deletion	reads no quote as Markdown; has to name the finder of docplaces
+QuoteFinder.FindPlain	method	go_copy_seams	packages/envoy/internal/dispatch/docs/testhooks.go	WriteBrowserMarkForTest	reading-stored-texts	a tool or a test hook, not the running server
+QuoteFinder.FindPlainIn	method	go_copy_seams	packages/envoy/internal/dispatch/docs/decided_ask_anchors.go	onlyPlaceIn,putAnchorsBack	deletion	reads no quote as Markdown; has to name the finder of docplaces
+QuoteFinder.FindPlainIn	method	go_copy_seams	packages/envoy/internal/dispatch/docs/upload_anchors.go	placesOf,quoteStandsForTheMark	deletion	reads no quote as Markdown; has to name the finder of docplaces
+QuoteFinder.FindSpelling	method	go_copy_seams	packages/envoy/internal/dispatch/docs/edits.go	resolveEditQuote	edits-path	stays on the Go rules until the deletion (switch.json)
+QuoteFinder.FindWritten	method	go_copy_seams	packages/envoy/internal/dispatch/docs/edits.go	resolveEditQuote	edits-path	stays on the Go rules until the deletion (switch.json)
+QuoteFinder.ListItemOccurrenceOf	method	go_copy_seams	packages/envoy/internal/dispatch/docs/edits.go	findKeepingRange	edits-path	stays on the Go rules until the deletion (switch.json)
+QuoteFinder.Matches	method	go_copy_seams	packages/envoy/internal/dispatch/docs/edit_refusals.go	blockHoldingText	edits-path	stays on the Go rules until the deletion (switch.json)
+QuoteFinder.OccurrenceOf	method	go_copy_seams	packages/envoy/internal/dispatch/docs/edits.go	findKeepingRange	edits-path	stays on the Go rules until the deletion (switch.json)
+QuoteFinder.SameWords	method	go_copy_seams	packages/envoy/internal/dispatch/docs/upload_anchors.go	placesOf	deletion	reads no quote as Markdown; has to name the finder of docplaces
+QuoteFinder.SpansBlocks	method	go_copy_seams	packages/envoy/internal/dispatch/docs/edits.go	quoteInOneTextblock	edits-path	stays on the Go rules until the deletion (switch.json)
+ReadBackBlock	func	goes	packages/envoy/internal/dispatch/docs/accept.go	of	edits-path	stays on the Go rules until the deletion (switch.json)
+ReadBackBlockPair	func	goes	packages/envoy/internal/dispatch/docs/accept.go	ofPair	edits-path	stays on the Go rules until the deletion (switch.json)
+ReadBacksOf	func	goes	packages/envoy/internal/dispatch/docs/batch_tree.go	runBatch	edits-path	stays on the Go rules until the deletion (switch.json)
+ReadBodyPartyReferences	func	goes	packages/envoy/internal/dispatch/api/conversations/comment_actions.go	editCommentAs	display-writes-names	
+ReadBodyPartyReferences	func	goes	packages/envoy/internal/dispatch/api/core/conversationkit/comment_create.go	ValidateAndWriteComment	display-writes-names	
+ReadBodyPartyReferences	func	goes	packages/envoy/internal/dispatch/api/usecases/delegation_policy.go	delegatedCommentRefusal	display-writes-names	
+ReadBodyPartyReferences	func	goes	packages/envoy/internal/dispatch/inbox/threads/parties.go	PeopleIn	display-writes-names	
+ReadBodyPartyReferences	func	goes	packages/envoy/internal/dispatch/usecases/asking/endings.go	Named	display-writes-names	
+ReadBodyReferences	func	goes	packages/envoy/internal/dispatch/api/issues/notice_comments.go	createNoticeCommentV2	display-writes-names	
+ReadForDisplay	func	goes	packages/envoy/going/chips/chips.go	itemHeadline	display-reads-single	
+ReadForDisplay	func	goes	packages/envoy/internal/dispatch/api/core/block_footnotes.go	BoundedBlockTree	display-reads-single	
+ReadForDisplay	func	goes	packages/envoy/internal/dispatch/api/graph/definitions.go	shownText	display-reads-single	
+ReadTaskFormComments	func	goes	packages/envoy/internal/dispatch/api/graph/graph_excerpt_comments.go	drawExcerptComments,pieceHidden,read	display-search-others	
+ReadWhole	func	goes (newer than the table)	packages/envoy/internal/dispatch/docs/settlement_version.go	storeReading	reading-open	
+ReadingRecord	type	goes	packages/envoy/internal/dispatch/docs/fold.go		reading-open	
+ReadingRecord.Of	method	goes	packages/envoy/internal/dispatch/docs/preloaded_edit.go	readPreloaded	reading-open	
+RefuseMisreadStored	func	goes	packages/envoy/internal/dispatch/docs/edit_batches.go	judgeStored	reading-open	
+RefuseMisreadWrite	func	goes	packages/envoy/internal/dispatch/docs/batch_tree.go	refuseMisreadWrite,runBatchWithFootnotes	edits-path	stays on the Go rules until the deletion (switch.json)
+RemovesAnotherLink	const	goes	packages/envoy/internal/dispatch/docs/edit_refusals.go	Error	edits-path	stays on the Go rules until the deletion (switch.json)
+Render	func	goes	packages/envoy/internal/dispatch/api/core/documentkit/results.go	blockContent	reading-checks	
+Render	func	goes	packages/envoy/internal/dispatch/api/graph/graphkit/duplicates.go	storedMarkdown	reading-checks	
+Render	func	goes	packages/envoy/internal/dispatch/checkapply/verification.go	RequiredWords	reading-checks	
+Render	func	goes	packages/envoy/internal/dispatch/decisionread/decisions.go	ownWords	reading-stored-texts	
+Render	func	goes	packages/envoy/internal/dispatch/docs/approval_carry_cases.go	carryVerdictOver,renderSame,untypedBlockMarkdown	reading-stored-texts	
+Render	func	goes	packages/envoy/internal/dispatch/docs/ask_block_text.go	renderBlock	reading-asks	
+Render	func	goes	packages/envoy/internal/dispatch/docs/reject.go	rejectedInsert	edits-path	stays on the Go rules until the deletion (switch.json)
+Render	func	goes	packages/envoy/internal/dispatch/refs/decision_nodes.go	DecisionWords	reading-checks	
+RenderWithBlockOffsets	func	goes	packages/envoy/cmd/dispatch-seed/write_docs.go	renderVersion	reading-stored-texts	a tool or a test hook, not the running server
+RenderWithBlockOffsets	func	goes	packages/envoy/going/eval/grade.go	blockPlaces	reading-stored-texts	a tool or a test hook, not the running server
+RenderWithBlockOffsets	func	goes	packages/envoy/going/eval/write.go	writeDocumentVersion	reading-stored-texts	a tool or a test hook, not the running server
+RenderWithBlockOffsets	func	goes	packages/envoy/internal/dispatch/api/core/checkkit/results_check_words.go	checkTextsOfTree	reading-checks	
+RenderWithBlockOffsets	func	goes	packages/envoy/internal/dispatch/api/core/checkkit/results_settled_check.go	LiveCheckBlocks,ProjectedCheckBlocks,SeedPreparedCheckWords,stampChecksFromStoredVersion	reading-checks	
+RenderWithBlockOffsets	func	goes	packages/envoy/internal/dispatch/api/documents/artifact_changes.go	readCutVersion	reading-checks	
+RenderWithBlockOffsets	func	goes	packages/envoy/internal/dispatch/api/graph/graphkit/block_footnotes.go	nestedBlocks	reading-checks	
+RenderWithBlockOffsets	func	goes	packages/envoy/internal/dispatch/docs/tree.go	documentMarkdownWithOffsets,renderTreeWithOffsets	reading-open	
+RenderWithBlockOffsets	func	goes	packages/envoy/internal/dispatch/refs/blocks.go	versionBlockOffsets	reading-writer	
+RenderWithLayout	func	goes	packages/envoy/internal/dispatch/docs/tree.go	documentRenderingWithLayout,renderTreeWithLayout	reading-open	
+RenderedDocument	type	goes	packages/envoy/internal/dispatch/docs/batch_tree.go		edits-path	stays on the Go rules until the deletion (switch.json)
+RenderedDocument	type	goes	packages/envoy/internal/dispatch/docs/edit_batches.go	applyOps,applyOpsUnconditional,finishBatch,prevalidationTree,readChanges,renderedAfter,splicedRendering	reading-open	Layout and RenderedDocument move into doctext at the deletion
+RenderedDocument	type	goes	packages/envoy/internal/dispatch/docs/livewrite.go	renderingBefore,renderingOf,warmFork	reading-open	Layout and RenderedDocument move into doctext at the deletion
+RenderedDocument	type	goes	packages/envoy/internal/dispatch/docs/mutation.go	applyMargin,recordLiveOperation,refuseWrittenTree,runLiveOperation,runMargin,withoutPrevious	reading-open	Layout and RenderedDocument move into doctext at the deletion
+RenderedDocument	type	goes	packages/envoy/internal/dispatch/docs/preloaded_edit.go	prepared	reading-open	Layout and RenderedDocument move into doctext at the deletion
+RenderedDocument	type	goes	packages/envoy/internal/dispatch/docs/replica.go	of	reading-open	Layout and RenderedDocument move into doctext at the deletion
+RenderedDocument	type	goes	packages/envoy/internal/dispatch/docs/tree.go	readAs,renderedDocumentOf	reading-open	Layout and RenderedDocument move into doctext at the deletion
+RenderedDocument	type	goes	packages/envoy/internal/dispatch/docs/whole_text_writes.go	ReplaceText	reading-open	Layout and RenderedDocument move into doctext at the deletion
+RenderedDocument.ReadChanges	method	goes	packages/envoy/internal/dispatch/docs/edit_batches.go	readChanges	reading-open	Layout and RenderedDocument move into doctext at the deletion
+RenderedDocument.ReadChanges	method	goes	packages/envoy/internal/dispatch/docs/preloaded_edit.go	bringForward	reading-open	Layout and RenderedDocument move into doctext at the deletion
+RenderedDocument.RunsTo	method	goes	packages/envoy/internal/dispatch/docs/edit_batches.go	renderedAfter	reading-open	Layout and RenderedDocument move into doctext at the deletion
+RendererVersion	const	goes	packages/envoy/internal/dispatch/docs/block_index_pass.go	olderRendering	reading-writer	
+RendererVersion	const	goes	packages/envoy/internal/dispatch/docs/render_stamp.go	renderStampOf,storedText	reading-writer	
+RendererVersion	const	goes	packages/envoy/internal/dispatch/docs/version_reads.go	readVersionText	reading-writer	
+RenderingOf	func	goes	packages/envoy/internal/dispatch/docs/version_reads.go	renderAgain	reading-writer	
+RenderingSum	func	goes	packages/envoy/internal/dispatch/docs/storedorder.go	foldStoredOrder,judgeRespelledVersions	reading-writer	
+RetypeBlock	func	goes	packages/envoy/internal/dispatch/docs/edits.go	applyOperation	edits-path	stays on the Go rules until the deletion (switch.json)
+RewritesBlock	func	goes	packages/envoy/internal/dispatch/docs/accept.go	acceptRefusal	edits-path	stays on the Go rules until the deletion (switch.json)
+RewritesBlock	func	goes	packages/envoy/internal/dispatch/docs/edit_preconditions.go	rewrittenTypedBlock	edits-path	stays on the Go rules until the deletion (switch.json)
+RewritesBlock	func	goes	packages/envoy/internal/dispatch/docs/edits.go	blockReplacement	edits-path	stays on the Go rules until the deletion (switch.json)
+SameRendering	func	goes	packages/envoy/internal/dispatch/docs/version_reads.go	readsAs	reading-writer	
+SearchSnippet	func	go_copy_seams	packages/envoy/internal/dispatch/api/search/searchkit/search_rows.go	scanSearchPage	display-search-page	
+SearchSource	type	goes	packages/envoy/internal/dispatch/api/search/searchkit/search_rows.go	scanSearchPage	display-search-page	
+SearchTextOutsideLinkAddresses	func	goes	packages/envoy/internal/dispatch/api/search/searchkit/search_exact_number.go	projectSearchExactNumberSources	display-search-others	
+SearchWindowChars	const	goes	packages/envoy/internal/dispatch/api/search/searchkit/search_page.go	searchSnippetLaterals	display-search-page	
+SettleDerived	func	goes	packages/envoy/internal/dispatch/docs/batch_tree.go	settleBatchTree	edits-path	stays on the Go rules until the deletion (switch.json)
+SourceBlock	type	goes	packages/envoy/internal/dispatch/docs/node_version_source_testhooks.go	savedBlockIDs	reading-stored-texts	a tool or a test hook, not the running server
+SourceBlock	type	goes	packages/envoy/internal/dispatch/docs/version_task_identities.go	planTaskVersionSource	reading-stored-texts	
+Span	type	goes	packages/envoy/internal/dispatch/docs/edit_refusals.go		edits-path	stays on the Go rules until the deletion (switch.json)
+Span	type	goes	packages/envoy/internal/dispatch/docs/edits.go	crossedSpan,findKeepingRange,refuseCrossing	edits-path	stays on the Go rules until the deletion (switch.json)
+SpanBudget.Render	method	goes	packages/envoy/internal/dispatch/docs/ask_blocks.go	newAskMarkdown	reading-asks	
+SpellsAnotherLink	const	goes	packages/envoy/internal/dispatch/docs/edit_refusals.go	Error	edits-path	stays on the Go rules until the deletion (switch.json)
+SpellsAnotherLinkAlone	const	goes	packages/envoy/internal/dispatch/docs/edit_refusals.go	Error	edits-path	stays on the Go rules until the deletion (switch.json)
+SplitsOnSpace	const	goes	packages/envoy/internal/dispatch/docs/edit_refusals.go	Error,named	edits-path	stays on the Go rules until the deletion (switch.json)
+SplitsOnSpace	const	goes	packages/envoy/internal/dispatch/docs/edits.go	crossedSpan	edits-path	stays on the Go rules until the deletion (switch.json)
+StoredMisread	type	goes	packages/envoy/internal/dispatch/docs/edit_batches.go	judgeStored	reading-open	
+StoredMisread	type	goes	packages/envoy/internal/dispatch/docs/mutation.go	logExcusedBlocks,refuseWrittenTree,runLiveOperation	reading-open	
+StoredVerdict	type	goes	packages/envoy/internal/dispatch/docs/batch_tree.go	storedRefusal	edits-path	stays on the Go rules until the deletion (switch.json)
+TableCodePipes	func	goes	packages/envoy/internal/dispatch/docs/edits.go	refuseCodePipeInTableCell	edits-path	stays on the Go rules until the deletion (switch.json)
+TableIndexErrorFor	func	goes	packages/envoy/internal/dispatch/docs/edit_refusals.go	invalidTableIndex	edits-path	stays on the Go rules until the deletion (switch.json)
+TablePair	type	goes	packages/envoy/internal/dispatch/docs/accept.go	across,ofPair,replaced	edits-path	stays on the Go rules until the deletion (switch.json)
+TablePairs	func	goes	packages/envoy/internal/dispatch/docs/accept.go	edited	edits-path	stays on the Go rules until the deletion (switch.json)
+TextReading	type	goes	packages/envoy/internal/dispatch/docs/edit_batches.go	readChanges	reading-open	
+TextReading	type	goes	packages/envoy/internal/dispatch/docs/mutation.go	refuseWrittenTree	reading-open	
+TextReading	type	goes	packages/envoy/internal/dispatch/docs/replica.go		reading-open	
+TextReading.Known	method	goes	packages/envoy/internal/dispatch/docs/edit_batches.go	judgeStored,measure	reading-open	
+TextReading.Known	method	goes	packages/envoy/internal/dispatch/docs/settlement_version.go	storeReading	reading-open	
+TextReading.Known	method	goes	packages/envoy/internal/dispatch/docs/tree.go	checkedInput	reading-open	
+TextReading.Size	method	goes	packages/envoy/internal/dispatch/docs/edit_batches.go	measure	reading-open	
+TextReading.Size	method	goes	packages/envoy/internal/dispatch/docs/tree.go	checkedInput	reading-open	
+TextblockAt	type	go_copy_seams	packages/envoy/internal/dispatch/docs/accept.go	acceptRefusal,acceptedCode,insideAsk,padsLikeTheBrowser,refuseAcceptBy,refuseAcceptedCodeThatReshapes,refuseCutLink,refuseReshapedAccept,refuseUnreadableAccept	edits-path	stays on the Go rules until the deletion (switch.json)
+TextblockAt	type	go_copy_seams	packages/envoy/internal/dispatch/docs/edit_preconditions.go	rewrittenTypedBlock	edits-path	stays on the Go rules until the deletion (switch.json)
+TextblockAt	type	go_copy_seams	packages/envoy/internal/dispatch/docs/edits.go	blockReplacement,blockReplacementRemoves,carryReplacedBlockIDs,crossedSpan,edgesOf,findEditQuote,findKeepingRange,heldHalves,listItemSelected,matchedText,readReplacementWith,refuseCodeThatReshapesItsBlock,refuseCrossing,removedText,settleBlockReplacement,splitHalves,textOf,typedBlockHolder,withoutDroppedEdgeSpace,writtenOver	edits-path	stays on the Go rules until the deletion (switch.json)
+TextblockAt	type	go_copy_seams	packages/envoy/internal/dispatch/docs/reject.go	joinsTwo	edits-path	stays on the Go rules until the deletion (switch.json)
+TextblockAt.AnotherLink	method	goes	packages/envoy/internal/dispatch/docs/edits.go	refuseCrossing	edits-path	stays on the Go rules until the deletion (switch.json)
+TextblockAt.CrossedSpan	method	goes	packages/envoy/internal/dispatch/docs/edits.go	crossedSpan	edits-path	stays on the Go rules until the deletion (switch.json)
+TextblockAt.CutLinkWrittenAsItsText	method	goes	packages/envoy/internal/dispatch/docs/accept.go	refuseCutLink	edits-path	stays on the Go rules until the deletion (switch.json)
+TextblockAt.CutLinksWrittenAsItsText	method	goes	packages/envoy/internal/dispatch/docs/edits.go	refuseCrossing	edits-path	stays on the Go rules until the deletion (switch.json)
+TextblockAt.FindOver	method	goes	packages/envoy/internal/dispatch/docs/edits.go	refuseCrossing	edits-path	stays on the Go rules until the deletion (switch.json)
+TextblockAt.KeptOnSpace	method	goes	packages/envoy/internal/dispatch/docs/edits.go	refuseCrossing	edits-path	stays on the Go rules until the deletion (switch.json)
+TextblockAt.OneLine	method	go_copy_seams	packages/envoy/internal/dispatch/docs/edits.go	applyReplace	edits-path	stays on the Go rules until the deletion (switch.json)
+TextblockAt.SpaceBeside	method	goes	packages/envoy/internal/dispatch/docs/edits.go	blockReplacementRemoves	edits-path	stays on the Go rules until the deletion (switch.json)
+TextblockAt.TextOver	method	goes	packages/envoy/internal/dispatch/docs/edits.go	refuseCrossing	edits-path	stays on the Go rules until the deletion (switch.json)
+TextblockAt.WrittenBy	method	goes	packages/envoy/internal/dispatch/docs/edits.go	writtenOver	edits-path	stays on the Go rules until the deletion (switch.json)
+UnbalancedInlineMark	func	goes	packages/envoy/internal/dispatch/docs/edits.go	describeQuoteError	edits-path	stays on the Go rules until the deletion (switch.json)
+UnchangedUploadedBlock	func	goes	packages/envoy/internal/dispatch/docs/upload_anchors.go	compare	uploads	compares an uploaded block with the live one as the Go reader makes it
+ValidDocument.BlockBoundary	method	goes	packages/envoy/internal/dispatch/docs/edits.go	applyOperation	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.BlockIndexes	method	goes	packages/envoy/internal/dispatch/docs/accept.go	matchedBlocks	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.BlockIndexes	method	goes	packages/envoy/internal/dispatch/docs/edits.go	writeInsert	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.BlockRemoval	method	goes	packages/envoy/internal/dispatch/docs/edit_preconditions.go	anchoredPreconditionBlocks,deletePreconditionBlocks	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.DeleteBlockKeeping	method	goes	packages/envoy/internal/dispatch/docs/edits.go	deleteHeldBlock	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.DeleteTableColumn	method	goes	packages/envoy/internal/dispatch/docs/edits.go	applyOperation	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.DeleteTableRow	method	goes	packages/envoy/internal/dispatch/docs/edits.go	applyOperation	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.DeleteTextblock	method	goes	packages/envoy/internal/dispatch/docs/edits.go	applyDelete	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.FindHeading	method	goes	packages/envoy/internal/dispatch/docs/edits.go	insertTarget	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.InsertAt	method	goes	packages/envoy/internal/dispatch/docs/edits.go	landInsert	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.InsertInto	method	goes	packages/envoy/internal/dispatch/docs/edits.go	insertInto	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.InsertTableRows	method	goes	packages/envoy/internal/dispatch/docs/edits.go	applyOperation	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.ListBoundary	method	goes	packages/envoy/internal/dispatch/docs/edits.go	applyOperation	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.MarkerAt	method	goes	packages/envoy/internal/dispatch/docs/edits.go	replacementMarkdown	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.MarksCovering	method	goes	packages/envoy/internal/dispatch/docs/batch_tree.go	inlineFootnoteLabels	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.MarksCovering	method	goes	packages/envoy/internal/dispatch/docs/edits.go	applyReplace,markInlineReplacement	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.MoveBlock	method	goes	packages/envoy/internal/dispatch/docs/edits.go	applyOperation	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.RenderWithBlockOffsets	method	goes	packages/envoy/internal/dispatch/docs/tree.go	documentMarkdownValidWithOffsets	reading-open	
+ValidDocument.RenderWithLayout	method	goes	packages/envoy/internal/dispatch/docs/tree.go	documentRenderingValidWithLayout	reading-open	
+ValidDocument.SetHeadingLevel	method	goes	packages/envoy/internal/dispatch/docs/edits.go	setHeadingLevel	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.SetTaskChecked	method	goes	packages/envoy/internal/dispatch/docs/edits.go	setTaskChecked	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.Splice	method	goes	packages/envoy/internal/dispatch/docs/edits.go	applyDelete,applyReplace,blockReplacement,landInsert	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.SpliceCut	method	goes	packages/envoy/internal/dispatch/docs/accept.go	acceptedSuggestionTree	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.SpliceCut	method	goes	packages/envoy/internal/dispatch/docs/reject.go	rejectedInsert	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.TableColumnMarks	method	goes	packages/envoy/internal/dispatch/docs/edit_table_anchors.go	tableColumnMarks	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.TableRowMarks	method	goes	packages/envoy/internal/dispatch/docs/edit_table_anchors.go	tableRowMarks	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.TaskItemAt	method	goes	packages/envoy/internal/dispatch/docs/edits.go	readReplacementWith,replacementMarkdown	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.TextblockRemoval	method	goes	packages/envoy/internal/dispatch/docs/edit_preconditions.go	deletePreconditionBlocks	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.WithoutWholeLinkWrittenAsItsText	method	goes	packages/envoy/internal/dispatch/docs/batch_tree.go	inlineFootnoteLabels	edits-path	stays on the Go rules until the deletion (switch.json)
+ValidDocument.WithoutWholeLinkWrittenAsItsText	method	goes	packages/envoy/internal/dispatch/docs/edits.go	markInlineReplacement	edits-path	stays on the Go rules until the deletion (switch.json)
+VersionBlockText	func	goes	packages/envoy/internal/dispatch/api/graph/graphkit/references.go	versionTextBlockNode	display-reads-single	
+VersionSource	func	goes	packages/envoy/cmd/dispatch/load_card_corpus.go	loadedTaskIDs	reading-stored-texts	a tool or a test hook, not the running server
+VersionSource	func	goes	packages/envoy/internal/dispatch/docs/node_version_source_testhooks.go	BuildLegacySourceView	reading-stored-texts	a tool or a test hook, not the running server
+VersionSource	func	goes	packages/envoy/internal/dispatch/docs/version_task_identities.go	checkTaskRunText,planTaskVersionSource	reading-stored-texts	
+VersionSource	func	goes	packages/envoy/internal/dispatch/versions/task_runs.go	StoredPlanTaskIDs	reading-stored-texts	
+WithOtherListMarker	func	goes	packages/envoy/internal/dispatch/refs/blocks.go	FirstMarkerSum,otherMarkerAlone	display-writes-lists	
+WithStandInDefinitions	func	stays	packages/envoy/internal/dispatch/api/core/block_footnotes.go	BoundedBlockTree,RegisterBlockTree	display-reads-single	stays in Go and moves to text: dispatch://INFRA-8402/comment/b6311360-c94e-43e0-b752-fe6a40cbc42e
+WithStandInDefinitions	func	stays	packages/envoy/internal/dispatch/api/graph/graph_excerpt_comments.go	excerptTreeWithout	display-search-others	stays in Go and moves to text: dispatch://INFRA-8402/comment/b6311360-c94e-43e0-b752-fe6a40cbc42e
+WithoutLinkDefinitions	func	goes	packages/envoy/internal/dispatch/docs/accept.go	acceptedSuggestionTree	edits-path	stays on the Go rules until the deletion (switch.json)
+WithoutLinkDefinitions	func	goes	packages/envoy/internal/dispatch/docs/edits.go	readReplacementWith	edits-path	stays on the Go rules until the deletion (switch.json)
+WithoutQuotedMarkup	func	goes	packages/envoy/internal/dispatch/docs/batch_tree.go	inlineFootnoteLabels	edits-path	stays on the Go rules until the deletion (switch.json)
+WithoutQuotedMarkup	func	goes	packages/envoy/internal/dispatch/docs/edits.go	markInlineReplacement	edits-path	stays on the Go rules until the deletion (switch.json)
+WithoutWholeLinkWrittenAsItsText	func	goes	packages/envoy/internal/dispatch/docs/accept.go	acceptedSuggestionTree	edits-path	stays on the Go rules until the deletion (switch.json)
+WriteBudget	type	goes	packages/envoy/internal/dispatch/docs/accept.go	padCutTables	edits-path	stays on the Go rules until the deletion (switch.json)
+WriteBudget	type	goes	packages/envoy/internal/dispatch/docs/ask_block_text.go	askBlockChildren,parsedBlockBody,questionBlocks,questionMarkdownBlocks	reading-asks	
+WriteBudget	type	goes	packages/envoy/internal/dispatch/docs/ask_option_merge.go	editedOptionList	reading-asks	
+WriteBudget	type	goes	packages/envoy/internal/dispatch/docs/edits.go	applyOperation,applyReplace,inlineAware,inlineReplacement,insertInto,textOf	edits-path	stays on the Go rules until the deletion (switch.json)
+WriteBudget	type	goes	packages/envoy/internal/dispatch/docs/tree.go	parseFragmentInputReferring,parseFragmentIntoInputReferring	reading-open	
+WriteBudget.ReadLinkDefinition	method	goes	packages/envoy/internal/dispatch/docs/batch_tree.go	runBatchWithFootnotes	edits-path	stays on the Go rules until the deletion (switch.json)
+WriteBudget.RefusePlainText	method	goes	packages/envoy/internal/dispatch/docs/ask_block_text.go	questionBlocks	reading-asks	
+WriteBudget.RefusePlainText	method	goes	packages/envoy/internal/dispatch/docs/ask_option_merge.go	editedOptionList	reading-asks	
+Written	type	goes	packages/envoy/internal/dispatch/docs/edits.go	crossedSpan,findKeepingRange,refuseCrossing,writtenOver	edits-path	stays on the Go rules until the deletion (switch.json)
+WrittenReadBack	type	goes	packages/envoy/internal/dispatch/docs/accept.go	settleAccepted	edits-path	stays on the Go rules until the deletion (switch.json)
+WrittenReadBack	type	goes	packages/envoy/internal/dispatch/docs/batch_tree.go	refuseMisreadWrite,runBatch,runBatchWithFootnotes	edits-path	stays on the Go rules until the deletion (switch.json)
+WrittenReadBack	type	goes	packages/envoy/internal/dispatch/docs/edit_batches.go	measure	reading-open	
+WrittenReadBack	type	goes	packages/envoy/internal/dispatch/docs/edits.go	applyOperation,applyReplace,insertInto,settleBlockReplacement,writeInsert	edits-path	stays on the Go rules until the deletion (switch.json)
+WrittenReadBack	type	goes	packages/envoy/internal/dispatch/docs/ledger.go		reading-open	
+WrittenReadBack	type	goes	packages/envoy/internal/dispatch/docs/ledger_texts.go	wroteReadBack	reading-open	
+WrittenReadBack	type	goes	packages/envoy/internal/dispatch/docs/tree.go	checkedInput,parseUploadWith,parseWrittenReplacing,readAs,writtenInput	reading-open	
+WrittenReadBack	type	goes	packages/envoy/internal/dispatch/docs/whole_text_writes.go	ReplaceText,seedRendering	reading-open	
+WrittenReadBack.AsStored	method	goes	packages/envoy/internal/dispatch/docs/tree.go	readAs	reading-open	
+WrittenReadBack.Rendering	method	goes (newer than the table)	packages/envoy/internal/dispatch/docs/tree.go	writtenInput	reading-open	

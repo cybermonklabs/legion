@@ -9,6 +9,17 @@ import (
 
 const issueTask = ":::plan_task{#child steps=\"implementer\" issue=\"dispatch://ACME-2\"}\nBuild the parser.\n:::\n"
 
+var valuesNamingNoOneIssue = []any{
+	true, 2, []string{"dispatch://ACME-2"}, nil, "", "ACME-2", "dispatch://acme-2",
+	"dispatch://ACME-02", "dispatch://ACME-0", "dispatch://A-1", "dispatch://ACME",
+	"dispatch://ACME-2/", "dispatch://ACME-2/spec", "dispatch://ACME-2/spec#b-build",
+	"dispatch://ACME-2/ask/a1", "dispatch://ACME-2/plan", "dispatch://ACME-2/steps",
+	"dispatch://ACME-2/verification", "dispatch://ACME-2/conversation", "dispatch://ACME-2/log",
+	"dispatch://ACME-2@v1", "dispatch://ACME-2?tab=plan", "dispatch://ACME-2#b-build",
+	"dispatch://ACME-2.", " dispatch://ACME-2", "dispatch://ACME-2 ", "see dispatch://ACME-2",
+	"dispatch://ACME-2 dispatch://ACME-3", "https://dispatch.example/issues/ACME-2",
+}
+
 func TestAnIssueAttributeNamesExactlyOneIssue(t *testing.T) {
 	t.Parallel()
 	attribute := BlockAttributeSchema{Kind: BlockAttributeIssue}
@@ -23,27 +34,12 @@ func TestAnIssueAttributeNamesExactlyOneIssue(t *testing.T) {
 			t.Errorf("parse %q = %#v, %v", value, parsed, err)
 		}
 	}
-	for _, value := range []any{
-		true, 2, []string{"dispatch://ACME-2"}, nil, "", "ACME-2", "dispatch://acme-2",
-		"dispatch://ACME-02", "dispatch://ACME-0", "dispatch://A-1", "dispatch://ACME",
-		"dispatch://ACME-2/", "dispatch://ACME-2/spec", "dispatch://ACME-2/spec#b-build",
-		"dispatch://ACME-2/ask/a1", "dispatch://ACME-2/plan", "dispatch://ACME-2/steps",
-		"dispatch://ACME-2/verification", "dispatch://ACME-2/conversation", "dispatch://ACME-2/log",
-		"dispatch://ACME-2@v1", "dispatch://ACME-2?tab=plan", "dispatch://ACME-2#b-build",
-		"dispatch://ACME-2.", " dispatch://ACME-2", "dispatch://ACME-2 ", "see dispatch://ACME-2",
-		"dispatch://ACME-2 dispatch://ACME-3", "https://dispatch.example/issues/ACME-2",
-	} {
+	for _, value := range valuesNamingNoOneIssue {
 		if err := validateAttributeValue("plan_task", "issue", attribute, value); err == nil {
 			t.Errorf("accepted issue value %#v", value)
 		}
 		if _, err := parseTypedAttributeValue("plan_task", "issue", attribute, value); err == nil {
 			t.Errorf("parsed invalid issue value %#v", value)
-		}
-		if value, ok := value.(string); ok {
-			markdown := ":::plan_task{#child issue=\"" + value + "\"}\nBuild.\n:::\n"
-			if _, err := Parse(markdown); err == nil {
-				t.Errorf("read invalid issue %q", value)
-			}
 		}
 	}
 }

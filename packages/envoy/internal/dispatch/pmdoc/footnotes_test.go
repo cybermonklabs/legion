@@ -213,11 +213,7 @@ func TestABlocksTextIsNotCopiedForEachPieceOfIt(t *testing.T) {
 		return
 	}
 	inPieces := func(pieces int) *Node {
-		tree, err := Parse(strings.Repeat("`a` b ", pieces/2) + "`end`")
-		if err != nil {
-			t.Fatal(err)
-		}
-		EnsureBlockIDs(tree)
+		tree := paragraphInPieces(pieces)
 		if len(tree.Children) != 1 || len(tree.Children[0].Children) != pieces+1 {
 			t.Fatalf("the fixture is no single block of %d pieces", pieces+1)
 		}
@@ -237,6 +233,16 @@ func TestABlocksTextIsNotCopiedForEachPieceOfIt(t *testing.T) {
 	if compared > manyAllocs {
 		t.Errorf("the comparison of an unchanged text takes %v allocations and its reading alone %v; want no more", compared, manyAllocs)
 	}
+}
+
+func paragraphInPieces(pieces int) *Node {
+	var text [][]*Node
+	for range pieces / 2 {
+		text = append(text, runs("a", codeMark()), runs(" b "))
+	}
+	doc := synthDoc(synthParagraph(joinedRuns("", append(text, runs("end", codeMark()))...)...))
+	EnsureBlockIDs(doc)
+	return doc
 }
 
 func BenchmarkALongBlocksCallsAgainstNineThousandLabels(b *testing.B) {

@@ -26,15 +26,9 @@ func TestCountTasks(t *testing.T) {
 		{"a tab in the box", "- [\t] open\n- [x]\tdone\n", TaskProgress{Done: 1, Total: 2}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			doc, err := Parse(test.markdown)
-			if err != nil {
-				t.Fatalf("parse: %v", err)
-			}
+			doc := recorded(t, test.markdown)
 			if got := CountTasks(doc); got != test.want {
 				t.Fatalf("CountTasks = %+v, want %+v", got, test.want)
-			}
-			if got, err := CountTasksMarkdown(test.markdown); err != nil || got != test.want {
-				t.Fatalf("CountTasksMarkdown = %+v, %v; want %+v", got, err, test.want)
 			}
 		})
 	}
@@ -62,51 +56,32 @@ func TestADocumentWithoutABoxIsCountedWithoutAParse(t *testing.T) {
 
 func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 	t.Parallel()
-	doc := &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
+	if got := CountTasks(emptyTasks()); got != (TaskProgress{Done: 0, Total: 1}) {
+		t.Fatalf("CountTasks = %+v, want 0/1: an empty checked item renders as a plain item", got)
+	}
+}
+
+func emptyTasks() *Node {
+	return &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{
 		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(true), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph"}}},
 		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(true), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph", Children: []*Node{typedLineBreak}}}},
 		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(false), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "real"}}}}},
 	}}}}
-	if got := CountTasks(doc); got != (TaskProgress{Done: 0, Total: 1}) {
-		t.Fatalf("CountTasks = %+v, want 0/1: an empty checked item renders as a plain item", got)
-	}
-	markdown, err := Render(doc)
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	back, err := ParseRendering(markdown)
-	if err != nil {
-		t.Fatalf("parse rendering %q: %v", markdown, err)
-	}
-	if got := CountTasks(back); got != (TaskProgress{Done: 0, Total: 1}) {
-		t.Fatalf("CountTasks of the rendering %q = %+v, want 0/1", markdown, got)
-	}
 }
 
 func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
 	t.Parallel()
-	doc := &Node{Type: "doc", Children: []*Node{bulletList(false,
+	want := TaskProgress{Done: 1, Total: 3}
+	if got := CountTasks(emptiedTaskHoldingBlocks()); got != want {
+		t.Fatalf("CountTasks = %+v, want %+v: the emptied checked item renders as a plain item", got, want)
+	}
+}
+
+func emptiedTaskHoldingBlocks() *Node {
+	return &Node{Type: "doc", Children: []*Node{bulletList(false,
 		taskItem(true, paragraph(""), bulletList(false, taskItem(true, paragraph("C")), taskItem(false, paragraph("D")))),
 		taskItem(false, paragraph("S")),
 	)}}
-	want := TaskProgress{Done: 1, Total: 3}
-	if got := CountTasks(doc); got != want {
-		t.Fatalf("CountTasks = %+v, want %+v: the emptied checked item renders as a plain item", got, want)
-	}
-	markdown, err := Render(doc)
-	if err != nil {
-		t.Fatalf("render: %v", err)
-	}
-	back, err := ParseRendering(markdown)
-	if err != nil {
-		t.Fatalf("parse rendering %q: %v", markdown, err)
-	}
-	if got := CountTasks(back); got != want {
-		t.Fatalf("CountTasks of the rendering %q = %+v, want %+v", markdown, got, want)
-	}
-	if got, err := CountTasksMarkdown(markdown); err != nil || got != want {
-		t.Fatalf("CountTasksMarkdown(%q) = %+v, %v, want %+v", markdown, got, err, want)
-	}
 }
 
 func TestCountTasksMarkdownCountsPastATableTheSchemaRefuses(t *testing.T) {
@@ -151,6 +126,8 @@ func TestCountTasksMarkdownAgreesWithCountTasks(t *testing.T) {
 		"---\n- [x] task one\n- [ ] task two\n",
 		"---\n- [x] task one\n\n- [ ] after a blank\n",
 		"- [ ] \n- [x] real\n",
+		"- [ ] task\n- plain\n- [x] task\n",
+		"- [\t] open\n- [x]\tdone\n",
 	} {
 		doc, err := ParseRendering(markdown)
 		if err != nil {

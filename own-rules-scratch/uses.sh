@@ -1,0 +1,1 @@
+cd $TMPDIR/own-rules/an/packages/envoy && ../../../antool check internal/dispatch/pmdoc ../../../exp.txt testhooks,capped20000,corpus,drawn40 2>&1 | sed 's#^.*/pmdoc/##' | grep -v '^0 errors' ; ../../../antool uses internal/dispatch/pmdoc ../../../exp.txt testhooks,capped20000,corpus,drawn40 > ../../../uses-now.json

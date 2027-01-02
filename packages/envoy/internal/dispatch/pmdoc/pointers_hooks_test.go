@@ -5,7 +5,6 @@ package pmdoc
 import (
 	"encoding/json"
 	"errors"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -112,27 +111,7 @@ func TestABlockPointerSchemaDeclaresANameAndTargets(t *testing.T) {
 // malformed, and kept through the browser's Yjs document.
 func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 	useTestBlockSchema(t, blockPointerTestSchema(nil))
-	const (
-		first  = "dispatch://CORE-1/spec#b-r1"
-		second = "dispatch://CORE/artifact/handbook-md#b-d%C3%A9cision%3A1@v3"
-	)
-	for _, tc := range []struct {
-		markdown string
-		want     []string
-	}{
-		{":::claim{#c1 serves=\"" + first + " " + second + "\"}\nIt holds.\n:::\n", []string{first, second}},
-		{":::claim{#c1 serves=\"\"}\nIt holds.\n:::\n", []string{}},
-	} {
-		tree, err := Parse(tc.markdown)
-		if err != nil {
-			t.Fatalf("parse %q: %v", tc.markdown, err)
-		}
-		if got := tree.Children[0].Attrs.Block["serves"]; !reflect.DeepEqual(got, tc.want) {
-			t.Fatalf("parsed serves = %#v, want %#v", got, tc.want)
-		}
-		if rendered, err := Render(tree); err != nil || rendered != tc.markdown {
-			t.Fatalf("render = %q, %v; want %q", rendered, err, tc.markdown)
-		}
+	for _, tree := range []*Node{claimServing(pointerToRequirement, pointerToHandbook), claimServing()} {
 		doc := crdt.New()
 		fragment := doc.GetXmlFragment("prosemirror")
 		if err := doc.TransactE(func(txn *crdt.Transaction) error {
@@ -151,15 +130,24 @@ func TestABlockPointerAttributeRoundTripsThroughMarkdownAndYjs(t *testing.T) {
 		if err := read.Validate(); err != nil {
 			t.Fatalf("the claim read from Yjs is outside the schema: %v", err)
 		}
-		if rendered, err := Render(read); err != nil || rendered != tc.markdown {
-			t.Fatalf("Yjs claim round-trip = %q, %v; want %q", rendered, err, tc.markdown)
+		if !read.EqualWithBlockIDs(tree) {
+			t.Fatalf("Yjs claim round-trip = %s, want %s", described(read), described(tree))
 		}
 	}
-	const malformed = "dispatch://CORE-1/artifact/spec#b-r1"
-	_, err := Parse(":::claim{#c1 serves=\"" + malformed + "\"}\nIt holds.\n:::\n")
-	if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `"serves"`) || !strings.Contains(err.Error(), malformed) {
-		t.Fatalf("parse a malformed pointer = %v, want a schema refusal naming serves and %s", err, malformed)
+	err := claimServing(malformedPointer).Validate()
+	if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `"serves"`) || !strings.Contains(err.Error(), malformedPointer) {
+		t.Fatalf("validate a malformed pointer = %v, want a schema refusal naming serves and %s", err, malformedPointer)
 	}
+}
+
+const (
+	pointerToRequirement = "dispatch://CORE-1/spec#b-r1"
+	pointerToHandbook    = "dispatch://CORE/artifact/handbook-md#b-d%C3%A9cision%3A1@v3"
+	malformedPointer     = "dispatch://CORE-1/artifact/spec#b-r1"
+)
+
+func claimServing(pointers ...string) *Node {
+	return synthDoc(&Node{Type: "claim", Attrs: Attrs{BlockID: Some("c1"), Block: BlockValues{"serves": append([]string{}, pointers...)}}, Children: []*Node{paragraph("It holds.")}})
 }
 
 // A pointer a write introduces is refused, naming what is wrong, when it names a block of a type
@@ -217,19 +205,17 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 		}
 		return writing, found, nil
 	}
-	parse := func(markdown string) *Node {
-		t.Helper()
-		tree, err := Parse(markdown)
-		if err != nil {
-			t.Fatalf("parse %q: %v", markdown, err)
-		}
+	claim := claimServing
+	holding := func(typeName, id string, serves any) *Node {
+		tree := claimServing()
+		block := tree.Children[0]
+		block.Type = typeName
+		block.SetID(id)
+		block.Attrs.Block["serves"] = serves
 		return tree
 	}
-	claim := func(ref string) *Node {
-		return parse(":::claim{#c1 serves=\"" + ref + "\"}\nIt holds.\n:::\n")
-	}
 	task := func(ref string) *Node {
-		return parse(":::plan_task{#t2 needs=\"" + ref + "\"}\nDo it.\n:::\n")
+		return recorded(t, ":::plan_task{#t2 needs=\""+ref+"\"}\nDo it.\n:::\n")
 	}
 	for _, test := range []struct {
 		name  string
@@ -249,11 +235,11 @@ func TestCheckBlockPointersRefusesATargetItMayNotName(t *testing.T) {
 		{name: "a plan task of another document", tree: task(theirTask), refusal: []string{`"needs"`, theirTask, "CORE-1/spec", "its own document"}},
 		{name: "a callout the tree before already pointed at", tree: claim(callout), prior: claim(callout)},
 		{name: "a callout replacing a requirement", tree: claim(callout), prior: claim(requirement), refusal: []string{`"serves"`, callout, `"callout"`}},
-		{name: "a callout after a pointer of another block", tree: parse(":::claim{#c2 serves=\"" + callout + "\"}\nIt holds.\n:::\n"), prior: claim(callout), refusal: []string{`"serves"`, callout, `"callout"`}},
-		{name: "a callout pointed at by a block retyped from text", tree: claim(callout), prior: parse(":::draft{#c1 serves=\"" + callout + "\"}\nIt holds.\n:::\n"), refusal: []string{`"serves"`, callout, `"callout"`}},
-		{name: "a callout pointed at by a block retyped from a pointer to any block", tree: claim(callout), prior: parse(":::loose{#c1 serves=\"" + callout + "\"}\nIt holds.\n:::\n"), refusal: []string{`"serves"`, callout, `"callout"`}},
-		{name: "a callout second after a requirement", tree: claim(requirement + " " + callout), prior: claim(requirement), refusal: []string{`"serves"`, callout, `"callout"`}},
-		{name: "a callout before a paragraph, both new", tree: claim(callout + " " + paragraph), refusal: []string{`"serves"`, callout, `"callout"`}},
+		{name: "a callout after a pointer of another block", tree: holding("claim", "c2", []string{callout}), prior: claim(callout), refusal: []string{`"serves"`, callout, `"callout"`}},
+		{name: "a callout pointed at by a block retyped from text", tree: claim(callout), prior: holding("draft", "c1", callout), refusal: []string{`"serves"`, callout, `"callout"`}},
+		{name: "a callout pointed at by a block retyped from a pointer to any block", tree: claim(callout), prior: holding("loose", "c1", []string{callout}), refusal: []string{`"serves"`, callout, `"callout"`}},
+		{name: "a callout second after a requirement", tree: claim(requirement, callout), prior: claim(requirement), refusal: []string{`"serves"`, callout, `"callout"`}},
+		{name: "a callout before a paragraph, both new", tree: claim(callout, paragraph), refusal: []string{`"serves"`, callout, `"callout"`}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			calls = 0
@@ -363,11 +349,8 @@ func TestQualifiedNeedsFollowTheWriterSchema(t *testing.T) {
 			if c.override {
 				t.Cleanup(CreateStagedForTest())
 			}
-			tree, err := Parse(":::plan_task{#run needs=\"dispatch://" + c.target + "/spec#b-build\"}\nRun it.\n:::\n")
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = CheckBlockPointers(tree, nil, func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
+			tree := recorded(t, ":::plan_task{#run needs=\"dispatch://"+c.target+"/spec#b-build\"}\nRun it.\n:::\n")
+			err := CheckBlockPointers(tree, nil, func(pointers []BlockPointer) (BlockWriting, map[string]BlockTarget, error) {
 				target := BlockTarget{
 					Types: []string{"plan_task"}, Document: c.target + "/spec",
 					Issue: c.target, InIssueTree: c.inIssueTree,

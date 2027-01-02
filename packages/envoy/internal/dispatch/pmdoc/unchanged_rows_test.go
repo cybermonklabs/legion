@@ -10,17 +10,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
+func paragraphOf(text string) *pmdoc.Node {
+	return &pmdoc.Node{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: text}}}
+}
+
 func TestAWriteThatSkipsUnchangedRowsStoresTheSameUpdate(t *testing.T) {
 	t.Parallel()
 	const tables, editsOfEach = 300, 2
 	for seed := range uint64(tables) {
 		random := pmdoctest.NewTables(seed)
-		doc, err := pmdoc.Parse("A paragraph.\n\nAnother.\n")
-		if err != nil {
-			t.Fatal(err)
-		}
 		table := random.Table()
-		doc.Children = []*pmdoc.Node{doc.Children[0], table, doc.Children[1]}
+		doc := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{paragraphOf("A paragraph."), table, paragraphOf("Another.")}}
+		pmdoc.EnsureBlockIDs(doc)
 		stored := crdt.New(crdt.WithClientID(1))
 		storedFragment := stored.GetXmlFragment("prosemirror")
 		store := func() {

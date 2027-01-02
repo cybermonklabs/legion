@@ -92,7 +92,7 @@ func TestAnEditFinderAnswersAsASearchOfTheWholeText(t *testing.T) {
 	t.Parallel()
 	for seed := range uint64(16) {
 		g := &operationGen{Rand: rand.New(rand.NewPCG(20270101, seed))}
-		valid := validOf(t, g.document())
+		valid := validOf(t, g.recordedDocument(t))
 		whole, finder := newWholeSearch(valid), valid.EditQuoteFinder()
 		text := []rune(whole.finder.whole().value)
 		for from := range text {
@@ -117,7 +117,7 @@ func TestAnEditFinderCountsTheSpaceBehindATextThatNoTextEnds(t *testing.T) {
 	t.Parallel()
 	for name, end := range map[string]string{"picture": "![a](https://example.com/i.png)", "footnote mark": "[^n]", "line break": ""} {
 		t.Run(name, func(t *testing.T) {
-			doc := parseFixture(t, fmt.Sprintf("As shown.%s\n\nIt is as shown. Then more.\n\n[^n]: A note.\n", end))
+			doc := recorded(t, fmt.Sprintf("As shown.%s\n\nIt is as shown. Then more.\n\n[^n]: A note.\n", end))
 			if end == "" {
 				doc.Children[0].Children = append(doc.Children[0].Children, &Node{Type: "hardbreak"})
 			}
@@ -160,7 +160,7 @@ func TestTheNormalFormOfATextNamesWhereEachCharacterStood(t *testing.T) {
 
 func TestThePlacesOfAListsItemsShareTheAttributesOfTheList(t *testing.T) {
 	t.Parallel()
-	doc := parseFixture(t, "- words\n- words\n")
+	doc := recorded(t, "- words\n- words\n")
 	doc.Children[0].Attrs.carried = carriedAttrs{"from a page": "1"}
 	parts := validOf(t, doc).ForEdits().parts
 	places := parts.textblockPlaces(parts.holding(textWritten, "words").textblocks)
@@ -209,7 +209,7 @@ func TestAnEditFinderCountsNoMatchThatSpansTextblocks(t *testing.T) {
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			doc := parseFixture(t, test.markdown)
+			doc := recorded(t, test.markdown)
 			var ambiguous *ErrTargetAmbiguous
 			if _, err := test.find(NewQuoteFinder(doc), test.quote); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
 				t.Fatalf("the anchor finder = %v, want the paragraph and the list's join as two places", err)
@@ -224,7 +224,7 @@ func TestAnEditFinderCountsNoMatchThatSpansTextblocks(t *testing.T) {
 			}
 		})
 	}
-	doc := parseFixture(t, "The release.\n\n- The first passes.\n- The errors are read.\n")
+	doc := recorded(t, "The release.\n\n- The first passes.\n- The errors are read.\n")
 	for name, finder := range map[string]*QuoteFinder{"anchor": NewQuoteFinder(doc), "edit": validOf(t, doc).EditQuoteFinder()} {
 		var ambiguous *ErrTargetAmbiguous
 		if _, _, err := finder.FindListItem("- The", nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
@@ -235,7 +235,7 @@ func TestAnEditFinderCountsNoMatchThatSpansTextblocks(t *testing.T) {
 
 func TestAnEditFinderResolvesAQuoteOfSpansAloneToTheFirst(t *testing.T) {
 	t.Parallel()
-	doc := parseFixture(t, "- Passes (the gate on v46).\n- The errors are read.\n\n- Fails (the gate on v46).\n- The errors are kept.\n")
+	doc := recorded(t, "- Passes (the gate on v46).\n- The errors are read.\n\n- Fails (the gate on v46).\n- The errors are kept.\n")
 	finder := validOf(t, doc).EditQuoteFinder()
 	var ambiguous *ErrTargetAmbiguous
 	if _, err := NewQuoteFinder(doc).Find("v46). The", nil); !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {

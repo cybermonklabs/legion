@@ -46,11 +46,13 @@ func TestATokenWrittenInPiecesIsTheEncodedToken(t *testing.T) {
 
 //nolint:paralleltest // it reads what the whole process allocates, which a parallel test would add to.
 func TestWritingATokenAllocatesNoCopyOfTheDocument(t *testing.T) {
-	var source strings.Builder
-	for source.Len() < 1<<20 {
-		source.WriteString(strings.Repeat("A paragraph of some words, as people write them. ", 20) + "End.\n\n")
+	doc, size := synthDoc(), 0
+	for size < 1<<20 {
+		text := strings.Repeat("A paragraph of some words, as people write them. ", 20) + "End."
+		doc.Children, size = append(doc.Children, paragraph(text)), size+len(text)+len("\n\n")
 	}
-	tree := validOf(t, parseFixture(t, source.String()))
+	EnsureBlockIDs(doc)
+	tree := validOf(t, doc)
 	var before, after runtime.MemStats
 	runtime.ReadMemStats(&before)
 	err := tree.WriteToken(io.Discard)
@@ -59,7 +61,7 @@ func TestWritingATokenAllocatesNoCopyOfTheDocument(t *testing.T) {
 		t.Fatal(err)
 	}
 	if allocated, most := after.TotalAlloc-before.TotalAlloc, uint64(4*tokenPiece); allocated > most {
-		t.Errorf("the token of a document of %d bytes allocates %d bytes, want at most %d", source.Len(), allocated, most)
+		t.Errorf("the token of a document of %d bytes allocates %d bytes, want at most %d", size, allocated, most)
 	}
 }
 

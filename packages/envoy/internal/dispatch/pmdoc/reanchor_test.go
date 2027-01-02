@@ -46,17 +46,10 @@ func sameError(left, right error) bool {
 	return left.Error() == right.Error()
 }
 
-func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int64) reanchorStats {
+func checkReanchorReuse(t *testing.T, name string, marked *Node, count int, seed int64) reanchorStats {
 	t.Helper()
-	marked, err := Parse(markdown)
-	if err != nil {
-		t.Fatalf("%s: Parse refused it (%T)", name, err)
-	}
+	target := cloneNode(marked)
 	refs := placeAnchorMarks(marked, count, seed)
-	target, err := Parse(markdown)
-	if err != nil {
-		t.Fatalf("%s: Parse refused it (%T)", name, err)
-	}
 
 	type anchor struct {
 		quote string
@@ -103,7 +96,7 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 	reused, reusedFragment := writeTree(t, marked, crdt.WithClientID(7))
 
 	perCallOutcomes := make([]reanchorOutcome, len(anchors))
-	err = perCall.TransactE(func(txn *crdt.Transaction) error {
+	err := perCall.TransactE(func(txn *crdt.Transaction) error {
 		if err := Update(txn, perCallFragment, target); err != nil {
 			return err
 		}
@@ -212,14 +205,14 @@ func TestReanchorReuseMatchesPerCall(t *testing.T) {
 		t.Run(document.name, func(t *testing.T) {
 			t.Parallel()
 			for _, count := range []int{12, 47, 80} {
-				checkReanchorReuse(t, fmt.Sprintf("%s at %d marks", document.name, count), document.markdown, count, int64(count))
+				checkReanchorReuse(t, fmt.Sprintf("%s at %d marks", document.name, count), recorded(t, document.markdown), count, int64(count))
 			}
 		})
 	}
 	for _, size := range realSizeDocuments {
 		t.Run(size.name, func(t *testing.T) {
 			t.Parallel()
-			stats := checkReanchorReuse(t, size.name, realSizeMarkdown(size.bytes, size.seed), 47, size.seed)
+			stats := checkReanchorReuse(t, size.name, realSizeDocument(size.sections, size.seed), 47, size.seed)
 			if stats.reanchored == 0 || stats.missed == 0 {
 				t.Fatalf("%d marks re-anchored and %d missed: want both", stats.reanchored, stats.missed)
 			}
@@ -229,7 +222,7 @@ func TestReanchorReuseMatchesPerCall(t *testing.T) {
 
 func TestQuoteFinderAnswersLikeFindQuote(t *testing.T) {
 	t.Parallel()
-	doc, err := Parse(strings.Join([]string{
+	doc := recorded(t, strings.Join([]string{
 		"# Title of the spec",
 		"The quick brown fox jumps over the lazy dog. The quick brown fox sleeps.",
 		"## Design notes",
@@ -237,10 +230,7 @@ func TestQuoteFinderAnswersLikeFindQuote(t *testing.T) {
 		"- the quick item\n- another item with spaces",
 		"| Name | Value |\n| --- | --- |\n| café | 😀 |",
 		"```go\nfmt.Println(\"quick\")\n```",
-	}, "\n\n") + "\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, "\n\n")+"\n")
 	at := func(value int) *int { return &value }
 	queries := []struct {
 		quote      string
@@ -403,10 +393,7 @@ func TestMarkWriterRefusesInMarkRangesOrder(t *testing.T) {
 	})
 
 	t.Run("refusals after the read", func(t *testing.T) {
-		tree, err := Parse("Text\n\n```\ncode\n```\n")
-		if err != nil {
-			t.Fatal(err)
-		}
+		tree := recorded(t, "Text\n\n```\ncode\n```\n")
 		doc, frag := writeTree(t, tree)
 		code, err := FindQuote(tree, "code", nil)
 		if err != nil {

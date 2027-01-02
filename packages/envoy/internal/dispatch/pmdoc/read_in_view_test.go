@@ -13,10 +13,7 @@ import (
 
 func TestReadInViewReadsWhatTheRemoteApplyLeavesInsideTheApplyCheck(t *testing.T) {
 	t.Parallel()
-	tree, err := Parse("first paragraph\n\nsecond paragraph\n")
-	if err != nil {
-		t.Fatalf("parse the document: %v", err)
-	}
+	tree := recorded(t, "first paragraph\n\nsecond paragraph\n")
 	base, _ := writeTree(t, tree, crdt.WithClientID(1))
 	state := crdt.EncodeStateAsUpdateV1(base, nil)
 
@@ -209,10 +206,7 @@ func TestReadsInAViewEqualTheLockingReads(t *testing.T) {
 	}
 	var documents []document
 	for _, corpus := range corpusMarkdown(t) {
-		tree, err := Parse(corpus.markdown)
-		if err != nil {
-			t.Fatalf("%s: %v", corpus.name, err)
-		}
+		tree := recorded(t, corpus.markdown)
 		doc, frag := writeTree(t, tree, crdt.WithClientID(1))
 		documents = append(documents, document{name: corpus.name, doc: doc, frag: frag})
 	}

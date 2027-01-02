@@ -2,6 +2,7 @@ package pmdoc
 
 import (
 	"bytes"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -219,10 +220,8 @@ func hasMark(node *Node, markType string) bool {
 
 func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 	t.Parallel()
-	written, err := ParseWithBlockIDs("| a | b | c |\n| --- | :---: | ---: |\n| d | e | f |\n\n```\ncode\n```\n\n![alt](src.png) [![x](i.png \"t\")](https://u.com \"lt\") tail\n", counterBlockIDs())
-	if err != nil {
-		t.Fatal(err)
-	}
+	written := recordedWithIDs(t, "| a | b | c |\n| --- | :---: | ---: |\n| d | e | f |\n\n```\ncode\n```\n\n![alt](src.png) [![x](i.png \"t\")](https://u.com \"lt\") tail\n", counterBlockIDs())
+	var err error
 	doc := crdt.New(crdt.WithClientID(1))
 	frag := doc.GetXmlFragment("prosemirror")
 	doc.Transact(func(txn *crdt.Transaction) {
@@ -241,13 +240,7 @@ func TestNullAttributesSurviveABrowserEdit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	markdown, err := Render(tree)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "| ax | b | c |\n| --- | :---: | ---: |\n| dy | e | f |\n\n```\ncodez\n```\n\n![alt2](src.png) [![x](i.png \"t\")](https://u.com \"lt\") tail\n"; markdown != want {
-		t.Fatalf("after the browser editor's edits, the document renders %q, want %q", markdown, want)
-	}
+	requireBlocks(t, "the document after the browser editor's edits", tree, "| ax | b | c |\n| --- | :---: | ---: |\n| dy | e | f |\n\n```\ncodez\n```\n\n![alt2](src.png) [![x](i.png \"t\")](https://u.com \"lt\") tail\n")
 	for _, attr := range []struct {
 		node, name string
 		read       func(CoreAttrs) Attr[string]
@@ -311,23 +304,16 @@ func TestALinkedImageKeepsItsLinkThroughALiveUpdate(t *testing.T) {
 		}
 		return found
 	}
-	read := func(doc *crdt.Doc) (*Node, string) {
+	read := func(doc *crdt.Doc) *Node {
 		t.Helper()
 		tree, err := Read(doc.GetXmlFragment("prosemirror"))
 		if err != nil {
 			t.Fatal(err)
 		}
-		markdown, err := Render(tree)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return tree, markdown
+		return tree
 	}
 
-	tree, err := Parse("Intro.\n\n[![x](i.png \"t\")](https://u.com \"lt\") tail\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	tree := recorded(t, "Intro.\n\n[![x](i.png \"t\")](https://u.com \"lt\") tail\n")
 	doc := crdt.New(crdt.WithClientID(1))
 	update(doc, tree)
 	written := imageElement(doc)
@@ -342,13 +328,11 @@ func TestALinkedImageKeepsItsLinkThroughALiveUpdate(t *testing.T) {
 	if attrs := written.GetAttributeValues(); attrs["link"] != "https://u.com" || attrs["linkTitle"] != "lt" {
 		t.Errorf("after an edit of another paragraph, the image element holds %#v, want its link and link title", attrs)
 	}
-	back, markdown := read(doc)
+	back := read(doc)
 	if image := firstNodeOfType(back, "image"); image == nil || !holdsLinkAndTitles(image, "https://u.com", "lt", "t") {
 		t.Errorf("the tree read back holds the image %#v, want its link and both titles", image)
 	}
-	if want := "Intro, edited.\n\n[![x](i.png \"t\")](https://u.com \"lt\") tail\n"; markdown != want {
-		t.Errorf("the live document renders %q, want %q", markdown, want)
-	}
+	requireBlocks(t, "the live document", back, "Intro, edited.\n\n[![x](i.png \"t\")](https://u.com \"lt\") tail\n")
 
 	image := firstNodeOfType(tree, "image")
 	core := attrsOf[ImageAttrs](image.Attrs.Core)
@@ -358,30 +342,23 @@ func TestALinkedImageKeepsItsLinkThroughALiveUpdate(t *testing.T) {
 	if attrs := imageElement(doc).GetAttributeValues(); holdsALinkKey(attrs) {
 		t.Errorf("with the link removed, the image element holds %#v, want neither link nor linkTitle", attrs)
 	}
-	back, markdown = read(doc)
+	back = read(doc)
 	if image := firstNodeOfType(back, "image"); image == nil || holdsALink(image) {
 		t.Errorf("with the link removed, the tree read back holds the image %#v, want no link and no link title", image)
 	}
-	if want := "Intro, edited.\n\n![x](i.png \"t\") tail\n"; markdown != want {
-		t.Errorf("with the link removed, the live document renders %q, want %q", markdown, want)
-	}
+	requireBlocks(t, "the live document with the link removed", back, "Intro, edited.\n\n![x](i.png \"t\") tail\n")
 
-	plain, err := Parse("![x](i.png) tail\n")
-	if err != nil {
-		t.Fatal(err)
-	}
+	plain := recorded(t, "![x](i.png) tail\n")
 	base := crdt.New(crdt.WithClientID(2))
 	update(base, plain)
 	if attrs := imageElement(base).GetAttributeValues(); holdsALinkKey(attrs) {
 		t.Fatalf("an image with no link is written as %#v, want neither link nor linkTitle, which the release before does not know", attrs)
 	}
-	back, markdown = read(base)
+	back = read(base)
 	if image := firstNodeOfType(back, "image"); image == nil || holdsALink(image) {
 		t.Errorf("the plain image reads back %#v, want no link and no link title", image)
 	}
-	if want := "![x](i.png) tail\n"; markdown != want {
-		t.Errorf("the plain document renders %q, want %q", markdown, want)
-	}
+	requireBlocks(t, "the plain document", back, "![x](i.png) tail\n")
 	before := crdt.EncodeStateAsUpdateV1(base, nil)
 	update(base, back)
 	if after := crdt.EncodeStateAsUpdateV1(base, nil); !bytes.Equal(before, after) {
@@ -409,10 +386,7 @@ func holdsALink(image *Node) bool {
 
 func TestALiveNullReadsAbsentWhereTheAttributeHasNoWrittenDefault(t *testing.T) {
 	const markdown = ":::ask{#ask-1 urgency=\"med\" multiple=\"false\"}\nWhich one?\n:::\n"
-	written, err := Parse(markdown)
-	if err != nil {
-		t.Fatal(err)
-	}
+	written := recorded(t, markdown)
 	attributes, _ := BlockTypeAttributes("ask")
 	var server []string
 	for _, attribute := range attributes {
@@ -454,9 +428,7 @@ func TestALiveNullReadsAbsentWhereTheAttributeHasNoWrittenDefault(t *testing.T) 
 			if err != nil {
 				t.Fatalf("the live ask holding %v null is refused: %v", test.nulls, err)
 			}
-			if rendered, err := Render(tree); err != nil || rendered != markdown {
-				t.Fatalf("the live ask holding %v null renders %q (%v), want %q", test.nulls, rendered, err, markdown)
-			}
+			requireBlocks(t, fmt.Sprintf("the live ask holding %v null", test.nulls), tree, markdown)
 		})
 	}
 }
@@ -476,14 +448,8 @@ func firstNodeOfType(node *Node, nodeType string) *Node {
 func TestUpdateAppliesMarksToInsertedTextAtRunBoundary(t *testing.T) {
 	t.Parallel()
 	ids := counterBlockIDs()
-	seed, err := ParseWithBlockIDs("A **B**\n", ids)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := ParseWithBlockIDs("A **XB**\n", ids)
-	if err != nil {
-		t.Fatal(err)
-	}
+	seed, want := recordedWithIDs(t, "A **B**\n", ids), recordedWithIDs(t, "A **XB**\n", ids)
+	var err error
 	doc := crdt.New(crdt.WithClientID(1))
 	frag := doc.GetXmlFragment("prosemirror")
 	doc.Transact(func(txn *crdt.Transaction) {
@@ -502,13 +468,7 @@ func TestUpdateAppliesMarksToInsertedTextAtRunBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	markdown, err := Render(got)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if markdown != "A **XB**\n" {
-		t.Fatalf("Update() rendered %q, want %q", markdown, "A **XB**\n")
-	}
+	requireBlocks(t, "the updated document", got, "A **XB**\n")
 	if decoded := decodeWithYProsemirror(t, crdt.EncodeStateAsUpdateV1(doc, nil)); !decoded.Equal(want) {
 		t.Fatal("y-prosemirror decoded tree differs after marked insertion")
 	}
@@ -517,14 +477,8 @@ func TestUpdateAppliesMarksToInsertedTextAtRunBoundary(t *testing.T) {
 func TestUpdatePreservesMarksAcrossAstralEdit(t *testing.T) {
 	t.Parallel()
 	ids := counterBlockIDs()
-	seed, err := ParseWithBlockIDs("😀 before **marked**\n", ids)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want, err := ParseWithBlockIDs("😀 after **marked**\n", ids)
-	if err != nil {
-		t.Fatal(err)
-	}
+	seed, want := recordedWithIDs(t, "😀 before **marked**\n", ids), recordedWithIDs(t, "😀 after **marked**\n", ids)
+	var err error
 	doc := crdt.New(crdt.WithClientID(1))
 	frag := doc.GetXmlFragment("prosemirror")
 	doc.Transact(func(txn *crdt.Transaction) {
@@ -555,14 +509,8 @@ func TestUpdateRewritesEmojiThatShareHalfOfAPair(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			ids := counterBlockIDs()
-			seed, err := ParseWithBlockIDs(test.was+"\n", ids)
-			if err != nil {
-				t.Fatal(err)
-			}
-			want, err := ParseWithBlockIDs(test.now+"\n", ids)
-			if err != nil {
-				t.Fatal(err)
-			}
+			seed, want := recordedWithIDs(t, test.was+"\n", ids), recordedWithIDs(t, test.now+"\n", ids)
+			var err error
 			doc := crdt.New(crdt.WithClientID(1))
 			frag := doc.GetXmlFragment("prosemirror")
 			for _, tree := range []*Node{seed, want} {

@@ -162,6 +162,9 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 				t.Errorf("%s: no recapture command names this row with its captured_at %q and reason %q", input.Name, input.CapturedAt, input.Reason)
 			}
 		}
+		if attributeMarkdown.reads == nil && (input.Source == "corpus-display" || input.Fields["refusal"] != "") {
+			continue
+		}
 		t.Run(input.Source+"/"+filepath.Base(input.Name), func(t *testing.T) {
 			var data []byte
 			if input.Source != "in-memory-ygo" {
@@ -177,21 +180,9 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 			}
 			got := make(map[string]string)
 			switch input.Source {
-			case "corpus":
-				tree, err := parseAttributeMarkdown(string(data), "b")
-				if err != nil {
-					got["refusal"] = err.Error()
-				} else {
-					recordAttributeTree(t, got, "", tree)
-				}
-			case "corpus-display":
-				for _, mode := range []struct {
-					name string
-					mode DisplayMode
-				}{{"latest", DisplayLatest}, {"version", DisplayVersion}, {"body", DisplayBody}} {
-					tree := ReadForDisplay(string(data), mode.mode)
-					got[mode.name+".display_json"] = attributeJSON(t, tree.toDisplayJSON())
-					recordAttributeTree(t, got, mode.name+".", tree)
+			case "corpus", "corpus-display":
+				if attributeMarkdown.reads == nil || !attributeMarkdown.reads(t, got, input.Source, string(data)) {
+					recordAttributeTree(t, got, "", recordedWithIDs(t, string(data), counterBlockIDs()))
 				}
 			case "fixtures.json", "browser-attributes.json":
 				doc := crdt.New(crdt.WithClientID(2))
@@ -242,6 +233,9 @@ func TestEveryAttributeEncodingIsTheBases(t *testing.T) {
 					continue
 				}
 				actual, ok := got[field]
+				if attributeMarkdown.writes == nil && strings.Contains(field, "markdown") {
+					continue
+				}
 				if !ok {
 					t.Errorf("%s: missing field %s", input.Name, field)
 					continue
@@ -348,14 +342,6 @@ func readAttributeCaptureJSON(t *testing.T, path string, into any) {
 	}
 }
 
-func parseAttributeMarkdown(markdown, prefix string) (*Node, error) {
-	n := 0
-	return ParseWithBlockIDs(markdown, func() string {
-		n++
-		return fmt.Sprintf("%s-%06d", prefix, n)
-	})
-}
-
 func attributeJSON(t *testing.T, value any) string {
 	t.Helper()
 	data, err := json.Marshal(value)
@@ -387,15 +373,14 @@ func recordAttributeTree(t *testing.T, fields map[string]string, prefix string, 
 	} else {
 		fields[prefix+"full_json"] = string(full)
 	}
-	markdown, _, _, err := RenderWithLayout(tree)
-	if err != nil {
-		if prefix == "" {
-			t.Fatalf("render markdown: %v", err)
-		}
-		fields[prefix+"markdown_error"] = err.Error()
-	} else {
-		fields[prefix+"markdown"] = markdown
+	if attributeMarkdown.writes != nil {
+		attributeMarkdown.writes(t, fields, prefix, tree)
 	}
+}
+
+var attributeMarkdown struct {
+	reads  func(t *testing.T, fields map[string]string, source, markdown string) bool
+	writes func(t *testing.T, fields map[string]string, prefix string, tree *Node)
 }
 
 func readAttributeTree(t *testing.T, doc *crdt.Doc) *Node {
@@ -453,10 +438,11 @@ func recordAttributeEdits(t *testing.T, fields map[string]string, doc *crdt.Doc,
 	writeAttributeTree(t, doc, &want)
 	fields["after_copy_marked_run"] = attributeJSON(t, rawAttributeXML(t, frag))
 
-	table, err := parseAttributeMarkdown("| a |\n| - |\n| 1 |\n", "attribute-capture-table")
-	if err != nil {
-		t.Fatal(err)
-	}
+	minted := 0
+	table := recordedWithIDs(t, "| a |\n| - |\n| 1 |\n", func() string {
+		minted++
+		return fmt.Sprintf("attribute-capture-table-%06d", minted)
+	})
 	state := doc.StateVector()
 	want.Children = append(want.Children, table.Children...)
 	writeAttributeTree(t, doc, &want)
