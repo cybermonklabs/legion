@@ -82,19 +82,23 @@ build_index() {
   printf '%s' "$((end - start))" >&3
 }
 
+# The credential header, when given, goes to the clone's and the fetch's git alone, in their environment.
+authed_git() {
+  if [[ -n $header ]]; then
+    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0=$header git "$@"
+  else
+    git "$@"
+  fi
+}
+
 checkout() {
   local tree=$1 source=$2 header=${3:-}
-  if [[ -n $header ]]; then
-    GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraheader GIT_CONFIG_VALUE_0=$header \
-      git clone --quiet --no-checkout "$source" "$tree" || return 1
-  else
-    git clone --quiet --no-checkout "$source" "$tree" || return 1
-  fi
+  authed_git clone --quiet --no-checkout "$source" "$tree" || return 1
   git -C "$tree" remote set-url origin "$url" || return 1
   if ! git -C "$tree" cat-file -e "$ORACLE_COMMIT^{commit}" 2>/dev/null; then
-    [[ -z $header ]] || return 1
-    git -C "$tree" fetch --quiet origin "$ORACLE_COMMIT" ||
-      { [[ -n "$ORACLE_REF" ]] && git -C "$tree" fetch --quiet origin "$ORACLE_REF"; } || return 1
+    # A pull request's head is not under refs/heads of the clone; fetch the commit itself.
+    authed_git -C "$tree" fetch --quiet origin "$ORACLE_COMMIT" ||
+      { [[ -n "$ORACLE_REF" ]] && authed_git -C "$tree" fetch --quiet origin "$ORACLE_REF"; } || return 1
   fi
   git -C "$tree" checkout --quiet --detach "$ORACLE_COMMIT" || return 1
   [[ $(git -C "$tree" rev-parse HEAD) == "$ORACLE_COMMIT" ]] || return 1
