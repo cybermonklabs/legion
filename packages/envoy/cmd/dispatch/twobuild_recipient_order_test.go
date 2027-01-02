@@ -88,7 +88,6 @@ func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitOff(t *test
 		t.Fatalf("schedule: target events are not in one owner's order: %+v", events)
 	}
 	recipientOrderRequireUnrecorded(t, builds.database, first.ID, second.ID, answer.ID)
-	run.requireUnmarked(builds.database, control.ID, first.ID, second.ID, answer.ID)
 	run.requireNoRecipientRows(builds.database, first.ID, second.ID, answer.ID)
 	run.requireNoCommitRows(builds.database, control.ID, first.ID, second.ID, answer.ID)
 	before := run.stored()
@@ -124,7 +123,6 @@ func TestThePreviousPublisherDeliversHeadEventsWithRecipientsAtCommitOff(t *test
 		}
 		last = copies[0].Sequence
 	}
-	run.requireUnmarked(builds.database, control.ID, first.ID, second.ID, answer.ID)
 	run.requireNoCommitRows(builds.database, control.ID, first.ID, second.ID, answer.ID)
 	run.facts["assertions_reached"] = true
 }
@@ -222,20 +220,18 @@ func recipientOrderCommittedCopy(t *testing.T, reason string) {
 		event = recipientOrderEventOf(t, builds.database, "ask.answered", ask)
 	}
 	run.facts["committed_event"] = event
-	var marked bool
 	var rows int
 	if err := builds.database.Pool.QueryRow(run.ctx, `
-		select exists (select from event_recipients_written where event_id = $1),
-		       (select count(*) from event_recipients where event_id = $1
-		        and addressee_kind = 'session' and addressee = $2 and reason = $3 and at_commit)
-	`, event.ID, session, reason).Scan(&marked, &rows); err != nil {
-		t.Fatalf("schedule: read committed mark and recipient of head event %d: %v", event.ID, err)
+		select count(*) from event_recipients where event_id = $1
+		 and addressee_kind = 'session' and addressee = $2 and reason = $3 and at_commit
+	`, event.ID, session, reason).Scan(&rows); err != nil {
+		t.Fatalf("schedule: read the committed recipient of head event %d: %v", event.ID, err)
 	}
-	if !marked || rows != 1 {
-		run.productFatalf("committed recipient: head event %d has mark %t and %d %s rows for %s; want a mark and one row", event.ID, marked, rows, reason, session)
+	if rows != 1 {
+		run.productFatalf("committed recipient: head event %d has %d %s rows for %s; want one", event.ID, rows, reason, session)
 	}
 	run.facts["committed_recipient"] = map[string]any{
-		"event": event.ID, "session": session, "marked": marked, "at_commit_rows": rows, "reason": reason,
+		"event": event.ID, "session": session, "at_commit_rows": rows, "reason": reason,
 	}
 	if reason == "route" {
 		run.route(current, issue, "")
@@ -309,7 +305,6 @@ func TestTheHeadPublisherOrdersPreviousEventsWithRecipientsAtCommitUnset(t *test
 		t.Fatalf("schedule: previous events are not in one owner's order: %+v and %+v", first, second)
 	}
 	recipientOrderRequireUnrecorded(t, builds.database, first.ID, second.ID)
-	run.requireUnmarked(builds.database, control.ID, first.ID, second.ID)
 	run.requireNoCommitRows(builds.database, control.ID, first.ID, second.ID)
 	run.facts["earlier_event"], run.facts["later_event"] = first, second
 	run.facts["recipients_at_commit"] = "unset"
@@ -331,7 +326,6 @@ func TestTheHeadPublisherOrdersPreviousEventsWithRecipientsAtCommitUnset(t *test
 		}
 		last = copies[0].Sequence
 	}
-	run.requireUnmarked(builds.database, control.ID, first.ID, second.ID)
 	run.requireNoCommitRows(builds.database, control.ID, first.ID, second.ID)
 	run.facts["assertions_reached"] = true
 }
@@ -772,17 +766,6 @@ func recipientOrderRequireUnrecorded(t *testing.T, database *store.Store, ids ..
 	}
 }
 
-func (r *recipientOrderRun) requireUnmarked(database *store.Store, ids ...int64) {
-	r.t.Helper()
-	var marked int
-	if err := database.Pool.QueryRow(r.ctx, `select count(*) from event_recipients_written where event_id = any($1::bigint[])`, ids).Scan(&marked); err != nil {
-		r.t.Fatalf("schedule: read marks of events %v: %v", ids, err)
-	}
-	if marked != 0 {
-		r.productErrorf("recipient marking: %d marks on events %v of a writer that records none, want none", marked, ids)
-	}
-}
-
 func (r *recipientOrderRun) requireNoRecipientRows(database *store.Store, ids ...int64) {
 	r.t.Helper()
 	var rows int
@@ -805,22 +788,20 @@ func (r *recipientOrderRun) requireNoCommitRows(database *store.Store, ids ...in
 	}
 }
 
-// requireCommitRecipients requires event's mark and exactly the recipient rows of want, each
+// requireCommitRecipients requires exactly the recipient rows of want, each
 // "<kind> <addressee> <reason>", in their places.
 func (r *recipientOrderRun) requireCommitRecipients(database *store.Store, event recipientOrderEvent, want ...string) {
 	r.t.Helper()
-	var marked bool
 	var got []string
 	if err := database.Pool.QueryRow(r.ctx, `
-		select exists (select from event_recipients_written where event_id = $1),
-		       (select coalesce(array_agg(addressee_kind || ' ' || addressee || ' ' || reason ||
-		                                  case when at_commit then '' else ' (not at the commit)' end order by place), '{}')
-		        from event_recipients where event_id = $1)
-	`, event.ID).Scan(&marked, &got); err != nil {
-		r.t.Fatalf("schedule: read the mark and the recipient rows of event %d: %v", event.ID, err)
+		select coalesce(array_agg(addressee_kind || ' ' || addressee || ' ' || reason ||
+		                          case when at_commit then '' else ' (not at the commit)' end order by place), '{}')
+		from event_recipients where event_id = $1
+	`, event.ID).Scan(&got); err != nil {
+		r.t.Fatalf("schedule: read the recipient rows of event %d: %v", event.ID, err)
 	}
-	if !marked || !slices.Equal(got, want) {
-		r.productFatalf("committed recipients: event %d has mark %t and rows %q, want a mark and exactly %q", event.ID, marked, got, want)
+	if !slices.Equal(got, want) {
+		r.productFatalf("committed recipients: event %d has the rows %q, want exactly %q", event.ID, got, want)
 	}
 }
 

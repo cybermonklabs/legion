@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-func TestAControllerFeedIsRecordedExactlyWhereItsCauseIsMarked(t *testing.T) {
+func TestAControllerFeedRecordsItsProjectsControllerRole(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
 	ctx := t.Context()
@@ -26,12 +26,9 @@ func TestAControllerFeedIsRecordedExactlyWhereItsCauseIsMarked(t *testing.T) {
 
 	for _, cause := range []struct {
 		name, issue, kind, changed string
-		marked                     bool
 	}{
-		{"a marked create", "A1B-1", "issue.created", `[]`, true},
-		{"an unmarked create", "A1B-1", "issue.created", `[]`, false},
-		{"a marked change in another project", "SRC-1", "issue.updated", `["priority","resolved_priority"]`, true},
-		{"an unmarked change in another project", "SRC-1", "issue.updated", `["priority","resolved_priority"]`, false},
+		{"a create", "A1B-1", "issue.created", `[]`},
+		{"a change in another project", "SRC-1", "issue.updated", `["priority","resolved_priority"]`},
 	} {
 		t.Run(cause.name, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)
@@ -47,38 +44,28 @@ func TestAControllerFeedIsRecordedExactlyWhereItsCauseIsMarked(t *testing.T) {
 			}
 			run(`select set_config('dispatch.viewer_sees', 'A1B,SRC', true), set_config('dispatch.viewer_open', 'true', true)`)
 			run(`set local role ` + RequestRole)
-			var id int64
-			if err := tx.QueryRow(ctx, `
+			if _, err := tx.Exec(ctx, `
 				insert into events (issue_key, seq, type, actor, payload, notify)
 				select key, 1, $2::text, created_by,
 					jsonb_build_object('project', project_key, 'title', title, 'changed', $3::jsonb, 'priority', 2, 'resolved_priority', 2), false
-				from issues where key = $1
-				returning id`, cause.issue, cause.kind, cause.changed).Scan(&id); err != nil {
+				from issues where key = $1`, cause.issue, cause.kind, cause.changed); err != nil {
 				t.Fatalf("write the cause as %s: %v", RequestRole, err)
 			}
 			run(`reset role`)
-			if cause.marked {
-				run(`insert into event_recipients_written (event_id) values ($1)`, id)
-			}
 			run(`set constraints events_controller_feed immediate`)
-			var feeds, marks int
+			var feeds int
 			var rows []string
 			if err := tx.QueryRow(ctx, `
-				select count(distinct feed.id), count(distinct w.event_id),
+				select count(distinct feed.id),
 					coalesce(array_agg(concat_ws(' ', r.addressee_kind, r.addressee, r.reason, r.place, r.person_words, r.at_commit, r.follows_thread, r.event_at = feed.created_at, r.first_try_unknown))
 						filter (where r.event_id is not null), '{}')
 				from events feed
-				left join event_recipients_written w on w.event_id = feed.id
 				left join event_recipients r on r.event_id = feed.id
-				where feed.type = 'controller.feed' and feed.project_key = 'A1B'`).Scan(&feeds, &marks, &rows); err != nil {
+				where feed.type = 'controller.feed' and feed.project_key = 'A1B'`).Scan(&feeds, &rows); err != nil {
 				t.Fatal(err)
 			}
-			wantMarks, wantRows := 0, []string{}
-			if cause.marked {
-				wantMarks, wantRows = 1, []string{"role " + role + " controller 1 f t f t f"}
-			}
-			if feeds != 1 || marks != wantMarks || !slices.Equal(rows, wantRows) {
-				t.Errorf("the write left %d feeds with %d marks and the rows %q, want one feed with %d marks and %q", feeds, marks, rows, wantMarks, wantRows)
+			if want := []string{"role " + role + " controller 1 f t f t f"}; feeds != 1 || !slices.Equal(rows, want) {
+				t.Errorf("the write left %d feeds with the rows %q, want one feed with %q", feeds, rows, want)
 			}
 		})
 	}
@@ -96,6 +83,6 @@ func TestOnlyTheControllerFeedsFunctionInsertsAnEventInTheDatabase(t *testing.T)
 		t.Fatal(err)
 	}
 	if want := []string{"append_controller_feed"}; !slices.Equal(inserting, want) {
-		t.Errorf("the functions that insert an event are %v, want %v: a function that inserts one also writes its mark (event_recipients_written) and its rows (event_recipients) where the event that caused it is marked, since the outbox finds the recipients of a marked event in its rows alone", inserting, want)
+		t.Errorf("the functions that insert an event are %v, want %v: a function that inserts one also writes the rows of its recipients (event_recipients), as the write of any other event does", inserting, want)
 	}
 }

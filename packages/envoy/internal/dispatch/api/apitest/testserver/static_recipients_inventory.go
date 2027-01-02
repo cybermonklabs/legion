@@ -353,16 +353,6 @@ func (w *AtCommitWorld) RecipientRows(t *testing.T, event int64, named string) m
 	return held
 }
 
-func (w *AtCommitWorld) Marked(t *testing.T, event int64, named string) bool {
-	t.Helper()
-	var marked bool
-	if err := w.Database.Pool.QueryRow(context.Background(),
-		`select exists (select 1 from event_recipients_written where event_id = $1)`, event).Scan(&marked); err != nil {
-		t.Fatalf("read the mark of %s: %v", named, err)
-	}
-	return marked
-}
-
 func (c AtCommitCase) Check(t *testing.T, row recipientstest.Row) {
 	t.Helper()
 	w := c.World
@@ -385,9 +375,6 @@ func (c AtCommitCase) Check(t *testing.T, row recipientstest.Row) {
 	for index, write := range c.Writes {
 		_, named := w.Describe(t, write.Event)
 		held[index] = w.RecipientRows(t, write.Event, named)
-		if !w.Marked(t, write.Event, named) {
-			t.Errorf("%s has no row in event_recipients_written", named)
-		}
 		for addressee, reason := range held[index] {
 			want, ok := write.Want[addressee]
 			switch {

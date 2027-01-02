@@ -11,12 +11,12 @@ import (
 func TestAServerRecordsRecipientsAtTheCommitUnlessToldNotTo(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name              string
-		env               map[string]string
-		marks, recipients int
+		name       string
+		env        map[string]string
+		recipients int
 	}{
-		{"unset", nil, 1, 1},
-		{"off", map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "off"}, 0, 0},
+		{"unset", nil, 1},
+		{"off", map[string]string{"DISPATCH_RECIPIENTS_AT_COMMIT": "off"}, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -35,22 +35,20 @@ func TestAServerRecordsRecipientsAtTheCommitUnlessToldNotTo(t *testing.T) {
 			process.call(t, http.MethodPatch, issue, `{"route":"session:session-routed"}`, http.StatusOK)
 			process.call(t, http.MethodPost, issue+"/comments", `{"body":"A note that the route takes to a session."}`, http.StatusCreated)
 
-			var comments, marks, recipients int
+			var comments, recipients int
 			if err := database.Pool.QueryRow(ctx, `
 				with posted as (select id from events where type = 'comment.created')
 				select (select count(*) from posted),
-				       (select count(*) from event_recipients_written w join posted p on p.id = w.event_id),
 				       (select count(*) from event_recipients r join posted p on p.id = r.event_id
 				        where r.at_commit and r.addressee = 'session-routed')
-			`).Scan(&comments, &marks, &recipients); err != nil {
+			`).Scan(&comments, &recipients); err != nil {
 				t.Fatalf("read what the server wrote: %v", err)
 			}
 			if comments != 1 {
 				t.Fatalf("the server wrote %d comments, want the one posted", comments)
 			}
-			if marks != row.marks || recipients != row.recipients {
-				t.Fatalf("the server wrote %d marks and %d recipients at the comment's commit, want %d and %d",
-					marks, recipients, row.marks, row.recipients)
+			if recipients != row.recipients {
+				t.Fatalf("the server wrote %d recipients at the comment's commit, want %d", recipients, row.recipients)
 			}
 		})
 	}

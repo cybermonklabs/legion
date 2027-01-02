@@ -608,19 +608,15 @@ func TestACheckInChangeAndRemovalReachTheSameSessionsWithRecipientsAtCommit(t *t
 			} {
 				published(t, f, want.event)
 				var subjects []string
-				var marked bool
-				if err := f.Database.Pool.QueryRow(t.Context(), `
-					select published_destinations,
-					       exists (select from event_recipients_written where event_id = d.id)
-					from event_delivery d where id = $1`, want.event).Scan(&subjects, &marked); err != nil {
+				if err := f.Database.Pool.QueryRow(t.Context(), `select published_destinations from event_delivery where id = $1`, want.event).Scan(&subjects); err != nil {
 					t.Fatal(err)
 				}
 				var expected []string
 				for _, session := range want.sessions {
 					expected = append(expected, contracts.AgentTopicPrefix+session)
 				}
-				if !slices.Equal(subjects, expected) || marked != test.stored {
-					t.Errorf("event %d published to %v, marked %t, want %v, marked %t", want.event, subjects, marked, expected, test.stored)
+				if !slices.Equal(subjects, expected) {
+					t.Errorf("event %d published to %v, want %v", want.event, subjects, expected)
 				}
 				rows := storetest.ReadRecipientRows(t, f.Database, []int64{want.event})[want.event]
 				var sessions []string

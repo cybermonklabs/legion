@@ -47,12 +47,12 @@ func inBothRecordings(t *testing.T, test func(t *testing.T, f *testserver.Answer
 			t.Parallel()
 			f := testserver.NewAnswersFixtureServing(t, testserver.TestServerOptions{RecipientsByLookup: !atCommit})
 			test(t, f)
-			var marked bool
-			if err := f.Database.Pool.QueryRow(context.Background(), `select exists (select from event_recipients_written)`).Scan(&marked); err != nil {
-				t.Fatalf("read whether a write left a mark: %v", err)
+			var recorded bool
+			if err := f.Database.Pool.QueryRow(context.Background(), `select exists (select from event_recipients where at_commit)`).Scan(&recorded); err != nil {
+				t.Fatalf("read whether a write recorded a recipient: %v", err)
 			}
-			if marked != atCommit {
-				t.Fatalf("the writes left a mark=%t, want %t", marked, atCommit)
+			if recorded != atCommit {
+				t.Fatalf("the writes recorded a recipient at their commit: %t, want %t", recorded, atCommit)
 			}
 		})
 	}

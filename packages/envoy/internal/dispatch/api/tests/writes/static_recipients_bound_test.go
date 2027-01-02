@@ -505,15 +505,8 @@ func TestAnAnswerInADirectConversationRecordsNoRecipient(t *testing.T) {
 func boundEventOf(t *testing.T, database *store.Store, eventType, id string) int64 {
 	t.Helper()
 	var event int64
-	var marked bool
-	if err := database.Pool.QueryRow(context.Background(), `
-		select e.id, exists (select 1 from event_recipients_written w where w.event_id = e.id)
-		from events e where e.type = $1 and e.payload->>'id' = $2
-	`, eventType, id).Scan(&event, &marked); err != nil {
+	if err := database.Pool.QueryRow(context.Background(), `select id from events where type = $1 and payload->>'id' = $2`, eventType, id).Scan(&event); err != nil {
 		t.Fatalf("read the %s event of %s: %v", eventType, id, err)
-	}
-	if !marked {
-		t.Fatalf("the %s event %d holds no mark, want the write's", eventType, event)
 	}
 	return event
 }
