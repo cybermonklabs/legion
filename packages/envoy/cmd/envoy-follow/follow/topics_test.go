@@ -176,6 +176,9 @@ func TestTopicList_ARefusedTopicThatIsFollowedLaterIsRefusedNoMore(t *testing.T)
 	wantsReport(t, "after the refusal", l, []string{pushes}, map[string]string{team: "private project"})
 	l.takes(nativeclient.SessionNews{List: listOf(pushes, team)})
 	wantsReport(t, "once the topic is followed", l, []string{pushes, team}, nil)
+	wantsChanges(t, "once another copy has ended it", takes(l, nativeclient.SessionNews{
+		List: listOf(pushes), TakenOff: []nativeclient.TopicNotice{{Topic: team, Reason: changedElsewhere}},
+	}), "follow "+team)
 }
 
 func TestTopicList_AChangeThatTheLibraryMakesWaitsForItsAnswerToo(t *testing.T) {

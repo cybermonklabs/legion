@@ -38,8 +38,6 @@ func TestPresence_NamesTheCommitThatTheConnectionNames(t *testing.T) {
 	}
 }
 
-// refusesEach is a server that names the servers others to whoever connects, and lets nobody in. What a program shows
-// it comes on the channel.
 func refusesEach(t *testing.T, others ...string) (address string, shown chan string) {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
