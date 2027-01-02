@@ -112,7 +112,7 @@ func TestARepeatPastTheLeaseWaitsForTheBroadcastItRepeats(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(ctx, `lock table message_deliveries in share row exclusive mode`); err != nil {
+	if _, err := holder.Exec(ctx, `lock table comment_deliveries in share row exclusive mode`); err != nil {
 		t.Fatal(err)
 	}
 	releaseRead()
@@ -121,7 +121,7 @@ func TestARepeatPastTheLeaseWaitsForTheBroadcastItRepeats(t *testing.T) {
 	apitest.AwaitWaitersBehind(t, holder, 2, "the repeat to wait too", "the held deliveries", func() { firstWaits(); repeatWaits() })
 	var storing int
 	if err := holder.QueryRow(ctx, `select count(distinct pid) from pg_locks
-		where relation = 'messages'::regclass and mode = 'RowExclusiveLock' and granted
+		where relation = 'comments'::regclass and mode = 'RowExclusiveLock' and granted
 			and database = (select oid from pg_database where datname = current_database())`).Scan(&storing); err != nil {
 		t.Fatal(err)
 	}

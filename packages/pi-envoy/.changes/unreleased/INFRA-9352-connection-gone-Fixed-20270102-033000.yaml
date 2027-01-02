@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session whose connection for incoming messages is gone now says so in its log. After 60 seconds,
+  and every 10 minutes after that, a line names the session, the number of dials, how long ago the
+  last one began and why the last one failed. One more line says when the connection is back, how
+  long it was gone and how many dials that took. Before, the plugin dialed again without a word while
+  the session's registrations were still accepted. The agent is told nothing.
+time: 2027-01-02T03:30:00Z
+custom:
+  Issue: INFRA-9352

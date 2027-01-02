@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, expect, jest, test } from "bun:test";
-
+import { appKeymap } from "../../hooks/keymap";
 import { sendMade } from "../../lib/key-send";
 import { beginRead, endRead, FIRST_LOAD_CAP_MS, READS_QUIET_MS } from "../../lib/read-observation";
-import { appKeymap } from "./keymap";
 import {
   DOCUMENT_PLACE,
   HELD_KEYS_LINE,
@@ -902,22 +901,24 @@ test("a press on a button or a link in a read-only text ends the hold, and one o
   }
 });
 
-test("a browser's own modal dialog over a read-only text has its keys, which no listener of the page hears, and the hold goes on after it", () => {
+test("a modal layer with nothing in it to press, as a picture at full size over a read-only text, has its keys, and the hold goes on after it", () => {
   for (const close of ["Escape", "a click"]) {
     const root = editor('<p>Some text. <img alt="Plan"></p>');
     root.focus();
     turnReadOnly(root);
     pointAt(root.querySelector("img") ?? root);
-    const dialog = document.body.appendChild(document.createElement("dialog"));
-    dialog.showModal();
+    const layer = document.body.appendChild(document.createElement("div"));
+    layer.setAttribute("aria-modal", "true");
+    layer.tabIndex = -1;
+    const picture = layer.appendChild(document.createElement("img"));
+    layer.focus();
     for (const key of ["Escape", "Tab", "Enter", "2"]) {
-      expect(press(key), key).toEqual({ prevented: false, reached: false });
-      expect(press(key, {}, "keyup"), key).toEqual({ prevented: false, reached: false });
+      expect(press(key), key).toEqual(free);
+      expect(press(key, {}, "keyup"), key).toEqual(free);
     }
     expect(heldKeysNow(), "a key of the dialog's shows no line").toBeUndefined();
-    if (close === "a click") pointAt(dialog);
-    dialog.close();
-    dialog.remove();
+    if (close === "a click") pointAt(picture);
+    layer.remove();
     expect(press("2"), `after ${close}`).toEqual(held);
     expect(heldKeysNow()).toBeDefined();
     root.remove();

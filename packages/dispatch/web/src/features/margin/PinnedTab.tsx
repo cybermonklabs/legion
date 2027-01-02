@@ -1,12 +1,12 @@
+import type { DispatchEvent } from "@legion/contracts";
 import { type ReactNode, useRef } from "react";
-import type { DispatchEvent } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { Timestamp } from "../../components/list/age";
 import { PinButton } from "../../components/PinButton";
 import { QueryError } from "../../components/QueryError";
-import { useReadAgainFocus } from "../../components/read-again-focus";
 import { borderDefault, textMutedOnSurface } from "../../theme/shell-classes";
 import { EventBody, EventEditedMark, isAskEvent } from "../activity/EventBody";
+import { useReadAgainFocus } from "../doc/read-again-focus";
 import { AgentName } from "../refs/AgentName";
 import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
@@ -44,7 +44,6 @@ export function PinnedTab({
     attribute: "data-pinned-event",
     holder: root,
     readingAgain: eventsLoading,
-    rows: root,
   });
   return (
     <div className="pt-3 outline-none" {...focus} ref={root} tabIndex={-1}>

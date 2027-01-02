@@ -35,3 +35,9 @@ func ApplyOp(t *testing.T, handler http.Handler, artifactID string, op map[strin
 	t.Helper()
 	return EditDocument(t, handler, artifactID, map[string]any{"ops": []map[string]any{op}})
 }
+
+// ApplyOpFrom is ApplyOp with the precondition that the caller read.
+func ApplyOpFrom(t *testing.T, handler http.Handler, artifactID string, precondition map[string]string, op map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	return EditDocument(t, handler, artifactID, map[string]any{"ops": []map[string]any{op}, "precondition": precondition})
+}

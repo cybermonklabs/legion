@@ -23,6 +23,10 @@ const (
 // (natslevel.MayOffer).
 var levelOnePrivateWakes = contracts.PrivateSubject("*", contracts.LegionWakeSubject("*"))
 
+// levelFourRoleBarrier is the barrier of role mail in one stream, which no program publishes or reads: each
+// stream has a barrier of its own (RoleMailBarriers). The record of login level 4 denies it.
+const levelFourRoleBarrier = native.RoleMailboxPrefix + "hold.barrier"
+
 // levelFourWaitingItems are subjects that no program publishes or reads. The record of login level 4
 // denies them, and a release answers at a level only while it keeps each of the level's denies
 // (natslevel.MayOffer).
@@ -148,7 +152,7 @@ func protectedFamilies() []protectedFamily {
 		family(native.RoleMailboxPrefix+">", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
 		family(native.RoleMailboxPrefix+"*.*.*.>", writerRoleStorage, writerRoleMove),
 		family(native.RoleMailboxPrefix+"*."+roleCutoffs, writerRoleMove),
-		family(bus.RoleMailboxHoldBarrier, writerHeldOperator, writerStoreOperator),
+		family(levelFourRoleBarrier, writerHeldOperator, writerStoreOperator),
 		family(native.RoleMailboxPrefix+"*.hold.barrier", writerHeldOperator, writerStoreOperator),
 		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),
 		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),
@@ -163,7 +167,7 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+bus.RoleSuccessionBucket+".>", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.RoleOutcomesBucket+".>", writerRoleStorage, writerRoleMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.RoleGroupsBucket+".>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
-		family(kvSubjects+bus.RoleGroupsBucket+"_copy.>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
+		family(kvSubjects+bus.RoleGroupsCopyBucket+".>", writerRoleStorage, writerRoleMove, "Topology", writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.RoleGroupsBucket+".proof.pod_logins", writerRoleMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+native.TransfersBucket+".>", writerSessionMove, writerHeldOperator, writerStoreOperator),
 		family(kvSubjects+bus.PrivateProjectsBucket+".>", "Dispatch", writerHeldOperator, writerStoreOperator),
@@ -310,7 +314,7 @@ type Builder struct {
 }
 
 func Builders() []Builder {
-	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"}, []string{"fixture"}, "system:serviceaccount:fixture:daemon")
+	grants, err := Grants("ses_fixture", []string{"fixture"}, []string{"FIXTURE"}, []string{"fixture"}, "fixture", "system:serviceaccount:fixture:daemon")
 	if err != nil {
 		panic("natsgrant: Builders' own input is refused: " + err.Error())
 	}

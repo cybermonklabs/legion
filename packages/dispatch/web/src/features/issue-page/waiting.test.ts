@@ -245,6 +245,8 @@ const change: Comment = {
   },
   answers: null,
   artifact_id: spec.id,
+  direct_session_id: null,
+  broadcast_id: null,
   ask_id: null,
   author: { id: "alice", kind: "user" },
   body: "Say which pages this covers.",
@@ -281,7 +283,11 @@ function waitingOf(
     replies: undefined,
     viewer,
   })
-    .map((item) => `${item.kind}:${item.id}`)
+    .map((item) =>
+      item.kind === "decision"
+        ? `decision:${item.decision.document?.block_id}`
+        : `${item.kind}:${item.id}`
+    )
     .sort();
 }
 

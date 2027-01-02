@@ -34,6 +34,7 @@ type stagingWindowRecord struct {
 	// StagingChecks is the deployment's own list of the checks a staging commit must pass
 	// (--staging-check); nil is the default list, from the rules.
 	StagingChecks []string `json:"staging_checks,omitempty"`
+	CheckWait     string   `json:"check_wait,omitempty"`
 	// Rulesets is each ruleset of the repository on its branches as GitHub listed it at the read,
 	// with the versions of its history from the one in force at the window's start on
 	// (dayRulesets): the rules in force at each verdict. Nil is not read; RulesetsError names a read
@@ -94,6 +95,7 @@ var windowPushTypes = []string{"push", "force_push", "branch_creation"}
 func collectStagingWindow(ctx context.Context, c *apiClient, o options, w *stagingWindowRecord) error {
 	bot := suppliedBot(o)
 	w.Repo, w.RefPrefix, w.Actions, w.Bot, w.SharedCache, w.StagingChecks = o.repo, o.refPrefix, o.actions, &bot, o.sharedCache, o.stagingChecks
+	w.CheckWait = cmp.Or(o.checkWait, botCheckWait).String()
 	var err error
 	w.BuildStep, err = stagingWindowStep(o.actions, "", o.buildStep)
 	if err != nil {
@@ -455,7 +457,7 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 	verdicts := map[string]int{}
 	for _, s := range stagings {
 		checkWindowSettled(&out, s, w.Until)
-		checkWindowRepushes(&out, s)
+		checkWindowRepushes(&out, w, s)
 		verdicts[cmp.Or(s.Verdict, "in flight")]++
 	}
 	counts := []string{}
@@ -467,17 +469,168 @@ func checkStagingWindow(w *stagingWindowRecord, o options) result {
 	return out
 }
 
-// checkWindowRepushes leaves unread each push of staging s that another push followed: the bot
-// tested the commit again, and the journal does not record how the push ended, its cancel (the lost
-// work and when the bot stored it) and its run's completion. So whether the bot tested it again only
-// once its wait for the listed checks had ended (#20564 mergebot githubGroupTester.step), or for a
-// cause that needs no wait, is unread.
-func checkWindowRepushes(out *result, s *stagingRead) {
+// checkWindowRepushes judges each push of staging s that a later push followed by how the journal
+// says it ended. The bot tests the commit again only once it recorded the push's lost work, its
+// cancel (#20564 mergebot cancelStaging), so a push with no cancel leaves the cause unread. A lost
+// work that names a listed check absent or still running when the bot recorded it, as the bot read
+// the push's checks then (readListedChecks), is a check the bot waited for, and the bot records such
+// a check only once its wait ended (githubGroupTester.step, repushWait): before the earliest end of
+// that wait the bot tested the commit again too soon. A listed check that had ended, and any other
+// work (the run's start, a job, the run's end or a read that failed), is a cause that needs no wait.
+func checkWindowRepushes(out *result, w *stagingWindowRecord, s *stagingRead) {
 	for _, p := range s.Pushes {
-		if slices.ContainsFunc(s.Pushes, func(later stagingPushRead) bool { return later.N > p.N }) {
-			out.unread("the journal does not record how push %d of staging %s ended (its cancel and its completion), so why and when the bot tested its commit again is unread", p.N, s.ID)
+		if !slices.ContainsFunc(s.Pushes, func(later stagingPushRead) bool { return later.N > p.N }) {
+			continue
+		}
+		if p.Cancel == nil {
+			out.unread("the journal records no cancel of push %d of staging %s, so why the bot tested its commit again is unread", p.N, s.ID)
+			continue
+		}
+		run, checks := w.pushRun(s, p)
+		wait := w.repushWait(p, run)
+		again := fmt.Sprintf("the bot tested the commit of staging %s again after push %d", s.ID, p.N)
+		for _, lost := range p.Cancel.Works {
+			at := lost.ObservedAt
+			if wait.unread == "" && !at.Before(wait.late) {
+				continue
+			}
+			scope := windowPushScope(s, p, at)
+			scope.event = fmt.Sprintf("push %d's cancel", p.N)
+			reading, unread := w.listedAt(checks, s.SHA, scope)
+			waited := false
+			if unread == "" {
+				waited, unread = reading.waitedFor(lost.Work)
+			}
+			switch {
+			case unread != "":
+				out.unread("whether %s only once its wait for the listed checks ended is unread: it recorded %q as lost at %s, and whether that is a listed check it still waited for is unread: %s",
+					again, lost.Work, stamp(at), unread)
+			case !waited:
+			case wait.unread != "":
+				out.unread("whether %s only once its wait for listed check %s ended is unread: it recorded the check as lost at %s, and %s", again, lost.Work, stamp(at), wait.unread)
+			case at.Before(wait.early):
+				out.fail("%s before its wait for listed check %s ended: it recorded the check as lost at %s, and the wait ended %s", again, lost.Work, stamp(at), wait.ends)
+			default:
+				out.unread("whether %s only once its wait for listed check %s ended is unread: it recorded the check as lost at %s, and %s", again, lost.Work, stamp(at), wait.unsure)
+			}
 		}
 	}
+}
+
+// pushRun is GitHub's run of push p of staging s as the window read it, the run the journal names
+// on the push's branch, nil where the window holds none, and the checks read at the staging's
+// commit: the run's, or else those of another run of the commit, as the window reads the checks
+// once for each commit.
+func (w *stagingWindowRecord) pushRun(s *stagingRead, p stagingPushRead) (*windowRun, *stagingChecks) {
+	var run *windowRun
+	var checks *stagingChecks
+	for i := range w.Pushes {
+		for j := range w.Pushes[i].Runs {
+			r := &w.Pushes[i].Runs[j]
+			if p.Run != 0 && r.Run.ID == p.Run && w.Pushes[i].branch() == p.Ref {
+				run = r
+			}
+			if checks == nil && r.Run.HeadSHA == s.SHA {
+				checks = r.Checks
+			}
+		}
+	}
+	if run != nil && run.Checks != nil {
+		checks = run.Checks
+	}
+	return run, checks
+}
+
+// repushWait is when the bot's wait for a listed check of a push ended (#20564 mergebot
+// githubGroupTester.step): the bot records no check it waits for before early, and at or after late
+// the wait had ended. ends says how the wait ends at early, and unsure why its end between early and
+// late is unread; unread is why neither is known.
+type repushWait struct {
+	early, late          time.Time
+	ends, unsure, unread string
+}
+
+// repushWait is when the bot's wait for a listed check of push p ended, with run GitHub's run of
+// the push as the window read it. The wait ends twice the check wait after the run's completion:
+// the time the bot saw the run end (completed_at), or GitHub's end of the run, the completed run's
+// updated_at, where that is after the send and before that time. Where the journal records no
+// completion, the bot records a check it waits for only past the start grace and twice the check
+// wait after the send, for a run it did not see (mergebot.StagingRunGrace), or at the push's test
+// limit (githubRunLimit).
+func (w *stagingWindowRecord) repushWait(p stagingPushRead, run *windowRun) repushWait {
+	if w.CheckWait == "" {
+		return repushWait{unread: "the window record holds no check wait (--check-wait)"}
+	}
+	wait, err := parseCheckWait(w.CheckWait)
+	if err != nil {
+		return repushWait{unread: fmt.Sprintf("the recorded check wait %q: %v", w.CheckWait, err)}
+	}
+	waits := 2 * wait
+	var sent time.Time
+	if p.SentAt != nil {
+		sent = *p.SentAt
+	}
+	if p.CompletedAt != nil {
+		completed, why := *p.CompletedAt, ""
+		switch {
+		case run == nil:
+			why = fmt.Sprintf("the record holds no run %d on branch %s", p.Run, p.Ref)
+		case run.Run.Attempt != 1:
+			why = fmt.Sprintf("run %d's latest attempt is %d, so its updated_at may be a later attempt's", run.Run.ID, run.Run.Attempt)
+		case run.Run.Status != "completed" || run.Run.UpdatedAt.IsZero():
+			why = fmt.Sprintf("run %d is %q at the read, not completed", run.Run.ID, run.Run.Status)
+		case run.Run.UpdatedAt.After(sent) && run.Run.UpdatedAt.Before(completed):
+			completed = run.Run.UpdatedAt
+		}
+		if why == "" {
+			end := completed.Add(waits)
+			return repushWait{early: end, late: end, ends: fmt.Sprintf("at %s, %s after run %d completed at %s", stamp(end), waits, p.Run, stamp(completed))}
+		}
+		r := repushWait{late: p.CompletedAt.Add(waits), unsure: fmt.Sprintf(
+			"the journal records that the bot saw run %d end at %s; GitHub's end of the run, from which the bot waits where it is earlier, is unread: %s", p.Run, stamp(*p.CompletedAt), why)}
+		if p.SentAt != nil {
+			r.early = sent.Add(waits)
+			r.ends = fmt.Sprintf("no earlier than %s, %s after the push was sent at %s", stamp(r.early), waits, stamp(sent))
+		}
+		return r
+	}
+	if p.SentAt == nil {
+		return repushWait{unread: fmt.Sprintf("the journal records neither the send of push %d nor the completion of its run", p.N)}
+	}
+	unseen := mergebot.StagingRunGrace + waits
+	r := repushWait{early: sent.Add(unseen), late: sent.Add(mergebot.StagingStallAfter + mergebot.StagingRunWait)}
+	r.ends = fmt.Sprintf("no earlier than %s, %s after the push was sent at %s, as the journal records no completion of its run", stamp(r.early), unseen, stamp(sent))
+	r.unsure = fmt.Sprintf("the journal records no completion of the push's run, so the bot waited to %s if it did not see the run, or to the push's test limit at %s", stamp(r.early), stamp(r.late))
+	return r
+}
+
+// windowPushScope is the scope of the checks of push p of staging s at t as the bot read them then
+// (#20564 mergebot.readPushChecks): where an earlier push of s tested the same commit, those of p
+// alone, by its branch and the time it was intended.
+func windowPushScope(s *stagingRead, p stagingPushRead, t time.Time) checksScope {
+	scope := checksScope{at: t}
+	if slices.ContainsFunc(s.Pushes, func(earlier stagingPushRead) bool { return earlier.N < p.N }) {
+		scope.branch, scope.since = p.Ref, p.IntendedAt
+		if scope.since.IsZero() && p.SentAt != nil {
+			scope.since = *p.SentAt
+		}
+	}
+	return scope
+}
+
+// listedAt reads the checks of the staging's list at sha (readListedChecks) under the rules in
+// force at the scope's time (rulesAt), or gives why those rules are unread.
+func (w *stagingWindowRecord) listedAt(checks *stagingChecks, sha string, scope checksScope) (listedReading, string) {
+	if checks != nil && checks.ReadError == "" && checks.Rules != nil {
+		rules, why := w.rulesAt(checks.Rules, checks.Branch, scope.at)
+		if why != "" {
+			return listedReading{}, why
+		}
+		atTime := *checks
+		atTime.Rules = rules
+		checks = &atTime
+	}
+	return readListedChecks(checks, w.StagingChecks, sha, scope), ""
 }
 
 func checkWindowPush(out *result, p windowPush, at windowJournalPush, bot runActor, workflow string, actions stagingConfig, buildStep string, required bool, w *stagingWindowRecord) int {
@@ -661,9 +814,11 @@ func checkWindowRun(out *result, p windowPush, r windowRun, at windowJournalPush
 
 // checkWindowVerdict compares the verdict the bot's journal records for staging s with the verdict
 // of spec R21 at the commit of run id, the run of push the staging ended on: the checks of the list
-// at that commit as they stood at the journal's time of the verdict, the staging's ended_at, under
-// the rules in force then (rulesAt), and, where the staging pushed more than once, those of push
-// (readListedChecks), not the run's conclusion or its verdict job's. The bot gives a run's verdict only once no listed check is one
+// at that commit as they stood at the journal's time of the verdict, under the rules in force then
+// (rulesAt), and, where the staging pushed more than once, those of push (readListedChecks), not
+// the run's conclusion or its verdict job's. The time of a passed or lands verdict is tested_at,
+// when the bot stored it: in land mode the end of the landing sets ended_at. The time of any other
+// verdict is ended_at. The bot gives a run's verdict only once no listed check is one
 // it waits for, absent or still running (#20564 mergebot githubGroupTester.step). A passed staging
 // needs each of them to pass and one to succeed. Any other verdict a run gives (lands, leaves,
 // splits or unknown) is a failure of the group, and needs one of them to fail: one that ended with
@@ -679,28 +834,19 @@ func checkWindowVerdict(out *result, w *stagingWindowRecord, s *stagingRead, pus
 			out.unread("the verdict of staging %s is unread at run %d's commit: %s", s.ID, id, reason)
 		}
 	}
-	if s.EndedAt == nil {
-		unread("the journal records no time of the verdict")
+	verdictAt, what := s.EndedAt, "the journal records no time of the verdict"
+	if v := mergebot.StagingVerdict(s.Verdict); v == mergebot.StagingPassed || v == mergebot.StagingLands {
+		verdictAt, what = s.TestedAt, "the journal records no time of the pass (tested_at)"
+	}
+	if verdictAt == nil {
+		unread(what)
 		return
 	}
-	scope := checksScope{at: *s.EndedAt}
-	if len(s.Pushes) >= 2 {
-		scope.branch, scope.since = push.Ref, push.IntendedAt
-		if scope.since.IsZero() && push.SentAt != nil {
-			scope.since = *push.SentAt
-		}
+	listed, why := w.listedAt(checks, sha, windowPushScope(s, push, *verdictAt))
+	if why != "" {
+		unread(why)
+		return
 	}
-	if checks != nil && checks.ReadError == "" && checks.Rules != nil {
-		rules, why := w.rulesAt(checks.Rules, checks.Branch, *s.EndedAt)
-		if why != "" {
-			unread(why)
-			return
-		}
-		atVerdict := *checks
-		atVerdict.Rules = rules
-		checks = &atVerdict
-	}
-	listed := readListedChecks(checks, w.StagingChecks, sha, scope)
 	passed := mergebot.StagingVerdict(s.Verdict) == mergebot.StagingPassed
 	failed, noPass := listed.of(listedFailed), listed.of(listedNoPass)
 	waiting, unreadLines := listed.of(listedAbsent, listedRunning), listed.of(listedUnread)

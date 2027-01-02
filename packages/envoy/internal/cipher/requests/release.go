@@ -26,6 +26,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -170,11 +171,13 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 //
 // What the command does not hold is what loggedCommand redacts (redact.go): each value this
 // release handed out of eight bytes or more, each string of eight bytes or more inside a stored
-// JSON value, each token inside a minted document, each airlock placeholder, and every credential
-// of a form of credentialform, whatever its source. A secret that is none of these — a
-// value from another store, a password typed in, a token of a shape not listed — is logged as
-// the session typed it. A session passes its secrets in the command's environment, as the exec
-// form does, and never on its command line.
+// JSON value, each token inside a minted document, each airlock placeholder, every credential of a
+// form of credentialform or that the detector finds (credentials.Spans), whatever its source, the
+// argument a curl reads as a cookie, a password, a proxy, a client certificate, a passphrase or a
+// bearer token, and the last word of an argument the cut may have ended. A secret that is none of
+// these — a value from another store, a password typed in, a token neither has a rule for — is
+// logged as the session typed it. A session passes its secrets in the command's environment, as
+// the exec form does, and never on its command line.
 const ReleasedMessage = "broker: released a grant"
 
 // ReleaseCall is what a session says of one release of its grant (Values): the command the
@@ -183,15 +186,20 @@ const ReleasedMessage = "broker: released a grant"
 // names it holds a live grant of gets that grant back (reuseLiveGrant) and its new reason goes
 // into no request row. A client from before either field sends neither.
 //
-// A route that has checked its caller before the release says so here, so that a release that waited
-// makes that check again with its own (auditGrantUsed): CheckedAt is no later than the start of that
-// check, by Machine.Clock's time, and Recheck makes it again for operator, the person the session's
-// enrollment names, "" for none. Both are zero for a caller that checked nothing.
+// Checked is the check that the route made of its caller before the release, nil for none.
 type ReleaseCall struct {
-	Command   []string
-	Reason    string
-	CheckedAt time.Time
-	Recheck   func(ctx context.Context, operator string) error
+	Command []string
+	Reason  string
+	Checked *CallerCheck
+}
+
+// CallerCheck is a check that a route made of its caller before a release, which a release that
+// waited makes again with its own (auditGrantUsed). Began is no later than the check's start, by
+// Machine.Clock's time. Again makes it for operator, the person the session's enrollment names, ""
+// for none.
+type CallerCheck struct {
+	Began time.Time
+	Again func(ctx context.Context, operator string) error
 }
 
 // releaseCheck is the whole check a release made before its reads: when it began, and how the
@@ -742,16 +750,17 @@ func releasedNames(read []releasedName) []string {
 // or moves the grant waits on before it commits: a revoke and an adoption update the row, and
 // every end of the enrollment holding it takes the row (enroll's endEnrollment). Only then does a
 // statement of its own read that the grant is unrevoked, unexpired and still held by the
-// enrollment checkRelease read, and that the enrollment is unrevoked and its lease live
-// (enrollment_lease_live). So a revoke, an end of the enrollment or an adoption that committed
-// during the reads, or that commits while the lock is waited on, and a lease that lapsed during the
-// reads, answers ErrGrantNotLive and writes no row, and the caller gives back what it minted; a
-// writer that comes after the lock waits for this commit. enrollment_lease_live measures the lease
-// from now(), the transaction's start, so a lease that lapses only during the lock wait is not
-// caught. The grant's expiry is compared with clock_timestamp(), the statement's own moment, so a
-// grant that expires while the lock is waited on is not released. It locks no enrollment row: an
-// end of a claim's pod hands what it held to a live pod of the claim that no other transaction
-// holds (enroll's handOver), and a pod in the middle of a release must stay one it can hand to.
+// enrollment checkRelease read, and that the enrollment is unrevoked, its lease live
+// (enrollment_lease_live) and no stored end takes it (enroll.EndTakes). So a revoke, an end of the
+// enrollment or an adoption that committed during the reads, or that commits while the lock is
+// waited on, and a lease that lapsed during the reads, answers ErrGrantNotLive and writes no row,
+// and the caller gives back what it minted; a writer that comes after the lock waits for this
+// commit. enrollment_lease_live measures the lease from now(), the transaction's start, so a lease
+// that lapses only during the lock wait is not caught. The grant's expiry is compared with
+// clock_timestamp(), the statement's own moment, so a grant that expires while the lock is waited
+// on is not released. It locks no enrollment row: an end of a claim's pod hands what it held to a
+// live pod of the claim that no other transaction holds (enroll's handOver), and a pod in the
+// middle of a release must stay one it can hand to.
 // The line follows the commit, so a release whose row or commit failed logs nothing.
 //
 // What the transaction reads does not say whether the person still sees the grant's projects, has
@@ -796,6 +805,30 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	}
 }
 
+// lockHeldGrant holds grant grantID for share until tx, which is READ COMMITTED, ends, and answers
+// ErrGrantNotLive unless the grant is live and the live enrollment enrollmentID holds it then. Each writer
+// that ends or moves the grant waits for tx. The end of a pod or an account takes the placeholders away without
+// that wait, so a stored one counts here at once (enroll.EndTakes).
+func (m *Machine) lockHeldGrant(ctx context.Context, tx pgx.Tx, grantID, enrollmentID string) error {
+	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
+		return err
+	}
+	var live bool
+	err := tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
+			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
+		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, enrollmentID).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		return ErrGrantNotLive
+	}
+	if err != nil {
+		return err
+	}
+	if ended, err := enroll.EndTakes(ctx, tx, m.Subjects, enrollmentID); err != nil || ended {
+		return cmp.Or(err, ErrGrantNotLive)
+	}
+	return nil
+}
+
 // commitGrantUsed is auditGrantUsed's transaction, which writes detail as the grant.used row and
 // answers errCheckAged, with nothing written, where the release's check began too long before the
 // commit.
@@ -816,17 +849,7 @@ func (m *Machine) commitGrantUsed(ctx context.Context, grantID string, checked g
 	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
 		return tx.finish(ctx, err)
 	}
-	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
-		return err
-	}
-	var live bool
-	err = tx.QueryRow(ctx, `select g.enrollment_id=e.id and g.revoked_at is null and (g.expires_at is null or g.expires_at > clock_timestamp())
-			and e.revoked_at is null and enrollment_lease_live(e.lease_expires_at)
-		from grants g, enrollments e where g.id=$1 and e.id=$2`, grantID, checked.enrollmentID).Scan(&live)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
-		return ErrGrantNotLive
-	}
-	if err != nil {
+	if err := m.lockHeldGrant(ctx, tx.Tx, grantID, checked.enrollmentID); err != nil {
 		return err
 	}
 	for _, released := range read {

@@ -37,7 +37,7 @@ import (
 // fixturePrincipal normalizes fixture enrollment data for a direct request-machine call.
 func fixturePrincipal(t *testing.T, m *requests.Machine, enrollmentID string) requests.SessionPrincipal {
 	t.Helper()
-	row, _, err := (&enroll.Service{Store: m.Store}).Lookup(t.Context(), enrollmentID)
+	row, _, err := (&enroll.Service{Store: m.Store, Subjects: m.Subjects}).Lookup(t.Context(), enrollmentID)
 	if err != nil {
 		t.Fatalf("read the fixture enrollment: %v", err)
 	}

@@ -110,18 +110,10 @@ func shownTurnRefusal(r *http.Request, refused *store.TurnRefusedError) *store.T
 	return &shown
 }
 
-// indexedBytes is how many bytes of a value each index holds however little they compress. An index
-// row takes 2,704 bytes of a value once it has compressed it, so only the write of a longer value
-// finds out whether its index holds it.
 const indexedBytes = 2500
 
-// recipientBytes is indexedBytes for the session id of a direct message. Its index holds the
-// author's login in the same row, an email address of at most 254 bytes.
 const recipientBytes = 2000
 
-// longValueOf names the value of the request that an index may refuse, since PostgreSQL names the
-// index only for a row of less than 8,192 bytes. human says the caller is a person, whose write
-// stores no actor of the body.
 func longValueOf(pattern string, path PathValues, body any, human bool) *longValue {
 	if actor := bodyField[*model.Actor](body, "Actor"); !human && actor != nil && len(actor.ID) > indexedBytes {
 		return &longValue{Name: "actor.id", Code: apicode.ActorKind}
@@ -149,9 +141,6 @@ func longValueOf(pattern string, path PathValues, body any, human bool) *longVal
 	return nil
 }
 
-// longInLowerCase says that value may take more than indexedBytes in an index of lower(value).
-// PostgreSQL's lower() makes three bytes of a few letters of two, and five under Lithuanian rules.
-// Which letters depends on the database's collation, so strings.ToLower does not give the length.
 func longInLowerCase(value string) bool {
 	size := len(value)
 	if strings.ContainsFunc(value, func(letter rune) bool { return letter > unicode.MaxASCII }) {
@@ -265,7 +254,7 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	if errors.As(err, &deleted) {
 		w.Header().Set("Cache-Control", "no-store")
 		WriteBody(w, r, apicode.ArtifactDeleted, 0, func(name string) any {
-			return deleted.body(name)
+			return deleted.Body(name)
 		})
 		return
 	}
@@ -487,9 +476,13 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.EarlierPageRefused, docs.EarlierPageRefusedMessage)
 		return
 	}
-	var notRead *docs.DeleteCountNotReadError
+	if errors.Is(err, docs.ErrEarlierPageCountNotRead) {
+		WriteError(w, r, apicode.EarlierPageRefused, docs.EarlierPageCountNotReadMessage)
+		return
+	}
+	var notRead docs.DeleteCountNotReadError
 	if errors.As(err, &notRead) {
-		WriteError(w, r, apicode.DeleteCountNotRead, notRead.Message())
+		WriteError(w, r, apicode.DeleteCountNotRead, notRead.Error())
 		return
 	}
 	if errors.Is(err, docs.ErrDocumentDeletedSinceRead) {
@@ -519,10 +512,25 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 	}
 }
 
+type errorSiteKey struct{}
+
+// WithErrorSite is ctx with site as the place that the server's error line names, for an error that
+// the server writes once no frame of its handler is left on the stack.
+func WithErrorSite(ctx context.Context, site string) context.Context {
+	return context.WithValue(ctx, errorSiteKey{}, site)
+}
+
 func (s *Server) LogHandlerError(r *http.Request, level slog.Level, message string, err error, args ...any) {
 	args = append(args, "error", docs.LoggedFault(err))
-	if frame, ok := apirefusal.CallerFrame(); ok {
-		args = append(args, "site", handlerSite(frame))
+	site := ""
+	if r != nil {
+		site, _ = r.Context().Value(errorSiteKey{}).(string)
+	}
+	if frame, ok := apirefusal.CallerFrame(); site == "" && ok {
+		site = handlerSite(frame)
+	}
+	if site != "" {
+		args = append(args, "site", site)
 	}
 	if r != nil {
 		if route := accesslog.RouteOf(r.Context()); route != "" {
@@ -540,7 +548,6 @@ func init() {
 		writeSignInUnavailable,
 		WriteSignInRefusal,
 		(*Server).WriteEnvoyError,
-		(*Server).WriteMissingMessage,
 		(*Server).RefuseKeyed,
 		RecoverableWrite[StatusChangeRecovery].refuseKeyed,
 		RefusalConversionFields,
@@ -549,6 +556,14 @@ func init() {
 		writeErrorAt,
 		WriteBody,
 		writeNodeRefusal,
+		UnreadableBody,
+		ReadBounded,
+		ReadJSONBodyAllowingNUL,
+		ReadJSONBody,
+		DecodeJSONWithin,
+		DecodeJSONBody,
+		DecodeJSON,
+		(*Server).DecodeOptionalJSON,
 	)
 }
 

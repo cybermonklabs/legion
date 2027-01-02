@@ -53,10 +53,10 @@ func TestAQueryOfConditionsAloneReadsEachKindsNewestMatchesAndStops(t *testing.T
 
 	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	issuesAndComments, _ := search.ParseSearchKindsForTest([]string{"issue", "comment"})
-	for _, parameters := range []searchkit.SearchParametersForTest{
-		*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "the -ferry", Limit: searchkit.SearchDefaultLimitForTest}),
-		*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "-ferry", Kinds: comments, Limit: searchkit.SearchDefaultLimitForTest}),
-		*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "the -ferry", Project: "RNEWEST", Kinds: issuesAndComments, Limit: searchkit.SearchDefaultLimitForTest}),
+	for _, parameters := range []searchkit.SearchParameters{
+		*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "the -ferry", Limit: searchkit.SearchDefaultLimit}),
+		*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "-ferry", Kinds: comments, Limit: searchkit.SearchDefaultLimit}),
+		*searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "the -ferry", Project: "RNEWEST", Kinds: issuesAndComments, Limit: searchkit.SearchDefaultLimit}),
 	} {
 		(*searchkit.SearchParametersViewerForTest(&parameters)) = apitest.EveryProjectViewer
 		asked := "every kind"
@@ -114,7 +114,7 @@ func TestTheNewestItemsOfAnAuthorPassNoNewerItemOfTheOthers(t *testing.T) {
 	}
 	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "-ferry", Author: "bob", Kinds: comments,
-		Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+		Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer})
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +163,7 @@ func TestASearchSinceADateReadsNoItemFromBeforeIt(t *testing.T) {
 	for _, author := range []string{"", "alice"} {
 		name := fmt.Sprintf("-ferry of the author %q since the start", author)
 		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "-ferry", Author: author, Since: &start, Kinds: comments,
-			Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+			Limit: searchkit.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer})
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {
 			t.Fatal(err)
@@ -193,14 +193,14 @@ func TestASearchSinceADateReadsNoItemFromBeforeIt(t *testing.T) {
 	}
 }
 
-func requireCountSinceStart(t *testing.T, ctx context.Context, database *store.Store, name string, parameters searchkit.SearchParametersForTest, since int) {
+func requireCountSinceStart(t *testing.T, ctx context.Context, database *store.Store, name string, parameters searchkit.SearchParameters, since int) {
 	t.Helper()
 	const ofTheColumn = "\n     and ($6::timestamptz is null or s.kind = 'issue' or s.written_at >= $6)"
 	count := searchkit.SearchParametersBm25CountForTest(parameters)
 	if !strings.Contains(count, ofTheColumn) {
 		t.Fatalf("%s tests the start date nowhere as %q:\n%s", name, ofTheColumn, count)
 	}
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngine(ctx, database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -214,30 +214,27 @@ func requireCountSinceStart(t *testing.T, ctx context.Context, database *store.S
 
 func requireConditionsReadBounded(tb testing.TB, name string, plan json.RawMessage, answered int) {
 	tb.Helper()
-	var items, tests float64
+	var items float64
 	for _, read := range explaintest.ScanReads(tb, plan) {
-		switch read.Relation {
-		case "search_items":
+		if read.Relation == "search_items" {
 			items += read.RowsRead
-		case "graph_nodes":
-			tests += read.Node.Loops
 		}
 	}
 	root := explaintest.Nodes(tb, plan)[0]
-	tb.Logf("%s answered %d rows, read %.0f rows of search_items, tested visibility %.0f times, %.0f shared buffers",
-		name, answered, items, tests, root.SharedHitBlocks+root.SharedReadBlocks)
+	tb.Logf("%s answered %d rows, read %.0f rows of search_items, %.0f shared buffers",
+		name, answered, items, root.SharedHitBlocks+root.SharedReadBlocks)
 	bound := float64(searchConditionsReadBound * answered)
 	switch {
-	case answered == 0 || items < float64(answered) || tests < float64(answered):
-		tb.Errorf("%s answered %d rows, read %.0f rows of search_items and tested visibility %.0f times, so the plan is no read of its answer:\n%s",
-			name, answered, items, tests, explaintest.Outline(tb, plan))
-	case items > bound || tests > bound:
-		tb.Errorf("%s read %.0f rows of search_items and tested the reader's visibility %.0f times for the %d rows it answered; want at most %.0f of each:\n%s",
-			name, items, tests, answered, bound, explaintest.Outline(tb, plan))
+	case answered == 0 || items < float64(answered):
+		tb.Errorf("%s answered %d rows and read %.0f rows of search_items, so the plan is no read of its answer:\n%s",
+			name, answered, items, explaintest.Outline(tb, plan))
+	case items > bound:
+		tb.Errorf("%s read and tested %.0f rows of search_items for the %d rows it answered; want at most %.0f:\n%s",
+			name, items, answered, bound, explaintest.Outline(tb, plan))
 	}
 }
 
-func numberedNewestRead(parameters searchkit.SearchParametersForTest, engine searchkit.SearchEngineForTest) (string, []any) {
+func numberedNewestRead(parameters searchkit.SearchParameters, engine searchkit.SearchEngineForTest) (string, []any) {
 	window := searchkit.SearchSinceForTest
 	if (*searchkit.SearchParametersUntilForTest(&parameters)) != nil {
 		window = searchkit.SearchUntilForTest
@@ -255,7 +252,7 @@ func numberedNewestRead(parameters searchkit.SearchParametersForTest, engine sea
 		arguments
 }
 
-func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest,
+func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters,
 	settings []string, use func(tx pgx.Tx, read string, arguments []any)) {
 	t.Helper()
 	apitest.DrainSearchItems(t, ctx, database)
@@ -264,7 +261,7 @@ func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.S
 		t.Fatalf("begin the control's transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
-	engine, err := searchkit.ReadSearchEngineForTest(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
+	engine, err := searchkit.ReadSearchEngine(ctx, tx, (*searchkit.SearchParametersTextForTest(&parameters)))
 	if err != nil {
 		t.Fatalf("read %q: %v", (*searchkit.SearchParametersTextForTest(&parameters)), err)
 	}
@@ -277,7 +274,7 @@ func withNumberedNewestRead(t testing.TB, ctx context.Context, database *store.S
 	use(tx, read, arguments)
 }
 
-func numberedNewestPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParametersForTest, settings ...string) json.RawMessage {
+func numberedNewestPlan(t testing.TB, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters, settings ...string) json.RawMessage {
 	t.Helper()
 	var plan json.RawMessage
 	withNumberedNewestRead(t, ctx, database, parameters, settings, func(tx pgx.Tx, read string, arguments []any) {

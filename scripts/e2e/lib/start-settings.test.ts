@@ -2650,11 +2650,12 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE. dispatch-identity.sh's dispatch_identity_audience, dispatch_identity_principal and dispatch_identity_start's token_file supply an audience, a service-account name and the output token-file path. dispatch-delivery-intents.sh gives dispatch_identity_start three more in that form, for the listener, Dispatch and the role service at NATS. start_process in rig.sh runs these command words.",
+        why: "The dev OIDC issuer's --token receives AUDIENCE=PRINCIPAL=TOKEN_FILE. dispatch-identity.sh's dispatch_identity_audience, dispatch_identity_principal and dispatch_identity_start's token_file supply an audience, a service-account name and the output token-file path. dispatch-delivery-intents.sh gives dispatch_identity_start four more in that form, for both listeners, Dispatch and the role service at NATS. start_process in rig.sh runs these command words.",
         refused: [
           'scripts/e2e/envoy-session-delivery.sh:1150: isolated_exec "${dispatch_identity_audience}=${dispatch_identity_principal}=${identity_token_file}": a setting whose name is a variable, known only at run time',
           ...[
             "$dispatch_identity_principal=$work/dispatch-nats-token",
+            "$dispatch_listener_account=$work/dispatch-listener-nats-token",
             "$listener_account=$work/listener-nats-token",
             "$role_service_account=$work/role-service-nats-token",
           ].map(
@@ -2662,8 +2663,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
               `scripts/e2e/dispatch-delivery-intents.sh:325: dispatch_identity_start "$nats_audience=${token}": a setting whose name is a variable, known only at run time`
           ),
           'scripts/e2e/lib/dispatch-identity.sh:18: start_process "$dispatch_identity_audience=$dispatch_identity_principal=$token_file": a setting whose name is a variable, known only at run time',
-          'scripts/e2e/lib/dispatch-identity.sh:18: "$@": an array whose words come at run time, from "$nats_audience=$dispatch_identity_principal=$work/dispatch-nats-token" "$nats_audience=$listener_account=$work/listener-nats-token" "$nats_audience=$role_service_account=$work/role-service-nats-token"',
-          'scripts/e2e/lib/rig.sh:299: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file" "$nats_audience=$dispatch_identity_principal=$work/dispatch-nats-token" "$nats_audience=$listener_account=$work/listener-nats-token" "$nats_audience=$role_service_account=$work/role-service-nats-token"',
+          'scripts/e2e/lib/dispatch-identity.sh:18: "$@": an array whose words come at run time, from "$nats_audience=$dispatch_identity_principal=$work/dispatch-nats-token" "$nats_audience=$dispatch_listener_account=$work/dispatch-listener-nats-token" "$nats_audience=$listener_account=$work/listener-nats-token" "$nats_audience=$role_service_account=$work/role-service-nats-token"',
+          'scripts/e2e/lib/rig.sh:299: "$@": an array whose words come at run time, from "$dispatch_identity_audience=$dispatch_identity_principal=$token_file" "$nats_audience=$dispatch_identity_principal=$work/dispatch-nats-token" "$nats_audience=$dispatch_listener_account=$work/dispatch-listener-nats-token" "$nats_audience=$listener_account=$work/listener-nats-token" "$nats_audience=$role_service_account=$work/role-service-nats-token"',
         ],
       },
       {
@@ -2917,7 +2918,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
   // script file there to name that path by.
   // daemon-go-job.sh's retry runs the command its callers write: kubectl, daemon_go_gcloud or
   // daemon_go_io.
-  // rig.sh's start_process runs "$bun_bin" for dispatch-broker.sh's dispatch_broker_start.
+  // rig.sh's start_process runs "$bun_bin" for tmux-proof.sh's start_dispatch_github.
   // rig.sh's pinned_bun prints it only after checking that it is an absolute executable path.
   // tmux-proof.sh's scenario runs the one check function each of its callers' calls names, after
   // `--`; every call names a function of the calling script or of a library it sources, and none names `source` or `.`.
@@ -2934,7 +2935,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
           "scripts/e2e/lib/pinned-toolchain.sh:20: . .github/scripts/ci-tools.sh: a relative path reads the working directory",
           'scripts/e2e/lib/rig.sh:265: "$@" </dev/null >>"$evidence/logs/$name.log" 2>&1 &: its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/host-tools.sh:40: "$program" which "${candidate##*/}" 2>/dev/null: its name may be `source`: a command substitution this scan does not run',
-          'scripts/e2e/lib/tmux-proof.sh:501: "$@": its name may be `source`: the arguments here are not known',
+          'scripts/e2e/lib/tmux-proof.sh:525: "$@": its name may be `source`: the arguments here are not known',
+          'scripts/e2e/lib/tmux-proof.sh:326: "$bun_bin" "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \\ --listener "http://127.0.0.1:$port_listener" --secret-file "$work/github-webhook-secret" --log "$evidence/relay.jsonl": its name may be `source`: a command substitution this scan does not run',
           'scripts/e2e/lib/docker-call.sh:158: trap -- "${handler//"\'\\\'\'"/"\'"}" "$sig": a trap\'s text this scan does not know may source a library; ${handler…} transforms its value in a way this scan does not follow',
           'scripts/e2e/lib/hawk-token.sh:69: "$flock" "$lock": its name may be `source`: $flock holds nothing known here',
           'scripts/e2e/daemon-dispatch-skew-build.sh:22: "$git" rev-parse --local-env-vars: its name may be `source`: a command substitution this scan does not run',

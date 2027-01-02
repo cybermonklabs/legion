@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The Dispatch milestone contract carries ordered issue members with their visible details,
+  milestone, issue and ask waits with visible ask details, and an expected delivery time with
+  its first estimate, recording time and writer.
+time: 2027-01-02T00:08:53Z
+custom:
+  Issue: INFRA-10248

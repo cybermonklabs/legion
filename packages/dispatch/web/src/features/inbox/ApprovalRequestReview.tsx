@@ -4,7 +4,6 @@ import { type ReactNode, useRef } from "react";
 import { Link } from "react-router-dom";
 import { ApiError, answerAskRequest, isSpecFormRefusal, type WriteMethod } from "../../api/client";
 import { artifactQueryOptions } from "../../api/queries";
-import { useDrawnThroughOwnAnswer } from "../../components/list-pane/own-send-landing";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { StripMeasure } from "../../components/strip-measure";
@@ -46,7 +45,7 @@ import {
 import { LateStatus } from "../writes/LateStatus";
 import { readAfterRefusal, useAskSubmitGuard } from "../writes/second-press";
 import { type KeptEnding, keptNote } from "../writes/useKeyedWrite";
-import { useWrites } from "../writes/write-store";
+import { useWrites } from "../writes/useWrites";
 import { stillSendingText } from "../writes/write-words";
 import { DocumentName } from "./ApprovalDocumentPicks";
 import { answerAskInput, keptAnswerText, versionItNamed } from "./answer-ask";
@@ -55,6 +54,7 @@ import { answerFormOf } from "./answer-form-element";
 import type { AskPress } from "./ask-writes";
 import { drawnVersions } from "./held-press-words";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
+import { useDrawnThroughOwnAnswer } from "./own-send-forms";
 import { ownerReadKeys } from "./owner-reads";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 

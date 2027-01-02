@@ -445,7 +445,7 @@ const (
 	rollingSuccessorApplication = "dispatch-rolling-successor"
 )
 
-var rollingQuietLeases = []string{docs.BlockIndexLease, docs.RefsFormsLease, docs.EditNoticesLease}
+var rollingQuietLeases = []string{docs.BlockIndexLease, docs.ObjectNodesLease, docs.RefsFormsLease, docs.EditNoticesLease}
 
 func holdLeases(t *testing.T, database *store.Store, names ...string) (release func()) {
 	t.Helper()

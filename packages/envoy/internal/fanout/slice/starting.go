@@ -78,8 +78,10 @@ func (s *session) starting() *starting {
 	return s.starts[0]
 }
 
-func (s *session) servedIn(change uint64) bool {
-	return s.row.Copy != 0 && s.row.Change == change && (!s.row.Gap || s.row.LogSeq != 0)
+// servedIn says whether a copy proves that the session's start in the stay change was copied. One from before a
+// recovery of the mailboxes does not: the copies behind it can be lost.
+func (c *core) servedIn(s *session, change uint64) bool {
+	return s.row.Copy > c.stores.Mailboxes.StreamThrough && s.row.Change == change && (!s.row.Gap || s.row.LogSeq != 0)
 }
 
 func (c *core) takeStart(s *session) {
@@ -97,7 +99,7 @@ func (c *core) takeStart(s *session) {
 	switch {
 	case st.moved() && s.row.FromChange != entry.Change:
 		c.askMove(s, st)
-	case st.moved() || s.servedIn(entry.Change) || b != nil && b.mark.ListWriteID == entry.WriteID && b.mark.Reason == native.FanoutBehindMailWaited:
+	case st.moved() || c.servedIn(s, entry.Change) || b != nil && b.mark.ListWriteID == entry.WriteID && b.mark.Reason == native.FanoutBehindMailWaited:
 		c.endStart(s)
 	default:
 		c.askWaiting(s, st)
@@ -129,7 +131,7 @@ func (c *core) markMove(s *session, st *starting, first uint64) {
 		start = 0
 	}
 	at := max(min(start+1, st.list.Entry.Seq), first)
-	if (!known || start+1 < first) && !s.servedIn(st.list.Entry.Change) && c.tellBeforeMark(s, st, at, first-1) {
+	if (!known || start+1 < first) && !c.servedIn(s, st.list.Entry.Change) && c.tellBeforeMark(s, st, at, first-1) {
 		return
 	}
 	c.markStart(s, st, at, nil)
@@ -181,6 +183,7 @@ func (c *core) markStart(s *session, st *starting, from uint64, counts *native.F
 	if _, err := mark.Encode(); err != nil {
 		slog.ErrorContext(c.ctx, "fanout: a session's start cannot be marked and holds its slice's place",
 			"slice", c.cfg.Slice, "session", s.name, "log_seq", from, "error", err)
+		c.r.count.formsRefused.Add(1)
 		return
 	}
 	for i := range s.lists {
@@ -218,7 +221,7 @@ func (c *core) startWaits(s *session) bool {
 		return true
 	}
 	b.compared = true
-	if s.servedIn(b.mark.Change) {
+	if c.servedIn(s, b.mark.Change) {
 		return false
 	}
 	c.compareWaiting(s, b)
@@ -270,6 +273,7 @@ func (c *core) endStart(s *session) {
 		}
 	}
 	c.takeStart(s)
+	c.endServed(s)
 	c.send(s)
 }
 

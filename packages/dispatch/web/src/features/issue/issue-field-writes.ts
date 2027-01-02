@@ -1,3 +1,4 @@
+import type { Issue, IssuePriority } from "@legion/contracts";
 import {
   type Mutation,
   matchMutation,
@@ -6,7 +7,6 @@ import {
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
-
 import { issuePatchRequest, type WriteRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import {
@@ -17,21 +17,15 @@ import {
 import { boardMoveMutationKey, inboxKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
-import type { Issue, IssuePriority } from "../../api/types";
 import type { WritePress } from "../../components/focus-place";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { placeInNewLanes } from "../project/board-lanes";
 import type { BoardMoveVariables } from "../project/board-moves";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { KeyedPress } from "../writes/useKeyedWrite";
-import {
-  defineWriteKind,
-  isLive,
-  type Write,
-  type WriteOutcome,
-  type Writes,
-  writesOf,
-} from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { defineWriteKind, type KindStore } from "../writes/write-kind";
+import { isLive, type Write, type WriteOutcome } from "../writes/write-rows";
 import {
   answeredLooks,
   answeredMoments,
@@ -159,7 +153,7 @@ interface Watch {
   readonly moves: Map<BoardMove, readonly IssueFieldPick[]>;
   readonly unanswered: Map<string, number>;
   readonly waiting: Map<Query, string>;
-  readonly writes: Writes;
+  readonly writes: KindStore;
 }
 
 const watches = new WeakMap<QueryClient, Watch>();
@@ -187,7 +181,7 @@ function fieldIn(body: unknown, issueKey: string, field: IssueField): IssueField
 }
 
 function pickIn(
-  writes: Writes,
+  writes: KindStore,
   write: Write,
   of: Pick<IssueFieldPick, "field" | "issueKey">
 ): IssueFieldPick | undefined {
@@ -661,7 +655,7 @@ function sendWaiting(client: QueryClient, watch: Watch): void {
   }
 }
 
-function begin(client: QueryClient, writes: Writes): Watch {
+function begin(client: QueryClient, writes: KindStore): Watch {
   const begun = watches.get(client);
   if (begun !== undefined) return begun;
   const watch: Watch = {

@@ -33,7 +33,7 @@ const (
 	sessionGroupsLock = "hashtext('delivery-session-groups')"
 )
 
-var changeLogLock, _ = advisorystore.LockDeliveryChangeLog().SQL()
+var changeLogLock, _ = advisorystore.TakeOf(&advisorystore.DeliveryChangeLog, advisorystore.Exclusive, advisorystore.Transaction).SQL()
 
 func wideTestPool(t *testing.T, pool *store.Pool) *store.Pool {
 	t.Helper()

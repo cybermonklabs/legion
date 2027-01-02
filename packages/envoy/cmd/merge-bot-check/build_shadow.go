@@ -476,17 +476,3 @@ func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildSh
 	}
 	return nil
 }
-
-func plantedCommentCandidate(body string, planted shadowStaging) bool {
-	for _, m := range planted.Members {
-		if shadowNamesMember(body, m.Number) {
-			return true
-		}
-	}
-	for _, l := range planted.Left {
-		if shadowNamesMember(body, l.Number) || l.Test != "" && shadowNamesWord(body, l.Test) {
-			return true
-		}
-	}
-	return false
-}

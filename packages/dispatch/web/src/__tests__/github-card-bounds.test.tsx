@@ -1,4 +1,5 @@
 import { expect, jest, spyOn, test } from "bun:test";
+import type { LiveServerFrame } from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { focusManager, QueryClientProvider } from "@tanstack/react-query";
 import { act, render } from "@testing-library/react";
@@ -6,7 +7,6 @@ import type { ReactNode } from "react";
 import { ApiError, api } from "../api/client";
 import { useEventFeed } from "../api/event-feed";
 import { liveSocketFor } from "../api/live-socket";
-import type { LiveServerFrame } from "../api/types";
 import { GitHubLink } from "../features/issue/GitHubLink";
 import { Unfurl } from "../features/refs/Unfurl";
 import { quietConsoleError } from "./act-warnings";

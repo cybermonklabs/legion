@@ -80,9 +80,10 @@ wait for a listed check (`--check-wait`, the bot's `DISPATCH_MERGE_BOT_CHECK_WAI
 default, above zero and under 15 minutes) after the staging run completed, by GitHub's
 `updated_at` of the completed run. Read before that end, such a check is UNKNOWN, as the bot still
 waits; read at or after it, it fails the staging with no result. Beside a failed listed check the
-bot waits for nothing, and such a check is UNKNOWN. A record keeps the list, the wait, the time the
-checks were read and what it read, so a record taken before this reading cannot pass; a replay
-refuses another `--check-wait`, and gives its wait to a record that holds none.
+bot waits for nothing, so such a check gives no line: the failure decides. A record keeps the
+list, the wait, the time the checks were read and what it read, so a record taken before this
+reading cannot pass; a replay refuses another `--check-wait`, and gives its wait to a record that
+holds none.
 
 A staging pushed more than once tests the same commit on each push's branch, and the commit keeps
 every push's checks; after a landing, main's runs test it too. The bot counts the push's own: a
@@ -94,27 +95,45 @@ each name there, so a later push's run or main's does not hide the push's. Its r
 time of its push, so for a later push (the last part of the branch is above 1) another App's check
 or a status is UNKNOWN; the window reads that time from the journal.
 
-In a window (`--ref-prefix`, which refuses `--check-wait`), the journal's verdict of each staging
-that a run gives is compared with this reading at the commit of the run the staging ended on, of
-the push that run tested, as the checks stood at the journal's time of the verdict, the staging's
-`ended_at`: the newest check run of each name and App that had started by then, one not completed
-by then (with one second for the clocks) still running, and the statuses set by then. The checks
-must have been read after that time, and each check run of the list must give its start; else the
-comparison is UNKNOWN. The list is the one the rules in force at that time give: the window
-records each ruleset of the repository with the versions of its history from the one in force at
-the window's start on, as `verdict-time` reads them. Where no ruleset changed after the verdict,
-the rules as read are those rules; else each ruleset's version in force then counts. Without the
-rulesets, or where a ruleset that stood then has no version in force then, the comparison is
-UNKNOWN. The window reads the repository's rules once. The bot gives a run's verdict
+In a window (`--ref-prefix`), the journal's verdict of each staging that a run gives is compared
+with this reading at the commit of the run the staging ended on, of
+the push that run tested, as the checks stood at the journal's time of the verdict: of the push's
+check runs that had started by then, the newest of each name and App, one not completed by then
+(with one second for the clocks) still running, and the statuses set by then. The time of a
+`passed` or `lands` verdict is the staging's `tested_at`, when the bot stored it; in land mode
+the end of the landing sets `ended_at`, so a pass with no `tested_at` is UNKNOWN. The time of any
+other verdict is `ended_at`. The checks must have been read after that time, and each check run
+of the list must give its start; else the comparison is UNKNOWN. The list is the one the rules in
+force at that time give: the window records each ruleset of the repository with the versions of
+its history from the one in force at the window's start on, as `verdict-time` reads them. Where
+no ruleset changed after the verdict, the rules as read are those rules; else each ruleset's
+version in force then counts. Without the rulesets, or where a ruleset that stood then has no
+version in force then, the comparison is UNKNOWN. The window reads the repository's rules once.
+The bot gives a run's verdict
 only once it waits for no listed check, so `passed` needs every listed check to pass, and any
 verdict beside an absent or running check fails. `lands`, `leaves`, `splits` and `unknown` need a
 listed check that failed: a check that ended with no result, or a list with no success, is no
 result for the bot, not a failure. The one exception is a run that ended at a job's time limit
-(cancelled, with a job `timed_out`), which the bot takes for the failure. Where the bot pushed a
-staging again, the journal does not yet record how the earlier push ended (its cancel, with the
-lost work and its time, and its run's completion), so each push that another push followed is
-UNKNOWN: whether the bot tested the commit again only once its wait for the listed checks had
-ended is unread.
+(cancelled, with a job `timed_out`), which the bot takes for the failure.
+
+Where the bot pushed a staging again, the journal records how the earlier push ended: its cancel,
+each lost work with the time the bot recorded it, and `completed_at`, when the bot saw the push's
+run end. The bot tests the commit again only once it recorded that lost work, so a push that
+another push followed and that has no cancel is UNKNOWN. A lost work that is a listed check,
+absent or still running at the time the bot recorded it (the push's checks as they stood then,
+under the rules in force then), is one the bot waited for, and the bot records it only once that
+wait ended: twice the window's wait for a listed check after the run's completion, the earlier of
+`completed_at` and GitHub's `updated_at` of the completed run where that is after the send.
+Recorded before that end, the push fails; at or after it, it gives no finding. Where the journal
+records no completion, the bot ends the wait past its start grace (10 minutes) and twice the wait
+after the send, for a run it did not see, or at the push's test limit (30 minutes and 6 hours after
+the send): recorded before the first end the push fails, and before the second it is UNKNOWN. Where
+GitHub's end of the run is unread (the run has a later attempt, is not completed or is not in the
+record), the wait ends no earlier than twice the wait after the send and no later than twice the
+wait after `completed_at`. A listed check that had ended, and any other lost work (the run's
+start, a job, the run's end or a read that failed), needs no wait. A live window records its wait
+(`--check-wait`, 10 minutes by default); a replay gives its `--check-wait` to a window record that
+holds none and refuses another, and a window record with no wait leaves such a check UNKNOWN.
 
 New records keep their selectors.
 For older records, use the same selector flags with `--from-file`.
@@ -127,9 +146,10 @@ For matrix jobs named `<job> (<part>)` that publish `bazel-bep-<part>`, pass the
 `writer` reads the merge-bot session's record from Dispatch. The merge train's
 session writes it as an uploaded JSON file, artifact `merge-bot-record-json` of issue
 `INFRA-7964` (`--record-artifact` and `--record-issue` name another), with one `train_merges`
-entry per UTC day. A run reads the newest version as `dispatch doc-read` does:
-`GET /api/v1/issues/<issue>` for the artifact's newest version and its SHA-256, then
-`GET /api/v1/artifacts/<id>/versions/<n>` for its bytes. `--record` saves the version, the
+entry per UTC day. A run reads the newest version:
+`GET /api/v2/issues/<issue>` for the artifact's id and newest version,
+`GET /api/v2/artifacts/<id>?version=<n>` for that version's SHA-256, then
+`GET /api/v2/artifacts/<id>/versions/<n>` for its bytes. `--record` saves the version, the
 SHA-256 and the JSON read, so `--from-file` judges the same record. No such artifact, bytes that
 differ from the listed SHA-256, JSON that cannot be read, a key outside the shape, an unset
 `DISPATCH_URL` or a refused read is UNKNOWN naming the issue and the artifact. `--session FILE` is

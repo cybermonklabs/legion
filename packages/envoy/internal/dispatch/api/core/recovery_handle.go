@@ -19,7 +19,7 @@ const RecoveryPointAdmits = `request_keys.recovery->>'admission_issue'`
 
 type RecoveryPoint interface {
 	MessageRecovery | BroadcastRecovery | CommentRecovery | StatusChangeRecovery | IssueStateRecovery | UploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery |
-		NodeOperationsRecovery | AskRecovery
+		NodeOperationsRecovery | AskRecovery | InterruptRecovery
 }
 
 type RecoveryHandle[T RecoveryPoint] struct{}
@@ -44,18 +44,31 @@ func (route RecoverableWrite[T]) On(s *Server) RecoveryRoute {
 	if route.Refuse != nil {
 		keyed.Refuse = route.refuseKeyed
 	}
-	keyed.Replay = func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte) {
-		if held.Recovery == nil || route.KeepsAnswer && stored != nil {
-			s.ReplayStoredAnswer(w, r, KeyedRoute{}, held, false)
-			return
-		}
-		point, err := handle.decode(held.Recovery)
+	keyed.Replay = s.ReplayFromPoint(route.KeepsAnswer, func(w http.ResponseWriter, r *http.Request, recovery json.RawMessage, stored []byte) {
+		point, err := handle.decode(recovery)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
 		}
+		route.Replay(w, r, point, stored)
+	})
+	return RecoveryRoute{
+		Handler: func(w http.ResponseWriter, r *http.Request) { route.Write(w, r, handle) },
+		Keyed:   keyed,
+	}
+}
+
+// ReplayFromPoint is the replay of a write that keeps a recovery point. replay answers a repeat from the
+// point, with the recipients that stored, the answer that the key still holds, names. A repeat gets that
+// answer as it was kept where the key holds no point and, if keepsAnswer, wherever it holds the answer.
+func (s *Server) ReplayFromPoint(keepsAnswer bool, replay func(w http.ResponseWriter, r *http.Request, point json.RawMessage, stored []byte)) KeyedReplay {
+	return func(w http.ResponseWriter, r *http.Request, held HeldRequestKey, stored []byte) {
+		if held.Recovery == nil || keepsAnswer && stored != nil {
+			s.ReplayStoredAnswer(w, r, KeyedRoute{}, held, false)
+			return
+		}
 		if mounted, ok := MountedRoute(r.Context()); ok && mounted.NoWriteRecipients {
-			route.Replay(w, r, point, stored)
+			replay(w, r, held.Recovery, stored)
 			return
 		}
 		var previous struct {
@@ -63,12 +76,8 @@ func (route RecoverableWrite[T]) On(s *Server) RecoveryRoute {
 		}
 		_ = json.Unmarshal(stored, &previous)
 		s.NameWriteRecipients(func(w http.ResponseWriter, r *http.Request) {
-			route.Replay(w, r, point, stored)
+			replay(w, r, held.Recovery, stored)
 		}, previous.Recipients)(w, r)
-	}
-	return RecoveryRoute{
-		Handler: func(w http.ResponseWriter, r *http.Request) { route.Write(w, r, handle) },
-		Keyed:   keyed,
 	}
 }
 
@@ -118,11 +127,15 @@ func (RecoveryHandle[T]) HoldUntilBound(ctx context.Context, tx pgx.Tx) error {
 	if !keyed {
 		return nil
 	}
-	tag, err := store.ExecLockWaitTag(ctx, tx, `
-		select 1 from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null and recovery is null
-		for no key update
-	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+	var tag pgconn.CommandTag
+	err := store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) (err error) {
+		tag, err = store.ExecLockWaitTag(ctx, tx, `
+			select 1 from request_keys
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null and recovery is null
+			for no key update
+		`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("hold an idempotency key: %w", err)
 	}
@@ -137,7 +150,11 @@ func (handle RecoveryHandle[T]) Bind(ctx context.Context, tx pgx.Tx, point T) er
 	if err != nil || !keyed {
 		return err
 	}
-	tag, err := tx.Exec(ctx, requestKeyRecoveryUpdate, args...)
+	var tag pgconn.CommandTag
+	err = store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) (err error) {
+		tag, err = tx.Exec(ctx, requestKeyRecoveryUpdate+RecoveryPointAbsent, args...)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("commit a recovery point: %w", err)
 	}
@@ -152,11 +169,13 @@ func (handle RecoveryHandle[T]) Queue(ctx context.Context, b *store.WriteBatch, 
 	if err != nil || !keyed {
 		return err
 	}
-	b.Queue("commit a recovery point", requestKeyRecoveryUpdate, args...).Exec(func(tag pgconn.CommandTag) error {
-		if tag.RowsAffected() == 0 {
-			return ErrRequestKeyTakenOver
-		}
-		return nil
+	store.QueueAsOwner(b, store.OwnerMaintainsRequestKeys, func(b *store.WriteBatch) {
+		b.Queue("commit a recovery point", requestKeyRecoveryUpdate+RecoveryPointAbsent, args...).Exec(func(tag pgconn.CommandTag) error {
+			if tag.RowsAffected() == 0 {
+				return ErrRequestKeyTakenOver
+			}
+			return nil
+		})
 	})
 	return nil
 }
@@ -183,10 +202,12 @@ func (point StatusChangePoint) Resumed(ctx context.Context, s *Server) (*StatusC
 		return nil, err
 	}
 	var recovery json.RawMessage
-	err = pool.QueryRow(ctx, `
-		select `+RecoveryPointRead+` from request_keys
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
-	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt).Scan(&recovery)
+	err = store.AsOwnerIn(ctx, pool, store.OwnerMaintainsRequestKeys, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select `+RecoveryPointRead+` from request_keys
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
+		`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt).Scan(&recovery)
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrRequestKeyTakenOver
 	}
@@ -205,10 +226,14 @@ func (StatusChangePoint) Finish(ctx context.Context, tx pgx.Tx, issue model.Issu
 	if err != nil {
 		return fmt.Errorf("mark a status change finished: %w", err)
 	}
-	tag, err := tx.Exec(ctx, `
-		update request_keys set recovery = recovery || jsonb_build_object('`+PointFinished+`', true, '`+pointIssue+`', $4::jsonb)
-		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, encoded, claim.CreatedAt)
+	var tag pgconn.CommandTag
+	err = store.AsOwner(ctx, tx, store.OwnerMaintainsRequestKeys, func(tx pgx.Tx) (err error) {
+		tag, err = tx.Exec(ctx, `
+			update request_keys set recovery = recovery || jsonb_build_object('`+PointFinished+`', true, '`+pointIssue+`', $4::jsonb)
+			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $5 and status is null
+		`, claim.Login, claim.Key, claim.Attempt, encoded, claim.CreatedAt)
+		return err
+	})
 	if err != nil {
 		return fmt.Errorf("mark a status change finished: %w", err)
 	}
@@ -233,30 +258,32 @@ func (StatusChangePoint) QueueStep(
 		}
 	}
 	claim := step.Claim
-	b.Queue("write the recovery point of a status change", `
-		with named as (
-			select coalesce(array_agg(id order by id), '{}') as ids from events
-			where $4 and issue_key = $5 and seq > $6
-		), head as (
-			update request_keys set recovery = jsonb_build_object(
-				'`+pointEvents+`', coalesce(recovery -> '`+pointEvents+`', '[]') || to_jsonb(named.ids))
-			from named
-			where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $9 and status is null
-			returning named.ids
-		), step as (
-			insert into request_key_steps (login, idempotency_key, entry, moved)
-			select $1, $2, e.entry, case when e.ord = 1 then $8::jsonb end
-			from head, jsonb_array_elements($7::jsonb) with ordinality as e(entry, ord)
-			order by e.ord
-		)
-		select ids from head
-	`, claim.Login, claim.Key, claim.Attempt, holdsNamed, step.Named, namedLastSeq, encoded, encodedMove, claim.CreatedAt,
-	).QueryRow(func(row pgx.Row) error {
-		err := row.Scan(events)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return ErrRequestKeyTakenOver
-		}
-		return err
+	store.QueueAsOwner(b, store.OwnerMaintainsRequestKeys, func(b *store.WriteBatch) {
+		b.Queue("write the recovery point of a status change", `
+			with named as (
+				select coalesce(array_agg(id order by id), '{}') as ids from events
+				where $4 and issue_key = $5 and seq > $6
+			), head as (
+				update request_keys set recovery = jsonb_build_object(
+					'`+pointEvents+`', coalesce(recovery -> '`+pointEvents+`', '[]') || to_jsonb(named.ids))
+				from named
+				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $9 and status is null
+				returning named.ids
+			), step as (
+				insert into request_key_steps (login, idempotency_key, entry, moved)
+				select $1, $2, e.entry, case when e.ord = 1 then $8::jsonb end
+				from head, jsonb_array_elements($7::jsonb) with ordinality as e(entry, ord)
+				order by e.ord
+			)
+			select ids from head
+		`, claim.Login, claim.Key, claim.Attempt, holdsNamed, step.Named, namedLastSeq, encoded, encodedMove, claim.CreatedAt,
+		).QueryRow(func(row pgx.Row) error {
+			err := row.Scan(events)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrRequestKeyTakenOver
+			}
+			return err
+		})
 	})
 	return nil
 }

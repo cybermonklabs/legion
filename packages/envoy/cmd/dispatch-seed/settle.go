@@ -19,6 +19,9 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	if _, err := r.database.Pool.Exec(ctx, `delete from block_grammar_owed`); err != nil {
 		return fmt.Errorf("empty the block grammar queue: %w", err)
 	}
+	if err := r.settleVersionWords(ctx); err != nil {
+		return err
+	}
 	if err := r.settleSearchItems(ctx); err != nil {
 		return err
 	}
@@ -39,7 +42,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 
 func (r *seedRun) settleKeywordFill(ctx context.Context) error {
 	started := time.Now()
-	if err := filltest.ToHorizonUnpaced(ctx, r.database, events.NewHorizon(r.database.Pool), r.form); err != nil {
+	if err := filltest.ToHorizon(ctx, r.database, events.NewHorizon(r.database.Pool), r.form.Form); err != nil {
 		return fmt.Errorf("run the keyword fill: %w", err)
 	}
 	cursor, newest, err := r.keywordFillStanding(ctx)
@@ -97,6 +100,18 @@ func (r *seedRun) checkNoIssueAsksOwed(ctx context.Context) error {
 	return nil
 }
 
+func (r *seedRun) settleVersionWords(ctx context.Context) error {
+	for {
+		filled, err := r.database.FillVersionWords(ctx)
+		if err != nil {
+			return fmt.Errorf("settle the document versions without search words: %w", err)
+		}
+		if filled.ID == "" {
+			return nil
+		}
+	}
+}
+
 func (r *seedRun) settleSearchItems(ctx context.Context) error {
 	var total int
 	if err := r.database.Pool.QueryRow(ctx, searchItemsOwed).Scan(&total); err != nil {
@@ -107,7 +122,7 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 		var batch store.SearchItemsBatch
 		if err := r.inTransaction(ctx, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			batch, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form, true, store.SearchItemsAsk{Rows: store.SearchItemsQueueBatch, Files: store.SearchItemsQueueBatch})
+			batch, err = store.DrainSearchItemsQueueIn(ctx, tx, r.form.Form, true, store.SearchItemsAsk{Rows: store.SearchItemsQueueBatch, Files: store.SearchItemsQueueBatch})
 			return err
 		}); err != nil {
 			return fmt.Errorf("drain the search items queue after %d of its %d rows: %w", done, total, err)
@@ -139,7 +154,6 @@ const owedWorkCounts = `
 	select (select count(*) from document_block_versions where version is null),
 	       (select count(*) from block_grammar_owed),
 	       (select count(*) from comment_block_state where owed_at is not null)
-	         + (select count(*) from message_block_state where owed_at is not null)
 	         + (select count(*) from ask_block_state where owed_at is not null),
 	       (select count(*) from refs where from_kind = 'artifact' and excerpt_version is null)`
 
@@ -189,7 +203,7 @@ func (r *seedRun) checkNoOwedWindows(ctx context.Context) error {
 	if len(documents) > 0 {
 		return fmt.Errorf("the seed left document %s owed its embedding windows", documents[0])
 	}
-	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemMessage, refs.ItemAsk} {
+	for _, kind := range []refs.ItemKind{refs.ItemComment, refs.ItemAsk} {
 		items, err := refs.ItemsOwedWindows(ctx, r.database.Pool, kind, "", 1)
 		if err != nil {
 			return fmt.Errorf("list the %ss owed their windows: %w", kind, err)

@@ -3,9 +3,9 @@ package nativeclient_test
 import (
 	"context"
 	"encoding/base64"
-	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -677,21 +677,62 @@ func TestSessionMail_CI3_TheEventsThatWaitComeAfterTheFollowHasEnded(t *testing.
 	})
 }
 
+type toldAtClose struct {
+	nativeclient.Connection
+	tell func()
+}
+
+func (c toldAtClose) Close() {
+	c.tell()
+	c.Connection.Close()
+}
+
 func TestSessionMail_RI14_TheMailComesOnceARefusedSignInIsLetIn(t *testing.T) {
 	t.Parallel()
 	playsMail(t, "", func(t *testing.T, r *mailRig) {
 		r.signedIn(topicOne)
-		dial, began := r.config.Dial, time.Now()
+		dial := r.config.Dial
 		r.Close()
-		var tries []time.Duration
+		var differs string
+		var until time.Time
+		var tries []time.Time
+		atClose := func() {}
 		r.config.Dial = func(ctx context.Context, rights nativeclient.Rights, events nativeclient.Events) (nativeclient.Connection, error) {
-			if at := time.Since(began); at < 4*time.Minute {
-				tries = append(tries, at)
-				return nil, errors.New("the sign-in is refused")
+			if now := time.Now(); now.Before(until) {
+				tries = append(tries, now)
+				return nil, fmt.Errorf("NATS lets the session not in: %w", &nativeclient.ListHeldError{Differs: differs})
 			}
-			return dial(ctx, rights, events)
+			conn, err := dial(ctx, rights, events)
+			if err != nil {
+				return nil, err
+			}
+			return toldAtClose{conn, func() { atClose() }}, nil
 		}
-		began = time.Now()
+		pausesAreRight := func() {
+			t.Helper()
+			if last := tries[len(tries)-1]; until.Sub(last) > 38*time.Second {
+				t.Errorf("the last refused try goes out %s before the sign-in is let in, want half a minute and a quarter more at most", until.Sub(last))
+			}
+			for i := range tries[1:] {
+				pause := min(30*time.Second, 5*time.Second<<min(i, 3))
+				if d := tries[i+1].Sub(tries[i]); d < pause || d > pause*5/4 {
+					t.Errorf("the session dials again %s after try %d, want %s and a quarter more at most", d, i+1, pause)
+				}
+			}
+		}
+		refused := func(reasons ...string) {
+			t.Helper()
+			words := r.host.hears(nativeclient.WordSignInRefused)
+			if len(words) != len(reasons) {
+				t.Fatalf("the host hears %+v of refused sign-ins, want the reasons %q", words, reasons)
+			}
+			for i, reason := range reasons {
+				if want := (nativeclient.Word{Kind: nativeclient.WordSignInRefused, Reason: reason}); !reflect.DeepEqual(words[i].Word, want) {
+					t.Errorf("the host hears %+v, want %+v", words[i].Word, want)
+				}
+			}
+		}
+		differs, until = "projects access", time.Now().Add(4*time.Minute)
 		r.start()
 		r.svc.with(func() { r.svc.liveDead = true })
 		r.svc.stores("one")
@@ -700,19 +741,22 @@ func TestSessionMail_RI14_TheMailComesOnceARefusedSignInIsLetIn(t *testing.T) {
 		if words := r.host.hears(nativeclient.WordMailStill); len(words) != 1 {
 			t.Errorf("the host hears %+v while the mail waits, want it once", words)
 		}
+		refused("projects")
 		after(3 * time.Minute)
 		r.host.got("one")
 		if words := r.host.hears(nativeclient.WordMailStill, nativeclient.WordMailMoves); len(words) != 2 || words[1].Kind != nativeclient.WordMailMoves {
 			t.Errorf("the host hears %+v, want that the mail stood still and that it moves", words)
 		}
-		for n := 1; n < len(tries); n++ {
-			if pause := tries[n] - tries[n-1]; pause < time.Second || pause > 30*time.Second {
-				t.Errorf("the session dials again %s after try %d, want one second to thirty", pause, n)
-			}
-		}
-		if last := tries[len(tries)-1]; last < 3*time.Minute+30*time.Second {
-			t.Errorf("the last try goes out after %s, and the sign-in is refused for four minutes", last)
-		}
+		pausesAreRight()
+		refused("projects")
+		tries, differs, until = nil, "a part that this library does not know", time.Now().Add(2*time.Minute)
+		oneMore := r.config.Rights
+		oneMore.Context, oneMore.Authority, oneMore.Projects = rights("more").Context, rights("more").Authority, []string{"ACME", "OPS"}
+		atClose = func() { r.SetRights(oneMore) }
+		r.breaks()
+		after(3 * time.Minute)
+		pausesAreRight()
+		refused("projects", "")
 	})
 }
 

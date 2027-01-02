@@ -80,7 +80,7 @@ func newLauncherCommandRunning(stdout, stderr io.Writer, terms chan os.Signal, r
 	tokenFile := flags.String("token-file", "", "without --roles-dir: the launcher token file of the one role")
 	sandbox := flags.String("sandbox", "", "the issue Sandbox name")
 	roles := flags.StringArray("role", nil, "a role this launcher serves; repeated with --roles-dir for an issue pod's roles")
-	rolesDir := flags.String("roles-dir", "", "a pod's container-level per-slot root: each slot's launcher token, gh bundle and private, state and agent-secrets directories under <dir>/<slot>, a slot being named for the agent that runs in it")
+	rolesDir := flags.String("roles-dir", "", "a pod's container-level per-slot root: each slot's launcher token, gh bundle and private and state directories under <dir>/<slot>, a slot being named for the agent that runs in it; its broker keys are in <dir>/.broker-keys/<slot>, the controller's in <dir>/controller/agent-secrets")
 	podUID := flags.String("pod-uid", os.Getenv("POD_UID"), "the current Kubernetes pod UID (POD_UID by default)")
 	privateDir := flags.String("private-dir", "", "without --roles-dir: a memory-backed directory for each generation's credentials; with --reap-orphans, a temporary directory that ends with the launcher when unset")
 	stopGrace := flags.Duration("stop-grace", 0, "container shutdown grace (30s when unset)")
@@ -234,7 +234,7 @@ func actorLauncher(args []string) bool {
 	return actor
 }
 
-const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --home-layers <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] [--own-home] --status-fd <n> -- <shim argv…>"
+const roleInitUsage = "usage: legion launcher role-init --roles-dir <dir> --home-layers <dir> --role <role> --generation <n> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--microvm] [--own-home] [--preloads] --status-fd <n> -- <shim argv…>"
 
 func newRoleInitCommand(stdout, stderr io.Writer) *cobra.Command {
 	return newRoleInitCommandRunning(stdout, stderr, launcher.RoleInit)
@@ -251,6 +251,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 	cover := launcher.RoleCoverFlags(flags)
 	microVM := flags.Bool(launcher.MicroVMFlag, false, launcher.MicroVMFlagUsage)
 	ownHome := flags.Bool(launcher.OwnHomeFlag, false, launcher.OwnHomeFlagUsage)
+	preloads := flags.Bool(launcher.PreloadsFlag, false, launcher.PreloadsFlagUsage)
 	role := flags.String("role", "", "the role whose namespaces this process is the init of")
 	generation := flags.Uint64("generation", 0, "the generation this role-init runs, which names its own overlay work directory")
 	statusFD := flags.Int("status-fd", 0, "the descriptor to report the shim's own wait status on")
@@ -269,7 +270,7 @@ func newRoleInitCommandRunning(stdout, stderr io.Writer, roleInit func(context.C
 		}
 		if err := roleInit(ctx, launcher.RoleInitConfig{
 			RoleCover: cover(), Role: *role, Generation: *generation, StatusFD: *statusFD,
-			Argv: argv, MicroVM: *microVM, OwnHome: *ownHome, Stdout: stdout, Stderr: stderr,
+			Argv: argv, MicroVM: *microVM, OwnHome: *ownHome, Preloads: *preloads, Stdout: stdout, Stderr: stderr,
 		}); errors.Is(err, launcher.ErrRoleLeft) {
 			fmt.Fprintln(own, err)
 			return launcher.RoleLeftExit

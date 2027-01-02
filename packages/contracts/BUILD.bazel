@@ -55,6 +55,7 @@ _IMPORTED_TEST_FIXTURES = glob(["fixtures/live/*.json"]) + [
     "fixtures/legion-wake-report/delivery-ready.json",
     "fixtures/my-answers-v1-f0f64168.schema.json",
     "fixtures/my-answers-v1-head.json",
+    "fixtures/own-repo-label.json",
     "fixtures/project-tokens.json",
     "fixtures/references-sections.json",
 ]
@@ -82,8 +83,8 @@ bun_test(
         "scripts/openapi-files.ts",
         ":srcs",
         "//packages/daemon/internal/intake:reads_contracts",
+        "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
         "//packages/envoy/internal/contracts:reads_contracts",
-        "//packages/envoy/internal/dispatch/model:reads_contracts",
         "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
         "//packages/envoy/internal/dispatch/text:reads_contracts",
         "//packages/test-fixtures:srcs",
@@ -158,7 +159,10 @@ bun_build(
     srcs = [":srcs"],
     out_dir = "dist",
     script = "build",
-    visibility = ["//packages/dispatch:__pkg__"],
+    visibility = [
+        "//packages/dispatch:__pkg__",
+        "//packages/envoy-client:__pkg__",
+    ],
 )
 
 bun_script_test(
@@ -177,6 +181,7 @@ bun_script_test(
         "scripts/dispatch-frame-corpus.ts",
         "scripts/gen-envelope.ts",
         ":srcs",
+        "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
     ] + _GO_READS,
     script = "check:go",
     tags = ["x86_64"],
@@ -265,6 +270,7 @@ filegroup(
         "fixtures/live/**",
         "schemas/dispatch-openapi-v2/paths/**",
     ]) + [
+        "fixtures/acp-tool-calls.json",
         "fixtures/agent-stream-stop.json",
         "fixtures/rendered-answers.json",
         "fixtures/session-delivery-modes.json",
@@ -310,6 +316,7 @@ filegroup(
         "fixtures/github-named-only-follow.json",
         "fixtures/launcher/lines.json",
         "fixtures/native-session-grant.json",
+        "fixtures/no_route_answers.json",
         "fixtures/relay-too-large-notice.json",
         "fixtures/relayed-per-session-form-frames.json",
         "fixtures/session-grant.json",
@@ -565,6 +572,7 @@ exports_files(
     visibility = [
         "//packages/daemon/internal/notify:__pkg__",
         "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/model:__pkg__",
         "//packages/envoy/internal/store:__pkg__",
     ],
 )
@@ -594,6 +602,7 @@ exports_files(
         "fixtures/envoy-native/session-list.json",
         "fixtures/envoy-native/session-mail.json",
         "fixtures/envoy-native/session-read.json",
+        "fixtures/envoy-native/session-send.json",
         "fixtures/envoy-native/subjects.json",
         "fixtures/envoy-native/token-answer.json",
         "fixtures/envoy-native/transfer.json",
@@ -746,6 +755,30 @@ exports_files(
 # keep
 exports_files(
     [
+        "fixtures/base-dispatch-frame-schema.json.txt",
+    ],
+    visibility = [
+        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/dispatch/releaseonepin:__pkg__",
+    ],
+)
+
+# keep
+filegroup(
+    name = "release_one_no_route_answers",
+    srcs = glob(
+        ["fixtures/no_route_answers.json"],
+        allow_empty = True,
+    ),
+    visibility = [
+        "//packages/daemon/internal/answerloop:__pkg__",
+        "//packages/envoy/cmd/dispatch:__pkg__",
+    ],
+)
+
+# keep
+exports_files(
+    [
         "fixtures/dedupe-keys.json",
     ],
     visibility = [
@@ -769,6 +802,12 @@ exports_files(
 
 # keep
 exports_files(
+    ["fixtures/acp-tool-calls.json"],
+    visibility = ["//packages/envoy/internal/dispatch/acpview:__pkg__"],
+)
+
+# keep
+exports_files(
     [
         "fixtures/agent-interrupt-no-answer.json",
         "fixtures/agent-stream-stop.json",
@@ -785,6 +824,7 @@ exports_files(
         "fixtures/ask-reply-recipients.json",
         "fixtures/dispatch-openapi-v2-cli-members.json",
         "fixtures/live/event.json",
+        "fixtures/own-repo-label.json",
         "fixtures/priority-ids.json",
         "fixtures/references-sections.json",
         "fixtures/session-delivery-modes.json",
@@ -904,6 +944,7 @@ filegroup(
     ),
     visibility = [
         "//packages/daemon/internal/daemon:__pkg__",
+        "//packages/envoy-client:__pkg__",
     ],
 )
 

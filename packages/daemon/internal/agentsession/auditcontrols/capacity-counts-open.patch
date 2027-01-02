@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/agentsession/sessionlog/pg.go b/packages/daemon/internal/agentsession/sessionlog/pg.go
+--- a/packages/daemon/internal/agentsession/sessionlog/pg.go
++++ b/packages/daemon/internal/agentsession/sessionlog/pg.go
+@@ -387,7 +387,7 @@ func (l *PG) create(ctx context.Context, creator event.Actor, s SessionSpec, par
+ 			if err := tx.QueryRow(ctx, pg.Read(`select n, n >= $2 and not exists (
+ 				select 1 from sessions where parent_id = $3 and create_key = $4
+ 			) from (select count(*) as n from sessions
+-				where root_id = $1 and parent_id is not null and unfinished) as active`,
++				where root_id = $1 and parent_id is not null and state = 'open') as active`,
+ 				root, l.maxActiveDescendants, *s.Parent, key)).Scan(&working, &noSlot); err != nil {
+ 				return err
+ 			}

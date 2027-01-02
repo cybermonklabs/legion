@@ -30,8 +30,6 @@ type liveStandIns struct {
 	command commandRunner
 }
 
-type liveStandInsKey struct{}
-
 type result struct {
 	failures, unknown, summary []string
 	decisiveFailure            bool
@@ -109,6 +107,10 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
+	return runWith(ctx, args, stdout, stderr, liveStandIns{})
+}
+
+func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, standIns liveStandIns) int {
 	if len(args) == 0 {
 		_, _ = fmt.Fprintln(stderr, usage)
 		return 2
@@ -231,7 +233,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		live, stop := context.WithCancelCause(ctx)
 		defer stop(nil)
 		client := &apiClient{http: &http.Client{Timeout: requestTimeout}, clock: requestClock, github: strings.TrimRight(o.githubAPI, "/"), githubToken: os.Getenv("GH_TOKEN"), dispatch: strings.TrimRight(os.Getenv("DISPATCH_URL"), "/"), dispatchToken: os.Getenv("DISPATCH_TOKEN"), rateLimits: &rateLimits{stop: stop}}
-		if standIns, ok := ctx.Value(liveStandInsKey{}).(liveStandIns); ok {
+		if standIns.client != nil {
 			client, o.command = standIns.client, standIns.command
 		}
 		if err := command.collect(live, client, o, data); err != nil {

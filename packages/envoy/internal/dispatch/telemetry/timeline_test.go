@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry/telemetrytest"
@@ -406,7 +407,7 @@ func TestLegionReaderReadsTheTimelineOfAPublicProjectAlone(t *testing.T) {
 		t.Errorf("legion_reader reads %q segments of TL-1 in issue_intervals_public and issue_timeline_public before TL is marked public, want none", got)
 	}
 	for _, view := range []string{"issue_intervals", "issue_timeline"} {
-		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !telemetry.IsCode(err, accessDenied) {
+		if _, err := store.Client(telemetrytest.Reader).Query(t.Context(), "SELECT count() FROM events."+view); !eventstoreaccess.IsCode(err, accessDenied) {
 			t.Errorf("legion_reader reading events.%s = %v, want ACCESS_DENIED", view, err)
 		}
 	}
@@ -461,7 +462,7 @@ func checkTreeFacts(t *testing.T, store *telemetrytest.Store) {
 	whole := func(parent, status string) string {
 		return fmt.Sprintf(`{"parent":"%s","status":"%s","labels":[]}`, parent, status)
 	}
-	exec := func(t *testing.T, login telemetry.Login, sql string) {
+	exec := func(t *testing.T, login eventstoreaccess.Login, sql string) {
 		t.Helper()
 		if err := store.Client(login).Exec(t.Context(), sql); err != nil {
 			t.Fatalf("%s: %v", sql, err)
@@ -487,7 +488,7 @@ SELECT event_id, type, project, issue_key, issued_at, payload, 0 FROM events.dis
 		}
 	}
 	apply(t)
-	check := func(t *testing.T, login telemetry.Login, query, want string) {
+	check := func(t *testing.T, login eventstoreaccess.Login, query, want string) {
 		t.Helper()
 		if got := store.Query(t, login, query); got != want {
 			t.Errorf("%s: got %q, want %q", query, got, want)

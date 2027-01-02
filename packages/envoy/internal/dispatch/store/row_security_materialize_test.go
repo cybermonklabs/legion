@@ -27,7 +27,8 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
 		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
 		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
-		"20270101161000_reply_event_keys":    RowSecurityReplyPreviewsSQL,
+		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
+		"20270102002800_comment_act_tables":  RowSecurityCommentActTablesSQL,
 	} {
 		sql, err := render()
 		if err != nil {
@@ -47,6 +48,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{"20270101090000_messages_reach_unseen_agents", RowSecurityUnseenReadersSQL, RowSecurityUnseenReadersDownSQL},
 		{checkInEventsMigration, RowSecurityCheckInEventsSQL, RowSecurityCheckInEventsDownSQL},
 		{"20270101125500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
+		{milestoneEventsMigration, RowSecurityMilestoneEventsSQL, RowSecurityMilestoneEventsDownSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up
@@ -91,9 +93,6 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 		}
 		held = append(held, found...)
 	}
-	for _, file := range newestBaseline(t, shippedMigrations(t)).Baseline.Covers {
-		rendered["migrations/"+file.Identity.Name] = true
-	}
 	for _, path := range held {
 		if rendered[path] {
 			continue
@@ -107,9 +106,9 @@ func requireNoOtherContentFile(t *testing.T, rendered map[string]bool) {
 }
 
 // TestTheReleaseBeforeWritesAfterEachFileOfTheStamps: its servers write while the files are applied, and they name no
-// key. From the file with the triggers on, a new row and a changed older one get the project of their issue.
+// key. A new row and a changed older one get the project of their issue.
 func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
-	const first, triggers = 20261229080204, 20261229080211
+	const first, want = 20261229080204, "SEEDA SEEDB"
 	last := migrationBefore(t, first)
 	database := openMigratedTestStore(t, last)
 	seedContentProjects(t, database)
@@ -121,7 +120,7 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 		t.Helper()
 		var held string
 		if err := database.Pool.QueryRow(t.Context(), `select coalesce(m.project_key, 'none') || ' ' || coalesce(c.project_key, 'none')
-			from messages m join comments c using (body) where body = $1`, body).Scan(&held); err != nil {
+			from messages m join comments c on c.body = m.body and c.id <> m.id where m.body = $1`, body).Scan(&held); err != nil {
 			t.Fatal(err)
 		}
 		return held
@@ -136,10 +135,6 @@ func TestTheReleaseBeforeWritesAfterEachFileOfTheStamps(t *testing.T) {
 		write(migration.Name)
 		changeRow(t, database, `update messages set edited_at = now() where body = 'older'`)
 		changeRow(t, database, `update comments set edited_at = now() where body = 'older'`)
-		want := "none none"
-		if migration.Version >= triggers {
-			want = "SEEDA SEEDB"
-		}
 		for _, body := range []string{migration.Name, "older"} {
 			if held := keys(body); held != want {
 				t.Errorf("after %s the message and the comment %q hold %s, want %s", migration.Name, body, held, want)

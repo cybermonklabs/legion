@@ -17,11 +17,11 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, type DeclineAskInput, NetworkError } from "../../api/client";
 import { inboxQuery } from "../../api/queries";
 import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { ASK_DECLINE_WORDS } from "../ask-body/ask-body-words";
 import { DeclineControl } from "../ask-body/DeclineControl";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SEND_DEADLINE_MS, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { AskCard } from "./AskCard";
 import { issueAsk } from "./inbox-fixture";
@@ -44,7 +44,7 @@ beforeEach(() => {
     edges: [],
     node: graphNode({ id: "ask-1", kind: "ask" }),
   });
-  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue([]);
+  getIssueSubscribers = spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] });
 });
 
 afterEach(() => {

@@ -1,4 +1,3 @@
-import { artifactVersionPath } from "../web/src/api/client";
 import { buildProjectPath } from "../web/src/features/refs/page-routes";
 import {
   createIssue,
@@ -10,6 +9,7 @@ import {
   patchIssue,
 } from "./api";
 import { documentEditor, type PageReading, placeCaret } from "./editor";
+import { versionPath } from "./file-kinds";
 import { settingsDrawn } from "./settings-drawn";
 import { type Browser, expect, type Locator, type Page } from "./test";
 import { asUser } from "./users";
@@ -145,8 +145,7 @@ export const DOCUMENT_PAGES_WITHOUT_MENUS = {
 
 export async function savedDocument(page: Page, document: SeededDocument): Promise<string> {
   const version = await latestVersion(document.id);
-  const path = artifactVersionPath(document.owner, document.slug, version);
-  const response = await page.request.get(`${path}?download=true`);
+  const response = await page.request.get(`${versionPath(document, version)}?download=true`);
   await expect(response).toBeOK();
   return response.text();
 }

@@ -480,19 +480,19 @@ func TestStagingLiveReadRecordsTheListedChecks(t *testing.T) {
 }
 
 // windowRepushUnread is the UNKNOWN line of push 1 of the window fixture's staging S2, which push 2
-// followed: the journal does not record how push 1 ended, so why the bot tested the commit again
-// is unread.
-var windowRepushUnread = "UNKNOWN: the journal does not record how push 1 of staging " + windowS2 +
-	" ended (its cancel and its completion), so why and when the bot tested its commit again is unread"
+// followed, where the journal records no cancel of push 1: why the bot tested the commit again is
+// unread.
+var windowRepushUnread = "UNKNOWN: the journal records no cancel of push 1 of staging " + windowS2 +
+	", so why the bot tested its commit again is unread"
 
-// windowRepushLine says whether an output line is the UNKNOWN of a push that another push of its
-// staging followed, as windowRepushUnread is for S2's push 1.
+// windowRepushLine says whether an output line is a FAIL or UNKNOWN of the judgment of a push that
+// another push of its staging followed: why and when the bot tested the commit again.
 func windowRepushLine(line string) bool {
-	return strings.HasPrefix(line, "UNKNOWN: the journal does not record how push ") &&
-		strings.HasSuffix(line, " ended (its cancel and its completion), so why and when the bot tested its commit again is unread")
+	return (strings.HasPrefix(line, "FAIL: ") || strings.HasPrefix(line, "UNKNOWN: ")) &&
+		(strings.Contains(line, " tested its commit again") || strings.Contains(line, " again after push "))
 }
 
-// windowFindings splits a window's output into its re-pushed pushes' UNKNOWN lines
+// windowFindings splits a window's output into the lines of its re-pushed pushes
 // (windowRepushLine) and its other FAIL and UNKNOWN lines.
 func windowFindings(text string) (fails, unknowns, repushes []string) {
 	for _, line := range strings.Split(text, "\n") {
@@ -508,12 +508,12 @@ func windowFindings(text string) (fails, unknowns, repushes []string) {
 	return fails, unknowns, repushes
 }
 
-// checkWindowResult is checkResult for a window of the window fixture, whose staging S2 the bot
-// pushed twice. The UNKNOWN of each push that another push followed (windowRepushLine) stands
-// beside every other finding and, unless a failure decides, makes the exit 3. So where the output
-// holds such a line and exits 3, the check takes the exit the other lines give, as main.go does
-// (an UNKNOWN 3, else a FAIL 1, else 0), and holds it and the output to tc as checkResult does. A
-// PASS line is absent then, so tc.fault "PASS..." is not looked for.
+// checkWindowResult is checkResult for a window of the window fixture. A case that gives a staging
+// a later push with no cancel of the earlier one gives the earlier push's UNKNOWN
+// (windowRepushLine) beside its own finding, which, unless a failure decides, makes the exit 3. So
+// where the output holds such a line and exits 3, the check takes the exit the other lines give, as
+// main.go does (an UNKNOWN 3, else a FAIL 1, else 0), and holds it and the output to tc as
+// checkResult does. A PASS line is absent then, so tc.fault "PASS..." is not looked for.
 func checkWindowResult(t *testing.T, tc fixtureCase, code int, text string) {
 	t.Helper()
 	fails, unknowns, repushes := windowFindings(text)
@@ -532,28 +532,125 @@ func checkWindowResult(t *testing.T, tc fixtureCase, code int, text string) {
 		others = 1
 	}
 	if others != tc.code {
-		t.Fatalf("exit 3 with %d re-pushed pushes unread, and the other lines give exit %d, want %d: %s", len(repushes), others, tc.code, text)
+		t.Fatalf("exit 3 with %d lines of re-pushed pushes, and the other lines give exit %d, want %d: %s", len(repushes), others, tc.code, text)
 	}
 	if tc.fault != "" && !strings.HasPrefix(tc.fault, "PASS") && !strings.Contains(text, tc.fault) {
 		t.Errorf("output does not name %q: %s", tc.fault, text)
 	}
 }
 
-// TestStagingWindowRepushIsUnread: where the bot pushed a staging again, the journal does not yet
-// record how the earlier push ended: its cancel, with the lost work and its time, and its run's
-// completion. So whether the bot tested the commit again only once its wait for the listed checks
-// had ended, or for a cause that needs none, is unread: one UNKNOWN for each push another
-// followed, naming the staging and the push. The window fixture's staging S2 has push 1 and push 2;
-// S1 has one push, which gives no such line.
-func TestStagingWindowRepushIsUnread(t *testing.T) {
+// TestStagingWindowJudgesEachRepushByItsCancel: where the bot pushed a staging again, the journal
+// records how the earlier push ended: its cancel, each lost work with the time the bot recorded it,
+// and the time the bot saw the push's run complete (completed_at). The bot tests the commit again
+// only once it recorded the push's lost work (#20564 mergebot cancelStaging). A lost work that is a
+// listed check, absent or still running at that time, is a check the bot waited for, and the bot
+// records it only once that wait ended (githubGroupTester.step): twice the check wait after the
+// run's completion, the earlier of GitHub's end of the run (after the send) and the bot's sight of
+// it; with no completion, after the start grace and twice the wait from the send for a run the bot
+// did not see, or at the push's test limit. Before the earliest end that is a FAIL, and before the
+// latest an UNKNOWN. A check that had ended, and any other work (the run's start, a job or the run's
+// end), needs no wait. A push with no cancel leaves the cause unread. The window takes --check-wait
+// as a single run's record does. The fixture's staging S2 sent push 1 at 02:01:05; GitHub ended its
+// run 9002 at 02:03, where ci failed, and the bot saw the end at 02:04, recorded ci lost at 02:09:59
+// and pushed again at 02:10.
+func TestStagingWindowJudgesEachRepushByItsCancel(t *testing.T) {
 	t.Parallel()
-	path := writeWindowChecksRecord(t, nil)
-	var stdout, stderr bytes.Buffer
-	code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
-	text := stdout.String() + stderr.String()
-	fails, unknowns, repushes := windowFindings(text)
-	if code != 3 || len(fails)+len(unknowns) > 0 || !slices.Equal(repushes, []string{windowRepushUnread}) {
-		t.Fatalf("exit %d, FAIL %q, UNKNOWN %q, re-pushed %q: %s; want exit 3 with the one UNKNOWN %q", code, fails, unknowns, repushes, text, windowRepushUnread)
+	type lostWork struct{ work, at string }
+	lostAt := func(completedAt, wait string, works ...lostWork) func(record map[string]any) {
+		return func(record map[string]any) {
+			if wait != "" {
+				record["check_wait"] = wait
+			}
+			push := windowJournalOf(t, record, windowS2)["pushes"].([]any)[0].(map[string]any)
+			delete(push, "completed_at")
+			if completedAt != "" {
+				push["completed_at"] = completedAt
+			}
+			list := []any{}
+			for _, w := range works {
+				list = append(list, map[string]any{"work": w.work, "run": 9002, "observed_at": w.at})
+			}
+			push["cancel"] = map[string]any{"reason": "outside_cancel", "named": nil, "works": list}
+		}
+	}
+	attempt2 := func(edit func(record map[string]any)) func(record map[string]any) {
+		return func(record map[string]any) {
+			edit(record)
+			windowRunMap(t, record, 9002)["run"].(map[string]any)["run_attempt"] = 2
+		}
+	}
+	lintListed := func(checks map[int64]map[string]any) {
+		checks[9002]["rules"] = stagingRules("ci", 15368, "lint", 15368)
+	}
+	const completed = "2026-12-20T02:04:00Z"
+	again := "the bot tested the commit of staging " + windowS2 + " again after push 1"
+	early := "FAIL: " + again + " before its wait for listed check lint ended: it recorded the check as lost at 2026-12-20T02:08:59Z, " +
+		"and the wait ended at 2026-12-20T02:09:00Z, 6m0s after run 9002 completed at 2026-12-20T02:03:00Z"
+	whether := "UNKNOWN: whether " + again + " only once its wait for listed check lint ended is unread: it recorded the check as lost at "
+	githubEnd := ", and the journal records that the bot saw run 9002 end at " + completed + "; GitHub's end of the run, from which the bot waits " +
+		"where it is earlier, is unread: run 9002's latest attempt is 2, so its updated_at may be a later attempt's"
+	for _, tc := range []struct {
+		name   string
+		record func(record map[string]any)
+		checks func(checks map[int64]map[string]any)
+		flags  []string
+		code   int
+		want   []string
+		others int
+	}{
+		{"the fixture's ci had failed when the bot recorded it lost", nil, nil, nil, 0, nil, 0},
+		{"a listed check lost before the wait ended", lostAt(completed, "3m0s", lostWork{"lint", "2026-12-20T02:08:59Z"}), lintListed, nil, 1,
+			[]string{early}, 0},
+		{"a listed check lost as the wait ended", lostAt(completed, "3m0s", lostWork{"lint", "2026-12-20T02:09:00Z"}), lintListed, nil, 0, nil, 0},
+		{"the bot saw the run end before GitHub's end", lostAt("2026-12-20T02:02:30Z", "3m0s", lostWork{"lint", "2026-12-20T02:08:45Z"}), lintListed, nil, 0, nil, 0},
+		{"a listed check lost while it still ran", lostAt(completed, "3m0s", lostWork{"ci", "2026-12-20T02:08:59Z"}), func(checks map[int64]map[string]any) {
+			checks[9002]["check_runs"].([]any)[0].(map[string]any)["completed_at"] = "2026-12-20T02:12:00Z"
+		}, nil, 1, []string{"FAIL: " + again + " before its wait for listed check ci ended: it recorded the check as lost at 2026-12-20T02:08:59Z, " +
+			"and the wait ended at 2026-12-20T02:09:00Z, 6m0s after run 9002 completed at 2026-12-20T02:03:00Z"}, 0},
+		{"no cancel", func(record map[string]any) {
+			delete(windowJournalOf(t, record, windowS2)["pushes"].([]any)[0].(map[string]any), "cancel")
+		}, nil, nil, 3, []string{windowRepushUnread}, 0},
+		{"lost work that is no listed check", lostAt(completed, "3m0s", lostWork{"start", "2026-12-20T02:05:00Z"}, lostWork{"workflow (cancelled)", "2026-12-20T02:05:00Z"}),
+			lintListed, nil, 0, nil, 0},
+		{"no completion, lost before the wait for an unseen run ended", lostAt("", "3m0s", lostWork{"lint", "2026-12-20T02:10:00Z"}), lintListed, nil, 1,
+			[]string{"FAIL: " + again + " before its wait for listed check lint ended: it recorded the check as lost at 2026-12-20T02:10:00Z, " +
+				"and the wait ended no earlier than 2026-12-20T02:17:05Z, 16m0s after the push was sent at 2026-12-20T02:01:05Z, as the journal records no completion of its run"}, 0},
+		{"no completion, lost before the test limit", lostAt("", "3m0s", lostWork{"lint", "2026-12-20T02:20:00Z"}), lintListed, nil, 3,
+			[]string{whether + "2026-12-20T02:20:00Z, and the journal records no completion of the push's run, so the bot waited to 2026-12-20T02:17:05Z " +
+				"if it did not see the run, or to the push's test limit at 2026-12-20T08:31:05Z"}, 0},
+		{"no completion, lost at the test limit", lostAt("", "3m0s", lostWork{"lint", "2026-12-20T08:31:05Z"}), lintListed, nil, 0, nil, 0},
+		{"GitHub's end of the run unread", attempt2(lostAt(completed, "3m0s", lostWork{"lint", "2026-12-20T02:08:00Z"})), lintListed, nil, 3,
+			[]string{whether + "2026-12-20T02:08:00Z" + githubEnd}, 1},
+		{"GitHub's end of the run unread, lost before the wait from the send ended", attempt2(lostAt(completed, "3m0s", lostWork{"lint", "2026-12-20T02:05:00Z"})), lintListed, nil, 3,
+			[]string{"FAIL: " + again + " before its wait for listed check lint ended: it recorded the check as lost at 2026-12-20T02:05:00Z, " +
+				"and the wait ended no earlier than 2026-12-20T02:07:05Z, 6m0s after the push was sent at 2026-12-20T02:01:05Z"}, 1},
+		{"the checks read before the cancel", nil, func(checks map[int64]map[string]any) { checks[9002]["read_at"] = "2026-12-20T02:05:00Z" }, nil, 3,
+			[]string{"UNKNOWN: whether " + again + " only once its wait for the listed checks ended is unread: it recorded \"ci\" as lost at 2026-12-20T02:09:59Z, " +
+				"and whether that is a listed check it still waited for is unread: the checks at staging commit " + windowRedSHA +
+				" were read at 2026-12-20T02:05:00Z, before the journal's time of push 1's cancel 2026-12-20T02:09:59Z"}, 0},
+		{"a window record with no wait", lostAt(completed, "", lostWork{"lint", "2026-12-20T02:08:59Z"}), lintListed, nil, 3,
+			[]string{whether + "2026-12-20T02:08:59Z, and the window record holds no check wait (--check-wait)"}, 0},
+		{"a window record with no wait takes --check-wait", lostAt(completed, "", lostWork{"lint", "2026-12-20T02:08:59Z"}), lintListed, []string{"--check-wait", "3m"}, 1,
+			[]string{early}, 0},
+		{"a replay with another --check-wait", lostAt(completed, "3m0s", lostWork{"lint", "2026-12-20T02:09:00Z"}), lintListed, []string{"--check-wait", "4m"}, 3, nil, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeWindowChecksRecordOf(t, tc.record, tc.checks)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), append([]string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, tc.flags...), &stdout, &stderr)
+			text := stdout.String() + stderr.String()
+			fails, unknowns, repushes := windowFindings(text)
+			if code != tc.code || len(fails)+len(unknowns) != tc.others || !slices.Equal(repushes, tc.want) {
+				t.Fatalf("exit %d, FAIL %q, UNKNOWN %q, re-pushed %q: %s; want exit %d with %d other lines and the lines %q", code, fails, unknowns, repushes, text, tc.code, tc.others, tc.want)
+			}
+			if tc.code == 0 && !strings.Contains(text, "PASS: staging") {
+				t.Errorf("pass not reported: %s", text)
+			}
+			if slices.Contains(tc.flags, "4m") && !strings.Contains(text, "--check-wait 4m0s differs from the recorded wait 3m0s") {
+				t.Errorf("the replay does not refuse another wait: %s", text)
+			}
+		})
 	}
 }
 
@@ -633,9 +730,9 @@ func windowActionsRun(id int, branch, sha string) map[string]any {
 // TestStagingWindowComparesTheJournalVerdictWithTheListedChecks: in a window, the verdict the bot's
 // journal records for a staging that a run gives is compared with spec R21's reading at the commit
 // of the run the staging ended on, not with the run's ci job: the checks as they stood at the
-// journal's time of the verdict (ended_at), by each check run's start and end and each status's
-// time, where the checks were read after that time. S1 passed at 01:40 on run 9001, whose ci ran
-// from 01:01:07 to 01:35.
+// journal's time of the verdict (tested_at for a pass, else ended_at), by each check run's start
+// and end and each status's time, where the checks were read after that time. S1 passed at 01:40
+// on run 9001, whose ci ran from 01:01:07 to 01:35.
 func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T) {
 	t.Parallel()
 	red := strings.Repeat("a2", 20)
@@ -702,6 +799,61 @@ func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T)
 	}
 }
 
+// TestStagingWindowJudgesAPassAtItsTestedAt: a passed or lands verdict is judged at the journal's
+// tested_at, the time the bot stored the verdict, not at ended_at, which the end of the landing
+// sets in land mode. A pass with no tested_at has no time to be judged at. S1 passed at 01:40 on
+// run 9001, whose ci ran from 01:01:07 to 01:35; here its landing ended at 01:55. S2's run 9003
+// ran ci from 02:10:07 to 02:40, and ci failed.
+func TestStagingWindowJudgesAPassAtItsTestedAt(t *testing.T) {
+	t.Parallel()
+	ended := func(id, endedAt, testedAt, verdict string) func(record map[string]any) {
+		return func(record map[string]any) {
+			s := windowJournalOf(t, record, id)
+			s["ended_at"], s["verdict"] = endedAt, verdict
+			delete(s, "tested_at")
+			if testedAt != "" {
+				s["tested_at"] = testedAt
+			}
+		}
+	}
+	ciEnds := func(id int64, at string) func(checks map[int64]map[string]any) {
+		return func(checks map[int64]map[string]any) {
+			checks[id]["check_runs"].([]any)[0].(map[string]any)["completed_at"] = at
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		record func(record map[string]any)
+		checks func(checks map[int64]map[string]any)
+		code   int
+		want   string
+	}{
+		{"a pass whose landing ended later", ended(windowS1, "2026-12-20T01:55:00Z", "2026-12-20T01:40:00Z", "passed"), nil, 0, "verdicts: passed 1, splits 1"},
+		{"a pass while a listed check still ran", ended(windowS1, "2026-12-20T01:55:00Z", "2026-12-20T01:40:00Z", "passed"), ciEnds(9001, "2026-12-20T01:50:00Z"), 1,
+			"the journal records staging " + windowS1 + "'s verdict passed, but run 9001's commit has no pass by its listed checks: " +
+				"listed check ci had not ended by 2026-12-20T01:40:00Z at staging commit " + windowSHA + ": check run 79001 of App 15368 completed at 2026-12-20T01:50:00Z"},
+		{"a pass with no tested_at", ended(windowS1, "2026-12-20T01:55:00Z", "", "passed"), nil, 3,
+			"the verdict of staging " + windowS1 + " is unread at run 9001's commit: the journal records no time of the pass (tested_at)"},
+		{"a group that lands once its failed check ended", ended(windowS2, "2026-12-20T03:30:00Z", "2026-12-20T02:45:00Z", "lands"), nil, 0, "verdicts: lands 1, passed 1"},
+		{"a group that lands while its listed check still ran", ended(windowS2, "2026-12-20T03:30:00Z", "2026-12-20T02:45:00Z", "lands"), ciEnds(9003, "2026-12-20T03:00:00Z"), 1,
+			"the journal records staging " + windowS2 + "'s verdict lands, but no listed check failed at run 9003's commit " + windowRedSHA +
+				": listed check ci had not ended by 2026-12-20T02:45:00Z"},
+		{"a group that lands with no tested_at", ended(windowS2, "2026-12-20T03:30:00Z", "", "lands"), nil, 3,
+			"the verdict of staging " + windowS2 + " is unread at run 9003's commit: the journal records no time of the pass (tested_at)"},
+		{"a split judged at its end", ended(windowS2, "2026-12-20T02:50:00Z", "", "splits"), ciEnds(9003, "2026-12-20T02:55:00Z"), 1,
+			"the journal records staging " + windowS2 + "'s verdict splits, but no listed check failed at run 9003's commit " + windowRedSHA +
+				": listed check ci had not ended by 2026-12-20T02:50:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeWindowChecksRecordOf(t, tc.record, tc.checks)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
+			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
 // windowRunMap is the run id's entry of a window record read as JSON: the run, its jobs and its
 // checks.
 func windowRunMap(t *testing.T, record map[string]any, id float64) map[string]any {
@@ -734,8 +886,9 @@ func windowJournalOf(t *testing.T, record map[string]any, id string) map[string]
 // staging ended on. A listed check that is absent or ended with no result, or a list none of whose
 // checks ended with success, is no failure: the bot gives such a run no result (#20564
 // mergebot.judgeStagingChecks), and no result does not send a pull request out of its group or
-// split it. Such a verdict is a FAIL, and UNKNOWN while a listed check still runs. The bot's one
-// failure without a failed check is a run that ended at a job's time limit: cancelled, with a job
+// split it. Such a verdict is a FAIL, as is one beside a listed check that still runs, since the bot
+// gives a verdict only once it waits for no listed check. The bot's one failure without a failed
+// check is a run that ended at a job's time limit: cancelled, with a job
 // timed_out, where no listed check still runs and not every one passed (mergebot
 // judgeStagingChecksRun's stored timeout). The checks are those of the push the staging ended on, as
 // they stood at the journal's time of the verdict (mergebot.pushChecks): staging S2 ended with
@@ -786,7 +939,13 @@ func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 		return status
 	}
 	verdict := func(v string) func(record map[string]any) {
-		return func(record map[string]any) { windowJournalOf(t, record, windowS2)["verdict"] = v }
+		return func(record map[string]any) {
+			s := windowJournalOf(t, record, windowS2)
+			s["verdict"] = v
+			if v == "lands" {
+				s["tested_at"] = s["ended_at"]
+			}
+		}
 	}
 	for _, tc := range []struct {
 		name   string
@@ -811,6 +970,9 @@ func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 		{"the failed ci ran for the first push", nil, and(checksAt9003("", "success"), func(c map[string]any) {
 			appendRun(c, windowCheckRun(79002, "ci", windowRedSHA, 15368, 9002, "completed", "failure", "2026-12-20T02:01:10Z", "2026-12-20T02:03:00Z"))
 		}), 1, noFailure("splits") + "listed check ci is absent" + at},
+		{"a later re-run of the first push's ci", nil, and(checksAt9003("failure", "success"), func(c map[string]any) {
+			appendRun(c, windowCheckRun(79004, "ci", windowRedSHA, 15368, 9002, "completed", "success", "2026-12-20T02:45:00Z", "2026-12-20T02:46:00Z"))
+		}), 0, "verdicts: passed 1, splits 1"},
 		{"another App's failure from before the push", nil, and(checksAt9003("success", "success"), func(c map[string]any) {
 			appendRule(c, "security-scan", 4242)
 			appendRun(c, windowCheckRun(90, "security-scan", windowRedSHA, 4242, 1, "completed", "failure", "2026-12-20T02:05:00Z", "2026-12-20T02:06:00Z"))

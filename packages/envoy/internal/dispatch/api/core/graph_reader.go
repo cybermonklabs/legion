@@ -5,10 +5,9 @@ import (
 	"errors"
 
 	"net/http"
-	"sync"
-	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -43,15 +42,6 @@ func (s *Server) CallerViewer(r *http.Request) (model.Viewer, error) {
 	return s.ViewerAt(r.Context(), caller)
 }
 
-// CredentialArgumentIn is access.CredentialArgument of the caller that the request of ctx admitted.
-func CredentialArgumentIn(ctx context.Context) ([]byte, error) {
-	caller, _, ok := AdmittedCallerIn(ctx)
-	if !ok {
-		return nil, ErrNoAdmittedCaller
-	}
-	return access.CredentialArgument(caller)
-}
-
 func (s *Server) ViewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {
 	return access.Resolve(asof.WithoutCut(ctx), s.Database(), caller)
 }
@@ -70,8 +60,8 @@ func (s *Server) GraphReader(ctx context.Context, caller model.Actor) (model.Act
 	return caller, nil
 }
 
-// StoreViewerOf is viewer for a read under the row policies, and for no write: HeldTo stays empty, since model.Viewer does not
-// carry the one project that a credential writes to.
+// StoreViewerOf is viewer for a statement under the row policies. HeldTo stays empty, since model.Viewer does not carry the one
+// project that a credential writes to: whoever lets the statement write fills it in, as OnRequestPool does.
 func StoreViewerOf(viewer model.Viewer) store.Viewer {
 	return store.Viewer{Sees: viewer.Sees, Person: viewer.Person, Session: viewer.Session, Open: viewer.Open}
 }
@@ -98,7 +88,7 @@ func snapshotViewerBy(ctx context.Context, resolve func(caller model.Actor) (mod
 	if lazy.Read.Load() && lazy.Err != nil {
 		return ctx, model.Viewer{}, lazy.Err
 	}
-	if lazy.held {
+	if lazy.Held {
 		return ctx, lazy.Viewer, nil
 	}
 	read, err := resolve(lazy.Caller)
@@ -106,24 +96,10 @@ func snapshotViewerBy(ctx context.Context, resolve func(caller model.Actor) (mod
 		return ctx, model.Viewer{}, err
 	}
 	next := &LazyViewer{Caller: lazy.Caller, Viewer: read}
-	if listed := lazy.listed.Load(); listed != nil {
+	if listed := lazy.Listed.Load(); listed != nil {
 		HoldListed(next, lazy.Caller.Credential, read, *listed)
 	}
 	return withReadViewer(ctx, next), read, nil
-}
-
-type RequestViewerKey struct{}
-
-type LazyViewer struct {
-	Caller model.Actor `json:"-" dispatch:"private"`
-	held   bool
-	once   sync.Once
-	Read   atomic.Bool  `json:"-" dispatch:"private"`
-	Viewer model.Viewer `json:"-" dispatch:"private"`
-	Err    error        `json:"-" dispatch:"private"`
-	epoch  <-chan struct{}
-	hold   atomic.Pointer[model.Viewer]
-	listed atomic.Pointer[string]
 }
 
 var ErrNoRequestViewer = errors.New("api: the caller's projects were read on a request that carries none")
@@ -141,11 +117,11 @@ func WithRequestViewer(ctx context.Context, caller model.Actor) context.Context 
 }
 
 func WithHeldViewer(ctx context.Context, viewer model.Viewer) context.Context {
-	return withReadViewer(ctx, &LazyViewer{Viewer: viewer, held: true})
+	return withReadViewer(ctx, &LazyViewer{Viewer: viewer, Held: true})
 }
 
 func withReadViewer(ctx context.Context, held *LazyViewer) context.Context {
-	held.once.Do(func() { held.Read.Store(true) })
+	held.Once.Do(func() { held.Read.Store(true) })
 	return context.WithValue(ctx, RequestViewerKey{}, held)
 }
 
@@ -161,23 +137,29 @@ func (s *Server) RequestViewer(ctx context.Context) (model.Viewer, error) {
 	if !carried {
 		return model.Viewer{}, ErrNoRequestViewer
 	}
-	lazy.once.Do(func() {
-		lazy.epoch = s.SocketAccess.Epoch()
+	lazy.Once.Do(func() {
+		lazy.Epoch = s.SocketAccess.Epoch()
 		lazy.Viewer, lazy.Err = s.ViewerOf(ctx, lazy.Caller)
 		lazy.Read.Store(true)
 	})
 	return lazy.Viewer, lazy.Err
 }
 
-// ViewerAfterWait is ctx's caller with their projects read again, for an answer that a wait held back, and the context that
-// carries them. It reads nothing while the caller saw every row and the access epoch of that read still stands.
+// ViewerAfterWait is ctx's caller with their projects read again, and the context that carries them, for an answer that a
+// wait held back and that needs nothing more from the database. So where that read fails, the one before it stands while the
+// caller saw every row and its access epoch stands. Any other answer asks CallerAfterWait, and a failed read ends it.
 func (s *Server) ViewerAfterWait(ctx context.Context) (context.Context, model.Viewer, error) {
+	again, viewer, err := s.readCallerAgain(ctx)
+	if err == nil {
+		return again, viewer, heldMemberRefusal(again, viewer)
+	}
 	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
-	if carried && lazy.Read.Load() && access.SeesEveryRow(lazy.Viewer) && lazy.epoch == s.SocketAccess.Epoch() {
+	if carried && lazy.Read.Load() && access.SeesEveryRow(lazy.Viewer) && lazy.Epoch == s.SocketAccess.Epoch() {
+		s.Log().WarnContext(ctx, "dispatch: cannot read the caller's projects again after a wait, so the read before it stands",
+			append([]any{"operation", RouteName(ctx)}, apirefusal.LogFields(err)...)...)
 		return ctx, lazy.Viewer, nil
 	}
-	ctx, viewer, err := SnapshotViewerOf(ctx, s.Database())
-	return ctx, viewer, ViewerReadRefusal(err)
+	return again, viewer, ViewerReadRefusal(err)
 }
 
 // ViewerHidingRows is the caller's own view, and whether any row is hidden from it.

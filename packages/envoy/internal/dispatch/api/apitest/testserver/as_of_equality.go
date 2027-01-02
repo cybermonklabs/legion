@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"slices"
 	"strconv"
@@ -79,7 +80,7 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		map[string]any{"external_links": []map[string]string{{"url": apitest.AsOfExternalURL}}}, "alice")
 	apitest.AsOfSessionWrite(t, handler, http.MethodPut, "/api/v2/issues/"+w.child+"/claim", map[string]any{})
 
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "The spec's second paragraph.\n"}},
 		"summary": "The second version of the spec",
 	}, "alice")
@@ -205,7 +206,7 @@ func (w *AsOfWorld) SeedAnsweredThenResolved(t *testing.T, handler http.Handler,
 		Actor: model.Actor{Kind: "user", ID: "alice"}, At: apitest.DatabaseClock(t, database)}
 	payload["state"], payload["answer"], payload["resolution"] = asks.StateResolved, nil, resolution
 	apitest.AppendAskEventAsAnEarlierRelease(t, database, w.Parent, "ask.resolved", payload)
-	change := asks.Recorded(asks.StateResolved, nil, &resolution)
+	change := asks.Change{State: asks.StateResolved, Resolution: &resolution}
 	change.Who, change.At, change.Event = resolution.Actor, resolution.At, graphstore.NoEvent
 	apitest.SettleAskAsRecorded(t, database, w.resolved, change)
 }
@@ -251,12 +252,12 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, database *store.Store, handle
 	apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/projects/"+apitest.AsOfProject, map[string]any{"default_assignee": "bob"}, "alice")
 	apitest.PublishGatedSteps(t, handler, apitest.AsOfProject, []string{model.GatedStepSpec})
 
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A paragraph the spec gained after the cut.\n"}},
 		"summary": "The spec after the cut",
 	}, "alice")
 	apitest.AsOfUpload(t, handler, "/api/v1/issues/"+w.Parent, "notes.md", "# Notes\n\nThe notes as written after the cut.\n")
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.handbook+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "The handbook after the cut.\n"}},
 		"summary": "The handbook after the cut",
 	}, "alice")
@@ -290,6 +291,31 @@ type AsOfRow struct {
 	Route  string
 	Reads  func(w *AsOfWorld) []apitest.AsOfRead
 	Window func(cut asof.Cut, then, asOf any) []string
+}
+
+// ReadsAt is the reads of row in w at each address where table serves the row's route: its own, and
+// for the entry of a case the address of the route with cases, with the query that chooses it.
+func (row AsOfRow) ReadsAt(t *testing.T, table []core.ApiRouteForTest, w *AsOfWorld) []apitest.AsOfRead {
+	t.Helper()
+	rows := GetRowsOf(table)
+	var reads []apitest.AsOfRead
+	for route := range core.AnsweringRoutes(table) {
+		if route.Method+" "+route.Pattern != row.Route {
+			continue
+		}
+		method, pattern := route.CalledAddress()
+		for _, read := range row.Reads(w) {
+			read.Target = AtPublicAddress(t, table, *route, read.Target, nil).Target
+			if _, reached := rows.Handler(httptest.NewRequest(http.MethodGet, read.Target, nil)); reached != method+" "+pattern {
+				t.Fatalf("%s: the read %s reaches %q, not %s %s", row.Route, read.Target, reached, method, pattern)
+			}
+			reads = append(reads, read)
+		}
+	}
+	if len(reads) == 0 {
+		t.Fatalf("no address of the table answers %s", row.Route)
+	}
+	return reads
 }
 
 func asOfOne(target func(w *AsOfWorld) string) func(w *AsOfWorld) []apitest.AsOfRead {
@@ -338,11 +364,11 @@ func asOfSearchReads(path string) func(w *AsOfWorld) []apitest.AsOfRead {
 			{
 				Target: path + "?" + url.Values{"q": {apitest.AsOfEditedMessageWord}, "keywords_only": {"true"}}.Encode(),
 				FixedSearch: func(apitest.AsOfReader) []apitest.AsOfFixedSearchHit {
-					return []apitest.AsOfFixedSearchHit{w.hitOfTheParent("message", w.editedMessage,
+					return []apitest.AsOfFixedSearchHit{w.hitOfTheParent("comment", w.editedMessage,
 						"The draft as edited before the cut: a <mark>plover</mark>.")}
 				},
 				KnownMatches: func(apitest.AsOfReader) []apitest.AsOfKnownMatch {
-					return []apitest.AsOfKnownMatch{{Field: "world.editedMessage", Kind: "message", ID: w.editedMessage}}
+					return []apitest.AsOfKnownMatch{{Field: "world.editedMessage", Kind: "comment", ID: w.editedMessage}}
 				},
 			},
 			{
@@ -422,6 +448,11 @@ var AsOfEqualityRows = []AsOfRow{
 	{Route: "GET /api/v1/asks/open", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/asks/open?project=" + apitest.AsOfProject }), Window: openAsksWindow},
 	{Route: "GET /api/v1/inbox", Reads: asOfOne(func(*AsOfWorld) string { return "/api/v1/inbox?assignee=me" })},
 }
+
+// MadeUpAsOfRow is the case of MadeUpCases that answers a past time.
+var MadeUpAsOfRow = AsOfRow{Route: MadeUpReadingOfAnIssue, Reads: asOfOne(func(w *AsOfWorld) string {
+	return "/api/v2/_test/issues/" + w.Parent + "/made-up-readings"
+})}
 
 func asOfRoute(row AsOfRow) string { return row.Route }
 
@@ -597,11 +628,12 @@ func (w *AsOfWorld) ResolvedAnswerShown(read apitest.AsOfRead, answer apitest.As
 }
 
 type AsOfComparison struct {
-	Route   string
+	Route   core.ApiRouteForTest
 	Cut     asof.Cut
 	World   *AsOfWorld
 	Window  func(cut asof.Cut, then, asOf any) []string
 	Removed bool
+	ByToken bool
 }
 
 func (c AsOfComparison) Problems(then, asOf apitest.AsOfAnswer) []string {
@@ -635,7 +667,7 @@ func (c AsOfComparison) Problems(then, asOf apitest.AsOfAnswer) []string {
 		problems = append(problems, fmt.Sprintf("its %s header is %q, want the cut %s", contracts.DispatchAsOfHeader, named, c.Cut))
 	}
 	absent := apitest.AbsentPointers(asOf.Header.Get(contracts.DispatchAsOfAbsentHeader))
-	if err := ValidAbsent(c.Route, DeclaredAbsent(c.Route), absent); err != nil {
+	if err := ValidAbsent(c.Route.Method+" "+c.Route.Pattern, c.Route.AbsentFields, absent); err != nil {
 		problems = append(problems, "it names a field absent that the plan's list does not hold: "+err.Error())
 	}
 	thenDoc, thenErr := apitest.DecodeAsOfBody(then.Body)
@@ -662,10 +694,34 @@ func (c AsOfComparison) Problems(then, asOf apitest.AsOfAnswer) []string {
 		problems = append(problems, c.Window(c.Cut, thenDoc, asOfDoc)...)
 	}
 	apitest.DropAbsent(thenDoc, asOfDoc, absent)
+	sent := c.Cut.String()
+	if c.ByToken {
+		sent = ""
+	}
+	if named, paged := takeTimeFromNext(asOfDoc); paged && named != sent {
+		problems = append(problems, fmt.Sprintf("its next names the time %q, want %q", named, sent))
+	}
+	takeTimeFromNext(thenDoc)
 	if difference, found := apitest.FirstDifference("", thenDoc, asOfDoc); found {
 		problems = append(problems, difference)
 	}
 	return problems
+}
+
+func takeTimeFromNext(doc any) (named string, paged bool) {
+	page, _ := doc.(map[string]any)
+	next, _ := page["next"].(string)
+	address, err := url.Parse(next)
+	if next == "" || err != nil {
+		return "", false
+	}
+	query := address.Query()
+	named = query.Get("as_of")
+	query.Del("as_of")
+	query.Del("page_token")
+	address.RawQuery = query.Encode()
+	page["next"] = address.String()
+	return named, true
 }
 
 func (c AsOfComparison) deletedPosts(then, asOf any, absent []string) []string {

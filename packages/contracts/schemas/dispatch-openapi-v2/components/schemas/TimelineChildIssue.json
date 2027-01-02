@@ -1,0 +1,95 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "closed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "key": {
+      "type": "string"
+    },
+    "omitted_outside_writes": {
+      "description": "The older spans that the limit of the child's outside_writes left out; null where outside_writes is null.",
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "omitted_runs": {
+      "description": "The child's visible runs past the 200 it holds, which neither runs nor folded_agent_spans holds; null where the children's runs were not read.",
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "outside_writes": {
+      "description": "A started child's spans of outside writes, joined as the timeline's outside_writes joins them, at most 200, the newest by from, in from order; null for a child that is not started, done or closed, and for every child where the writes were not read.",
+      "items": {
+        "$ref": "#/components/schemas/TimelineOutsideWrites"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "parent": {
+      "type": "string"
+    },
+    "runs": {
+      "description": "A started child's runs in start order, its newest 200, or its first 200 in plan order where signs_incomplete is true because its newest could not be read; null for a child that is not started, done or closed, and for every child where the children's runs were not read.",
+      "items": {
+        "$ref": "#/components/schemas/TimelineRun"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "spans": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineChildStatusSpan"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
+      "type": "string"
+    },
+    "tasks": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "parent",
+    "title",
+    "status",
+    "closed_at",
+    "tasks",
+    "spans",
+    "runs",
+    "omitted_runs",
+    "outside_writes",
+    "omitted_outside_writes"
+  ],
+  "type": "object"
+}

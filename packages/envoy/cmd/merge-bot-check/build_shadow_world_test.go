@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"cmp"
 	"compress/gzip"
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -60,10 +59,6 @@ func shadowTime(value string) time.Time {
 		panic(err)
 	}
 	return at.UTC()
-}
-
-func withLiveStandIns(ctx context.Context, client *apiClient, command commandRunner) context.Context {
-	return context.WithValue(ctx, liveStandInsKey{}, liveStandIns{client: client, command: command})
 }
 
 // shadowWorldPart is one part's objects. share is the share its part.json names (nil names none,
@@ -878,7 +873,7 @@ func (w *shadowWorld) live(t *testing.T, extra ...string) (code int, text, recor
 	record = filepath.Join(t.TempDir(), "record.json")
 	var stdout, stderr bytes.Buffer
 	args := append(append(w.args(served.queries), "--record", record), extra...)
-	code = run(withLiveStandIns(t.Context(), served.client, served.stub.run), args, &stdout, &stderr)
+	code = runWith(t.Context(), args, &stdout, &stderr, liveStandIns{client: served.client, command: served.stub.run})
 	return code, stdout.String() + stderr.String(), record, served
 }
 
