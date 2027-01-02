@@ -489,6 +489,9 @@ func TestAConvertedWorkersNewTriesKeepTheirCountAcrossLauncherRestartsAndReachTh
 	}
 
 	r.reconcile("look at the task after the last try")
+	for until := time.Now().Add(taskCutoverObservation); r.stored().State != supervise.StateExhausted && time.Now().Before(until); {
+		time.Sleep(20 * time.Millisecond)
+	}
 	if c := r.stored(); c.State != supervise.StateExhausted || c.FailureCause != supervise.CauseProviderError || c.Generation != worker.Generation {
 		t.Fatalf("the worker is %s with the cause %q at generation %d after the last try, want %s with %q at %d",
 			c.State, c.FailureCause, c.Generation, supervise.StateExhausted, supervise.CauseProviderError, worker.Generation)
@@ -517,9 +520,10 @@ func TestAConvertedWorkersNewTriesKeepTheirCountAcrossLauncherRestartsAndReachTh
 // TestANewTryThatSavedOnlyAReportOrOnlyAWaitIsNotRepeatedAndTheDaemonReplacesTheProgram runs the real
 // agent runner of a converted worker in two trials. In each the first turn fails with a model error,
 // and the new try saves only a report or only a wait for the worker's task launch before its own model
-// error, while the daemon is out of reach. The launcher starts again and contact comes back. Dispatch
-// gets the saved request by its key with the launch it names, the daemon saves the end of that same
-// turn with that key and no new try, and the program gets no third turn. Then the program ends by
+// error, while the daemon is out of reach. Contact comes back and the launcher starts again on the saved
+// request, which still names the worker's launch. The daemon saves the end of that same turn with that
+// key and no new try, the program gets no third turn, and Dispatch gets a saved report once by its key
+// with the launch it names. Then the program ends by
 // itself: the runner returns and leaves the replacement to the daemon, which launches the claim again.
 func TestANewTryThatSavedOnlyAReportOrOnlyAWaitIsNotRepeatedAndTheDaemonReplacesTheProgram(t *testing.T) {
 	for _, trial := range []struct {
@@ -563,12 +567,23 @@ func TestANewTryThatSavedOnlyAReportOrOnlyAWaitIsNotRepeatedAndTheDaemonReplaces
 			testwait.Eventually(t, "the new try that saves "+trial.name, func() bool { return launcher.prompts() >= 2 })
 			testwait.Eventually(t, "the launcher to end the new try", func() bool { return daemon.settled(2) })
 			turns := daemon.begun()
-			launcher.end()
-			daemon.reach(true)
-			launcher.launch(daemon, to)
 			mu.Lock()
 			saved := key
 			mu.Unlock()
+			launcher.end()
+			daemon.reach(true)
+			data, err := os.ReadFile(filepath.Join(launcher.settings.Saved, saved+launcherwire.SavedRequestSuffix))
+			if err != nil {
+				t.Fatalf("read the saved request %s that the restarted launcher finds: %v", saved, err)
+			}
+			request, err := launcherwire.DecodeSavedRequest(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := savedLaunchOf(request); got != named {
+				t.Fatalf("the saved request %s that the restarted launcher finds names %+v, want the launch %+v", saved, got, named)
+			}
+			launcher.launch(daemon, to)
 			time.Sleep(journalRetryWait(sessionLauncherTries) + time.Second)
 			if got := launcher.prompts(); got != 2 {
 				t.Fatalf("the program got %d prompts, want 2: the launcher repeated the turn that saved %s", got, trial.name)
@@ -583,20 +598,15 @@ func TestANewTryThatSavedOnlyAReportOrOnlyAWaitIsNotRepeatedAndTheDaemonReplaces
 			if len(turns) < 2 || second.Turn != turns[1] {
 				t.Fatalf("the daemon saved the end of turn %s, want turn %s, which the launcher began for the new try (turns %v)", second.Turn, turns[1], turns)
 			}
-			testwait.Eventually(t, "Dispatch to get "+saved, func() bool {
-				request, _ := to.request(saved)
-				return request != nil
-			})
-			request, sent := to.request(saved)
-			var got savedLaunch
-			switch request := request.(type) {
-			case launcherwire.SavedReport:
-				got = savedLaunch{issue: request.Issue, attempt: request.Attempt, number: request.Launch, binding: request.BindingID, session: request.Session}
-			case launcherwire.SavedWait:
-				got = savedLaunch{issue: request.Issue, attempt: request.Attempt, number: request.Launch, binding: request.BindingID, session: request.Session}
-			}
-			if got != named || sent != 1 {
-				t.Fatalf("Dispatch got %+v for %s after %d sends, want the launch %+v once", request, saved, sent, named)
+			if _, report := request.(launcherwire.SavedReport); report {
+				testwait.Eventually(t, "Dispatch to get "+saved, func() bool {
+					request, _ := to.request(saved)
+					return request != nil
+				})
+				sent, sends := to.request(saved)
+				if got := savedLaunchOf(sent); got != named || sends != 1 {
+					t.Fatalf("Dispatch got %+v for %s after %d sends, want the launch %+v once", sent, saved, sends, named)
+				}
 			}
 
 			starts := len(r.rig.rt.CallsOf("Spawn")) + len(r.rig.rt.CallsOf("Resume"))
@@ -639,3 +649,13 @@ type savedLaunch struct {
 }
 
 func journalRetryWait(failures int) time.Duration { return 5 * time.Second << max(failures-1, 0) }
+
+func savedLaunchOf(request launcherwire.SavedRequest) savedLaunch {
+	switch request := request.(type) {
+	case launcherwire.SavedReport:
+		return savedLaunch{issue: request.Issue, attempt: request.Attempt, number: request.Launch, binding: request.BindingID, session: request.Session}
+	case launcherwire.SavedWait:
+		return savedLaunch{issue: request.Issue, attempt: request.Attempt, number: request.Launch, binding: request.BindingID, session: request.Session}
+	}
+	return savedLaunch{}
+}

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -58,6 +59,14 @@ func (c *sessionMachineClock) liveKinds() map[supervise.TimerKind]int {
 	return live
 }
 
+func (c *sessionMachineClock) forget() {
+	c.heldClock.mu.Lock()
+	defer c.heldClock.mu.Unlock()
+	for _, timer := range c.timers {
+		timer.done = true
+	}
+}
+
 func (c *sessionMachineClock) sleeps() []time.Duration {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -71,14 +80,16 @@ type sessionMachineState struct {
 }
 
 // TestEachTaskSessionRunsFromItsIntentToItsRecordedEndOnRealDispatch selects three tasks of one issue
-// in a scratch Dispatch and runs them under the real daemon with a runtime the test controls. One
-// trigger on the daemon's claims table records every state that each session stores. The first task's
-// session reports starting until its one ready makes it running; the second task's process never
-// connects and fails its starts up to the launch limit, with longer waits, and ends exhausted with a
-// notice to the issue's architect, while an architect that never connects goes past the same limit.
-// The first task declares a wait, the daemon restarts, and the same session in the same slot is woken
-// once. Then the third task leaves the selected plan: its assignment ends, the runtime stops its
-// process alone and its recorded end names that request; the first task's session exits by itself.
+// (kept, dropped and silent) in a scratch Dispatch and runs them under the real daemon with a runtime
+// the test controls. One trigger on the daemon's claims table records every state that each session
+// stores. Each connected session reports starting until its one ready makes it running. The process of
+// task silent never connects: it fails its starts up to the launch limit, with longer waits, and ends
+// exhausted with a worker-died notice for the issue's architect, which never connects either and is
+// never exhausted. Task kept declares a wait, the daemon restarts, and the same session in the same
+// slot is woken once. Task dropped leaves the selected plan: its assignment ends, the runtime stops its
+// process alone and its recorded end names that request; task kept's session exits by itself. Last, an
+// hour after its failed launches the architect launches past the limit, and the worker-died notice of
+// task silent reaches the architect's role topic once.
 func TestEachTaskSessionRunsFromItsIntentToItsRecordedEndOnRealDispatch(t *testing.T) {
 	ctx := t.Context()
 	const kept, dropped, silent = "kept", "dropped", "silent"
@@ -399,22 +410,6 @@ func TestEachTaskSessionRunsFromItsIntentToItsRecordedEndOnRealDispatch(t *testi
 	if got := startsOf(rt, architect); got != limit {
 		t.Fatalf("the architect was launched %d times before it waited out its failed launches, want %d", got, limit)
 	}
-	clock.advance(time.Hour + time.Minute)
-	if fired := clock.fireKind(supervise.TimerRelaunch); fired != 1 {
-		t.Fatalf("%d relaunch timers were armed for the architect past the launch limit, want one", fired)
-	}
-	deadlineReached(limit+1, func() bool { return startsOf(rt, architect) > limit })
-	if fired := clock.fireKind(supervise.TimerRegistration); fired != 1 {
-		t.Fatalf("%d registration deadlines were armed after the architect's launch past the limit, want its own", fired)
-	}
-	deadlineReached(limit+2, func() bool { return startsOf(rt, architect) > limit+1 })
-	architectServed = append(architectServed, served(d, architect))
-	if got := d.claim(architect); got.State != string(api.ClaimStarting) || got.Budgets.LaunchFailures != limit+1 ||
-		slices.ContainsFunc(statesOf(architect), func(s sessionMachineState) bool { return s.State == string(supervise.StateExhausted) }) {
-		t.Fatalf("the architect was served %v and is %q with %d failed launches after %d launches, want it starting again past the limit %d and never exhausted",
-			architectServed, got.State, got.Budgets.LaunchFailures, startsOf(rt, architect), limit)
-	}
-
 	fixture := &acceptedTaskWaits{t: t, d: d, client: client, pool: pool, issue: issue,
 		workers: map[string]waitWorker{kept: first.worker}}
 	slotIndex, slotAdmitted := readSlot()
@@ -429,6 +424,7 @@ func TestEachTaskSessionRunsFromItsIntentToItsRecordedEndOnRealDispatch(t *testi
 	fixture.standing(wait)
 
 	d.stop()
+	clock.forget()
 	rebindHeldPorts(t, &cfg)
 	d, rt, mounted = boot()
 	fixture.d = d
@@ -454,8 +450,9 @@ func TestEachTaskSessionRunsFromItsIntentToItsRecordedEndOnRealDispatch(t *testi
 		case <-time.After(100 * time.Millisecond):
 		}
 		if !woken && time.Now().After(until) {
-			t.Fatalf("the wake of wait %s did not come within %s after the restart; the held timers are %v and the outbox rows %v",
-				wait.ID, taskCutoverObservation, clock.liveKinds(), textRows(t, pool, `select kind || ' ' || payload::text from outbox_written where issue = $1 order by id`, issue))
+			t.Fatalf("the wake of wait %s did not come within %s after the restart; its outbox row is %v, the held timers %v",
+				wait.ID, taskCutoverObservation, textRows(t, pool, `select attempts || ' next ' || next_at::text || ' error ' || left(last_error, 250)
+					from outbox where issue = $1 and kind = 'wait_due'`, issue), clock.liveKinds())
 		}
 	}
 	if message.TargetSession != first.launch.Session || !strings.Contains(message.Message, "The time of your wait "+wait.ID+" came.") {
@@ -538,6 +535,34 @@ func TestEachTaskSessionRunsFromItsIntentToItsRecordedEndOnRealDispatch(t *testi
 		t.Fatalf("the recorded ends are %+v, want a voluntary exit, a requested end and a failed start, each its own", causes)
 	}
 	t.Logf("recorded ends: %v", slices.Collect(maps.Values(causes)))
+
+	architectStarts := startsOf(rt, architect)
+	clock.advance(time.Hour + time.Minute)
+	if fired := clock.fireKind(supervise.TimerRelaunch); fired != 1 {
+		t.Fatalf("%d relaunch timers were armed for the architect past the launch limit, want one; the held timers are %v", fired, clock.liveKinds())
+	}
+	deadlineReached(limit+1, func() bool { return startsOf(rt, architect) > architectStarts })
+	if fired := clock.fireKind(supervise.TimerRegistration); fired != 1 {
+		t.Fatalf("%d registration deadlines were armed after the architect's launch past the limit, want its own", fired)
+	}
+	deadlineReached(limit+2, func() bool { return startsOf(rt, architect) > architectStarts+1 })
+	architectServed = append(architectServed, served(d, architect))
+	if got := d.claim(architect); got.State != string(api.ClaimStarting) || got.Budgets.LaunchFailures != limit+1 ||
+		slices.ContainsFunc(statesOf(architect), func(s sessionMachineState) bool { return s.State == string(supervise.StateExhausted) }) {
+		t.Fatalf("the architect was served %v and is %q with %d failed launches after %d launches, want it starting again past the limit %d and never exhausted",
+			architectServed, got.State, got.Budgets.LaunchFailures, startsOf(rt, architect), limit)
+	}
+	var told []listenerPublish
+	for until := time.Now().Add(taskCutoverObservation); len(told) == 0 && time.Now().Before(until); time.Sleep(50 * time.Millisecond) {
+		told = slices.DeleteFunc(listener.acceptedOn(notify.RoleTopicPrefix+string(architect)), func(p listenerPublish) bool {
+			var notice record.Notice
+			return json.Unmarshal([]byte(p.Payload), &notice) != nil || notice.Kind != "worker-died" || notice.Role != claim.RoleTester ||
+				notice.Failure == nil || notice.Failure.Cause != string(supervise.CauseNeverRegistered)
+		})
+	}
+	if len(told) != 1 {
+		t.Fatalf("the role topic of the architect of %s took the worker-died notices %+v of task %s, want one once the architect launched again", issue, told, silent)
+	}
 }
 
 func sameSessionState(a, b sessionMachineState) bool {
