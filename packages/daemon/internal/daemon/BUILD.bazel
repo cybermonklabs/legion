@@ -490,6 +490,39 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "task_branch_dispatch_test",
+    size = "small",
+    timeout = "short",
+    of = "step_records_writer_live_test",
+    args = [
+        "-test.run",
+        anchored(["TestScriptedAgentsOnDispatchResolveTheBranchesOfTheirTaskIds"]),
+        "-test.v",
+    ],
+    data = _DAEMON_TEST_DATA,
+    deadline = 60,
+    env = dict(
+        _DAEMON_TEST_ENV,
+        LEGION_TEST_TASK_BRANCH_DISPATCH = "1",
+    ),
+    images = [],
+    services = [
+        "nats_jetstream_pool",
+        "postgres_dispatch",
+    ],
+    shared = True,
+    tags = [
+        "cpu:4",
+        "x86_64",
+    ],
+    tools = [
+        "git",
+        "jj",
+    ],
+)
+
+# keep
+go_test_part(
     name = "step_records_read_live_test",
     size = "small",
     timeout = "short",
