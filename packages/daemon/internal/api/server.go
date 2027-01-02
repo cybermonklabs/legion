@@ -177,7 +177,6 @@ type server struct {
 	githubAPI            string
 	leakCheck            leakguard.Setting
 	grants               *credential.Grants
-	proofs               *agentProofs
 	releaser             store.TreeReleaser
 	trees                TreeLifecycles
 	experiments          []config.Experiment
@@ -289,7 +288,6 @@ func newServer(opts Options) *server {
 		source:               opts.ExperimentSource,
 		now:                  completion.now,
 		grants:               opts.Grants,
-		proofs:               newAgentProofs(opts.DaemonURL, completion.now),
 		pool:                 opts.Pool,
 		handlers:             opts.Handlers,
 		prepare:              opts.PrepareRepository,
@@ -405,15 +403,15 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/agents/suspend", s.removedSuspensionRoute},
 		{"POST /legion/v1/agents/resume", s.removedSuspensionRoute},
 		{"POST /legion/v1/gates/register", s.removedGateRoute},
-		{"POST /legion/v1/plans/register", s.byProof(s.registerPlan)},
-		{"POST " + taskTakePath, s.byProof(s.takeTask)},
+		{"POST /legion/v1/plans/register", s.registerPlan},
+		{"POST " + taskTakePath, s.takeTask},
 		{"POST /legion/v1/tasks/stop", s.removedTaskStopRoute},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.removedRetryRoute},
 		{"POST /legion/v1/escalations", s.escalate},
 		{"POST /legion/v1/stall/stopped", s.stallStopped},
 		{"POST /legion/v1/signoff", s.signOff},
-		{"POST /legion/v1/roots/close", s.byProof(s.closeRoot)},
+		{"POST /legion/v1/roots/close", s.closeRoot},
 		{"POST /legion/v1/defects/report", s.reportDefect},
 		{"POST /legion/v1/defects/withdraw", s.withdrawDefect},
 		{"POST /legion/v1/children/park", s.removedChildRoute},
