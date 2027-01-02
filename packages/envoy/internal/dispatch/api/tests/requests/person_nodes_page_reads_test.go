@@ -43,8 +43,9 @@ func TestAPageOfThePersonNodesVisitsItsOwnHoursAlone(t *testing.T) {
 			insert into comments (id, issue_key, author, body, created_at)
 			select md5($2 || '-' || n)::uuid, $1, '{"kind":"user","id":"alice"}', 'Remark ' || n, timestamptz '2026-11-01T00:10:00Z' + (n - 1) / $4::int * interval '1 hour'
 			from generate_series(1, $3::int * $4::int) n`, issue, login, count, anHour)
-		apitest.SeedExec(t, database, "their deliveries", insertTie+`
-			select 'comment', md5($1 || '-' || n)::uuid::text, 'delivered_to', 'session', $1 || '-' || n % $3::int, now(), '{"kind":"user","id":"alice"}', 0, true
+		apitest.SeedExec(t, database, "their deliveries", `
+			insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
+			select md5($1 || '-' || n)::uuid, 'session:' || $1 || '-' || n % $3::int, 1, 'btw', $1 || '-' || n % $3::int, 'sent'
 			from generate_series(1, $2::int) n`, login, count*anHour, sessions)
 		apitest.SeedExec(t, database, "asks, which no list shows, by "+login, insertTie+`
 			select 'ask', 'of-' || $1 || '-' || n, 'authored_by', 'person', $1, now(), '{"kind":"user","id":"alice"}', 0, true
