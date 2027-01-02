@@ -84,7 +84,7 @@ function drawMessage(
   (api.listComments as Mock<typeof api.listComments>).mockResolvedValue(comments);
   answerThreads();
   answerRequests(
-    http.get("/api/v1/comments/:id", () => Response.json(comment404Body, { status: 404 }))
+    http.get("/api/v2/comments/:id", () => Response.json(comment404Body, { status: 404 }))
   );
   const held: Held = {};
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

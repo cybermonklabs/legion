@@ -26,7 +26,7 @@ test("tester probe a wrong-issue comment lookup that redirects after the reader'
     const released = Promise.withResolvers<void>();
     let held = 0;
     await page.route(
-      (url) => url.pathname === `/api/v1/comments/${comment.id}`,
+      (url) => url.pathname === `/api/v2/comments/${comment.id}`,
       async (route) => {
         if (route.request().method() === "GET") {
           held += 1;

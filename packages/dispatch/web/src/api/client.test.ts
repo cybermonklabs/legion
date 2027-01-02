@@ -654,7 +654,8 @@ test("the Inbox's comment thread read times only an Inbox press and preserves it
   const originalURL = location.href;
   const hidden = Object.getOwnPropertyDescriptor(document, "hidden");
   Object.defineProperty(document, "hidden", { configurable: true, value: false });
-  const answer = { comment: { id: "root" }, replies: [] } as unknown as CommentRead;
+  const answer = { id: "root", replies: [] };
+  const read = { comment: { id: "root" }, replies: [] } as unknown as CommentRead;
   const stub = scriptedFetch([
     () => Response.json(answer),
     () =>
@@ -667,7 +668,7 @@ test("the Inbox's comment thread read times only an Inbox press and preserves it
   try {
     history.replaceState(null, "", "/");
     startBrowserVisit("/", "/", "inbox", undefined);
-    expect(await client.getComment("root")).toEqual(answer);
+    expect(await client.getComment("root")).toEqual(read);
     const press = beginNamedPress("dispatch.inbox.open", {
       isTrusted: true,
       target: null,
@@ -675,14 +676,14 @@ test("the Inbox's comment thread read times only an Inbox press and preserves it
       type: "click",
     });
     expect(press).toBeDefined();
-    expect(await client.getComment("root", press)).toEqual(answer);
+    expect(await client.getComment("root", press)).toEqual(read);
     expect(press?.request?.fields.request_id).toBe("6b8adbc8-9422-4055-9250-4d858c646d17");
-    expect(press?.request?.fields.request_route).toBe("/api/v1/comments/{id}");
-    expect(await client.getComment("root")).toEqual(answer);
+    expect(press?.request?.fields.request_route).toBe("/api/v2/comments/{id}");
+    expect(await client.getComment("root")).toEqual(read);
     expect(
       stub.requests.map(({ init }) => new Headers(init?.headers).get("Dispatch-Timing"))
     ).toEqual([null, "1", null]);
-    const path = "/api/v1/comments/root";
+    const path = "/api/v2/comments/root";
     expect(stub.requests.map((request) => request.path)).toEqual([path, path, path]);
   } finally {
     identifyBrowserUser(undefined);

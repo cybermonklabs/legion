@@ -338,7 +338,7 @@ test("budget: a document in another project citing 25 documents reads no issue d
       (path) =>
         path === `/api/v1/issues/${issue.key}` ||
         path === "/api/v2/me/inbox" ||
-        /^\/api\/v1\/issues\/[^/]+\/(asks|comments|messages)$/.test(path)
+        /^\/api\/v[12]\/issues\/[^/]+\/(asks|comments|comment-threads)$/.test(path)
     );
     expect(unrelated, "reads of what a citation in another project cannot change").toEqual([]);
   } finally {

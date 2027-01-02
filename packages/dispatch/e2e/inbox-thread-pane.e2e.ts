@@ -480,7 +480,7 @@ test("an anchored thread's reply box stands in the column's held foot and sends 
 async function openAtHeldRead(page: Page, threadId: string) {
   const read = Promise.withResolvers<void>();
   await page.route(
-    (url) => url.pathname === `/api/v1/comments/${threadId}`,
+    (url) => url.pathname === `/api/v2/comments/${threadId}`,
     async (route) => {
       await read.promise;
       await route.fallback();
