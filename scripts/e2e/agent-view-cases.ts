@@ -374,6 +374,9 @@ function pieces(row: AgentStreamMessage): string[] {
   return [...(row.dispatchMessageId ? [`the message ${row.dispatchMessageId}`] : []), ...own];
 }
 
+const lasting = (rows: readonly AgentStreamMessage[]) =>
+  rows.filter(({ eventKind }) => eventKind !== "notice");
+
 function tally(rows: readonly AgentStreamMessage[]): Map<string, number> {
   const many = new Map<string, number>();
   for (const key of rows.flatMap(pieces)) many.set(key, (many.get(key) ?? 0) + 1);
@@ -410,7 +413,7 @@ function alike(tape: Tape, from: number, viewers: string[]): string[] {
     )
   );
   const keys = (look: Rows) => {
-    const rows = look.rows.filter(({ at }) => at >= start);
+    const rows = lasting(look.rows).filter(({ at }) => at >= start);
     const calls = new Set(rows.flatMap(callsOf).map(({ toolCallId }) => toolCallId));
     const ended = look.results.filter(({ toolCallId, at }) => at >= start || calls.has(toolCallId));
     return new Set([
@@ -949,13 +952,13 @@ function kept(tape: Tape): string[] {
     ({ at, viewer, state }) => viewer === "first" && at >= ended && state !== "live"
   );
   if (!away) return ["UNKNOWN the view did not lose the agent that was ended"];
-  const had = tally(before.rows);
+  const had = tally(lasting(before.rows));
   return said(tape, "shown")
     .filter(({ viewer }) => viewer !== "before")
     .flatMap((look) => {
-      const has = tally(look.rows);
+      const has = tally(lasting(look.rows));
       const start = Math.max(ended, look.rows[0]?.at ?? 0);
-      const came = tally(look.rows.filter(({ at }) => at > start));
+      const came = tally(lasting(look.rows).filter(({ at }) => at > start));
       const lost = [...had].flatMap(([key, many]) =>
         many > (has.get(key) ?? 0) && !key.startsWith("the message ") ? [key] : []
       );
@@ -1232,9 +1235,8 @@ function jobRuns(tape: Tape, word: string): string[] {
 }
 
 const earlier = (tape: Tape, key: RegExp) =>
-  said(tape, "shown")
-    .find(({ viewer }) => viewer === "before")
-    ?.rows.flatMap(pieces)
+  lasting(said(tape, "shown").find(({ viewer }) => viewer === "before")?.rows ?? [])
+    .flatMap(pieces)
     .find((each) => key.test(each));
 
 const forgotten = (tape: Tape, key: RegExp) => {
@@ -2181,7 +2183,8 @@ function pretend(name: string): Tape {
       ...oneWord("task", "Done."),
       on.row("a-call", "assistant", [bash("c1", 3)]),
     ];
-    on.shown(before, [], ["before"]);
+    const notice = on.row("n1", "assistant", [text("A warning.")], { eventKind: "notice" });
+    on.shown([notice, ...before], [], ["before"]);
     play.entries.push({ at: play.at, what: "ordered", name: "kill", printed: "" });
     play.entries.push({ at: play.at, what: "state", viewer: "first", state: "connecting" });
     on.wait(9000);
