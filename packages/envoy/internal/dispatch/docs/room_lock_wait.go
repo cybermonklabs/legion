@@ -27,7 +27,7 @@ const (
 var lockWaitBackoff = retry.Backoff{Base: lockWaitSlice, Cap: lockWaitSliceMax}
 
 type roomLockWaits struct {
-	store     *store.Store
+	begin     func(context.Context) (pgx.Tx, error)
 	logger    func() *slog.Logger
 	lockWaits *semaphore.Weighted
 	retries   *semaphore.Weighted
@@ -37,7 +37,7 @@ type roomLockWaits struct {
 
 func newRoomLockWaits(database *store.Store, logger func() *slog.Logger) *roomLockWaits {
 	return &roomLockWaits{
-		store:     database,
+		begin:     database.Pool.Begin,
 		logger:    logger,
 		lockWaits: semaphore.NewWeighted(lockWaitPlaces),
 		retries:   semaphore.NewWeighted(lockRetryPlaces),
@@ -100,7 +100,7 @@ func (r *roomLockWaits) tryUnderLock(
 	begun := time.Now()
 	bounded, cancel := context.WithDeadline(ctx, begun.Add(store.ServerTransactionBound))
 	defer cancel()
-	tx, err := r.store.Pool.Begin(ctx)
+	tx, err := r.begin(bounded)
 	if err != nil {
 		return false, err
 	}

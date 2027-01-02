@@ -71,6 +71,7 @@ export class ArtifactDeleteFixture {
   requests: string[] = [];
   readonly deleteKeys: (string | null)[] = [];
   refuseDeletedList = false;
+  refuseLiveList = false;
   artifactReadRefusal: 400 | 404 | undefined;
   markedDeleteEnabled = false;
   beforeRestore: ((document: Document) => void) | undefined;
@@ -117,6 +118,9 @@ export class ArtifactDeleteFixture {
     const includeDeleted = url.searchParams.get("include_deleted") === "true";
     if (includeDeleted && this.refuseDeletedList) {
       return Response.json({ code: "BAD_REQUEST", error: "the list failed" }, { status: 400 });
+    }
+    if (!includeDeleted && this.refuseLiveList && pathname === "/api/v2/projects/DSP/artifacts") {
+      return Response.json({ code: "UNAVAILABLE", error: "the list failed" }, { status: 503 });
     }
     const onIssue = (document: Document) => document.issue === "DSP-1";
     const onProject = (document: Document) => document.issue === null;

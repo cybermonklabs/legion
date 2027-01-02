@@ -261,10 +261,12 @@ export async function resolveArtifact(
     ) {
       return resolvedDocument(owner, routed);
     }
-    const unlinked =
-      read.asOf === undefined
-        ? await client.listProjectDocuments(owner.project, { reference: artifactReference })
-        : await client.listProjectArtifacts(owner.project, true, read);
+    const unlinked = await (read.asOf === undefined
+      ? client.listProjectDocuments(owner.project, { reference: artifactReference })
+      : client.listProjectArtifacts(owner.project, true, read)
+    ).catch((error: unknown) => {
+      throw deferred.ambiguity ?? error;
+    });
     const artifacts =
       routed === undefined
         ? unlinked

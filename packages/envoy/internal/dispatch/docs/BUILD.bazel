@@ -1147,6 +1147,7 @@ go_test(
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//provider/websocket",
         "@com_github_reearth_ygo//sync",
+        "@org_golang_x_sync//semaphore",
     ],
 )
 

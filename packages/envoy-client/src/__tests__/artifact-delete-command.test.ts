@@ -359,6 +359,44 @@ describe("dispatch artifact-delete", () => {
     }
   );
 
+  test.each(["artifact-delete", "artifact-restore"] as const)(
+    "%s keeps the named route's ambiguity when the project's document list then fails",
+    async (command) => {
+      fixture.markedDeleteEnabled = true;
+      fixture.refuseLiveList = true;
+      fixture.documents.push(
+        ...["other-8", "other-9"].map((id) => ({
+          id,
+          slug: id,
+          name: "shared.md",
+          kind: "doc" as const,
+          primary: false,
+          issue: null,
+        }))
+      );
+
+      const { code, stdout } = await fixture.run([
+        command,
+        "--project",
+        "DSP",
+        "--artifact",
+        "shared.md",
+      ]);
+
+      expect(code).not.toBe(0);
+      expect(stdout).toContain("ARTIFACT_REFERENCE_AMBIGUOUS");
+      expect(stdout).not.toContain("UNAVAILABLE");
+      expect(
+        fixture.requests.some(
+          (request) =>
+            request.startsWith("GET /api/v2/projects/DSP/artifacts?") &&
+            !request.includes("include_deleted=true")
+        )
+      ).toBe(true);
+      expect(fixture.requests.some((request) => /^(DELETE|POST) /.test(request))).toBe(false);
+    }
+  );
+
   test.each([400, 404] as const)("%i after delete does not prove removal", async (status) => {
     const args = ["artifact-delete", "--issue", "DSP-1", "--artifact", "design.md"];
     const document = fixture.stored(DESIGN_ID);

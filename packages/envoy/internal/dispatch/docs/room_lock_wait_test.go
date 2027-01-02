@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
+	"golang.org/x/sync/semaphore"
 )
 
 type roomLockTries struct {
@@ -352,6 +353,31 @@ func TestHeldRoomWorkEndsFiveSecondsAfterItsTransactionBegan(t *testing.T) {
 				t.Fatal("the room lock was still held after its held work ended at its bound")
 			}
 		})
+	}
+}
+
+func TestARoomLockWaitBeginsItsTransactionInsideTheBound(t *testing.T) {
+	t.Parallel()
+	refused := errors.New("the begin is refused")
+	var deadline time.Time
+	var bounded bool
+	locks := &roomLockWaits{
+		begin: func(ctx context.Context) (pgx.Tx, error) {
+			deadline, bounded = ctx.Deadline()
+			return nil, refused
+		},
+		logger:    slog.Default,
+		lockWaits: semaphore.NewWeighted(lockWaitPlaces),
+		retries:   semaphore.NewWeighted(lockRetryPlaces),
+	}
+	before := time.Now()
+	_, err := locks.tryUnderLock(context.Background(), lockWaitSlice, "the test's room work", nil, nil)
+	after := time.Now()
+	if !errors.Is(err, refused) {
+		t.Fatalf("tryUnderLock = %v, want the begin's refusal", err)
+	}
+	if !bounded || deadline.Before(before.Add(store.ServerTransactionBound)) || deadline.After(after.Add(store.ServerTransactionBound)) {
+		t.Errorf("BEGIN ran with deadline %v (set %v), want %s after the attempt started", deadline, bounded, store.ServerTransactionBound)
 	}
 }
 
