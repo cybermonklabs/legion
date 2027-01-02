@@ -37,14 +37,12 @@ func SeedDirectPost(t *testing.T, database *store.Store) string {
 	return id
 }
 
-// SeedPostLink stores a mention of (toKind, toID) under each kind that a stored link gives a post as
-// its source, comment and message. No block of the post holds the link.
+// SeedPostLink stores a mention of (toKind, toID) by a post. No block of the post holds the link.
 func SeedPostLink(t *testing.T, database *store.Store, post, toKind, toID string) {
 	t.Helper()
-	for _, from := range []string{"comment", "message"} {
-		SeedExec(t, database, "a mention of "+toKind+" "+toID+" by the "+from+" "+post,
-			`insert into refs (from_kind, from_id, kind, to_kind, to_id) values ($1, $2, 'mentions', $3, $4)`, from, post, toKind, toID)
-	}
+	SeedExec(t, database, "a mention of "+toKind+" "+toID+" by the post "+post, `
+		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+		values ('comment', $1::uuid, '', 'mentions', $2, $3, now())`, post, toKind, toID)
 }
 
 func RequireDirectRefusal(t *testing.T, what string, response *httptest.ResponseRecorder, status int, code, text string) {

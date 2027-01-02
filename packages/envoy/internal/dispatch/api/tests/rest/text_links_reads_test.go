@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
-// documentLinksRead is what each read that takes links from text_links says of the links of one document.
 func documentLinksRead(t *testing.T, handler http.Handler, issue, login string) string {
 	t.Helper()
 	var read []string

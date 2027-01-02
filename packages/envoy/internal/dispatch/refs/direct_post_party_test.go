@@ -57,9 +57,9 @@ func TestTheReferenceReadsApplyThePartyRuleToADirectPost(t *testing.T) {
 			t.Fatalf("write comment %s: %v", row.id, err)
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into refs (from_kind, from_id, to_kind, to_id)
-			select source.kind, $1::text, 'issue', 'PARTY-1' from (values ('comment'), ('message')) source (kind)`, row.id); err != nil {
-			t.Fatalf("name the issue from comment %s, and from the message with its id: %v", row.id, err)
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			values ('comment', $1::uuid, '', 'mentions', 'issue', 'PARTY-1', now())`, row.id); err != nil {
+			t.Fatalf("name the issue from comment %s: %v", row.id, err)
 		}
 	}
 	if err := tx.Commit(ctx); err != nil {

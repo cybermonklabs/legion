@@ -163,8 +163,6 @@ func backlinkCountSQL(toKind string, excludeKinds []string, one bool) (string, b
 	return `select to_id, count(*)::int from (` + strings.Join(arms, " union all ") + `) edge (to_id) group by to_id`, true
 }
 
-// backlinkTargetArms is the links of text_links into target and every arm of graph_ties declared
-// for its kind, with the arms a caller's excludeKinds rule out left out. ok is false for a kind backlinkArms does not declare.
 func backlinkTargetArms(target backlinkTarget, excludeKinds []string) ([]string, bool) {
 	structural, ok := backlinkArms[target.kind]
 	if !ok {

@@ -141,7 +141,7 @@ func citingDocument(from, to int, extra ...string) blockDoc {
 func TestDroppedLinksAreDeletedThroughTheirKey(t *testing.T) {
 	t.Parallel()
 	const links = 5000
-	const dropsNamedLinks = "delete from text_links r using p where"
+	const dropsNamedLinks = "delete from text_links r where r.ctid = any(array(select found.place from p p cross join"
 	ctx := context.Background()
 	database := parentDatabase(t)
 	document := newParentDocument(t, database, "DROPKEY", "spec")
@@ -414,6 +414,12 @@ func TestTheKeysOfALongListAreCheckedUnderTheSettingBeforeIt(t *testing.T) {
 		select $1::uuid, 'block-' || i, $2 || '#block-' || i, 'paragraph', '', '', 1, now() from generate_series(1, $3::int) as i
 	`, document, refKey, blocks); err != nil {
 		t.Fatalf("store the blocks: %v", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		insert into graph_nodes (kind, id, supertag, visibility, state, project_key, made_by, made_at, source_event)
+		select 'block', $1 || '#block-' || i, 'paragraph', 'project', 'live', 'CORE', '{"kind":"user","id":"alice"}', now(), 0 from generate_series(1, $2::int) as i
+	`, refKey, blocks); err != nil {
+		t.Fatalf("store the nodes of the blocks: %v", err)
 	}
 	for _, statement := range []string{
 		`create temporary table key_checks (mode text)`,

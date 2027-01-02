@@ -128,7 +128,10 @@ func TestAWriterRecordsADecisionByNodesThatTheyDoNotSee(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			return graphstore.Caused(ctx, tx, stated, record.event)
+			if err := graphstore.Caused(ctx, tx, stated, record.event); err != nil {
+				return err
+			}
+			return Stamp(ctx, tx, graphstore.KindArtifact, own.artifact, record.event)
 		}); err != nil {
 			t.Fatalf("write version %d: %v", number, err)
 		}

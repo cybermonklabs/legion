@@ -29,7 +29,7 @@ type Target struct {
 	ID   string
 }
 
-var refsSources = KindsOf("artifact", string(ItemAsk), string(ItemComment), string(ItemMessage))
+var refsSources = KindsOf("artifact", string(ItemAsk), string(ItemComment))
 
 func EditedTargets(previous, body string, origins text.Origins, found []text.Ref) []Target {
 	if ItemExcerpt(previous, origins) == ItemExcerpt(body, origins) {

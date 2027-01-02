@@ -32,14 +32,6 @@ func ReadTableCopyOpen(ctx context.Context, tx pgx.Tx, name string, whys []strin
 	return items, nil
 }
 
-func countTableCopyOpen(ctx context.Context, q Queryer, name string, whys []string) (int, error) {
-	var open int
-	if err := q.QueryRow(ctx, `select count(*) from public.table_copy_open where copy = $1 and why = any($2)`, name, whys).Scan(&open); err != nil {
-		return 0, fmt.Errorf("count the open items of the copy %s: %w", name, err)
-	}
-	return open, nil
-}
-
 func readTableCopyFailure(ctx context.Context, tx pgx.Tx, name string, item OpenTableCopyItem) (string, error) {
 	var detail string
 	err := tx.QueryRow(ctx, `

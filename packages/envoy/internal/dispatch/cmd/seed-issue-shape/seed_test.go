@@ -140,8 +140,6 @@ type Shape struct {
 	CitingDocuments  int       `json:"citing_documents"`
 	BlockRelations   int       `json:"block_relations"`
 	CurrentRelations int       `json:"current_relations"`
-	TupleRows        int       `json:"tuple_rows"`
-	DocumentMentions int       `json:"document_mentions"`
 	Comments         ItemLinks `json:"comments"`
 	Messages         ItemLinks `json:"messages"`
 	Asks             ItemLinks `json:"asks"`
@@ -168,8 +166,6 @@ func (s Shape) refusal() string {
 		{"citing_documents", s.CitingDocuments},
 		{"block_relations", s.BlockRelations},
 		{"current_relations", s.CurrentRelations},
-		{"tuple_rows", s.TupleRows},
-		{"document_mentions", s.DocumentMentions},
 	} {
 		if field.count < 0 {
 			return field.name + " is below 0"
@@ -194,12 +190,8 @@ func (s Shape) refusal() string {
 		return "versions is more than largest_versions and one for every file, with no document left to take the rest"
 	case s.CurrentRelations > s.BlockRelations:
 		return "current_relations is more than block_relations"
-	case s.TupleRows < s.BlockRelations || s.TupleRows-s.BlockRelations > s.CurrentRelations:
-		return "tuple_rows must be at least block_relations, with at most one older tuple for each current relation"
 	case s.BlockRelations > 0 && s.CitingDocuments < 1:
 		return "block_relations needs at least one citing document"
-	case s.DocumentMentions > s.CitingDocuments || (s.DocumentMentions > 0 && s.CurrentRelations < s.CitingDocuments):
-		return "document_mentions needs a citing document with a current block for each"
 	}
 	for _, item := range []struct {
 		kind  string
@@ -231,8 +223,6 @@ func checkedShape() Shape {
 		CitingDocuments:  2,
 		BlockRelations:   5,
 		CurrentRelations: 3,
-		TupleRows:        7,
-		DocumentMentions: 2,
 		Comments:         ItemLinks{Items: 2, Links: 3},
 		Messages:         ItemLinks{Items: 1, Links: 2},
 		Asks:             ItemLinks{Items: 2, Links: 2},
@@ -258,19 +248,12 @@ func checkTheRefusals(t *testing.T) {
 		{func(s *Shape) { s.CitingDocuments = -1 }, "citing_documents is below 0"},
 		{func(s *Shape) { s.BlockRelations = -1 }, "block_relations is below 0"},
 		{func(s *Shape) { s.CurrentRelations = -1 }, "current_relations is below 0"},
-		{func(s *Shape) { s.TupleRows = -1 }, "tuple_rows is below 0"},
-		{func(s *Shape) { s.DocumentMentions = -1 }, "document_mentions is below 0"},
 		{func(s *Shape) { s.LargestVersions = []int{5, 0} }, "largest_versions holds a document of no version"},
 		{func(s *Shape) { s.Docs, s.LargestVersions = 0, nil }, "docs must be at least 1: the versions go round the issue's documents"},
 		{func(s *Shape) { s.LargestVersions = []int{5, 3, 2, 1} }, "largest_versions names more documents than docs"},
 		{func(s *Shape) { s.Versions = 11 }, "versions is fewer than largest_versions and one for every other document and file"},
 		{func(s *Shape) { s.LargestVersions = []int{5, 3, 2} }, "versions is more than largest_versions and one for every file, with no document left to take the rest"},
 		{func(s *Shape) { s.CurrentRelations = 6 }, "current_relations is more than block_relations"},
-		{func(s *Shape) { s.TupleRows = 4 }, "tuple_rows must be at least block_relations, with at most one older tuple for each current relation"},
-		{func(s *Shape) { s.TupleRows = 9 }, "tuple_rows must be at least block_relations, with at most one older tuple for each current relation"},
-		{func(s *Shape) { s.CitingDocuments, s.DocumentMentions = 0, 0 }, "block_relations needs at least one citing document"},
-		{func(s *Shape) { s.DocumentMentions = 3 }, "document_mentions needs a citing document with a current block for each"},
-		{func(s *Shape) { s.CurrentRelations, s.TupleRows = 1, 6 }, "document_mentions needs a citing document with a current block for each"},
 		{func(s *Shape) { s.Comments = ItemLinks{Items: -1, Links: 0} }, "comments needs one or two links for each item"},
 		{func(s *Shape) { s.Messages = ItemLinks{Items: 2, Links: 1} }, "messages needs one or two links for each item"},
 		{func(s *Shape) { s.Asks = ItemLinks{Items: 1, Links: 3} }, "asks needs one or two links for each item"},
@@ -315,23 +298,20 @@ func checkTheCounts(t *testing.T) {
 
 func wantCounts(shape Shape) map[string]int64 {
 	return map[string]int64{
-		"issue_artifacts":     int64(shape.Docs + shape.Files + shape.Images),
-		"issue_versions":      int64(shape.Versions),
-		"children":            int64(shape.Children),
-		"blocked_issues":      int64(shape.BlockedIssues),
-		"open_asks":           int64(shape.OpenAsks),
-		"block_tuple_rows":    int64(shape.TupleRows),
-		"block_refs_carried":  int64(shape.CurrentRelations),
-		"mentions":            int64(shape.DocumentMentions + shape.Comments.Items + shape.Messages.Items + shape.Asks.Items),
-		"comment_block_links": int64(shape.Comments.Links + shape.Messages.Links),
-		"ask_block_links":     int64(shape.Asks.Links),
+		"issue_artifacts": int64(shape.Docs + shape.Files + shape.Images),
+		"issue_versions":  int64(shape.Versions),
+		"children":        int64(shape.Children),
+		"blocked_issues":  int64(shape.BlockedIssues),
+		"open_asks":       int64(shape.OpenAsks),
+		"document_links":  int64(shape.CurrentRelations),
+		"comment_links":   int64(shape.Comments.Links + shape.Messages.Links),
+		"ask_links":       int64(shape.Asks.Links),
 	}
 }
 
 var uncheckedCounts = map[string]string{
-	"graph_edges_to_the_issue": "graph_edges is a view of many arms - the mentions, the children, the blocking link, " +
-		"the carried block links block_ref_listed lists, each item kind's current block links and more - and which " +
-		"of the seed's rows each arm lists is the view's rule, not a count of the shape",
+	"ties_to_the_issue": "graph_ties is a view of many arms - the children, the blocking link and more - and which of the seed's " +
+		"rows each arm lists is the view's rule, not a count of the shape",
 }
 
 type Report struct {
@@ -446,10 +426,10 @@ func steps(shape Shape) []step {
 		{"list the citing blocks", `
 			create temporary table shape_blocks on commit drop as
 			select a.id as artifact_id, a.ref_key || '#b' || b as node_id, 'b' || b as block_id,
-			       b <= $3 as current, b <= $4 as twice
+			       b <= $3 as current
 			from generate_series(1, $2) b
-			join artifacts a on a.issue_key = $5 and a.slug = 'cite-' || ((b - 1) % $1 + 1)`,
-			[]any{shape.CitingDocuments, shape.BlockRelations, shape.CurrentRelations, shape.TupleRows - shape.BlockRelations, shapeHost}},
+			join artifacts a on a.issue_key = $4 and a.slug = 'cite-' || ((b - 1) % $1 + 1)`,
+			[]any{shape.CitingDocuments, shape.BlockRelations, shape.CurrentRelations, shapeHost}},
 		{"index the citing blocks", `
 			insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at)
 			select artifact_id, block_id, node_id, 'paragraph', 'sha', 'excerpt', 1, now() from shape_blocks`, nil},
@@ -457,22 +437,10 @@ func steps(shape Shape) []step {
 			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 			select 'block', node_id, 'paragraph', 'project', 'live', now(), $1::jsonb, 0 from shape_blocks`,
 			[]any{shapeActor}},
-		{"state the blocks' tuples", `
-			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select 'block', node_id, 'mentions', 'issue', $1, now(), $2::jsonb, 0, asserted
-			from (select node_id, 1 as turn, true as asserted from shape_blocks where twice
-			      union all select node_id, 2, current from shape_blocks) t
-			order by turn, node_id`,
-			[]any{shapeIssue, shapeActor}},
-		{"carry the current relations", `
-			insert into block_refs (artifact_id, block_id, from_node, to_kind, to_id, kind, created_version, node_kind, node_address)
-			select artifact_id, block_id, node_id, 'issue', $1, 'mentions', 1, 'block', node_id from shape_blocks where current`,
+		{"cite the issue from the current blocks", `
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at, created_version)
+			select 'artifact', artifact_id, block_id, 'mentions', 'issue', $1, now(), 1 from shape_blocks where current`,
 			[]any{shapeIssue}},
-		{"mention the issue from the citing documents", `
-			insert into refs (from_kind, from_id, to_kind, to_id)
-			select 'artifact', a.id::text, 'issue', $1 from artifacts a
-			where a.issue_key = $2 and substr(a.slug, 6)::int <= $3`,
-			[]any{shapeIssue, shapeHost, shape.DocumentMentions}},
 	}
 	all = append(all, itemSteps("comment", "body", ItemLinks{
 		Items: shape.Comments.Items + shape.Messages.Items,
@@ -516,17 +484,12 @@ const itemCites = "Cites the shaped issue."
 func itemSteps(kind, text string, links ItemLinks) []step {
 	table := kind + "s"
 	blocks := kind + "_blocks"
-	refs := kind + "_block_refs"
 	listed := "shape_" + kind + "_blocks"
 	return []step{
 		{"create the citing " + table, `
 			insert into ` + table + ` (issue_key, author, ` + text + `)
 			select $1, $2::jsonb, $3 from generate_series(1, $4)`,
 			[]any{shapeHost, shapeActor, itemCites, links.Items}},
-		{"mention the issue from the citing " + table, `
-			insert into refs (from_kind, from_id, to_kind, to_id)
-			select '` + kind + `', id::text, 'issue', $1 from ` + table + ` where issue_key = $2 and ` + text + ` = $3`,
-			[]any{shapeIssue, shapeHost, itemCites}},
 		{"list the citing " + table + "' blocks", `
 			create temporary table ` + listed + ` on commit drop as
 			select s.id, 'b' || b as block_id, '` + kind + `/' || s.id || '#b' || b as node_id, b - 1 as position
@@ -539,22 +502,20 @@ func itemSteps(kind, text string, links ItemLinks) []step {
 			insert into ` + blocks + ` (` + kind + `_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at, changed_revision)
 			select id, block_id, node_id, position, 'paragraph', 'sha', 'excerpt', now(), now(), 1 from ` + listed, nil},
 		{"cite the issue from the citing " + table + "' blocks", `
-			insert into ` + refs + ` (` + kind + `_id, block_id, from_node, to_kind, to_id, kind)
-			select id, block_id, node_id, 'issue', $1, 'mentions' from ` + listed,
+			insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
+			select '` + kind + `', id, block_id, 'mentions', 'issue', $1, now() from ` + listed,
 			[]any{shapeIssue}},
 	}
 }
 
 var readBacks = map[string]string{
-	"issue_artifacts":          `select count(*) from artifacts where issue_key = $1`,
-	"issue_versions":           `select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id where a.issue_key = $1`,
-	"children":                 `select count(*) from issues where parent_key = $1`,
-	"blocked_issues":           `select count(*) from issue_links where target_key = $1 and kind = 'blocked_by'`,
-	"open_asks":                `select count(*) from asks where issue_key = $1 and state = 'open'`,
-	"block_tuple_rows":         `select count(*) from graph_tuples where to_kind = 'issue' and to_id = $1 and from_kind = 'block'`,
-	"block_refs_carried":       `select count(*) from block_refs where to_kind = 'issue' and to_id = $1 and node_kind = 'block'`,
-	"mentions":                 `select count(*) from refs where to_kind = 'issue' and to_id = $1`,
-	"comment_block_links":      `select count(*) from comment_block_refs where to_kind = 'issue' and to_id = $1`,
-	"ask_block_links":          `select count(*) from ask_block_refs where to_kind = 'issue' and to_id = $1`,
-	"graph_edges_to_the_issue": `select count(*) from graph_edges where to_kind = 'issue' and to_id = $1`,
+	"issue_artifacts":   `select count(*) from artifacts where issue_key = $1`,
+	"issue_versions":    `select count(*) from artifact_versions v join artifacts a on a.id = v.artifact_id where a.issue_key = $1`,
+	"children":          `select count(*) from issues where parent_key = $1`,
+	"blocked_issues":    `select count(*) from issue_links where target_key = $1 and kind = 'blocked_by'`,
+	"open_asks":         `select count(*) from asks where issue_key = $1 and state = 'open'`,
+	"document_links":    `select count(*) from text_links where to_kind = 'issue' and to_id = $1 and from_kind = 'artifact'`,
+	"comment_links":     `select count(*) from text_links where to_kind = 'issue' and to_id = $1 and from_kind = 'comment'`,
+	"ask_links":         `select count(*) from text_links where to_kind = 'issue' and to_id = $1 and from_kind = 'ask'`,
+	"ties_to_the_issue": `select count(*) from graph_ties where to_kind = 'issue' and to_id = $1`,
 }

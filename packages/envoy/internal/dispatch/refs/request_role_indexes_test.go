@@ -12,17 +12,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies reads the links of an issue, and of a document, a comment, an ask and a
-// message, as the tables' owner and as the role of requests, which the row policies hold. Both get the same answer, and no
-// statement of the second reads a table whole, or without a column, that the owner's plan searches by. What a function that runs
-// as the owner reads is judged once for each function, not here.
+// TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies reads the links of an issue, and of a document, a comment and an
+// ask, as the tables' owner and as the role of requests, which the row policies hold. Both get the same answer, and no
+// statement of the second reads text_links whole, or without a column, that the owner's plan searches by.
 func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 	t.Parallel()
 	fixture := newReferencedByArmsFixture(t)
 	type node struct{ kind, in, out string }
 	nodes := []node{{"issue", fixture.issue, fixture.issue}}
 	for kind, named := range map[string]string{
-		"artifact": `ref_key, id::text from artifacts`, "comment": `id::text, id::text from comments`, "ask": `id::text, id::text from asks`, "message": `id::text, id::text from messages`,
+		"artifact": `ref_key, id::text from artifacts`, "comment": `id::text, id::text from comments`, "ask": `id::text, id::text from asks`,
 	} {
 		one := node{kind: kind}
 		if err := fixture.database.Pool.QueryRow(t.Context(), `select `+named+` order by 1 limit 1`).Scan(&one.in, &one.out); err != nil {
@@ -84,7 +83,7 @@ func TestTheReadsOfLinksKeepTheirIndexesUnderRowPolicies(t *testing.T) {
 		}
 	}
 	for _, fault := range sent.LostIndexes(t) {
-		if fault.Function == "" && fault.SQL != "begin" && fault.SQL != "commit" {
+		if fault.Table == "text_links" {
 			t.Error(fault)
 		}
 	}

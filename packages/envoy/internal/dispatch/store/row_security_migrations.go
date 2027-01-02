@@ -343,6 +343,7 @@ var droppedTables = RowSecurityList{
 	"ask_block_refs":              {Class: RowSecurityServer, Holds: "a part of a question and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
 	"block_refs":                  {Class: RowSecurityServer, Holds: "a part of a document and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
 	"comment_block_refs":          {Class: RowSecurityServer, Holds: "a part of a comment and an item that it names, until the table is dropped", Surface: "relationships", Activated: true},
+	"graph_edges":                 {Class: RowSecurityLink, View: true, Surface: "relationships"},
 	"reference_excerpt_backoff":   {Class: RowSecurityServer, Holds: "a document", Requests: true, Surface: "content", Activated: true},
 	"reference_excerpt_freshness": {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Surface: "content", Activated: true},
 	"reference_excerpt_owed":      {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Surface: "content", Activated: true},

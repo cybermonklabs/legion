@@ -133,7 +133,7 @@ var judgedEdges = []judgedEdge{
 	},
 	{
 		children: []string{"graph_tuples", "text_links"},
-		parents:  []string{"artifacts", "asks", "comments", "graph_nodes", "issues", "messages"},
+		parents:  []string{"artifacts", "asks", "comments", "graph_nodes", "issues"},
 		on:       "t.from_id",
 		why: "the server reads or writes the source of a link before the link: only the tuples of a delivery do not look for a comment's node, which the " +
 			"transaction of the comment wrote. A session without a node gives a tuple the keys that the node takes",

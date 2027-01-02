@@ -6,9 +6,7 @@
 ["TestAReadAtACutCountsAgainACountStampedByAnotherRule"]	300
 ["TestARouteStatusPageIsStillCutAfterTheRosterFilter"]	300
 ["TestAdvancesListingSpeed"]	300
-["TestIssueReadAnswerUnchangedInEveryForm"]	300
 ["TestIssueReadCountKeepsItsCustomPlan"]	300
-["TestIssueReadMatchesPreChangeCountForSeveralIssuesAndViewers"]	300
 ["TestListIssuePagesCoverAFilteredListingOnce"]	300
 ["TestListIssuesCarriesCreatorAndCreationTime"]	300
 ["TestListIssuesFiltersStillApplyBesidePaging"]	300

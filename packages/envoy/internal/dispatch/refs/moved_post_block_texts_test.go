@@ -84,21 +84,6 @@ func (p *basePost) copy() {
 	})
 }
 
-func (p *basePost) cite(block, toKind, toID string) {
-	p.t.Helper()
-	p.commit("write the base's mention", func(ctx context.Context, tx pgx.Tx) error {
-		if block != "" {
-			if _, err := tx.Exec(ctx, `
-				insert into message_block_refs (message_id, block_id, from_node, to_kind, to_id)
-				values ($1::uuid, $2, 'message/' || $1 || '#' || $2, $3, $4)`, p.id, block, toKind, toID); err != nil {
-				return err
-			}
-		}
-		_, err := tx.Exec(ctx, `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, $2, $3)`, p.id, toKind, toID)
-		return err
-	})
-}
-
 func (p *basePost) writeBlocks(ctx context.Context, tx pgx.Tx, body string, ids []string) error {
 	for index, block := range itemblocks.Split(body) {
 		if _, err := tx.Exec(ctx, `

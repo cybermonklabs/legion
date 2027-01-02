@@ -545,7 +545,6 @@ var RowSecurityClasses = RowSecurityList{
 	"going_request_facts":                {Class: RowSecurityLink, View: true},
 	"going_request_nodes":                {Class: RowSecurityLink, View: true},
 	"going_request_parts":                {Class: RowSecurityLink, View: true},
-	"graph_edges":                        {Class: RowSecurityLink, View: true},
 	"graph_ties":                         {Class: RowSecurityLink, View: true},
 	"merge_window_current_file_lists":    {Class: RowSecurityLink, View: true},
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},

@@ -130,7 +130,6 @@ func (f TypedFacts) withTies(pointers []Pointer) []Pointer {
 	return f.own(slices.Concat(pointers, f.ties))
 }
 
-// own leaves out each tie to another issue. It is no typed link, so the block only mentions its target.
 func (f TypedFacts) own(pointers []Pointer) []Pointer {
 	if len(f.foreign) == 0 {
 		return pointers

@@ -8,14 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// isNamedTextLink finds the row r of text_links that p names by the whole primary key, whatever number of rows the
-// planner expects for the text. The two row comparisons and the concatenation leave it no other index.
 const isNamedTextLink = `r.from_kind = any(array[p.from_kind]) and r.from_id = any(array[p.from_id]) and r.block_id = p.block_id
 		  and (r.kind, r.to_kind, r.to_id) >= (p.kind, p.to_kind, p.to_id)
 		  and (r.kind, r.to_kind, r.to_id) <= (p.kind, p.to_kind, p.to_id)
 		  and (r.to_id || '') = p.to_id`
 
-// isWholeTextLink is isNamedTextLink for the row of the whole text, which no block names.
 const isWholeTextLink = `r.from_kind = any(array[p.from_kind]) and r.from_id = any(array[p.from_id]) and r.block_id = ''
 		  and (r.kind, r.to_kind, r.to_id) >= ('mentions', p.to_kind, p.to_id)
 		  and (r.kind, r.to_kind, r.to_id) <= ('mentions', p.to_kind, p.to_id)
@@ -28,6 +25,11 @@ func namedTextLinks(arrays, columns string) string {
 		)`
 }
 
+func placesOf(names, isNamed string) string {
+	return `any(array(select found.place from ` + names + ` p cross join lateral (
+				select r.ctid as place from text_links r where ` + isNamed + ` offset 0) found))`
+}
+
 func queueDroppedTextLinks(b *store.WriteBatch, kind, id string, dropped []blockPair) {
 	if len(dropped) == 0 {
 		return
@@ -35,13 +37,10 @@ func queueDroppedTextLinks(b *store.WriteBatch, kind, id string, dropped []block
 	blockIDs, kinds, toKinds, toIDs := pairColumns(dropped)
 	b.Queue(fmt.Sprintf("delete the links that the blocks of %s %s dropped", kind, id), `
 		`+namedTextLinks("", "")+`
-		delete from text_links r using p where `+isNamedTextLink+`
+		delete from text_links r where r.ctid = `+placesOf("p", isNamedTextLink)+`
 	`, kind, id, blockIDs, kinds, toKinds, toIDs)
 }
 
-// queueTextLinks adds the links that the text does not hold yet, and takes away the row of the whole text for each
-// target that a block names now. inherits gives such a link the time and the event of that row, for a text whose blocks
-// nobody has indexed before.
 func queueTextLinks(b *store.WriteBatch, kind, id string, version *int, links []indexedLink, inherits bool) {
 	if len(links) == 0 {
 		return
@@ -57,8 +56,8 @@ func queueTextLinks(b *store.WriteBatch, kind, id string, version *int, links []
 	b.Queue(fmt.Sprintf("record the links of the blocks of %s %s", kind, id), `
 		`+namedTextLinks(", $7::timestamptz[], $8::bigint[], $9::bigint[]", ", created_at, source_seq, source_event")+`,
 		whole as (
-			delete from text_links r using (select distinct from_kind, from_id, to_kind, to_id from p) p
-			where `+isWholeTextLink+`
+			delete from text_links r
+			where r.ctid = `+placesOf("(select distinct from_kind, from_id, to_kind, to_id from p)", isWholeTextLink)+`
 			returning r.to_kind, r.to_id, r.created_at, r.source_seq, r.source_event
 		),
 		dated as (
@@ -80,14 +79,10 @@ func queueTextLinks(b *store.WriteBatch, kind, id string, version *int, links []
 	`, kind, id, blockIDs, kinds, toKinds, toIDs, createdAts, sourceSeqs, sourceEvents, version, inherits)
 }
 
-// isHeldByTheText finds the links of the text to one target through the index text_links_to. The planner takes a
-// comparison of rows for one of their first column alone, so the index that begins with the text looks worse. The offset
-// keeps the lookup out of a join, whose plan for a short text would read every link of a long one for each target.
 const isHeldByTheText = `h.to_kind = %[1]s.to_kind and h.to_id = (%[1]s.to_id collate "C")
-				and (h.from_kind, h.from_id) >= ($1, $2::uuid) and (h.from_kind, h.from_id) <= ($1, $2::uuid) offset 0`
+				and (h.from_kind, h.from_id) >= ($1, $2::uuid) and (h.from_kind, h.from_id) <= ($1, $2::uuid)
+				order by h.from_kind, h.from_id offset 0`
 
-// settleWholeTextLinksStatement leaves one row with no block for each target that the text names and no block of it does.
-// A target of a kind that this build does not know stays, because a newer build wrote it.
 var settleWholeTextLinksStatement = `
 		with p as materialized (
 			select named.* from unnest($3::text[], $4::text[]) as named (to_kind, to_id)
@@ -105,8 +100,6 @@ var settleWholeTextLinksStatement = `
 		on conflict (from_kind, from_id, block_id, kind, to_kind, to_id) do nothing
 	`
 
-// takesTheEvent gives a link the event e of the write that made it. references.published only publishes a version, so the
-// event of the version is what made its links.
 const takesTheEvent = `source_seq = e.id, source_event = nullif(case when e.type = 'references.published'
 			then coalesce((e.payload ->> 'version_event_id')::bigint, 0) else e.id end, 0)`
 
@@ -125,20 +118,16 @@ func queueNamedTextLinksStamp(b *store.WriteBatch, kind, id string, pairs []bloc
 	b.Queue(fmt.Sprintf("give the links that a batch added to %s %s its event", kind, id), `
 		`+namedTextLinks("", "")+`
 		update text_links r set `+takesTheEvent+`
-		from p, events e
-		where e.id = `+store.LatestEventID+` and `+isNamedTextLink+` and r.source_seq is null
+		from events e
+		where e.id = `+store.LatestEventID+` and r.ctid = `+placesOf("p", isNamedTextLink)+` and r.source_seq is null
 	`, kind, id, blockIDs, kinds, toKinds, toIDs)
 }
 
-// isLinkOfTheQuestion is for the link h of the question $2. The question is a part of its own, beside its options and its
-// answer, and only its links are the question's own references.
 const isLinkOfTheQuestion = `(h.block_id = '' or exists (
 				select from ask_blocks q where q.ask_id = $2::uuid and q.block_id = h.block_id and q.type = '` + AskQuestionPart + `'))`
 
 var heldTargetKind = graphstore.FactKindSQL("h.to_kind", "h.to_id")
 
-// heldTargetsStatement reads what the text itself links to. The links of a question's options and answer are not among
-// them, because its own references are planned from the question alone.
 var heldTargetsStatement = `
 		select distinct ` + heldTargetKind + ` as to_kind, h.to_id from text_links_held($1, $2::uuid) h
 		where ` + heldTargetKind + ` = any($3) and ($1 <> 'ask' or ` + isLinkOfTheQuestion + `)

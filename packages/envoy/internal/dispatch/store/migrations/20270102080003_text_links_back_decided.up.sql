@@ -4,7 +4,7 @@
 -- alone. The release before reads it from block_refs too, so each such fact writes or deletes its row there.
 --
 -- It runs at the commit, because the release before writes the row itself in the same transaction as the fact. Then
--- nothing is left to do. 20270102050002_text_links_back.up.sql says what the two settings are for.
+-- nothing is left to do. 20270102080002_text_links_back.up.sql says what the two settings are for.
 --
 -- A rollback is an image rollback.
 set local lock_timeout = '500ms';

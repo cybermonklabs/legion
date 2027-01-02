@@ -6,7 +6,7 @@ var relationshipRelations = []string{
 	"ci_receipt_uncovered", "ci_repair_needs", "ci_workflow_jobs", "ci_workflow_runs",
 	"commit_holds", "commit_pull_reads", "delivery_changes", "delivery_changes_pending",
 	"delivery_pull_requests", "delivery_run_jobs", "delivery_run_warnings", "delivery_runs", "delivery_session_group_members",
-	"delivery_session_groups", "delivery_settings", "deploys", "graph_edges", "graph_nodes", "graph_ties", "graph_tuples", "issue_resolved",
+	"delivery_session_groups", "delivery_settings", "deploys", "graph_nodes", "graph_ties", "graph_tuples", "issue_resolved",
 	"merge_bot_build_journal", "merge_bot_first_readiness", "merge_bot_groups", "merge_bot_judgements", "merge_bot_marks", "merge_bot_merges", "merge_bot_outcome_claims",
 	"merge_bot_outcomes", "merge_bot_pull_request_claims", "merge_bot_queue_reads", "merge_bot_run_causes",
 	"merge_bot_staging_cancels", "merge_bot_staging_claims", "merge_bot_staging_left", "merge_bot_staging_prefixes",

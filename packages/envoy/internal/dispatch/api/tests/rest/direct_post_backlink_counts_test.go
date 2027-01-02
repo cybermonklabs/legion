@@ -48,12 +48,8 @@ func writeBaseIssue(t *testing.T, database *store.Store, project, key string) {
 func referencedTargets(t *testing.T, database *store.Store, post, key, ask string) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(context.Background(), `
-		select distinct e.to_kind || ' ' || e.to_id from (
-			select r.to_kind, r.to_id from refs r where r.from_kind = 'comment' and r.from_id = $1
-			union all
-			select b.to_kind, b.to_id from comment_block_refs b where b.comment_id = $1::uuid
-		) e
-		where (e.to_kind = 'issue' and e.to_id = $2) or (e.to_kind = 'ask' and e.to_id = $3)
+		select distinct e.to_kind || ' ' || e.to_id from text_links e
+		where e.from_kind = 'comment' and e.from_id = $1::uuid and ((e.to_kind = 'issue' and e.to_id = $2) or (e.to_kind = 'ask' and e.to_id = $3))
 		order by 1`, post, key, ask)
 	if err != nil {
 		t.Fatalf("read the references of post %s: %v", post, err)
@@ -206,8 +202,6 @@ func TestADirectPostCountsTowardNoReferencedByCount(t *testing.T) {
 			t.Errorf("%s's drained references name %v, want %v", what, targets, named)
 		}
 	}
-	apitest.SeedExec(t, rig.Database, "the carried message's reference to K",
-		`insert into refs (from_kind, from_id, kind, to_kind, to_id) values ('message', $1, 'mentions', 'issue', $2)`, historical, key)
 	for _, target := range [][2]string{{"issue", key}, {"ask", ask}, {"artifact", document.RefKey}} {
 		apitest.SeedPostLink(t, rig.Database, planted, target[0], target[1])
 	}

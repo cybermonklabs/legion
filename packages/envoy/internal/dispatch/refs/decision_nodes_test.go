@@ -658,7 +658,14 @@ func TestATypedIndexPlansAndCompletesAsTheWholeIndexDoes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("complete the typed index: %v", err)
 	}
-	if want := whole.Held(); !reflect.DeepEqual(completed, want) {
+	inOrder := func(index BlockIndex) BlockIndex {
+		index.links = slices.SortedFunc(slices.Values(index.links), func(a, b indexedLink) int {
+			return cmp.Or(cmp.Compare(a.blockID, b.blockID), cmp.Compare(a.kind.String(), b.kind.String()), cmp.Compare(a.target.ID, b.target.ID))
+		})
+		return index
+	}
+	completed = inOrder(completed)
+	if want := inOrder(whole.Held()); !reflect.DeepEqual(completed, want) {
 		t.Errorf("the completed index holds\n%+v\nwant what the plan over the whole index holds\n%+v", completed, want)
 	}
 }
@@ -865,7 +872,7 @@ func TestAWholeIndexPlannedOverAQueuedTypedPlanLeavesWhatTwoTransactionsLeave(t 
 			if !indexing.Won() {
 				return fmt.Errorf("version 3 lost the revision fence")
 			}
-			return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 				if err := typed.Queue(b); err != nil {
 					return err
 				}
@@ -873,7 +880,10 @@ func TestAWholeIndexPlannedOverAQueuedTypedPlanLeavesWhatTwoTransactionsLeave(t 
 				indexing.Queue(b)
 				graphstore.QueueCaused(b, indexing.Stated(), third.event)
 				return nil
-			})
+			}); err != nil {
+				return err
+			}
+			return Stamp(ctx, tx, graphstore.KindArtifact, document.artifact, third.event)
 		})
 	})
 	if !slices.Equal(together, apart) {

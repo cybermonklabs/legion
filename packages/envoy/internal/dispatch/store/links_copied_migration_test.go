@@ -13,7 +13,7 @@ func TestTheLinksMoveOnlyAfterTheirCopyHasEnded(t *testing.T) {
 	t.Parallel()
 	const text = `'00000000-0000-4000-8000-000000000001'`
 	for _, row := range []struct {
-		name, holds, ended, refusal string
+		name, holds, then, ended, refusal string
 	}{
 		{name: "no link and no copy"},
 		{
@@ -44,26 +44,26 @@ func TestTheLinksMoveOnlyAfterTheirCopyHasEnded(t *testing.T) {
 			refusal: "text_links does not hold every link",
 		},
 		{
-			name: "a text that the copy has still to build",
-			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions');
-				update table_copies set copied_at = now() where copy = 'text_links';
+			name:  "a text that the copy has still to build",
+			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions')`,
+			then: `update table_copies set copied_at = now() where copy = 'text_links';
 				insert into table_copy_open (copy, kind, id, why, detail) values ('text_links', 'comment', ` + text + `, 'to_build', 'slow')`,
 			ended:   `delete from table_copy_open where copy = 'text_links'`,
 			refusal: "text_links does not hold every link",
 		},
 		{
-			name: "a link to a part of a question under its older kind",
-			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions');
-				update table_copies set copied_at = now() where copy = 'text_links';
+			name:  "a link to a part of a question under its older kind",
+			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions')`,
+			then: `update table_copies set copied_at = now() where copy = 'text_links';
 				insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
 				values ('comment', ` + text + `, '', 'mentions', 'ask_block', 'ask/1#question', now())`,
 			ended:   `set session_replication_role = replica; update text_links set to_kind = 'block'; reset session_replication_role`,
 			refusal: "text_links does not hold every link",
 		},
 		{
-			name: "a text whose two places differ",
-			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions');
-				update table_copies set copied_at = now() where copy = 'text_links';
+			name:  "a text whose two places differ",
+			holds: `insert into refs (from_kind, from_id, to_kind, to_id, kind) values ('comment', ` + text + `, 'issue', 'CORE-1', 'mentions')`,
+			then: `update table_copies set copied_at = now() where copy = 'text_links';
 				insert into table_copy_open (copy, kind, id, why, detail) values ('text_links', 'comment', ` + text + `, 'differs', 'created_at')`,
 		},
 		{
@@ -84,8 +84,10 @@ func TestTheLinksMoveOnlyAfterTheirCopyHasEnded(t *testing.T) {
 			ctx := t.Context()
 			before := migrationBefore(t, linksCopiedVersion)
 			database := openMigratedTestStore(t, before)
-			if row.holds != "" {
-				execFixture(t, ctx, database, "plant "+row.name, `set session_replication_role = replica; `+row.holds+`; reset session_replication_role`)
+			for _, plant := range []string{row.holds, row.then} {
+				if plant != "" {
+					execFixture(t, ctx, database, "plant "+row.name, `set session_replication_role = replica; `+plant+`; reset session_replication_role`)
+				}
 			}
 			err := database.Migrate(ctx)
 			if row.refusal == "" {

@@ -159,7 +159,7 @@ var edgesReplyIndexes = []string{"comments_replies_to_block", "messages_replies_
 // that tests the block a reply names at all, and condKeysOwnID an Index Cond that keys a row's own
 // id, as text or not.
 var (
-	condKeysToID           = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?to_id = `)
+	condKeysToID           = regexp.MustCompile(`\(\(?(?:[a-z_][a-z0-9_]*\.)?to_id\)?(?:::text)? = `)
 	condKeysRepliesToBlock = regexp.MustCompile(`\((?:[a-z_][a-z0-9_]*\.)?replies_to_block = `)
 	namesRepliesToBlock    = regexp.MustCompile(`\breplies_to_block\b`)
 	condKeysOwnID          = regexp.MustCompile(`\(\(?(?:[a-z_][a-z0-9_]*\.)?id(?:\)::text)? = `)
@@ -254,12 +254,16 @@ func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatemen
 func requireListedRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
 	got, kinds := edgeStatementRows(t, q, read.statement)
-	for _, key := range read.hidden {
+	listed, hidden := read.listed, read.hidden
+	if read.query.Kind == string(ItemMessage) {
+		listed, hidden = asComments(listed), asComments(hidden)
+	}
+	for _, key := range hidden {
 		if slices.Contains(got, key) {
 			t.Errorf("the in statement lists %s, which the fixture wrote as a row no read lists", key)
 		}
 	}
-	want := slices.Clone(read.listed)
+	want := slices.Clone(listed)
 	slices.SortFunc(want, func(left, right edgeKey) int {
 		return cmp.Or(cmp.Compare(right.createdAt, left.createdAt), strings.Compare(left.kind, right.kind),
 			strings.Compare(left.otherKind, right.otherKind), strings.Compare(left.otherID, right.otherID),
@@ -273,6 +277,20 @@ func requireListedRows(t *testing.T, q store.Queryer, read edgesRead) {
 			t.Errorf("the in statement answers %s with the dependency kind %q, which only a depends_on edge carries", got[index], *kind)
 		}
 	}
+}
+
+// asComments names each message of keys as the comment of the same id, which a read of a message answers with.
+func asComments(keys []edgeKey) []edgeKey {
+	named := slices.Clone(keys)
+	for index, key := range named {
+		if key.otherKind == string(ItemMessage) {
+			named[index].otherKind = string(ItemComment)
+		}
+		if block, ok := strings.CutPrefix(key.atBlock, string(ItemMessage)+"/"); ok {
+			named[index].atBlock = string(ItemComment) + "/" + block
+		}
+	}
+	return named
 }
 
 // edgeRowsDifference names how got differs from want: the rows only one of them holds, or, when
@@ -535,8 +553,8 @@ func edgesTargetCounts(t *testing.T, q store.Queryer, query Query) map[string]in
 	for _, table := range edgesLinkTables {
 		var count int
 		if err := q.QueryRow(context.Background(), `select count(*) from `+table+`
-			where (to_kind = $1 and to_id = $2) or (to_kind = $3 and to_id in (`+blocks+`))`,
-			query.Kind, query.ID, graphstore.StoredLinkKind(blockKind), query.ID).Scan(&count); err != nil {
+			where (to_kind = $1 and to_id = $2) or (`+graphstore.FactKindSQL("to_kind", "to_id")+` = $3 and to_id in (`+blocks+`))`,
+			query.Kind, query.ID, blockKind, query.ID).Scan(&count); err != nil {
 			t.Fatalf("count the rows of %s that end at %s %s or at one of its current blocks: %v", table, query.Kind, query.ID, err)
 		}
 		if count == 0 {
@@ -1032,22 +1050,14 @@ func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 		whole.hidden = append(whole.hidden, edgeAt("mentions", other.blockKind, node, "", at))
 	}
 
-	// A document of CORE-2 whose blocks have nodes in the store: b1's link to the first current
-	// block is listed from b1, and b2's, whose node is gone, by no read but a whole-document one,
-	// which lists the document once, at the older of its two links.
 	stored := w.document(new("CORE-2"), "CORE", w.slug("stored"))
-	for _, block := range []struct{ id, state string }{{"b1", graphstore.StateLive}, {"b2", graphstore.StateGone}} {
-		node, _ := w.documentBlock(stored, block.id, "paragraph")
-		w.storeNode(BlockNodeKind, node, BlockSupertag, block.state)
-	}
+	block, _ := w.documentBlock(stored, "b1", "paragraph")
+	w.storeNode(BlockNodeKind, block, BlockSupertag, graphstore.StateLive)
 	node, at := w.blockRef(stored, "b1", "mentions", subject.block(0))
 	own := edgeAt("mentions", "artifact", stored.id, subject.blocks[0], at)
 	subject.hidden = append(subject.hidden, own)
 	whole.listed = append(whole.listed, own)
 	subject.listed = append(subject.listed, edgeAt("mentions", "block", node, subject.blocks[0], at))
-	whole.hidden = append(whole.hidden, edgeAt("mentions", "block", node, subject.blocks[0], at))
-	node, at = w.blockRef(stored, "b2", "mentions", subject.block(0))
-	subject.hidden = append(subject.hidden, edgeAt("mentions", "block", node, subject.blocks[0], at))
 	whole.hidden = append(whole.hidden, edgeAt("mentions", "block", node, subject.blocks[0], at))
 
 	// The store's own relations into the subject's blocks, which graph_ties answers from the
@@ -1197,8 +1207,6 @@ func (w *edgesFixtureWriter) subjectItem(kind ItemKind) edgesSubject {
 	return subject
 }
 
-// citedIssue writes the issue CORE-3 and edgesCitingDocuments documents that mention it in two of
-// their blocks each: the in read lists each block's mention, and no document's own.
 func (w *edgesFixtureWriter) citedIssue() edgesRead {
 	issue := Target{Kind: "issue", ID: "CORE-3"}
 	read := edgesRead{

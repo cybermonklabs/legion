@@ -1687,7 +1687,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 		rows := armRows(t, database, index, arm)
 		if armOfAMessage.MatchString(arm) {
 			if rows > 0 {
-				t.Errorf("arm %d of graph_edges answers %d rows of a message, and the seed writes none:\n%s", index+1, rows, arm)
+				t.Errorf("arm %d of graph_ties answers %d rows of a message, and the seed writes none:\n%s", index+1, rows, arm)
 			}
 			continue
 		}

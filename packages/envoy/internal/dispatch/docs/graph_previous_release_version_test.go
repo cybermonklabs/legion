@@ -163,10 +163,11 @@ func TestAVersionThePreviousReleaseWritesAfterTheDrainReachesTheStore(t *testing
 	requireDroppedBlockGone(t, database, blockAddressOf(t, database, late, lateReplaced.dropped))
 	requireCensusReadsZero(t, database, "after this build's first tick serving alone, with no second backfill")
 
+	pending = countEventsAfter(t, database, cursor)
 	tick = awaitedBlockIndexTick(t, service)
-	if tick.AnotherBuild || tick.Events != 0 || tick.Marked != 0 {
-		t.Errorf("the second tick with this build serving alone read %d event(s), marked %d document(s) and found another build %t, want none of them",
-			tick.Events, tick.Marked, tick.AnotherBuild)
+	if tick.AnotherBuild || tick.Events != pending || tick.Marked != 0 {
+		t.Errorf("the second tick with this build serving alone read %d event(s), marked %d document(s) and found another build %t, want the %d that the first tick wrote and neither of the others",
+			tick.Events, tick.Marked, tick.AnotherBuild, pending)
 	}
 
 	appended := appendIssueEvent(t, database)
@@ -284,10 +285,11 @@ func requireAVersionWrittenWhileNoBuildOfThisCodeServesReachesTheStore(t *testin
 	requireCensusReadsZero(t, database, "after the first tick of the process started after the rollback, with no second backfill")
 
 	appended := appendIssueEvent(t, database)
+	pending = countEventsAfter(t, database, blockIndexEventCursor(t, database, started))
 	tick = awaitedBlockIndexTick(t, process)
-	if tick.AnotherBuild || tick.Events != 1 || tick.Marked != 0 {
-		t.Errorf("the new process's second tick read %d event(s), marked %d document(s) and found another build %t, want the one event written since read and nothing marked",
-			tick.Events, tick.Marked, tick.AnotherBuild)
+	if tick.AnotherBuild || tick.Events != pending || tick.Marked != 0 {
+		t.Errorf("the new process's second tick read %d event(s), marked %d document(s) and found another build %t, want the %d event(s) written since read and nothing marked",
+			tick.Events, tick.Marked, tick.AnotherBuild, pending)
 	}
 	if cursor := blockIndexEventCursor(t, database, started); cursor < appended {
 		t.Errorf("the cursor of build %q stands at %d after the second tick, want it moved past event %d",

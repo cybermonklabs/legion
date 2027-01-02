@@ -62,7 +62,6 @@ func (n resolvedNode) name(origins text.Origins) string {
 	return ItemExcerpt(n.text, origins)
 }
 
-// isFinding is whether node is a finding of a lens, which every answer calls a block and whose id names its lens.
 func isFinding(node model.GraphNode) bool {
 	return graphstore.AddressKind(node.Kind, node.ID) == graphstore.KindLensBlock
 }

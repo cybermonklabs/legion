@@ -88,9 +88,6 @@ func (l *linkReadTracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data 
 
 func (*linkReadTracer) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// linkRead is a statement over the places of links that one request sends. An argument names the value
-// of the item read (Item), or is the text of a value that every item shares (Value). Generic is whether the
-// request makes the database plan it for any values.
 type linkRead struct {
 	Read      string             `json:"read"`
 	Target    string             `json:"target"`

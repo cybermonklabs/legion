@@ -172,9 +172,13 @@ func TestTheKeptAskCountAnswersAsTheLiveStatementAfterEachChange(t *testing.T) {
 				w.exec(`vacuum full text_links`)
 			})
 		}},
-		{"a pointed block's node gone", func(w *keptWorld) {
-			w.change(pending, func() { w.write(`update graph_nodes set state = 'gone' where kind = 'block' and id = 'KEPT/doc#b2'`) })
-			w.change(pending, func() { w.write(`update graph_nodes set state = 'live' where kind = 'block' and id = 'KEPT/doc#b2'`) })
+		{"a citing block for its author alone, and for everyone again", func(w *keptWorld) {
+			w.change(pending, func() {
+				w.write(`update graph_nodes set visibility = 'author', made_by = '{"kind":"user","id":"alice"}' where kind = 'block' and id = 'KEPT/doc#b2'`)
+			})
+			w.change(pending, func() {
+				w.write(`update graph_nodes set visibility = 'project' where kind = 'block' and id = 'KEPT/doc#b2'`)
+			})
 		}},
 		{"a pointer's attribute, its supertag's block type and its targets changed", func(w *keptWorld) {
 			w.pointer()
