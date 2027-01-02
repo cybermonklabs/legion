@@ -11,10 +11,20 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// SeenResults are the results of the issues that the request's viewer sees, in their order.
+// SeenResults are the results that the request's viewer sees, in their order: those of the issues that it sees, less each
+// carry of a pass of a project that it does not see.
 func SeenResults(ctx context.Context, results []displaymodel.CheckResult) []displaymodel.CheckResult {
-	seen := IssueKeySeen(ctx)
-	return slices.DeleteFunc(slices.Clone(results), func(result displaymodel.CheckResult) bool { return !seen(result.IssueKey) })
+	seen := resultSeen(ctx)
+	return slices.DeleteFunc(slices.Clone(results), func(result displaymodel.CheckResult) bool {
+		return !seen(result.IssueKey, result.CarriedProjects)
+	})
+}
+
+func resultSeen(ctx context.Context) func(issue string, carried []string) bool {
+	issueSeen, projectSeen := IssueKeySeen(ctx), ProjectSeen(ctx)
+	return func(issue string, carried []string) bool {
+		return issueSeen(issue) && !slices.ContainsFunc(carried, func(project string) bool { return !projectSeen(project) })
+	}
 }
 
 // WithholdUnseenSupersession drops what result says of an earlier result whose issue the request's viewer
@@ -30,17 +40,18 @@ func WithholdUnseenSupersession(ctx context.Context, q Queryer, result *displaym
 	return err
 }
 
-// SeesResult is whether the request's viewer sees the issue that the result with this id is recorded on.
+// SeesResult is whether the request's viewer sees the result with this id, as SeenResults judges it.
 func SeesResult(ctx context.Context, q Queryer, id string) (bool, error) {
 	if !ViewerHidesRows(ctx) {
 		return true, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
 	var issue string
-	if err := q.QueryRow(ctx, `select issue_key from check_results where id = $1`, id).Scan(&issue); err != nil {
+	var carried []string
+	if err := q.QueryRow(ctx, `select issue_key, `+CarriedProjectsColumn+` from check_results where id = $1`, id).Scan(&issue, &carried); err != nil {
 		return false, err
 	}
-	return IssueKeySeen(ctx)(issue), nil
+	return resultSeen(ctx)(issue, carried), nil
 }
 
 // ProjectKeptResult is a kept answer that is a check result, less what it says of an earlier result whose issue the

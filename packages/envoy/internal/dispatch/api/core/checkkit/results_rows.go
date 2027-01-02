@@ -25,42 +25,55 @@ import (
 const CheckResultSelect = core.CheckResultColumnsBeforeObserved + `observed` + core.CheckResultColumnsAfterObserved
 
 func LoadCheckResults(ctx context.Context, q core.Queryer, artifactID string) (map[string][]displaymodel.CheckResult, error) {
-	return loadCheckResults(ctx, q, artifactID, CheckResultSelect, checknodes.Filter{})
+	return loadCheckResults(ctx, q, artifactID, nil, CheckResultSelect, checknodes.Filter{})
 }
 
-func loadCheckResults(ctx context.Context, q core.Queryer, artifactID, selected string, nodes checknodes.Filter) (map[string][]displaymodel.CheckResult, error) {
-	where, args := `check_artifact_id = nullif($1, '')::uuid`, []any{artifactID}
-	if !nodes.Empty() {
-		counted, values := nodes.ResultsSQL("check_results", 2)
-		where, args = where+` or `+counted, append(args, values...)
-	}
-	rows, err := q.Query(ctx, selected+`
-		where `+where+`
-		order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc
-	`, args...)
-	if err != nil {
-		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
-	}
-	defer rows.Close()
-	results := map[string][]displaymodel.CheckResult{}
-	for rows.Next() {
-		result, err := ScanCheckResult(rows)
+func loadCheckResults(ctx context.Context, q core.Queryer, artifactID string, blocks []string, selected string, nodes checknodes.Filter) (map[string][]displaymodel.CheckResult, error) {
+	results, read := map[string][]displaymodel.CheckResult{}, map[string]bool{}
+	for _, lookup := range nodes.Lookups("check_results", artifactID, blocks) {
+		rows, err := q.Query(ctx, selected+`
+			where `+lookup.Where+`
+			order by coalesce(check_results.recorded_at, check_results.created_at) desc, id desc
+		`, lookup.Args...)
 		if err != nil {
 			return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
 		}
-		check := result.CheckBlockID
-		if owner, held := nodes.Owner(result.CheckArtifactID, result.CheckBlockID); held {
-			check = owner
+		for rows.Next() {
+			result, err := ScanCheckResult(rows)
+			if err != nil {
+				rows.Close()
+				return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
+			}
+			owner, held := nodes.Owner(result.CheckArtifactID, result.CheckBlockID)
+			if read[result.ID] || lookup.Moved && !held {
+				continue
+			}
+			read[result.ID] = true
+			check := result.CheckBlockID
+			if held {
+				check = owner
+			}
+			results[check] = append(results[check], result)
 		}
-		results[check] = append(results[check], result)
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
+		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read the results of document %s: %w", artifactID, err)
+	for _, listed := range results {
+		slices.SortStableFunc(listed, newestResultFirst)
 	}
 	if err := annotateCIAttesters(ctx, q, results); err != nil {
 		return nil, err
 	}
 	return results, nil
+}
+
+func newestResultFirst(a, b displaymodel.CheckResult) int {
+	if order := b.OrderTime().Compare(a.OrderTime()); order != 0 {
+		return order
+	}
+	return strings.Compare(b.ID, a.ID)
 }
 
 func loadObserved(ctx context.Context, q core.Queryer, checks []displaymodel.CheckBlock) error {
@@ -105,7 +118,7 @@ func ScanCheckResult(row pgx.Row) (displaymodel.CheckResult, error) {
 		&result.RequestID, &result.AttemptID, &result.Ran,
 		&supersession.Supersedes, &supersession.Reason, &supersessionActor,
 		&supersession.EarlierContext, &supersession.LaterContext,
-		&supersession.LegacyBranchesAttested, &supersession.CreatedAt,
+		&supersession.LegacyBranchesAttested, &supersession.CreatedAt, &result.CarriedProjects,
 	); err != nil {
 		return displaymodel.CheckResult{}, err
 	}

@@ -447,19 +447,42 @@ func FilterOf(nodes []Node) Filter {
 	return filter
 }
 
-// ResultsSQL is the condition, on the check_results row table, that a result counts for one of the
-// filter's nodes, and the arguments it takes from $n on: each node's own results by its address, and
-// those of the blocks moved to the nodes, where any were. Each arm names the columns of the index
-// check_results_check, so a read finds these results by it, however many the table holds.
-func (f Filter) ResultsSQL(table string, n int) (string, []any) {
-	own := fmt.Sprintf(`%[1]s.check_artifact_id is null and %[1]s.check_block_id = any($%[2]d::text[])`, table, n)
-	if len(f.blocks) == 0 {
-		return "(" + own + ")", []any{f.addresses}
+// Lookup is a condition on the check_results row table, with its arguments from $1, that finds
+// results by the columns of the index check_results_check alone. Moved marks the lookup of the blocks
+// moved to nodes, which also finds a document and a block of two different moved blocks: Owner holds
+// only the pairs that were moved.
+type Lookup struct {
+	Where string
+	Args  []any
+	Moved bool
+}
+
+// Lookups are the lookups of the results of the document artifactID ("" for none), by its blocks
+// where blocks is not nil, of each node's own results, and of those of the blocks moved to the nodes.
+// Each is a statement of its own, chosen here, since PostgreSQL plans a generic plan of two lookups
+// joined by or with a scan of the whole table.
+func (f Filter) Lookups(table, artifactID string, blocks []string) []Lookup {
+	var lookups []Lookup
+	switch {
+	case artifactID == "":
+	case blocks == nil:
+		lookups = append(lookups, Lookup{Where: table + ".check_artifact_id = $1::uuid", Args: []any{artifactID}})
+	case len(blocks) > 0:
+		lookups = append(lookups, Lookup{
+			Where: table + ".check_artifact_id = $1::uuid and " + table + ".check_block_id = any($2::text[])",
+			Args:  []any{artifactID, blocks},
+		})
 	}
-	moved := fmt.Sprintf(`%[1]s.check_artifact_id = any($%[2]d::uuid[]) and %[1]s.check_block_id = any($%[3]d::text[])
-		and (%[1]s.check_artifact_id, %[1]s.check_block_id) in (select * from unnest($%[2]d::uuid[], $%[3]d::text[]))`,
-		table, n+1, n+2)
-	return "(" + own + " or " + moved + ")", []any{f.addresses, f.artifacts, f.blocks}
+	if len(f.addresses) > 0 {
+		lookups = append(lookups, Lookup{Where: table + ".check_artifact_id is null and " + table + ".check_block_id = any($1::text[])", Args: []any{f.addresses}})
+	}
+	if len(f.blocks) > 0 {
+		lookups = append(lookups, Lookup{
+			Where: table + ".check_artifact_id = any($1::uuid[]) and " + table + ".check_block_id = any($2::text[])",
+			Args:  []any{f.artifacts, f.blocks}, Moved: true,
+		})
+	}
+	return lookups
 }
 
 // Empty reports whether the filter names no node, so no result counts for one.
