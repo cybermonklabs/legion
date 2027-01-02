@@ -6,10 +6,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 const searchIssuesAlone = SearchNoKind &^ (1 << searchIssueKind)
@@ -21,21 +22,21 @@ var searchSpacedKeyDashesPattern = regexp.MustCompile(`\s+-[-\s]*`)
 var searchKeyProjectReadableSQL = `select exists (select from public.projects p
 	where p.key = any($1::text[]) and ` + access.ProjectClause("p.key", "$2") + `)`
 
-func searchAsOfIssueKeyQuery(versions store.TextVersions) string {
+func searchAsOfIssueKeyQuery(versions searchVersions) string {
 	return searchQOpener(9, false) + "text_versions as not materialized " + versions.SQL() + `,
 text_matched as (
   select ''::text as kind, ''::text as id, 0::real as r where false
 ),
-` + searchQueryBodyReading(searchAsOfKeywordLegs(searchAsOfLiteral(versions), false, searchIssuesAlone), searchFusedSQL,
+` + searchQueryBodyReading(searchAsOfKeywordLegs(versions, false, searchIssuesAlone), searchFusedSQL,
 		searchIssuesAlone.exclusion(), searchAsOfTexts, searchAsOfShown, searchSeenParam)
 }
 
-func (p SearchParameters) issueKeyStatement(ctx context.Context) (statement string, arguments []any) {
+func (p SearchParameters) issueKeyStatement(ctx context.Context, tx pgx.Tx) (statement string, arguments []any) {
 	arguments = searchQueryArguments(ctx, p)
 	if p.Versions != nil {
-		return searchAsOfIssueKeyQuery(*p.Versions), arguments
+		return searchAsOfIssueKeyQuery(searchVersionsIn(tx, *p.Versions)), arguments
 	}
-	return p.keywordStatement(), searchBM25StatementArguments(arguments, searchBM25Read{matched: new(int64)}, false)
+	return p.keywordStatement(tx), searchBM25StatementArguments(arguments, searchBM25Read{matched: new(int64)}, false)
 }
 
 func (s *Server) searchIssueKey(ctx context.Context, parameters SearchParameters, keys []string) (response displaymodel.SearchResponse, answered bool, err error) {
@@ -85,7 +86,7 @@ func (s *Server) readIssueKey(ctx context.Context, parameters SearchParameters, 
 	SearchTraceOf(ctx).noteKeyProjects(projects)
 	parameters.ownKeys = keys
 	parameters.Text = searchSpacedKeyDashesPattern.ReplaceAllString(parameters.Text, "-")
-	statement, arguments := parameters.issueKeyStatement(ctx)
+	statement, arguments := parameters.issueKeyStatement(ctx, tx)
 	if err := setSearchRemainingBound(ctx, tx, parameters, deadline, 0); err != nil {
 		return displaymodel.SearchResponse{}, false, err
 	}

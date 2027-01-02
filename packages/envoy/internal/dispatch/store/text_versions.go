@@ -73,7 +73,7 @@ func (p TextVersionParts) Whole() string {
 // (TestTheKeywordRelationAnswersTheContractColumns): kind text, id text, issue_key text,
 // project_key text, event_id bigint, event_seq integer, started_at timestamptz, body text,
 // spec_artifact_id uuid, spec_version integer, search tsvector, deleted_at timestamptz,
-// match_search tsvector and stored_kind text.
+// match_search tsvector, stored_kind text and item tid.
 //
 // search is the version's whole vector, which a reader ranks and rechecks a match on, and
 // match_search the vector the row stores, which the table's GIN index holds, so a reader that
@@ -96,6 +96,11 @@ func (p TextVersionParts) Whole() string {
 // reads them for those rows alone. The mark, its row and the vector it names are read in one
 // statement's snapshot, and the pass writes a narrowed row and its mark in one statement, so a
 // read sees a row whole and unmarked or narrowed and marked.
+//
+// item is the row's ctid, the item dispatch_text_version_search_keys answers for each row whose
+// stored vector matches the words it is given: a reader that runs as the request role matches the
+// words as item = any of those items, in place of match_search, and the relation's other columns
+// are the same.
 //
 // A mark counts only while its fill_token is the token of the fill's cursor row
 // (search_text_versions_fill.token), which the statement reads once, an uncorrelated scalar
@@ -158,7 +163,8 @@ func (v TextVersions) SQL() string {
                     where c.id = case when pg_input_is_valid(v.id, 'uuid') then v.id::uuid end)
         end as deleted_at,
         v.search as match_search,
-        v.kind as stored_kind
+        v.kind as stored_kind,
+        v.ctid as item
    from public.search_text_versions v
   where v.started_at <= ` + cut + `
     and ` + holds + `)`

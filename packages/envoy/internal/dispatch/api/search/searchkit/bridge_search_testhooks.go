@@ -46,7 +46,21 @@ func MeaningProjectScopeCandidateProjectFuncForTest(v meaningProjectScope) func(
 	return v.candidateProject
 }
 
-var MeaningStatementAtACutForTest = meaningStatementAtACut
+func MeaningStatementAtACutForTest(parameters SearchParameters) (statement, shape string) {
+	return meaningStatementAtACut(parameters, nil)
+}
+
+func SearchAsOfMeaningQueryForTest(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
+	return searchAsOfMeaningQuery(searchVersionsIn(nil, versions), ranksFirst, kinds)
+}
+
+func SearchAsOfMeaningScopedQueryForTest(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
+	return searchAsOfMeaningScopedQuery(searchVersionsIn(nil, versions), ranksFirst, kinds)
+}
+
+func SearchAsOfWordsQueryForTest(versions store.TextVersions, kinds SearchKinds) string {
+	return searchAsOfWordsQuery(searchVersionsIn(nil, versions), kinds)
+}
 
 var MeaningStatementForForTest = meaningStatementFor
 
@@ -215,11 +229,15 @@ var SearchAsOfEntryIssueAtCutForTest = searchAsOfEntryIssueAtCut
 
 var SearchAsOfIssueStatusForTest = searchAsOfIssueStatus
 
-var SearchAsOfLiteralForTest = searchAsOfLiteral
+func SearchAsOfLiteralForTest(versions store.TextVersions) string {
+	return searchAsOfLiteral(searchVersionsIn(nil, versions))
+}
 
 var SearchAsOfPostFiltersForTest = searchAsOfPostFilters
 
-var SearchAsOfQueryForTest = searchAsOfQuery
+func SearchAsOfQueryForTest(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) string {
+	return searchAsOfQuery(searchVersionsIn(nil, versions), ranksFirst, kinds)
+}
 
 const SearchAsOfRankedPageForTest = searchAsOfRankedPage
 
@@ -397,7 +415,9 @@ var SearchParametersBuiltinReadForTest = SearchParameters.builtinRead
 
 var SearchParametersFilteredForTest = SearchParameters.filtered
 
-var SearchParametersKeywordStatementForTest = SearchParameters.keywordStatement
+func SearchParametersKeywordStatementForTest(p SearchParameters) string {
+	return p.keywordStatement(nil)
+}
 
 func SearchParametersKeywordsOnlyForTest(v *SearchParameters) *bool { return &v.KeywordsOnly }
 
@@ -641,10 +661,7 @@ var (
 	RelatedTermSetSQLForTest                 = relatedTermSetSQL
 	RelatedTermShownCountsSQLForTest         = relatedTermShownCountsSQL
 	RelatedTermShownSetSQLForTest            = relatedTermShownSetSQL
-	SearchAsOfMeaningQueryForTest            = searchAsOfMeaningQuery
-	SearchAsOfMeaningScopedQueryForTest      = searchAsOfMeaningScopedQuery
 	SearchAsOfWordsArgumentsForTest          = searchAsOfWordsArguments
-	SearchAsOfWordsQueryForTest              = searchAsOfWordsQuery
 	SearchProjectScopeOfOwnedReadableForTest = searchProjectScope.ofOwnedReadable
 	SearchReadsAfterPageForTest              = searchReads.afterPage
 	SearchTraceEmbedCallsForTest             = (*SearchTrace).embedCalls
@@ -1162,6 +1179,8 @@ const SearchIssuesAloneForTest = searchIssuesAlone
 
 var SearchKeyProjectReadableSQLForTest = searchKeyProjectReadableSQL
 
-var SearchParametersIssueKeyStatementForTest = SearchParameters.issueKeyStatement
+func SearchParametersIssueKeyStatementForTest(p SearchParameters, ctx context.Context) (string, []any) {
+	return p.issueKeyStatement(ctx, nil)
+}
 
 func SearchStatementsExactNumberForTest(v *searchStatements) *searchStatements { return v.exactNumber }
