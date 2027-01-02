@@ -631,10 +631,11 @@ func runOneCall(r *rig) {
 // A Run whose not_started write fails answers the driver with an error that is not a refusal, so
 // the driver asks the executor where the call stands. The executor ends the call with the proof it
 // kept that the gate stayed shut, through the fenced door, and answers the call exited: the call's
-// one result is the executor's not_started, the driver adds no may_have_run, and the attempt's
-// consumed right stays consumed, since a not_started does not close a consumed right. Controls:
-// the reconcile after the failed Run is counted, and the executor asked for a second not_started
-// write after the first failed.
+// one result is the executor's not_started, and the driver adds no may_have_run. The Run's abort
+// handed the attempt's consumed right off to the helper its reaper named, so the right is closed
+// as a handoff, which a stop's drain or a fence must still cover, not as an abort on the executor's
+// word. Controls: the reconcile after the failed Run is counted, and the executor asked for a
+// second not_started write after the first failed.
 func TestAReconcileAfterAFailedRunEndsTheCallWithItsKeptProof(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second, deferRegistration: true})
@@ -659,21 +660,21 @@ func TestAReconcileAfterAFailedRunEndsTheCallWithItsKeptProof(t *testing.T) {
 		t.Fatalf("the driver reconciled %d times and the executor asked for %d not_started writes; want a reconcile after the failed write",
 			counted.open.Load(), log.ended.Load())
 	}
-	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), sid, result.CallID); !slices.Equal(rights, []string{"consumed"}) {
-		t.Fatalf("the call's rights are %v; want its consumed right still consumed", rights)
+	if rights := r.log.LaunchTicketsForTest(t, testwait.Context(t), sid, result.CallID); !slices.Equal(rights, []string{"closed/handoff"}) {
+		t.Fatalf("the call's rights are %v; want its consumed right handed off to the helper", rights)
 	}
 }
 
-// The driver records may_have_run for a call its executor could not account for, which leaves the
-// attempt's consumed right open under that result, though the executor kept the proof that the
-// gate stayed shut. While that proof cannot be written, a stop stays pending with the incarnation
-// owing evidence, the right stays open, and no stop_complete is written. Once the log takes writes
-// again, the stop path's EndProcesses settles the kept proof: the driver's result stays the call's
-// one result, and the right stays consumed, since only the reaper-backed abort or a handoff
-// closes a consumed right. This rig's incarnation is fence_only, so the stop then completes at the
-// fence of the old boot, once, with the right still consumed. The log's side of a consumed right
-// under a pending stop is checked by TestAProvenNotStartedLeavesTheRightAPendingStopWaitsOn.
-func TestTheStopPathLeavesAConsumedRightUnderMayHaveRunToTheFence(t *testing.T) {
+// The driver records may_have_run for a call its executor could not account for. The Run's abort
+// already handed the attempt's consumed right off to the helper its reaper named, so the right is
+// closed as a handoff and the incarnation owes evidence for it. While the kept proof cannot be
+// written, a stop stays pending with the incarnation owing evidence, and no stop_complete is
+// written. Once the log takes writes again, the stop path's EndProcesses settles the kept proof:
+// that proof does not discharge the handoff, and the driver's result stays the call's one result.
+// This rig's incarnation is fence_only, so the stop then completes at the fence of the old boot,
+// once, with the handoff kept. The log's side of a consumed right under a pending stop is checked
+// by TestAProvenNotStartedLeavesTheRightAPendingStopWaitsOn.
+func TestAStopAfterMayHaveRunWaitsOnTheHandedOffRight(t *testing.T) {
 	t.Parallel()
 	r := newRig(t, rigOptions{lease: 2 * time.Second, evidence: "fence_only", deferRegistration: true})
 	ctx := testwait.Context(t)
@@ -695,8 +696,8 @@ func TestTheStopPathLeavesAConsumedRightUnderMayHaveRunToTheFence(t *testing.T) 
 		t.Fatalf("the call ended %s; want the driver's may_have_run", result.Status)
 	}
 	rights := func() []string { return r.log.LaunchTicketsForTest(t, ctx, sid, result.CallID) }
-	if got := rights(); !slices.Equal(got, []string{"consumed"}) {
-		t.Fatalf("the call's rights are %v; want its consumed right open under may_have_run", got)
+	if got := rights(); !slices.Equal(got, []string{"closed/handoff"}) {
+		t.Fatalf("the call's rights are %v; want its consumed right handed off to the helper", got)
 	}
 
 	request, _, err := r.log.AppendInput(ctx, sid, testOwner, mustEvent(t, event.KindStopRequested,
@@ -709,11 +710,11 @@ func TestTheStopPathLeavesAConsumedRightUnderMayHaveRunToTheFence(t *testing.T) 
 	if err != nil || len(status.Pending) != 1 || len(status.AwaitingEvidence) == 0 {
 		t.Fatalf("stop status %+v, %v; want the stop pending and an incarnation owing evidence", status, err)
 	}
-	if got := rights(); !slices.Equal(got, []string{"consumed"}) {
-		t.Fatalf("the call's rights are %v while its proof could not be written; want the right still open", got)
+	if got := rights(); !slices.Equal(got, []string{"closed/handoff"}) {
+		t.Fatalf("the call's rights are %v while its proof could not be written; want the handoff kept", got)
 	}
 	if slices.ContainsFunc(r.events(sid), kind(event.KindStopComplete)) {
-		t.Fatal("the stop completed while the right was open and the evidence owed")
+		t.Fatal("the stop completed while the handoff owed evidence")
 	}
 
 	asked := log.ended.Load()
@@ -724,8 +725,8 @@ func TestTheStopPathLeavesAConsumedRightUnderMayHaveRunToTheFence(t *testing.T) 
 	if log.ended.Load() <= asked {
 		t.Fatal("no not_started write was asked for once the log took writes again; the stop path did not settle the kept proof")
 	}
-	if got := rights(); !slices.Equal(got, []string{"consumed"}) {
-		t.Fatalf("after the stop path the call's rights are %v; want its consumed right still consumed", got)
+	if got := rights(); !slices.Equal(got, []string{"closed/handoff"}) {
+		t.Fatalf("after the stop path the call's rights are %v; want the handoff kept, not discharged by the executor's proof", got)
 	}
 	if _, again := onlyToolResult(t, r, sid); again.Status != event.StatusMayHaveRun {
 		t.Fatalf("the call's one result is now %s; want the driver's may_have_run to stay", again.Status)
@@ -748,7 +749,7 @@ func TestTheStopPathLeavesAConsumedRightUnderMayHaveRunToTheFence(t *testing.T) 
 	if completions != 1 {
 		t.Fatalf("the log holds %d stop completions; want one", completions)
 	}
-	if got := rights(); !slices.Equal(got, []string{"consumed"}) {
-		t.Fatalf("after the fence completed the stop the call's rights are %v; want its consumed right still consumed", got)
+	if got := rights(); !slices.Equal(got, []string{"closed/handoff"}) {
+		t.Fatalf("after the fence completed the stop the call's rights are %v; want the handoff kept", got)
 	}
 }

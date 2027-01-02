@@ -29,10 +29,21 @@ import (
 //     for another instance, generation or request, can never be relabelled as this one.
 //   - An incarnation whose evidence this executor cannot collect is reported as owing it, never
 //     as settled. The outcomes are a progress report; only the durable evidence settles a stop.
+//     A launch right the log still holds open keeps its incarnation owing too, whatever the
+//     evidence says, because the log will not settle the incarnation while it is open.
 func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses, status sessionlog.StopStatus) ([]command.IncarnationOutcome, error) {
 	reporter, err := e.credential()
 	if err != nil {
 		return nil, err
+	}
+	// The closes this incarnation still owes are tried next, once the request is known to be a
+	// pending stop. Each one that the log takes also settles the evidence it was holding back, so
+	// the stop is read again after them, and a request that stopped being pending is refused.
+	if e.closes.owes(r.Session) {
+		e.retryCloses(ctx, r.Session)
+		if status, err = e.pendingStop(ctx, r); err != nil {
+			return nil, err
+		}
 	}
 	owed := owedHere(status, e.cfg.ID)
 	if len(owed) == 0 {
@@ -41,12 +52,21 @@ func (e *Executor) endProcesses(ctx context.Context, r command.EndProcesses, sta
 		return nil, nil
 	}
 
+	// The evidence written below may discharge a right whose close is still kept; that close is
+	// dropped once the log no longer holds the right open, whatever the outcome.
+	defer e.pruneCloses(ctx, r.Session)
 	gen := e.openGenerationOf(r.Session)
 	outcomes := make([]command.IncarnationOutcome, 0, len(owed))
 	for _, wait := range owed {
 		outcome, err := e.endOne(ctx, reporter, r, gen, wait)
 		if err != nil {
 			return nil, err
+		}
+		if outcome.Status == command.OutcomeEnded &&
+			e.ticketsOpen(ctx, r.Session, wait.Incarnation.ExecutorID, wait.Incarnation.Incarnation) {
+			// The processes are gone and the evidence is written, but a right of the incarnation
+			// is still open, so the log has not settled it: it still owes.
+			outcome.Status = command.OutcomeUnknown
 		}
 		outcomes = append(outcomes, outcome)
 	}
@@ -96,6 +116,15 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 		// this executor sits in is not this session's. The incarnation still owes evidence.
 		return out, fmt.Errorf("%w: %w", command.ErrNoEvidence, ErrSharedCgroup)
 	}
+	if gen.adopted && wait.Incarnation.Incarnation != reporter.Incarnation {
+		// The earlier incarnation's consumed rights are closed through its own reaper before
+		// anything is sealed or ended: a started attempt is handed off against the child the
+		// reaper recorded, and one that never cloned is aborted with the reaper's proof. A right
+		// the reaper cannot account for stays open, and the incarnation keeps owing.
+		if err := e.adoptTickets(ctx, reporter, r.Session, wait, gen); err != nil {
+			e.cfg.Logf("executor: incarnation %s keeps a launch right open: %v", wait.Incarnation.Incarnation, err)
+		}
+	}
 
 	// The challenge binds this reading to this instance, generation and request. It is taken
 	// before anything is read, and it is refused while an outside right can still fork.
@@ -112,8 +141,11 @@ func (e *Executor) endOne(ctx context.Context, reporter sessionlog.ExecutorCrede
 		return out, fmt.Errorf("%w: seal this generation's admission: %w", command.ErrNoEvidence, err)
 	}
 	// The kill goes through the reaper, which holds the pinned descriptors of the call leaves.
-	// It never ends the session instance itself: the reaper is inside that instance, and a
-	// reaper killed by its own kill could not report what it saw.
+	// It ends only those leaves, never the session instance itself. The reaper is started by
+	// this executor with no placement, so it is not inside the instance; what keeps it from
+	// cloning after its reading is the seal above, which it keeps on disk and checks again
+	// under the lock that marks each clone, and a reading that waits for every launch past that
+	// mark.
 	if err := gen.launcher.Kill(); err != nil {
 		return out, fmt.Errorf("%w: ask the reaper to end its calls: %w", command.ErrNoEvidence, err)
 	}

@@ -70,14 +70,20 @@ func retireCallLeaf(leaf *Instance) (bool, error) {
 // kills the session instance itself, so nothing outside the calls — the reaper above all — can be
 // ended by it. A reaper that killed the tree it sits in could not report afterwards, and the
 // evidence would die with the witness.
+//
+// The leaf of a launch in flight is killed too. A clone made after the kill escapes it, which is
+// why callsEnded answers not ended while the launch is in flight; the next kill reaches that
+// child in the attempt's own leaf.
 func (s *Supervisor) KillCalls() error {
 	s.leaves.RLock()
 	defer s.leaves.RUnlock()
 	s.mu.Lock()
 	leaves := make([]*Instance, 0, len(s.attempts))
 	for _, at := range s.attempts {
-		if at.leaf != nil {
-			leaves = append(leaves, at.leaf)
+		for _, leaf := range []*Instance{at.leaf, at.flightLeaf} {
+			if leaf != nil {
+				leaves = append(leaves, leaf)
+			}
 		}
 	}
 	self := s.instance

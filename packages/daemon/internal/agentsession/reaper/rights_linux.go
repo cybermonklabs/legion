@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -73,7 +74,7 @@ func (s *Supervisor) forkWithRights(req request, stdio [stdioRights]*os.File) (C
 // Identity is the reaper's own consume-time tuple: the process that takes every fork right of
 // this generation. An inside right is granted only to this tuple, so a caller that forked the
 // tool itself cannot consume one.
-func (s *Supervisor) Identity() Child { return consumeIdentity(os.Getpid()) }
+func (s *Supervisor) Identity() Child { return consumeIdentity(os.Getpid(), false) }
 
 // Identity asks the reaper for its own tuple, so the executor consumes an inside right with the
 // identity of the process that will actually fork rather than with its own.
@@ -99,9 +100,16 @@ func (c *Client) LaunchEnv(id uuid.UUID, argv []string, dir string, env []string
 
 // launchFiles is Launch over a slice, so a test can hand over the wrong number of descriptors
 // and see the reaper refuse.
+//
+// It shares the one stream with every other ask, so it keeps the same rule: a failed write, a
+// failed read or a passed deadline closes the connection and breaks the client, and a broken
+// client sends nothing. A reply with no error must name the child it made.
 func (c *Client) launchFiles(id uuid.UUID, argv []string, dir string, env []string, envSet bool, files []*os.File, namespaced bool) (Child, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if err := c.usable("launch"); err != nil {
+		return Child{}, err
+	}
 	req := request{Op: "launch", Generation: c.generation, Attempt: id, Argv: argv, Dir: dir,
 		Env: env, EnvSet: envSet, Namespace: namespaced}
 	line, err := json.Marshal(req)
@@ -121,20 +129,27 @@ func (c *Client) launchFiles(id uuid.UUID, argv []string, dir string, env []stri
 	}
 	if c.Deadline > 0 {
 		if err := c.conn.SetDeadline(time.Now().Add(c.Deadline)); err != nil {
-			return Child{}, fmt.Errorf("reaper: launch: %w", err)
+			return Child{}, c.breakOff(fmt.Errorf("reaper: launch: %w", err))
 		}
 		defer func() { _ = c.conn.SetDeadline(time.Time{}) }()
 	}
-	if _, _, err := c.conn.WriteMsgUnix(append(line, '\n'), rights, nil); err != nil {
-		return Child{}, noAnswer("launch", err)
+	payload := append(line, '\n')
+	// One sendmsg carries the whole request and its rights. A short one leaves part of a line in
+	// the stream that nothing will finish, so it breaks the client as a failed write does.
+	n, _, err := c.conn.WriteMsgUnix(payload, rights, nil)
+	if err == nil && n != len(payload) {
+		err = io.ErrShortWrite
+	}
+	if err != nil {
+		return Child{}, c.breakOff(noAnswer("launch", err))
 	}
 	answer, err := c.lines.ReadBytes('\n')
 	if err != nil {
-		return Child{}, noAnswer("launch", err)
+		return Child{}, c.breakOff(noAnswer("launch", err))
 	}
 	var res response
 	if err := json.Unmarshal(answer, &res); err != nil {
-		return Child{}, fmt.Errorf("reaper: decode launch: %w", err)
+		return Child{}, c.breakOff(fmt.Errorf("reaper: decode launch: %w", err))
 	}
-	return res.Child, named(res.Error)
+	return launched(res, named(res.Error))
 }

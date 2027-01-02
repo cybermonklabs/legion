@@ -98,8 +98,9 @@ go_test(
     visibility = ["//packages/daemon/internal/agentsession/auditcontrols:__pkg__"],
 )
 
-# The executor's recovery of a lost incarnation needs a delegated cgroup v2 subtree, which only a
-# privileged container with a private cgroup namespace gives here (credentialtest.WithCgroups).
+# The executor's recovery of a lost incarnation, and its positive shutdown, need a delegated cgroup
+# v2 subtree, which only a privileged container with a private cgroup namespace gives here
+# (credentialtest.WithCgroups). Each top-level test runs its own container.
 # keep
 go_test(
     name = "executor_lost_recovery_test",
@@ -107,14 +108,17 @@ go_test(
     srcs = ["//packages/daemon/internal/agentsession/credentialtest:slice_a_test.go"],
     args = [
         "-test.run",
-        anchored(["TestLostIncarnationRecovery"]),
+        anchored([
+            "TestAStopCompletesOnTheEvidenceTheExecutorAppends",
+            "TestLostIncarnationRecovery",
+        ]),
     ],
     data = [
         ":executor_credential_guest",
         TOOLREAP,
         TOOLWRAP,
     ],
-    deadline = 60,
+    deadline = 120,
     embed = ["//packages/daemon/internal/agentsession/credentialtest"],
     env = TOOLWRAP_ENV | CREDENTIAL_ENV | {
         "LEGION_TEST_CREDENTIAL_GUEST": "$(rlocationpath :executor_credential_guest)",
@@ -133,6 +137,7 @@ go_test(
         "-test.skip",
         anchored([
             "TestToolIdentity",
+            "TestAStopCompletesOnTheEvidenceTheExecutorAppends",
             "TestLostIncarnationRecovery",
             BURST_TEST,
         ] + RECOVERY_TESTS),
