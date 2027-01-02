@@ -39,7 +39,7 @@ func TestTheReadOfOneFollowReadsNoOtherLinkOfTheSessionUnderStaleStatistics(t *t
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('FLW-1', 'FLW', 1, 'Followed', '{"kind":"user","id":"alice"}', 'U')`,
 		`alter table graph_tuples set (autovacuum_enabled = false)`,
 		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			select 'block', repeat('a-document-with-a-long-name-', 8) || '#b-' || gen_random_uuid(), 'mentions', 'issue', 'OTHER-' || (n % 500), now(), '{}', n
+			select 'block', repeat('a-document-with-a-long-name-', 8) || '#b-' || gen_random_uuid(), 'in_document', 'artifact', 'OTHER-' || (n % 500), now(), '{}', n
 			from generate_series(1, 20000) n`,
 		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 			select 'comment', gen_random_uuid()::text, case when n <= 50 then 'followed_by' else 'authored_by' end, 'session', md5((n % 3000)::text)::uuid::text, now(), '{}', n

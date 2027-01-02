@@ -160,8 +160,7 @@ func (w *shapeWriter) requestedShapes() {
 		insert into messages (issue_key, author, body) values ($1, $2::jsonb, 'The cited message.') returning id::text`, on.IssueKey, w.person)
 	citing := w.message(ShapeCitesMessage, seededMessage{issue: issue, author: w.person, body: "See dispatch://" + on.IssueKey + "/message/" + cited + "."})
 	w.shapes[ShapeCitesMessage] = append(w.shapes[ShapeCitesMessage], cited)
-	w.exec("the citing message's reference", `
-		insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'message', $2)`, citing, cited)
+	w.reference(citing, "message", cited)
 
 	keyed := w.message(ShapeKeyedWrite, seededMessage{issue: issue, author: w.person, body: "A keyed message."})
 	w.exec("the keyed write's recovery point", `
@@ -267,9 +266,7 @@ func (w *shapeWriter) citedBlock(issue *string) {
 		insert into embedding_window_states (kind, owner_key, block_state)
 		values ('message_block', 'message/' || $1, encode(sha256(convert_to($2, 'UTF8')), 'hex'))`, message, body)
 	citer := w.message(ShapeCitedBlock, seededMessage{issue: issue, author: w.person, body: "That block says it."})
-	w.exec("the citing message's reference", `
-		insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, 'message_block', 'message/' || $2 || '#b1')`,
-		citer, message)
+	w.reference(citer, "message_block", "message/"+message+"#b1")
 }
 
 type shapeWriter struct {
@@ -324,6 +321,20 @@ func (w *shapeWriter) exec(what, sql string, args ...any) {
 	w.t.Helper()
 	if _, err := w.database.Pool.Exec(w.ctx, sql, args...); err != nil {
 		w.t.Fatalf("seed %s: %v", what, err)
+	}
+}
+
+// reference writes the row of refs that the base's index of a message makes, on a schema that still takes one.
+func (w *shapeWriter) reference(from, toKind, to string) {
+	w.t.Helper()
+	var closed bool
+	if err := w.database.Pool.QueryRow(w.ctx, `
+		select to_regclass('public.refs') is null or exists (select from pg_trigger where tgrelid = to_regclass('public.refs') and tgname = 'old_links_closed')`).
+		Scan(&closed); err != nil {
+		w.t.Fatalf("read whether refs takes a link: %v", err)
+	}
+	if !closed {
+		w.exec("the citing message's reference", `insert into refs (from_kind, from_id, to_kind, to_id) values ('message', $1, $2, $3)`, from, toKind, to)
 	}
 }
 

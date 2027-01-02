@@ -1314,13 +1314,13 @@ func insertUnknownKindEdges(t *testing.T, database *store.Store, textKind, textI
 	t.Helper()
 	apitest.SeedExec(t, database, "a text's mention of a node of an unknown kind", `
 		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
-		values ($1, $2, '', 'mentions', 'future', 'x#y', now())`, textKind, textID)
+		values ($1, $2, '', 'mentions', 'invented_future', 'x#y', now())`, textKind, textID)
 	apitest.SeedExec(t, database, "a node of an unknown kind", `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
-		values ('future', 'x#y', 'future', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0, 'CORE')`)
+		values ('invented_future', 'x#y', 'invented_future', 'project', 'live', now(), '{"kind":"user","id":"alice"}', 0, 'CORE')`)
 	apitest.SeedExec(t, database, "the tie of a node of an unknown kind", `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values ('future', 'x#y', 'constrained_by', $1, $2, now(), '{"kind":"user","id":"alice"}', 0)`, toKind, toID)
+		values ('invented_future', 'x#y', 'constrained_by', $1, $2, now(), '{"kind":"user","id":"alice"}', 0)`, toKind, toID)
 }
 
 func TestReferencesAnswerAroundAnEdgeOfAKindThisBuildCannotAddress(t *testing.T) {
