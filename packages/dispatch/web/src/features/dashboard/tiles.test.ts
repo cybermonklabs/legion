@@ -9,7 +9,7 @@ import type {
   IssueCheckResults,
   IssueCoverage,
   IssueDetails,
-} from "../../api/types";
+} from "@legion/contracts";
 import { checkStanding } from "../issue-page/statement-rules";
 import {
   childrenTile,

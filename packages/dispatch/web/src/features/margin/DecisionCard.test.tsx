@@ -1,4 +1,16 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  ArtifactText,
+  AskRead,
+  Comment,
+  DecisionEntry,
+  DecisionKeep,
+  DecisionLink,
+  IssueDecisions,
+  IssueDetails,
+  ReferenceTarget,
+  ReferenceTargets,
+} from "@legion/contracts";
 import { OUTLINE_HIDDEN_ATTR } from "@legion/proof-editor/fold-anchor";
 import { onlineManager, QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render as renderPlain, screen, waitFor, within } from "@testing-library/react";
@@ -23,18 +35,6 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { PENDING_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
 import { ApiError, api } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  ArtifactText,
-  AskRead,
-  Comment,
-  DecisionEntry,
-  DecisionKeep,
-  DecisionLink,
-  IssueDecisions,
-  IssueDetails,
-  ReferenceTarget,
-  ReferenceTargets,
-} from "../../api/types";
 import { selectedCardBg } from "../../theme/classes";
 import type { StatementWords } from "../decision-card/adapters";
 import { editorAttributes } from "../doc/editor-attributes";

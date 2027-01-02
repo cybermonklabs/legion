@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { MessageDelivery } from "@legion/contracts";
 import {
   DELETED_POST_DELIVERY_ERROR,
   DELIVERY_DUPLICATE_WINDOW_MS,
@@ -10,9 +11,7 @@ import { NO_LIVE_SESSION } from "@legion/contracts/dispatch-api-limits";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-
 import { heldNotDisabled } from "../../__tests__/held-press";
-import type { MessageDelivery } from "../../api/types";
 import { deliveryAttempts } from "../agents/attempts";
 import { messageDeliveryFields, momentOnPage } from "../agents/delivery-fixture";
 import type { PostDeletion } from "../refs/post-marks";

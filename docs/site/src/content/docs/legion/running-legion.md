@@ -1469,10 +1469,11 @@ What each part is for:
   each refused by name. What the pacing is holding right now is in the state's `wakesWaiting`
   ([Observe](#observe)).
 - **`worker_backends`** (optional) runs a role on Claude Code instead of Oh My Pi:
-  `worker_backends: {implementer: claude}`. Each key is an issue role, each value `omp` (the
+  `worker_backends: {implementer: claude}`. Each key is an issue role or `controller`, each value `omp` (the
   default) or `claude`. Claude Code runs the phase workers (`planner`, `implementer`, `tester`,
-  `reviewer` and `merger`) under either runtime; the loader refuses `claude` for the architect, naming
-  why, and refuses any other value. The controller always runs on Oh My Pi. A tmux daemon running a
+  `reviewer` and `merger`) under either runtime, and the architect and the `controller` where
+  `acp_roles` names them. Else the loader refuses `claude` for these two, naming why. It refuses any
+  other value. A controller that a person starts runs on Oh My Pi. A tmux daemon running a
   Claude Code role resolves `claude` from `LEGION_CLAUDE_PATH` (else `PATH`), the `bun` its MCP
   server runs on from `LEGION_BUN_PATH` (else `PATH`), and a built `packages/claude-envoy` from
   `LEGION_CLAUDE_PLUGIN_DIR`, and refuses to boot without any of them. A Kubernetes daemon
@@ -1837,7 +1838,9 @@ It launches the controller at boot as an Agent Sandbox pod, `legion-<project>-co
 same model access as the workers and a volume of its own, which its Sandbox owns, relaunches it when it
 dies, and resumes the same session, unless two launches of that session in a row end before it
 finishes another turn, or the session is older than `controller_session_max_age_hours` (72 by
-default) when the daemon relaunches it: then the daemon starts a fresh session instead. The
+default) when the daemon relaunches it: then the daemon starts a fresh session instead. The daemon
+reads the age from the session's ID. Where the ID tells no time, as with Claude Code, it counts from
+the session's first registration. The
 daemon's retry of a controller that failed to start or was stopped also starts a fresh session when a name of the
 recorded session is held for another claim, or for none. The daemon stops no live controller for
 its age. You start nothing, and
@@ -2520,6 +2523,11 @@ alerts for the first ten facts of each kind, using the same event key across boo
 (`supervise:<claim>:<launch>:<state>` or `launch-started:<claim>:<launch>`) so the receiver can
 deduplicate them. One alert keyed `<kind>/more` reports any remaining facts. The ERROR lines
 name each one. File a fact that fails at each boot with the alert's text and the daemon's log.
+
+A `conversation-unsaved` alert says that the conversation of the project's controller is not saved
+outside its pod, where `acp_roles` names the controller. The architect of an issue hears this for an
+agent of the issue, and the controller has no architect. Its key names the agent and the first save
+that failed. An agent causes at most one such alert an hour.
 
 A failure that is the store's and not the fact's is not one of these. One the store may clear (a
 failover, a deadlock or serialization failure, a server starting or stopping, a write pgx knows

@@ -1,3 +1,11 @@
+import type {
+  Artifact,
+  ArtifactText,
+  Ask,
+  AskWithTrees,
+  RequirementCoverage,
+  Version,
+} from "@legion/contracts";
 import { decodeBlockId } from "@legion/contracts/dispatch-block-ref";
 import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
@@ -51,15 +59,7 @@ import {
 } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import { backgroundRead, readContext, readingAs } from "../../api/read-purpose";
-import type {
-  Artifact,
-  ArtifactText,
-  Ask,
-  AskWithTrees,
-  RequirementCoverage,
-  ShownArtifact,
-  Version,
-} from "../../api/types";
+import type { ShownArtifact } from "../../api/read-shapes";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick } from "../../components/held-press";
 import { TruncatedText } from "../../components/TruncatedText";

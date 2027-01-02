@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import type {
   AgentStreamCommand,
   AgentStreamFrame,
+  AgentStreamSendState,
   AgentStreamSettings,
   AgentStreamSettingsReported,
   AgentStreamSubagentState,
@@ -1022,6 +1023,48 @@ describe("a user message a Dispatch message became", () => {
     }
   });
 
+  test("the guard refuses a writer and a send state that it cannot draw", () => {
+    const row = (fields: object) => {
+      const frame = deliveredCard("u20", undefined, "Look at this");
+      return { ...frame, message: { ...(frame as { message: object }).message, ...fields } };
+    };
+    for (const fields of [
+      { author: { id: "ana", kind: "user" } },
+      { state: { at: 20, name: "waiting" } },
+      {
+        state: { at: 20, name: "refused", reason: "x".repeat(AGENT_STREAM_LIMITS.stopReasonChars) },
+      },
+    ]) {
+      expect(isRenderableFrame(row(fields))).toBe(true);
+    }
+    for (const fields of [
+      { author: "ana" },
+      { author: { id: "ana", kind: "robot" } },
+      { author: { kind: "user" } },
+      { state: "waiting" },
+      { state: { at: 20, name: "lost" } },
+      { state: { at: 20, name: "refused" } },
+      { state: { at: 20, name: "refused", reason: "x".repeat(300) } },
+    ]) {
+      expect(isRenderableFrame(row(fields))).toBe(false);
+    }
+  });
+
+  test("a row names its writer to everybody but the writer, also when both look at the same row", () => {
+    const frame = deliveredCard("u20", undefined, "Look at this");
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      {
+        ...frame,
+        message: { ...(frame as { message: object }).message, author: { id: "ana", kind: "user" } },
+      },
+    ]);
+    const [forBen] = toThreadMessages(state, "ben");
+    const [forAna] = toThreadMessages(state, "ana");
+    expect(forBen?.metadata).toBeDefined();
+    expect(forAna?.metadata).toBeUndefined();
+    expect(toThreadMessages(state, "ana")[0]).toBe(forAna);
+  });
+
   test("a card's turn is its body part, and the card draws as an event row under its heading, under any id", () => {
     const heading = "Envoy message from Architect · CORE-1:";
     const body = "Look at this ![blue](dispatch://agent/s1/artifact/i3-blue96-png@v1)";
@@ -1366,6 +1409,33 @@ describe("a row that was being written when the connection went", () => {
     const held = applyFrames(EMPTY_CONVERSATION, [message(5, "a10", 10, "All of it", false)]);
     expect(mergeHistory(held, [message(1, "a10", 10, "All", false)])).toBe(held);
   });
+});
+
+test("a loaded row says what became of its message since, and nothing older", () => {
+  const sent = (seq: number, state?: AgentStreamSendState) => {
+    const { message: row, ...frame } = message(seq, "u:1", 1, "Start.", false);
+    const told = { ...row, dispatchMessageId: "d1", role: "user" as const };
+    return { ...frame, message: state === undefined ? told : { ...told, state } };
+  };
+  const waiting = sent(5, { at: 5, name: "waiting" });
+  const dropped = sent(9, { at: 9, name: "dropped" });
+  const page = applyFrames(EMPTY_CONVERSATION, [waiting]);
+  const refused = (seq: number, reason: string) => sent(seq, { at: 5, name: "refused", reason });
+  for (const [held, later] of [
+    [waiting, dropped],
+    [waiting, sent(12)],
+    [sent(5), dropped],
+    [refused(5, "Busy."), refused(12, "Gone.")],
+  ] as const) {
+    const loaded = mergeHistory(applyFrames(EMPTY_CONVERSATION, [held]), [later]);
+    expect(loaded.messages).toEqual([later.message]);
+    for (const older of [sent(7), sent(7, { at: 7, name: "waiting" })]) {
+      expect(mergeHistory(loaded, [older])).toBe(loaded);
+      expect(applyFrames(loaded, [older])).toBe(loaded);
+      expect(mergeReplay(loaded, [older]).messages).toEqual([later.message]);
+    }
+  }
+  expect(mergeHistory(page, [waiting])).toBe(page);
 });
 
 function commandsFrame(seq: number, commands: readonly AgentStreamCommand[]): AgentStreamFrame {

@@ -1,4 +1,5 @@
 import { beforeAll, expect, test } from "bun:test";
+import type { BlockTypeSchema } from "@legion/contracts";
 import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import {
   DOMSerializer,
@@ -7,8 +8,6 @@ import {
   type ProseMirrorNode,
   Schema,
 } from "@legion/proof-editor/testing";
-
-import type { BlockTypeSchema } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { installTypedBlocks, type RequirementBlockHost } from "./ask-block";
 import { compiledBlockSchema } from "./schema";
