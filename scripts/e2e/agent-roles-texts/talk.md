@@ -3,7 +3,7 @@
 This issue checks how Legion talks to an agent.
 The work is small on purpose.
 
-Plan exactly one task, for an implementer, with `agent="implementer"`.
+Plan exactly one task, for an implementer, with `agent="writer"`.
 Do not split it, and add no other task.
 
 The implementer:
