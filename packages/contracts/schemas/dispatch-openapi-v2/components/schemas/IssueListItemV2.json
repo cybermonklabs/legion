@@ -99,6 +99,9 @@
         }
       ]
     },
+    "delivery_rank": {
+      "$ref": "#/components/schemas/IssueDeliveryRank"
+    },
     "due_date": {
       "type": [
         "null",
