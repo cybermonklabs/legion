@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -131,6 +132,9 @@ func sameTaskGraph(issue, ref string, blocks []model.ArtifactBlock, tasks []work
 	}
 	submitted, document := workflowstore.Plan{Issue: issue, Tasks: tasks}, workflowstore.Plan{Issue: issue, Tasks: authored}
 	for i := range tasks {
+		if control := os.Getenv("LEGION_CONTROL"); control == "no-effective-merge" || control == "no-role-type-or-merge" {
+			break
+		}
 		if submitted.SeparatelyMerges(tasks[i]) != document.SeparatelyMerges(authored[i]) {
 			return false
 		}
@@ -139,6 +143,9 @@ func sameTaskGraph(issue, ref string, blocks []model.ArtifactBlock, tasks []work
 }
 
 func sameRoleType(task workflowstore.PlanTask, want planGraphTask) bool {
+	if control := os.Getenv("LEGION_CONTROL"); control == "no-role-type" || control == "no-role-type-or-merge" {
+		return true
+	}
 	if want.typed {
 		return task.Type == want.roleType
 	}

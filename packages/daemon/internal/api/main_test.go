@@ -11,7 +11,7 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	fixtureenv.MustGuard()
+	fixtureenv.MustGuard("LEGION_CONTROL")
 	os.Exit(testpg.Main("legion_api_test", func() int { return withRouteCensus(testwait.Run(m)) }))
 }
 

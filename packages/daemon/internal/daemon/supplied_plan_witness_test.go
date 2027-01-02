@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -176,6 +177,9 @@ func suppliedPlanDocumentKeys(version suppliedPlanVersion) map[string]string {
 	for _, block := range *version.Blocks {
 		if block.Type == "plan_task" && block.BlockID != "" {
 			keys[block.ID] = block.BlockID
+			if witnessControl("witness-display-keys") {
+				keys[block.ID] = block.ID
+			}
 		}
 	}
 	return keys
@@ -191,6 +195,10 @@ func sameSuppliedPlanGraph(got, want []suppliedPlanTask) bool {
 }
 
 func sameSuppliedPlanMerges(got, want *bool) bool {
+	if witnessControl("witness-merges-value") {
+		value := func(merges *bool) bool { return merges != nil && *merges }
+		return value(got) == value(want)
+	}
 	return (got == nil) == (want == nil) && (got == nil || *got == *want)
 }
 
@@ -216,14 +224,24 @@ type suppliedPlanWitness struct {
 	started                           *time.Time
 }
 
+func witnessControl(name string) bool {
+	return os.Getenv("LEGION_CONTROL") == name
+}
+
 func (w suppliedPlanWitness) selectionHolds(event suppliedPlanLogEvent) error {
+	if witnessControl("witness-public-weak") {
+		if event.Payload.Issue != w.issue || event.Payload.ID != w.planID || event.Payload.SelectorSession != w.selector {
+			return fmt.Errorf("event %d does not select %s of %s by %s", event.ID, w.planID, w.issue, w.selector)
+		}
+		return nil
+	}
 	if event.Type != "plan.recorded" || event.ID <= 0 || event.CreatedAt.IsZero() {
 		return fmt.Errorf("the selection of %s is no recorded plan event: type %q, id %d, at %s", w.issue, event.Type, event.ID, event.CreatedAt)
 	}
-	if event.Actor.Kind != "session" || !event.Actor.Proven || event.Actor.ID != w.writer || event.Actor.Project != w.project {
+	if event.Actor.Kind != "session" || !event.Actor.Proven || event.Actor.ID != w.writer || event.Actor.Project != w.project && !witnessControl("witness-direct-no-project") {
 		return fmt.Errorf("event %d names the actor %+v, want the proven session %s of %s", event.ID, event.Actor, w.writer, w.project)
 	}
-	if event.Payload.Issue != w.issue || event.Payload.ID != w.planID || event.Payload.ArtifactID != w.artifact ||
+	if event.Payload.Issue != w.issue || event.Payload.ID != w.planID && !witnessControl("witness-relay-no-plan") || event.Payload.ArtifactID != w.artifact ||
 		event.Payload.Version != 1 || event.Payload.Generation != 1 || event.Payload.Source != "owner" ||
 		event.Payload.SelectorSession != w.selector {
 		return fmt.Errorf("event %d binds the issue %s, the plan %s, version %d of the document %s, %s generation %d and the selector %q; want %s, %s, version 1 of %s, owner generation 1 and %q",
@@ -238,10 +256,13 @@ func (w suppliedPlanWitness) selectionHolds(event suppliedPlanLogEvent) error {
 }
 
 func (w suppliedPlanWitness) logHolds(selection suppliedPlanLogEvent, rows []suppliedPlanLogRow) error {
-	if w.step == "" || w.task == "" || w.started == nil {
+	if witnessControl("witness-no-log-check") {
+		return nil
+	}
+	if (w.step == "" || w.task == "" || w.started == nil) && !witnessControl("witness-no-step-required") {
 		return fmt.Errorf("the witness of %s names no positional step, task and start to find in its log", w.issue)
 	}
-	held, accepted, positioned := false, w.receipt == "", false
+	held, accepted, positioned := false, w.receipt == "", witnessControl("witness-no-step-required") && w.step == ""
 	for _, row := range rows {
 		owner, err := suppliedPlanLogIssue(row)
 		if err != nil {
@@ -254,13 +275,18 @@ func (w suppliedPlanWitness) logHolds(selection suppliedPlanLogEvent, rows []sup
 		case "plan.recorded":
 			held = held || row.ID == selection.ID
 		case report.Event:
-			if row.ID <= selection.ID || !row.CreatedAt.After(selection.CreatedAt) {
-				return fmt.Errorf("event %d of %s reports a run at or before the selection %d of %s",
-					row.ID, w.issue, selection.ID, selection.CreatedAt.Format(time.RFC3339Nano))
-			}
 			var wake report.Wake
 			if err := json.Unmarshal(row.Payload, &wake); err != nil {
 				return fmt.Errorf("event %d of %s: %w", row.ID, w.issue, err)
+			}
+			early := row.ID <= selection.ID && !witnessControl("witness-report-no-id-order") ||
+				!row.CreatedAt.After(selection.CreatedAt) && !witnessControl("witness-report-no-time-order")
+			if witnessControl("witness-report-matching-only") && (wake.Receipt != w.receipt || wake.Run != w.run) {
+				early = false
+			}
+			if early {
+				return fmt.Errorf("event %d of %s reports a run at or before the selection %d of %s",
+					row.ID, w.issue, selection.ID, selection.CreatedAt.Format(time.RFC3339Nano))
 			}
 			accepted = accepted || wake.Receipt == w.receipt && wake.Run == w.run
 		case "step.recorded":
@@ -268,11 +294,17 @@ func (w suppliedPlanWitness) logHolds(selection suppliedPlanLogEvent, rows []sup
 			if err := json.Unmarshal(row.Payload, &step); err != nil {
 				return fmt.Errorf("event %d of %s: %w", row.ID, w.issue, err)
 			}
-			if row.ID <= selection.ID || step.StartedAt != nil && !step.StartedAt.After(selection.CreatedAt) {
+			if row.ID <= selection.ID && !witnessControl("witness-step-no-id-order") ||
+				step.StartedAt != nil && !step.StartedAt.After(selection.CreatedAt) && !witnessControl("witness-step-no-time-order") {
 				return fmt.Errorf("event %d of %s records a step at or before the selection %d of %s",
 					row.ID, w.issue, selection.ID, selection.CreatedAt.Format(time.RFC3339Nano))
 			}
 			if step.ID != w.step {
+				continue
+			}
+			if witnessControl("witness-launch-startless") && step.StartedAt == nil && step.Issue == w.issue && step.Task == w.task &&
+				step.Step == 1 && step.Kind == "step" {
+				positioned = true
 				continue
 			}
 			if step.StartedAt == nil || step.Issue != w.issue || step.Task != w.task || step.Step != 1 || step.Kind != "step" ||

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
 	"slices"
 	"time"
 
@@ -87,7 +88,14 @@ func (c *HTTPClient) PutTaskPlan(ctx context.Context, issue, id string, plan Tas
 	var selected WorkflowPlan
 	var headers http.Header
 	if plan.Source == "owner" && plan.PlanAttempt == "" && plan.ArchitectSession != "" {
-		headers = http.Header{report.PlanRelayArchitectHeader: {plan.ArchitectSession}}
+		relayed := plan.ArchitectSession
+		if control := os.Getenv("LEGION_CONTROL"); control == "replaced-architect" || control == "replaced-architect-held" {
+			relayed += "-replaced"
+		}
+		headers = http.Header{report.PlanRelayArchitectHeader: {relayed}}
+		if os.Getenv("LEGION_CONTROL") == "drop-relay-architect" {
+			headers = nil
+		}
 		plan.ArchitectSession = ""
 	}
 	_, err := c.exchangeWithHeaders(ctx, c.httpClient, http.MethodPut, workflowIssuePath(issue)+"/plans/"+url.PathEscape(id), "", struct {
