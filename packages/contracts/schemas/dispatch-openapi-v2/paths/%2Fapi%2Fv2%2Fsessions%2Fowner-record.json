@@ -1,0 +1,130 @@
+{
+  "post": {
+    "description": "Keep the record of a session as the owner of its actor holds it. The token's service-account subject and issuer must match an entry in DISPATCH_SESSION_MOVE_CONSUMERS. The body holds every field: session_id; person, the canonical full login \u003clogin\u003e@\u003cdomain\u003e; atespace, actor_uid and host_label, none of them empty; title, at most 512 characters, empty allowed; state, suspended, running or ended; suspended_since, an RFC 3339 UTC timestamp where state is suspended and null where state is running or ended; projects, an array of project keys, [] where the token names none; and generation, an RFC 3339 UTC timestamp with up to nine fractional digits, the time of the owner's saved change. Dispatch reads generation as Unix nanoseconds, never as text, keeps one record for each session_id, and keeps a write only where its generation is strictly greater than that of the record it holds. It answers 200 either way, with stored true where it kept the write, and stored false with the state and generation of the record it holds where that is as great or greater, never 409, so an owner that sends again until Dispatch answers stops. A body that breaks one of these rules is 400 INVALID_ASK, which the owner takes as final; Dispatch answers no body problem with 401, 403, 404, 429 or 5xx. A suspended record lists the session as suspended where the Envoy listener lists it unresponsive or no longer lists it, under the same session_id, to the session's own person, and to another reader only where projects names at least one project, every project it names exists, and the reader sees each of them. A record with projects [] is listed to its person alone. A running record lists nothing. An ended record lists nothing and stays, with its generation, so that an older write that comes late does not list the session again; the owner deletes its own record once Dispatch answered 200.",
+    "operationId": "postApiV2SessionsOwnerRecord",
+    "requestBody": {
+      "content": {
+        "application/json": {
+          "schema": {
+            "$ref": "#/components/schemas/OwnerRecordInput"
+          }
+        }
+      },
+      "required": true
+    },
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/OwnerRecordAnswer"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-cli": {
+      "no_command": "program-only:session-watch"
+    },
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
+      "GOING_REQUEST_NOT_FOUND": 404,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_ASK": 400,
+      "INVALID_JSON": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "JSON_CONTENT_TYPE": 415,
+      "LOGIN_CHANGED": 409,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_BODIES_BUSY": 503,
+      "REQUEST_BODY_UNREADABLE": 400,
+      "REQUEST_TOO_LARGE": 413,
+      "RESTRICTED_MEMBER": 403,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SESSION_MOVE_CONSUMER_REQUIRED": 403,
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
+    },
+    "x-write-scope": "session"
+  }
+}

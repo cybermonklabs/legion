@@ -1,0 +1,37 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "generation": {
+      "description": "The generation of the record that Dispatch holds after the write, in RFC 3339 UTC with nanoseconds.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "session_id": {
+      "description": "The session of the record.",
+      "type": "string"
+    },
+    "state": {
+      "description": "The state of the record that Dispatch holds after the write.",
+      "enum": [
+        "suspended",
+        "running",
+        "ended"
+      ],
+      "type": "string"
+    },
+    "stored": {
+      "description": "Whether Dispatch kept this write: false where the record that it holds has the same or a greater generation.",
+      "type": "boolean"
+    },
+    "write_recipients": {
+      "$ref": "#/components/schemas/WriteRecipients"
+    }
+  },
+  "required": [
+    "session_id",
+    "state",
+    "generation",
+    "stored"
+  ],
+  "type": "object"
+}
