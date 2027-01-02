@@ -179,17 +179,6 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   It can miss package defaults such as `package(features = ...)` and source-file visibility changes, such as a narrower `exports_files` entry.
   The deployment's [full run of `main`](docs/deployment.md#the-full-run-of-main) checks these cases.
   A change to shared Bazel configuration, or configuration whose inputs cannot be determined, selects all targets.
-  To compare a change that repairs unloadable packages, the selection of `ci`, `Main cache` and the merge bot reads the base with those packages empty.
-  It selects their tests and every test that depends on them, also one that `RELATED_TESTS` or a type-check list names.
-  The selection of `ci` reads only the rules of this repository, so it cannot see whether a target of another repository depends on them: it also selects each test that holds such a target, directly or through other targets.
-  Each test rule holds such a target, so this selection of `ci` takes every small, non-manual test.
-  Where those packages keep Bazel from reading the base's graph of the tests of `packages/dispatch`, it also selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS`.
-  A warning says that the base has such packages, and the log names them.
-  The check of demoted and removed tests cannot see the base's tests in those packages, so it does not refuse a change that also removes one of them, tags it manual or makes it larger: the warning of `ci` asks the reviewer to read the test rules of those packages.
-  The inventory check compares their budgets with the base's exception lists.
-  It finds those packages with the checker's `bazel/bazel_patterns.py`, as the selection does, so a checker from before that command leaves such a base unread.
-  The case-cap and slow test checks use the repaired rules for these packages.
-  A base that Bazel cannot read for another reason, such as a failed download, still fails the job.
   Tests that run outside the sandbox must also declare every input they read.
   The merge bot's GitHub tester pushes a group to `automation/merge-bot/<staging>/<n>`, where `ci` compares it with the `main` commit it is built on; the build-service prefix starts no workflow.
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
@@ -211,6 +200,18 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Releases do not wait for these GitHub checks.
   Run a named Go test yourself with the daemon Go build Job.
   Run a Bazel test label yourself with `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`, the deployment's runner that `README.md` names under "Development".
+
+- To compare a change that repairs unloadable packages, the selection of `ci`, `Main cache` and the merge bot reads the base with those packages empty.
+  It selects their tests and every test that depends on them, also one that `RELATED_TESTS` or a type-check list names.
+  The selection of `ci` reads only the rules of this repository, so it cannot see whether a target of another repository depends on them: it also selects each test that holds such a target, directly or through other targets.
+  Each test rule holds such a target, so this selection of `ci` takes every small, non-manual test.
+  Where those packages keep Bazel from reading the base's graph of the tests of `packages/dispatch`, it also selects every small test of `packages/dispatch` and each test of `GRAPH_TESTS`.
+  A warning says that the base has such packages, and the log names them.
+  The check of demoted and removed tests cannot see the base's tests in those packages, so it does not refuse a change that also removes one of them, tags it manual or makes it larger: the warning of `ci` asks the reviewer to read the test rules of those packages.
+  The inventory check compares their budgets with the base's exception lists.
+  It finds those packages with the checker's `bazel/bazel_patterns.py`, as the selection does, so a checker from before that command leaves such a base unread.
+  The case-cap and slow test checks use the repaired rules for these packages.
+  A base that Bazel cannot read for another reason, such as a failed download, still fails the job.
 
 - `Full CI` runs when a pull request is opened or marked ready for review, or when the `full-ci` label is added to a pull request that is not a draft, and not on each later push.
   A run of it holds a GitHub-hosted runner for most of an hour, and the organisation runs at most 360 hosted jobs at once, so a run of it on every push leaves the required `ci` check waiting for a runner.
