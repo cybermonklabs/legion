@@ -1840,6 +1840,7 @@ func TestTwoBuildsFindTheSameVersionsBeforeAndAfterOneFoldsThem(t *testing.T) {
 			t.Errorf("control: with its own artifact_version_search the %s still finds the logbook for %s, so the function did not give it the folded words", builds.previousName(), words)
 		}
 	}
+	t.Logf("control: with its own artifact_version_search the %s was asked %d searches again", builds.previousName(), len(before))
 }
 
 func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, world *previousWorld, reads []versionRead, written []headVersion) {
