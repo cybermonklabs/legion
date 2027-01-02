@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Runs inside the oracle Job (oracle-job.sh embeds this file). For one commit it clones the full
 # history from GitHub, checks out the commit, builds a fresh full stock CodeGraph index with
-# `codegraph init --yes --local-only .`, chooses the commit's fixture from its first-parent diff and
-# that index (make-sample.mjs), and runs each fixture command against the index (run-commands.mjs).
+# `codegraph init --yes --local-only .` in an empty .codegraph directory made first, chooses the
+# commit's fixture from its first-parent diff and that index (make-sample.mjs), and runs each
+# fixture command against the index (run-commands.mjs).
 # It then builds a second fresh index of the same commit at another path and runs the commands
 # again, once on that index and once on the first index copied to that path, to show whether the
 # answers depend on the build or on the checkout's path (verification v21 c-r36: a difference
@@ -59,9 +60,19 @@ fail() {
   exit 1
 }
 
+# An empty .codegraph directory in checkout $1, in place of anything the commit tracks there:
+# stock init prints "Already initialized" and exits 0 on a tracked database, which would then
+# stand for a fresh build, and it follows a tracked symlink out of the checkout. rm removes a
+# symlink itself, never what it points to; mkdir without -p fails on anything left there.
+fresh_index_dir() {
+  local dir=$1/.codegraph
+  rm -rf -- "$dir" && mkdir -- "$dir" && [[ -d $dir && ! -L $dir ]]
+}
+
 # One fresh full build in $1 (a checkout), output in $priv/build-$2.*; prints its time in ms on fd 3.
 build_index() {
   local tree=$1 tag=$2 home start end rc
+  fresh_index_dir "$tree" || fail "could not make an empty .codegraph for build $tag"
   home=$(mktemp -d "$TMPDIR/build-home.XXXXXX")
   start=$(now_ms)
   (cd "$tree" && HOME=$home "$engine" init --yes --local-only .) >"$priv/build-$tag.stdout" 2>"$priv/build-$tag.stderr"
