@@ -35,6 +35,7 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 	r := newIssueRig(t)
 	r.sup.store, r.sup.deps.Store = st, st
 	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+	r.sup.deps.AgentRun = func(claim.Token, uint64) bool { return true }
 	_, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 	if err != nil {
 		t.Fatal(err)
@@ -87,8 +88,9 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 			t.Fatal(err)
 		}
 		testwait.Returns(t, "the turn of "+task+" to be recorded", m.Wait)
-		if got := m.Claim(); got.State != supervise.StateWorking || got.Pending == nil || got.Pending.ID != launch.BindingID {
-			t.Fatalf("before the cancellation the %s worker has state %s and delivery %+v, want its bound turn", task, got.State, got.Pending)
+		if got := m.Claim(); got.State != supervise.StateWorking || got.Pending == nil || got.Pending.ID != launch.BindingID || !got.SessionRun.OwesTurn {
+			t.Fatalf("before the cancellation the %s worker has state %s, delivery %+v and owes a turn: %t, want its bound turn, which it owes",
+				task, got.State, got.Pending, got.SessionRun.OwesTurn)
 		}
 		return running{machine: m, launch: launch, shown: dispatch.WorkflowLaunch{Number: 1, Session: c.Session, Agent: string(agent)}}
 	}
@@ -151,6 +153,10 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 		t.Fatalf("the cancelled task's worker has state %s, holds a delivery %t and ended its process at %v, want its turn and process ended",
 			got.State, got.Pending != nil, got.ProcessEndedAt())
 	}
+	if stored, found, err := st.ReadClaim(ctx, cancelledRun.launch.Claim); err != nil || !found || stored.SessionRun.OwesTurn {
+		t.Fatalf("the stored claim of the cancelled task's worker is found %t, %v, and owes its turn: %t; want it to owe none",
+			found, err, stored.SessionRun.OwesTurn)
+	}
 	stops := r.rt.CallsOf("Stop")
 	if len(stops) != 1 || stops[0].Locator.Claim != cancelledRun.launch.Claim {
 		t.Fatalf("runtime stops = %+v, want one, of the cancelled task's process", stops)
@@ -187,9 +193,9 @@ func TestAPlanThatCancelsARunningTaskEndsItsTurnAndLeavesTheOtherTaskWorking(t *
 	}
 
 	if got := keptRun.machine.Claim(); got.State != supervise.StateWorking || got.Pending == nil || got.Pending.ID != keptRun.launch.BindingID ||
-		!got.ProcessEndedAt().IsZero() {
-		t.Fatalf("the other task's worker has state %s, holds its delivery %t and ended its process at %v, want its turn still running",
-			got.State, got.Pending != nil && got.Pending.ID == keptRun.launch.BindingID, got.ProcessEndedAt())
+		!got.ProcessEndedAt().IsZero() || !got.SessionRun.OwesTurn {
+		t.Fatalf("the other task's worker has state %s, holds its delivery %t, ended its process at %v and owes its turn: %t, want its turn still running",
+			got.State, got.Pending != nil && got.Pending.ID == keptRun.launch.BindingID, got.ProcessEndedAt(), got.SessionRun.OwesTurn)
 	}
 	if held, err := st.TaskProcessHeld(ctx, keptRun.machine.Claim()); err != nil || !held {
 		t.Fatalf("the other task's launch holds its process = %t, %v; want it held", held, err)

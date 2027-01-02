@@ -373,7 +373,7 @@ func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest, wait time
 	}
 	running := t.sent || t.kind == journal.KindProgram
 	session := r.session
-	r.notify()
+	r.announce()
 	r.mu.Unlock()
 	if running && !again {
 		r.watchers.Go(func() { r.cancel(session, t) })
