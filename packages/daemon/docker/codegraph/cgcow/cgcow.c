@@ -90,6 +90,7 @@ typedef struct {
     uint8_t allocated_bitmap[BITMAP_BYTES / BLOCK / 8];
     bool readonly;
     char *mirror;
+    struct stat wal_owner;
     sqlite3_int64 mirror_bytes;
     time_t mirror_second;
     bool mirror_after_sync;
@@ -775,11 +776,16 @@ static size_t generation_prefix(const char *container) {
     return suffix;
 }
 
-static bool has_pointer(const char *container, char *pointer, size_t capacity) {
+static bool pointer_path(const char *container, char *pointer, size_t capacity) {
     size_t suffix = generation_prefix(container);
     if (!suffix || suffix >= capacity) return false;
     memcpy(pointer, container, suffix);
     pointer[suffix] = '\0';
+    return true;
+}
+
+static bool has_pointer(const char *container, char *pointer, size_t capacity) {
+    if (!pointer_path(container, pointer, capacity)) return false;
     char target[PATH_MAX];
     return read_marker(pointer, target, sizeof(target)) == POINTER_FILE && !strcmp(container, target);
 }
@@ -990,8 +996,28 @@ static int shadow_write(sqlite3_file *real, const char *log, sqlite3_int64 offse
 }
 #endif
 
+static bool same_wal_owner(const struct stat *a, const struct stat *b) {
+    return a->st_dev == b->st_dev && a->st_ino == b->st_ino && a->st_size == b->st_size &&
+           a->st_ctim.tv_sec == b->st_ctim.tv_sec && a->st_ctim.tv_nsec == b->st_ctim.tv_nsec;
+}
+
+static bool wal_has_pointer(CowFile *f) {
+    const char *container = sqlite3_filename_database(f->path);
+    char pointer[PATH_MAX];
+    struct stat current, after;
+    if (!pointer_path(container, pointer, sizeof(pointer)) || lstat(pointer, &current) ||
+        !S_ISREG(current.st_mode) || current.st_size != BLOCK) return false;
+    /* Check the current name on every write, but reread only a changed pointer. */
+    if (same_wal_owner(&current, &f->wal_owner)) return true;
+    if (!has_pointer(container, pointer, sizeof(pointer)) || lstat(pointer, &after) ||
+        current.st_dev != after.st_dev || current.st_ino != after.st_ino) return false;
+    if (same_wal_owner(&current, &after)) f->wal_owner = after;
+    return true;
+}
+
 static int sidecar_write(sqlite3_file *file, const void *buf, int count, sqlite3_int64 offset) {
     CowFile *f = (CowFile *)file;
+    if (f->kind == WAL && !wal_has_pointer(f)) return SQLITE_READONLY;
     int rc = f->real->pMethods->xWrite(f->real, buf, count, offset);
 #ifdef CGCOW_TEST_HOOKS
     if (rc == SQLITE_OK && f->kind == WAL) {
@@ -1052,19 +1078,13 @@ static int cow_open(sqlite3_vfs *vfs, const char *path, sqlite3_file *file, int 
         flags |= SQLITE_OPEN_NOFOLLOW;
     } else if (path && (flags & (SQLITE_OPEN_WAL | SQLITE_OPEN_MAIN_JOURNAL))) {
         kind = flags & SQLITE_OPEN_WAL ? WAL : JOURNAL;
-        const char *container = sqlite3_filename_database(path);
-        mirrored = has_pointer(container, pointer, sizeof(pointer));
-        if (!mirrored) {
-#ifdef CGCOW_TEST_HOOKS
-            char unused[PATH_MAX];
-            if (read_marker(container, unused, sizeof(unused)) != CONTAINER_FILE) goto plain;
-#else
-            goto plain;
-#endif
-        }
 #ifndef CGCOW_TEST_HOOKS
         if (kind == JOURNAL) goto plain;
 #endif
+        const char *container = sqlite3_filename_database(path);
+        mirrored = has_pointer(container, pointer, sizeof(pointer));
+        if (!mirrored && (!generation_prefix(container) ||
+            read_marker(container, pointer, sizeof(pointer)) != CONTAINER_FILE)) goto plain;
     } else {
         goto plain;
     }
