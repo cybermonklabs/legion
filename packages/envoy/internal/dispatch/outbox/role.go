@@ -69,13 +69,14 @@ var errNoRoleReaders = errors.New("the outbox has no role-claim or session reade
 // keep the expiry pass makes again of such a copy (keepExpiredCopiesAgain); it is empty for every
 // other forward.
 type roleForward struct {
-	project     string
-	holder      string
-	keptFor     string
-	skip        string
-	err         error
-	heldState   string
-	settledKeys map[string]string
+	project        string
+	holder         string
+	keptFor        string
+	handoverHolder string
+	skip           string
+	err            error
+	heldState      string
+	settledKeys    map[string]string
 	// resolvedAt is when the resolution that chose holder was made (forwardOf), which every
 	// forward carries: a forward to a live holder's send judges it against
 	// roleresolution.ForwardFenceAge (forward), and the batch's record dates the role's claim by it

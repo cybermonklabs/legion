@@ -207,6 +207,7 @@ func handOverKeptCopy(ctx context.Context, deps Deps, sender bus.Sender, kept *r
 	if err := <-handover.forward(deps, sender, item); err != nil {
 		return nil, fmt.Errorf("forward role %s's kept copy of %s to %s: %w", role, item.EventID, handover.holder, err)
 	}
+	kept.handoverHolder = handover.holder
 	handed.handed(role, handover.holder, seq)
 	return handover.busAnswer, nil
 }
