@@ -30,14 +30,14 @@ import {
 import { boardMoveMutationKey, projectIssuesQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { causedByReader, pressArmed, pressMadeIn } from "../../components/focus-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { useTableLayout } from "../../components/table-layout";
+import { appKeymap, useKeymapScope } from "../../hooks/keymap";
 import { newSendKey } from "../../lib/send-key";
 import { runningAgent } from "../credentials/agent-fixture";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { readSelectedIssues } from "../search/bar-scope";
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { appKeymap, useKeymapScope } from "../shell/keymap";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { plainWrite } from "../writes/write-kind";
@@ -506,6 +506,39 @@ test("a failed project listing can be retried without navigating away", async ()
   await screen.findByRole("alert");
   await user.click(screen.getByRole("button", { name: "Retry loading issues" }));
   expect(await screen.findByRole("row", { name: "CORE-1 Work CORE-1" })).toBeDefined();
+});
+
+test.each(["first read", "refresh"])(
+  "a project listing whose %s Dispatch refuses says so and offers no Retry",
+  async (read) => {
+    const { client, listing } = table([issue("CORE-1")]);
+    await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+    listing.mockRejectedValueOnce(new ApiError(403, { code: "FORBIDDEN", error: "no" }));
+    await act(async () => {
+      if (read === "refresh") await client.invalidateQueries({ queryKey: ["issues"] });
+      else await client.resetQueries({ queryKey: ["issues"] }).catch(() => undefined);
+    });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Could not load issues.");
+    expect(screen.queryByRole("button", { name: "Retry loading issues" })).toBeNull();
+  }
+);
+
+test("a listing refused in the background while the focus stands on its Retry leaves the focus in the table", async () => {
+  const stopFocusFixup = emulateChromiumFocusFixup();
+  restores.push(stopFocusFixup);
+  const { client, listing } = table([issue("CORE-1")], "", { inMain: true });
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  const readAgain = () => act(() => client.invalidateQueries({ queryKey: ["issues"] }));
+  listing.mockRejectedValueOnce(new ApiError(503, { code: "TEST", error: "no" }));
+  await readAgain();
+  const retry = await screen.findByRole("button", { name: "Retry loading issues" });
+  act(() => retry.focus());
+  listing.mockRejectedValueOnce(new ApiError(403, { code: "TEST", error: "no" }));
+  await readAgain();
+  await waitFor(() => expect(retry).not.toBeInTheDocument());
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not load issues.");
+  await waitFor(() => expect(document.activeElement).not.toBe(document.body));
+  expect(screen.getByRole("main")).toContainElement(document.activeElement as HTMLElement);
 });
 
 test("Title and Columns popovers allow internal Tab, dismiss on an outside press and on Escape", async () => {

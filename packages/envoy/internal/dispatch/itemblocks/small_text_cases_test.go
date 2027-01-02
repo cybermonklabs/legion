@@ -21,8 +21,10 @@ func TestSplitAndCheckReadTheSmallTexts(t *testing.T) {
 		}
 		var decision [2]string
 		var held *DecisionBlock
-		if errors.As(Check("body", c.Text), &held) {
+		if err := Check("body", c.Text); errors.As(err, &held) {
 			decision = [2]string{strconv.Itoa(held.Position), held.Type}
+		} else if err != nil {
+			t.Errorf("%s: Check(%q) = %v, want no error but one for an ask block", c.Name, c.Text, err)
 		}
 		if decision != want.Decision {
 			t.Errorf("%s: Check(%q) finds an ask block in %q, want %q", c.Name, c.Text, decision, want.Decision)

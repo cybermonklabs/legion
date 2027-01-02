@@ -21,7 +21,7 @@
     "refused": true,
     "blocks": [["text", "| a | b |\n| --- | --- |\n| 1 | 2 |\n    see [w](dispatch://CORE-1)"]],
     "code": ["CORE-1"],
-    "go": {"why": "takes each line under a table for a row", "code": [], "links": ["[w](dispatch://CORE-1)"]}
+    "go": {"why": "takes each line under a table for a row, and knows no tables where it looks for links", "code": [], "links": ["[w](dispatch://CORE-1)"]}
   },
   {
     "name": "an indented line under a table without rows",
@@ -114,10 +114,10 @@
   },
   {
     "name": "a backtick in a link definition",
-    "text": "[w]: /a`b\nCORE-1 and `code` [w]\n",
+    "text": "[w]: /a`b\nCORE-1 and `code` [x][w]\n",
     "refused": true,
-    "blocks": [["text", "[w]: /a`b\nCORE-1 and `code` [w]"]],
-    "links": ["[w]"],
+    "blocks": [["text", "[w]: /a`b\nCORE-1 and `code` [x][w]"]],
+    "links": ["[x][w]"],
     "go": {"why": "looks for code spans before it reads definitions", "code": ["CORE-1"]}
   },
   {
@@ -152,12 +152,12 @@
     "blocks": [["frontmatter", "---\ntitle: a ` b\n---"], ["paragraph", "CORE-1 and `code`."]]
   },
   {
-    "name": "an indented line in a directive of an unknown type",
+    "name": "an indented line in a directive without attributes",
     "text": ":::word\n    CORE-1\n:::\n",
     "refused": true,
     "blocks": [["text", ":::word\n    CORE-1\n:::"]],
     "code": ["CORE-1"],
-    "go": {"why": "opens no block at a directive that it does not know", "code": []}
+    "go": {"why": "opens no block at a directive without attributes", "code": []}
   },
   {
     "name": "an indented line in a directive with a label",
@@ -165,7 +165,23 @@
     "refused": true,
     "blocks": [["text", ":::note[label]\n    CORE-1\n:::"]],
     "code": ["CORE-1"],
-    "go": {"why": "opens no block at a directive that it does not know", "code": []}
+    "go": {"why": "opens no block at a directive with a label", "code": []}
+  },
+  {
+    "name": "an indented line in a directive whose value has no quotes",
+    "text": ":::note{a=b}\n    CORE-1\n",
+    "refused": true,
+    "blocks": [["text", ":::note{a=b}\n    CORE-1"]],
+    "code": ["CORE-1"],
+    "go": {"why": "opens no block at a directive whose value has no double quotes", "code": []}
+  },
+  {
+    "name": "a fence in a directive whose value has no quotes",
+    "text": ":::note{a=b}\n~~~\nCORE-1\n:::\nCORE-2\n",
+    "refused": true,
+    "blocks": [["text", ":::note{a=b}\n~~~\nCORE-1\n:::\nCORE-2"]],
+    "code": ["CORE-1"],
+    "go": {"why": "opens no block at a directive whose value has no double quotes, so the colons do not end the fence", "code": ["CORE-1", "CORE-2"]}
   },
   {
     "name": "an indented line under a callout",
@@ -204,6 +220,20 @@
     "blocks": [["code_block", "\ufeff    CORE-1"]],
     "code": ["CORE-1"],
     "go": {"why": "keeps the mark as text when it splits a body", "blocks": [["paragraph", "\ufeff    CORE-1"]]}
+  },
+  {
+    "name": "an indented line behind lone carriage returns",
+    "text": "\r\r    CORE-1\n",
+    "blocks": [["code_block", "\r\r    CORE-1"]],
+    "code": ["CORE-1"],
+    "go": {"why": "reads no lone carriage return as the end of a line where it looks for code", "code": []}
+  },
+  {
+    "name": "characters of more than one byte before a key and a link",
+    "text": "é😀 `CORE-1` and [é](/u) CORE-2\n",
+    "blocks": [["paragraph", "é😀 `CORE-1` and [é](/u) CORE-2"]],
+    "code": ["CORE-1"],
+    "links": ["[é](/u)"]
   },
   {
     "name": "the spellings of a link",
@@ -273,6 +303,14 @@
     "blocks": [["paragraph", "a[^n]"], ["footnote_definition", "[^n]: [b](/u)"], ["paragraph", "c"]],
     "links": ["[b](/u)"],
     "go": {"why": "knows no footnotes where it looks for links", "links": ["[^n]"]}
+  },
+  {
+    "name": "a link definition in a callout",
+    "text": ":::callout{kind=\"note\" title=\"T\"}\n[w]: /u\n[x][w]\n",
+    "refused": true,
+    "blocks": [["text", ":::callout{kind=\"note\" title=\"T\"}\n[w]: /u\n[x][w]"]],
+    "links": ["[x][w]"],
+    "go": {"why": "knows no directives where it looks for links, so the definition stands in a paragraph", "links": []}
   },
   {
     "name": "an answered ask",
@@ -347,6 +385,44 @@
     "text": ":::ask{urgency=\"med\"}\nWhich?\n:::\n",
     "blocks": [["ask", ":::ask{urgency=\"med\"}\nWhich?\n:::"]],
     "decision": ["1", "ask"]
+  },
+  {
+    "name": "an ask whose answer has single quotes",
+    "text": ":::ask{#q1 answer='CORE-1'}\nx\n:::\n",
+    "refused": true,
+    "blocks": [["text", ":::ask{#q1 answer='CORE-1'}\nx\n:::"]],
+    "questions": [["q1", ""]],
+    "answers": ["CORE-1"],
+    "decision": ["1", "ask"],
+    "go": {"why": "opens no block at a directive whose value has no double quotes", "questions": [], "answers": [], "decision": ["", ""]}
+  },
+  {
+    "name": "an ask whose answer has no quotes",
+    "text": ":::ask{#q1 answer=CORE-1}\nx\n:::\n",
+    "refused": true,
+    "blocks": [["text", ":::ask{#q1 answer=CORE-1}\nx\n:::"]],
+    "questions": [["q1", ""]],
+    "answers": ["CORE-1"],
+    "decision": ["1", "ask"],
+    "go": {"why": "opens no block at a directive whose value has no double quotes", "questions": [], "answers": [], "decision": ["", ""]}
+  },
+  {
+    "name": "an ask in a directive without attributes",
+    "text": ":::word\n:::ask{#q1}\n",
+    "refused": true,
+    "blocks": [["text", ":::word\n:::ask{#q1}"]],
+    "questions": [["q1", ""]],
+    "decision": ["1", "word"],
+    "go": {"why": "opens no block at a directive without attributes", "decision": ["2", "ask"]}
+  },
+  {
+    "name": "an ask under a leaf directive under a paragraph",
+    "text": "CORE-1\n::leaf{#x}\n:::ask{#q1}\n",
+    "refused": true,
+    "blocks": [["text", "CORE-1\n::leaf{#x}\n:::ask{#q1}"]],
+    "questions": [["q1", ""]],
+    "decision": ["2", "ask"],
+    "go": {"why": "takes a leaf directive for a block of its own where it looks for asks", "decision": ["3", "ask"]}
   },
   {
     "name": "an ask between lone carriage returns",

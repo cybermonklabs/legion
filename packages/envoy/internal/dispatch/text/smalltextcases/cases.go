@@ -22,8 +22,10 @@ type Reading struct {
 }
 
 // Case is a text and the editor's reading of it. Refused says that the server takes no document of the
-// text, so that the text splits into blocks at its blank lines. GoCopy is what the readers written in Go
-// answer, which is the editor's reading but for the fields that the row's `go` names.
+// text, so that the text splits into blocks at its blank lines. The editor itself reads most of these
+// texts, so only the readers written in Go are held to Refused and to the blocks of a refused text.
+// GoCopy is what those readers answer, which is the editor's reading but for the fields that the row's
+// `go` names.
 type Case struct {
 	Name    string `json:"name"`
 	Text    string `json:"text"`

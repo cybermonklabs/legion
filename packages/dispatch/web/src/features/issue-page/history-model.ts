@@ -10,7 +10,6 @@ import type {
   DisplayTree,
   HandoffSummary,
   IssueSteps,
-  MessageRead,
 } from "@legion/contracts";
 import { compareTimestamps } from "../../lib/timestamps";
 import { dateKey, dayLabel, type EventLine, eventLines } from "../activity/activity-model";
@@ -40,7 +39,7 @@ export interface HistoryTurn {
   readonly deleted: PostDeletion | null;
   readonly editedAt: string | null;
   readonly id: string;
-  readonly kind: "comment" | "message";
+  readonly kind: "comment";
   readonly questionDocument: string | null | undefined;
 }
 
@@ -125,7 +124,6 @@ export interface HistoryInput {
   readonly lastReadSeq: number;
   readonly loadedFrom?: string;
   readonly unreadFrom?: string;
-  readonly messages: readonly MessageRead[] | undefined;
   readonly today: string;
   readonly runs: IssueSteps | undefined;
   readonly handoffs: readonly HandoffSummary[] | undefined;
@@ -187,7 +185,12 @@ const POST_WRITE_TYPES = [
   "message.edited",
 ] as const;
 
-const POST_WRITES: ReadonlySet<string> = new Set([...POST_WRITE_TYPES, "message.withdrawn"]);
+const POST_WRITES: ReadonlySet<string> = new Set([
+  ...POST_WRITE_TYPES,
+  "comment.accepted",
+  "comment.withdrawn",
+  "message.withdrawn",
+]);
 
 export const HISTORY_EXCLUDED_TYPES = POST_WRITE_TYPES.join(",");
 
@@ -197,7 +200,7 @@ type HistoryLine = Pick<Extract<Dated, { kind: "event" }>, "block" | "descriptio
 
 export function buildHistory(input: HistoryInput): HistoryDay[] {
   const artifacts = new Map(input.artifacts.map((artifact) => [artifact.id, artifact]));
-  const history = historyIds(input.comments, input.messages, input.asks);
+  const history = historyIds(input.comments, input.asks);
   const entries: Dated[] = [];
   const uploads: { event: DispatchEvent; file: UploadedFile }[] = [];
   const recorded = new Map<string, DispatchEvent>();
@@ -391,10 +394,6 @@ function threadsOf(input: HistoryInput, ids: ReadonlySet<string>): Dated[] {
     );
     threads.push(threadEntry(commentTurn(root), replies.map(commentTurn)));
   }
-  for (const thread of input.messages ?? []) {
-    if (!ids.has(thread.message.id)) continue;
-    threads.push(threadEntry(messageTurn(thread.message), (thread.replies ?? []).map(messageTurn)));
-  }
   const from = input.loadedFrom;
   return from === undefined
     ? threads
@@ -513,20 +512,6 @@ function commentTurn(
     id: comment.id,
     kind: "comment",
     questionDocument: comment.question_document,
-  };
-}
-
-function messageTurn(message: MessageRead["message"]): HistoryTurn {
-  return {
-    at: message.created_at,
-    author: message.author,
-    body: message.body,
-    ...(message.body_tree === undefined ? {} : { bodyTree: message.body_tree }),
-    deleted: postDeletion(message),
-    editedAt: message.edited_at,
-    id: message.id,
-    kind: "message",
-    questionDocument: message.question_document,
   };
 }
 

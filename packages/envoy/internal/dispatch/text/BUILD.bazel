@@ -137,7 +137,6 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
-# The tables that tests/small-text-readers.test.ts of //packages/proof-editor reads.
 # keep
 filegroup(
     name = "reads_proof_editor",
