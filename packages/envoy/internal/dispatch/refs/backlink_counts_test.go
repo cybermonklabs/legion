@@ -407,8 +407,7 @@ func newBacklinkFixture(t *testing.T) backlinkFixture {
 	}
 }
 
-// A follow is a fact of the question, and ask_followers may have no row of it.
-func TestAFollowWithoutItsRowIsAnEdgeAndABacklink(t *testing.T) {
+func TestAFollowIsAnEdgeAndABacklink(t *testing.T) {
 	t.Parallel()
 	const ask, session = "5eed0000-a5c0-4000-8000-000000000001", "session-without-row"
 	database := storetest.Open(t)
