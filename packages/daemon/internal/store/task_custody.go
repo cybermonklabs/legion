@@ -725,24 +725,6 @@ func (s *Store) AdmitTaskClaim(ctx context.Context, c supervise.Claim, recordPro
 }
 
 func (s *Store) admitTaskClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim, recordProject string) error {
-	if recordProject != "" {
-		var tree string
-		readTree := `select tree from issues where project = $1 and key = $2 for share`
-		err := tx.QueryRow(ctx, readTree, recordProject, c.Issue).Scan(&tree)
-		if errors.Is(err, pgx.ErrNoRows) {
-			if err := LockNativeTaskIssue(ctx, tx, c.Issue); err != nil {
-				return err
-			}
-			err = tx.QueryRow(ctx, readTree, recordProject, c.Issue).Scan(&tree)
-		}
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-		case err != nil:
-			return err
-		case tree != c.Tree:
-			return &TaskClaimTreeMovedError{Issue: c.Issue, Claimed: c.Tree, Recorded: tree}
-		}
-	}
 	_, err := s.putClaim(ctx, tx, c)
 	return err
 }
