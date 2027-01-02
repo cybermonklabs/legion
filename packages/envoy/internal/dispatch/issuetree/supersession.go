@@ -30,9 +30,10 @@ func conversationResponders(kind, id string) string {
 }
 
 func conversationMadeAt(kind, id string) string {
-	return `coalesce((select c.created_at from comments c where c.id = ` + conversationPost(kind, id, "comment") + `),
-		(select a.created_at from ` + askrows.Judged(askrows.ID, askrows.CreatedAt) + ` a where a.id = ` + conversationPost(kind, id, "ask") + `),
-		(select n.made_at from graph_nodes n where n.kind = ` + store.SearchValue(kind) + ` and n.id = ` + store.SearchValue(id) + `))`
+	return `(select coalesce((select c.created_at from comments c where c.id = post.comment_id),
+		(select a.created_at from ` + askrows.Judged(askrows.ID, askrows.CreatedAt) + ` a where a.id = post.ask_id),
+		(select n.made_at from graph_nodes n where n.kind = ` + store.SearchValue(kind) + ` and n.id = ` + store.SearchValue(id) + `)) as at
+		from ` + postIDs(kind, id) + ` offset 0)`
 }
 
 // conversationSupersessions reads every mark of the issue that is not gone. A mark on an answer
@@ -80,7 +81,7 @@ var conversationSupersessions = `with recursive every_mark as materialized (
 	union
 	select run.id, below.kind, below.id from runs run
 	cross join lateral (` + conversationChildren(`'ask'`, "run.head_id") + `) below
-	cross join lateral (select ` + conversationMadeAt("below.kind", "below.id") + ` as at) made
+	cross join lateral ` + conversationMadeAt("below.kind", "below.id") + ` made
 	where made.at >= run.first_at and (run.replaced_at is null or made.at < run.replaced_at)
 	union
 	select b.mark, next.kind, next.id from branch b
@@ -90,7 +91,7 @@ var conversationSupersessions = `with recursive every_mark as materialized (
 		` + conversationResponders("b.kind", "b.id") + `
 	) next
 )
-select m.id, ` + graphstore.NodeRevisionSQL("'"+graphstore.KindSupersession+"'", "m.id") + `,
+select m.id,
 	case when m.state = '` + graphstore.StateProposed + `' and held.requirement then m.state else '` + graphstore.StateSettled + `' end,
 	m.made_by, m.made_at, m.head_kind || '/' || m.head_id, held.members,
 	r.first_at, r.last_at, r.replaced_at, r.selected, r.words, r.login, r.who
@@ -111,10 +112,13 @@ type conversationSupersession struct {
 	answer  *displaymodel.IssueTreeSupersededAnswer
 }
 
-func (s *StoreSource) supersede(ctx context.Context, nodes []displaymodel.IssueTreeNode) error {
-	marks, err := s.supersessions(ctx)
-	if err != nil {
-		return err
+func supersede(nodes []displaymodel.IssueTreeNode, marks []conversationSupersession, revisions map[string]conversationRevision) {
+	for index := range marks {
+		m := &marks[index]
+		m.mark.Revision = revisions[graphstore.KindSupersession+"/"+m.mark.ID].node
+		if m.answer != nil {
+			m.answer.Supersession = m.mark
+		}
 	}
 	for index := range nodes {
 		n := &nodes[index]
@@ -136,7 +140,6 @@ func (s *StoreSource) supersede(ctx context.Context, nodes []displaymodel.IssueT
 		}
 		slices.SortFunc(n.SupersededAnswers, func(a, b displaymodel.IssueTreeSupersededAnswer) int { return a.FirstAt.Compare(b.FirstAt) })
 	}
-	return nil
 }
 
 func (s *StoreSource) supersessions(ctx context.Context) ([]conversationSupersession, error) {
@@ -152,7 +155,7 @@ func (s *StoreSource) supersessions(ctx context.Context) ([]conversationSuperses
 		var members []string
 		var firstAt, lastAt, replacedAt *time.Time
 		var words, login *string
-		if err := rows.Scan(&m.mark.ID, &m.mark.Revision, &m.mark.State, &by, &m.mark.At, &m.head, &members,
+		if err := rows.Scan(&m.mark.ID, &m.mark.State, &by, &m.mark.At, &m.head, &members,
 			&firstAt, &lastAt, &replacedAt, &selected, &words, &login, &who); err != nil {
 			return nil, fmt.Errorf("read a supersession of %s: %w", s.issue, err)
 		}
@@ -169,7 +172,7 @@ func (s *StoreSource) supersessions(ctx context.Context) ([]conversationSuperses
 			if err != nil {
 				return nil, fmt.Errorf("decode who gave the answer the supersession %s names: %w", m.mark.ID, err)
 			}
-			m.answer = &displaymodel.IssueTreeSupersededAnswer{ReplacedAt: replacedAt, Supersession: m.mark}
+			m.answer = &displaymodel.IssueTreeSupersededAnswer{ReplacedAt: replacedAt}
 			m.answer.At, m.answer.FirstAt, m.answer.Text = *lastAt, *firstAt, words
 			m.answer.By = model.Actor{Kind: "user", Act: giver.Act}
 			if login != nil {
