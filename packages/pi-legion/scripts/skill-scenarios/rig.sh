@@ -1932,6 +1932,9 @@ services_up() {
   else
     local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300}
     local rig_docker_reason_dir=$S
+    local postgres_image
+    # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/postgres-image.sh disable=SC1091
+    . "$root/scripts/e2e/lib/postgres-image.sh" || return
     [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
       fail "SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
     docker_call_require_python || return $?
@@ -1944,7 +1947,7 @@ services_up() {
     batch_containers=1
     services_docker run -d --name "$tag-pg" "${owner[@]}" --user "$(id -u):$(id -g)" --cpus 2 --memory 2g --shm-size 1g \
       --mount type=tmpfs,destination=/var/lib/postgresql --mount "type=bind,source=$pg_socket,destination=/var/run/postgresql" \
-      -e POSTGRES_PASSWORD=ci ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
+      -e POSTGRES_PASSWORD=ci "$postgres_image" \
       -c max_connections="$needs" -c pg_textsearch.compress_segments=off >>"$S/containers"
     # shellcheck source-path=SCRIPTDIR/../../../.. source=scripts/e2e/lib/nats-image.sh disable=SC1091 # followed under shellcheck -x
     . "$root/scripts/e2e/lib/nats-image.sh" || return

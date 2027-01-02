@@ -6,8 +6,9 @@ work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 # The check runs from a copy in a root of its own, which holds the PostgreSQL image entry that its docker branch reads.
 script=$work/root/.github/scripts/release-check-daemon-rollback.sh
-mkdir -p "${script%/*}" "$work/root/bazel/images"
+mkdir -p "${script%/*}" "$work/root/bazel/images" "$work/root/scripts/e2e/lib"
 cp -- "$here/release-check-daemon-rollback.sh" "$script"
+cp -- "$here/../../scripts/e2e/lib/postgres-image.sh" "$work/root/scripts/e2e/lib/"
 image=ghcr.io/cybermonklabs/legion/ci@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
 cat > "$work/root/bazel/images/images.MODULE.bazel" <<BZL
 oci.pull(

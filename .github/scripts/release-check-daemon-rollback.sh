@@ -116,17 +116,12 @@ if [[ $mode == static ]]; then
   exit 0
 fi
 if [[ -z ${LEGION_TEST_PG_DSN:-} ]]; then
-  image=$(awk '
-    /name = "ci_pgvector_textsearch"/ { selected = 1 }
-    selected && /digest =/ { split($0, a, "\""); digest = a[2] }
-    selected && /image =/ { split($0, a, "\""); image = a[2] }
-    selected && /^\)/ { if (digest && image) print image "@" digest; exit }
-  ' "$root/bazel/images/images.MODULE.bazel")
-  [[ $image =~ ^ghcr\.io/cybermonklabs/legion/ci@sha256:[0-9a-f]{64}$ ]]
+  # shellcheck source-path=SCRIPTDIR source=../../scripts/e2e/lib/postgres-image.sh
+  . "$root/scripts/e2e/lib/postgres-image.sh"
   container=$(docker run --rm --detach --shm-size=1g --publish 127.0.0.1::5432 \
     --tmpfs /var/lib/postgresql:rw,size=4g --env POSTGRES_INITDB_ARGS=--no-sync \
     --env POSTGRES_USER=legion --env POSTGRES_PASSWORD=legion --env POSTGRES_DB=legion \
-    "$image" -c pg_textsearch.compress_segments=off -c max_connections=1039 -c max_prepared_transactions=10 \
+    "$postgres_image" -c pg_textsearch.compress_segments=off -c max_connections=1039 -c max_prepared_transactions=10 \
     -c fsync=off -c synchronous_commit=off -c full_page_writes=off -c max_wal_size=128MB)
   timeout 60 bash -c 'until docker exec "$1" pg_isready --quiet --host 127.0.0.1 --username legion; do sleep 1; done' bash "$container"
   address=$(docker port "$container" 5432/tcp)

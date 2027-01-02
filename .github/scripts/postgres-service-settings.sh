@@ -138,7 +138,7 @@ shopt -s inherit_errexit
 
 # The server's command line, setting by setting, as `show` reports each one. A step that names
 # another workflow revision has the server held to that revision's list in its place.
-settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1255 max_prepared_transactions=10 pg_textsearch.compress_segments=off)
+settings=(fsync=off full_page_writes=off synchronous_commit=off max_connections=1255 max_prepared_transactions=10 shared_preload_libraries=pg_textsearch pg_textsearch.compress_segments=off)
 # The service's --shm-size=1g, as docker inspect reports HostConfig.ShmSize.
 shm_size=1073741824
 

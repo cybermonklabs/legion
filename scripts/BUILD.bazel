@@ -624,6 +624,7 @@ tool_harness_test(
         "e2e/daemon-dispatch-skew-go-failures.sh",
         "e2e/daemon-dispatch-skew-live-go.sh",
         "//bazel/go:test2json",
+        "//bazel/images:postgres_image_owner",
         "//bazel/sh:test-lib.sh",
         "//bazel/tools:zig-cc.sh",
     ],
@@ -761,6 +762,7 @@ _HOST_RECORDS_POD_KIND_PARTS = 33
         args = ["%d/%d" % (part, _HOST_RECORDS_POD_KIND_PARTS)],
         data = [
             "e2e/host-records-pod-kind.sh",
+            "//bazel/images:postgres_image_owner",
             "//bazel/sh:test-lib.sh",
             "//scripts/e2e/lib:kind-sandbox.sh",
         ],
@@ -782,6 +784,7 @@ _FIRST_MESSAGE_POD_KIND_PARTS = 34
         args = ["%d/%d" % (part, _FIRST_MESSAGE_POD_KIND_PARTS)],
         data = [
             "e2e/first-message-pod-kind.sh",
+            "//bazel/images:postgres_image_owner",
             "//bazel/sh:test-lib.sh",
             "//scripts/e2e/lib:kind-broker.sh",
             "//scripts/e2e/lib:kind-sandbox.sh",

@@ -75,6 +75,7 @@ def daemon_dispatch_skew_live_test(name):
         _SKEW_POSTGRES,
         _TEST2JSON,
         _WITH_TOOLS,
+        "//bazel/images:postgres_image_owner",
         "//scripts:e2e/daemon-dispatch-skew-event.jq",
         "//scripts:e2e/daemon-dispatch-skew-go-failures.sh",
         "//scripts:e2e/daemon-dispatch-skew-live-go.sh",

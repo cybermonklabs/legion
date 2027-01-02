@@ -1,0 +1,83 @@
+.github/scripts/release_workflows_test.py	ghcr.io/cybermonklabs/legion/ci	:postgres-fixture-sha-	1	Tag prefix in the fake registry and publish workflow.
+.github/scripts/release_workflows_test.py	ghcr.io/example/project/postgres-fixture	:test-	1	Tag prefix in the fake registry and publish workflow.
+bazel/images/images.MODULE.bazel	docker.io/pgvector/pgvector	@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11	1	Source of the upstream Docker entrypoint script.
+bazel/images/postgres_image_pin_scan_test.py	docker.io/library/postgres	:18.5	1	Input to the unit test of the PostgreSQL image pin scanner.
+bazel/images/postgres_image_pin_scan_test.py	docker.io/library/postgres	:18.5-alpine	1	Input to the unit test of the PostgreSQL image pin scanner.
+bazel/images/postgres_image_pin_scan_test.py	docker.io/pgvector/pgvector	:pg18	1	Input to the unit test of the PostgreSQL image pin scanner.
+bazel/images/postgres_image_pin_scan_test.py	ghcr.io/example/postgres-fixture	:custom	1	Input to the unit test of the PostgreSQL image pin scanner.
+bazel/images/postgres_image_pin_scan_test.py	postgres	:18	1	Input to the unit test of the PostgreSQL image pin scanner.
+bazel/images/postgres_image_pin_scan_test.py	postgres	:18.5	1	Input to the unit test of the PostgreSQL image pin scanner.
+packages/daemon/cmd/legion/main_test.go	ghcr.io/cybermonklabs/legion-worker	@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef	1	Synthetic Legion worker digest in a fixture.
+packages/daemon/internal/app/legiontest/fixtures.go	ghcr.io/cybermonklabs/legion-worker	@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef	1	Synthetic Legion worker digest in a fixture.
+packages/daemon/internal/daemon/kubernetes_test.go	ghcr.io/cybermonklabs/legion-worker	@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef	1	Synthetic Legion worker digest in a fixture.
+packages/daemon/internal/daemon/listener_credential_test.go	ghcr.io/cybermonklabs/legion-worker	@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa	1	Synthetic Legion worker digest in a fixture.
+packages/daemon/internal/ompsessions/testdata/settings/postgresql-16.txt	postgres	:16	1	Version provenance for the recorded PostgreSQL 16 settings.
+packages/daemon/internal/store/migrations/0033_tree_lifecycle.up.sql	postgres	:16.15	1	Version provenance for the migration timing measurement.
+packages/dispatch/e2e/preview/build-job.yaml	ghcr.io/cybermonklabs/legion/ci	@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de	1	General-purpose development worker with the checkout build toolchain and a packaged PostgreSQL.
+packages/dispatch/e2e/preview/serve-job.yaml	ghcr.io/cybermonklabs/legion/ci	@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de	1	General-purpose development worker with the checkout build toolchain and a packaged PostgreSQL.
+packages/dispatch/e2e/tools/browser-cover/job.template.yaml	ghcr.io/cybermonklabs/legion/ci	@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de	1	General-purpose development worker with the checkout build toolchain and a packaged PostgreSQL.
+packages/dispatch/web/src/features/dashboard/fixtures/README.md	ghcr.io/cybermonklabs/legion/ci	@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6	1	Image provenance for the recorded dashboard fixtures.
+packages/envoy/CHANGELOG.md	postgres	:16	1	Historical release note mentions the superseded development image.
+packages/envoy/deploy/scripts/autodeploy.sh	postgres	:18.7-alpine	1	Production backup client connects to the deployed Dispatch database.
+packages/envoy/infra/aws/dispatch.go	postgres	:17.12-alpine	1	Diagnostic shows a production client version the component accepts.
+packages/envoy/infra/aws/dispatch_database.go	postgres	:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325	1	Production database client for deployed Dispatch, whose restore script uses Alpine apk.
+packages/envoy/infra/aws/dispatch_oracle_test.go	postgres	:17.12-alpine	1	Input to the test of the production Dispatch infrastructure rendering.
+packages/envoy/infra/aws/dispatch_scripts_live_test.go	postgres	:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325	1	Production client image expected by the infrastructure script tests.
+packages/envoy/infra/aws/images_test.go	DOCKER.IO/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	DOCKER.IO:443/postgres	:17	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	DOCKER.IO:443/postgres	:latest	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	INDEX.DOCKER.IO/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	PUBLIC.ECR.AWS:443/docker/library/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	PUBLIC.ECR.AWS:443/docker/library/postgres	:17	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	PuBlIc.EcR.AwS:443/docker/library/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	REGISTRY.HUB.DOCKER.COM/library/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	ReGiStRy-1.DoCkEr.Io:443/library/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	docker.io/docker/library/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	docker.io/library/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	docker.io/library/postgres	:17.12-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	docker.io:443/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	example.registry/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	example.registry/postgres	:client-tag	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	index.docker.io/library/postgres	:16.11-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	index.docker.io/library/postgres	:17.12-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	index.docker.io:443/library/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	library/postgres	:16.11-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	library/postgres	:17.12-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	postgres	:16	2	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	postgres	:16.11-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	postgres	:17.11-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	postgres	:9.6-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	public.ecr.aws/docker/library/postgres	:15-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	public.ecr.aws/docker/library/postgres	:17.12-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	public.ecr.aws/library/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	public.ecr.aws/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	public.ecr.aws:443/docker/library/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	public.ecr.aws:444/docker/library/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	registry-1.docker.io.example/library/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	registry-1.docker.io/library/postgres	:16.11-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	registry-1.docker.io/library/postgres	:17.12-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	registry-1.docker.io/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	registry-1.docker.io:0443/library/postgres	:16.11-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	registry-1.docker.io:443/library/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	registry-1.docker.io:443/library/postgres	:16.11-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	registry-1.docker.io:443/library/postgres	:17	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	registry-1.docker.io:444/library/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	registry.hub.docker.com/library/postgres	:16.11-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	registry.hub.docker.com/library/postgres	:17.12-alpine	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/images_test.go	registry.hub.docker.com:443/postgres	:16	1	Reference spelling used to test production client validation.
+packages/envoy/infra/aws/secretsbroker_oracle_test.go	postgres	:17.11-alpine	1	Input to the test of the production secrets broker infrastructure rendering.
+packages/envoy/infra/aws/secretsbroker_storage.go	postgres	:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b	1	Production database client for the deployed secrets broker.
+packages/envoy/infra/aws/testdata/oracle/dispatch.registrations.json	postgres	:16.11-alpine	2	Recorded production infrastructure registrations used as test fixtures.
+packages/envoy/infra/aws/testdata/oracle/dispatch.registrations.json	postgres	:16.11-alpine@sha256:4327b9fd295502f326f44153a1045a7170ddbfffed1c3829798328556cfd09e2	1	Recorded production infrastructure registrations used as test fixtures.
+packages/envoy/infra/aws/testdata/oracle/dispatch.registrations.json	public.ecr.aws/aws-cli/aws-cli	@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4	1	Recorded AWS CLI image in the production infrastructure fixture.
+packages/envoy/infra/aws/testdata/oracle/secrets-broker.registrations.json	000000000000.dkr.ecr.us-west-2.amazonaws.com/legion/envoy	@sha256:e4450ed5191206586d62d891bae4e9680fc8c32027cd6499d387a2935dfd2cdc	1	Recorded Envoy image in the production infrastructure fixture.
+packages/envoy/infra/aws/testdata/oracle/secrets-broker.registrations.json	postgres	:17.11-alpine	1	Recorded production infrastructure registrations used as test fixtures.
+packages/envoy/infra/aws/testdata/oracle/secrets-broker.registrations.json	postgres	:17.11-alpine@sha256:266d3c257594e195b309ae9d1805e54c788f1d7b375f56bf6c367aac6c917e7b	1	Recorded production infrastructure registrations used as test fixtures.
+packages/envoy/infra/aws/testdata/oracle/secrets-broker.registrations.json	public.ecr.aws/aws-cli/aws-cli	@sha256:bdb0dd07c54dfc7fe6526387dcf23eaab269875a20d647ae4de8196ea04d6bd4	2	Recorded AWS CLI image in the production infrastructure fixture.
+packages/envoy/internal/skewpostgres/fakes_test.go	fixture/postgres	:pinned	1	Local image tag for the fake Docker backend.
+packages/envoy/internal/skewpostgres/skewpostgres_test.go	ghcr.io/cybermonklabs/legion/ci	:pgvector-textsearch-5fdc1141	1	The CLI argument test deliberately passes a tag where a digest is required.
+packages/envoy/scripts/dev-stack-pod.sh	ghcr.io/cybermonklabs/legion/ci	@sha256:048540b656e8e83a6928b2db38410ab1662b3ea1932c9f235363ae14c2f551de	1	General-purpose development worker with the checkout build toolchain and a packaged PostgreSQL.
+scripts/daemon-dispatch-skew.test.sh	fixture/postgres	:pinned	1	Local image tag for the fake PostgreSQL launcher.
+scripts/e2e/lib/postgres-fixture.sh	legion-built/bazel/images/postgres	:postgres	1	Local Bazel tag for an image built directly from the same PostgreSQL server.
+scripts/e2e/repository-cache-burst-probe.sh	ghcr.io/cybermonklabs/legion-worker	@sha256:0000000000000000000000000000000000000000000000000000000000000000	1	Nonexistent Legion worker digest used for a launch failure control.
+tools/moves/cmd/legion-carry/native_clock_compatibility.diff	ghcr.io/cybermonklabs/legion/ci	@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11	1	Recorded patch consumed by the branch carry tests.

@@ -7,7 +7,9 @@ repo=cybermonklabs/legion
 repo_url="https://github.com/$repo"
 infra_signer="$repo_url/.github/workflows/release-envoy-infra.yaml@refs/heads/main"
 image_signer="$repo_url/.github/workflows/release-envoy-listener.yaml@refs/heads/main"
-postgres_image=ghcr.io/cybermonklabs/legion/ci@sha256:6f31c588b6e2967c443496f3f42d1dbdf62404963e0749e0bf52a12afc88b8c6
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd -P)
+# shellcheck source-path=SCRIPTDIR source=../../../../scripts/e2e/lib/postgres-image.sh
+. "$root/scripts/e2e/lib/postgres-image.sh"
 
 out=""
 staged=""

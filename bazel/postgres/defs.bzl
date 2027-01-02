@@ -2,6 +2,17 @@
 
 load("@rules_itest//:itest.bzl", "itest_service")
 
+def _server_declaration_impl(ctx):
+    ctx.actions.write(ctx.outputs.out, ctx.attr.declaration)
+
+_server_declaration = rule(
+    implementation = _server_declaration_impl,
+    attrs = {
+        "declaration": attr.string(mandatory = True),
+        "out": attr.output(mandatory = True),
+    },
+)
+
 def postgres_server(
         name,
         args = [],
@@ -11,7 +22,8 @@ def postgres_server(
         snapshot = None,
         shm_mib = 512,
         visibility = None,
-        medium_shm_mib = None):
+        medium_shm_mib = None,
+        parity_test_data = False):
     """An itest_service of a PostgreSQL server, a new cluster on the port svcinit assigns it.
 
     The settings are those of CI's job services (pg_server.sh says which). The port is svcinit's
@@ -49,6 +61,7 @@ def postgres_server(
       visibility: the service's visibility.
       medium_shm_mib: the positive whole number of MiB that a medium test's server reserves in
         /dev/shm. Choose it from a measured peak. None leaves the server in the test's directory.
+      parity_test_data: publish the launch inputs for the sidecar parity tests.
     """
     max_shm_mib = 0x3fffffffffffffff
     if medium_shm_mib != None and (type(medium_shm_mib) != "int" or medium_shm_mib <= 0 or medium_shm_mib > max_shm_mib):
@@ -93,3 +106,19 @@ def postgres_server(
         testonly = snapshot != None,
         visibility = visibility,
     )
+    if parity_test_data:
+        native.alias(
+            name = name + "_parity_postgres",
+            actual = postgres,
+            testonly = True,
+        )
+        _server_declaration(
+            name = name + "_parity_declaration",
+            declaration = json.encode({
+                "args": args,
+                "init_sql": str(init_sql) if init_sql != None else None,
+                "snapshot": str(snapshot) if snapshot != None else None,
+            }),
+            out = name + "_parity.json",
+            testonly = True,
+        )

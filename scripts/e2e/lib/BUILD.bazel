@@ -236,6 +236,11 @@ exports_files(
     visibility = ["//scripts:__pkg__"],
 )
 
+exports_files(
+    ["postgres-image.sh"],
+    visibility = ["//bazel/images:__pkg__"],
+)
+
 bun_test(
     name = "bun_test_dispatch_request_line",
     size = "small",
@@ -475,6 +480,7 @@ bun_test(
     ],
     data = [
         ":all_files",
+        "//bazel/images:images.MODULE.bazel",
         "//packages/envoy/internal/testnats:nats.go",
         "//packages/test-fixtures:srcs",
     ],
@@ -511,6 +517,7 @@ bun_test(
     ],
     data = [
         ":all_files",
+        "//bazel/images:images.MODULE.bazel",
         "//packages/envoy/internal/testnats:nats.go",
         "//packages/test-fixtures:srcs",
     ],

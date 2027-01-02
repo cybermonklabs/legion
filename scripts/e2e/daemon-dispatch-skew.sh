@@ -342,7 +342,8 @@ fi
 echo "omp      $omp ($("$omp" --version 2>&1))"
 step omp-done
 
-image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
+# shellcheck source-path=SCRIPTDIR source=lib/postgres-image.sh
+. "$here/lib/postgres-image.sh"
 log_dir=${out:-$work}
 pg_evidence=${SKEW_ARM_EVIDENCE:-$log_dir/postgres}
 pg_private=${SKEW_ARM_PRIVATE:-$work/postgres-private}
@@ -355,8 +356,8 @@ password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
   printf '%s\n' "$password" >"$work/password" && printf 's/%s/[redacted]/g\n' "$password" >"$work/redact.sed") ||
   die 'could not write the private password files'
 redact() { LC_ALL=C sed -u -f "$work/redact.sed"; }
-started_pg=$(TESTCONTAINERS_RYUK_DISABLED=true timeout --foreground -k 10 600 "$skew_postgres" start --image "${SKEW_PG_TAG:-$image}" \
-  --pin "$image" --name "$pg" --prefix "$prefix" --env-file "$work/postgres.env" --evidence "$pg_evidence" --private "$pg_private" -- \
+started_pg=$(TESTCONTAINERS_RYUK_DISABLED=true timeout --foreground -k 10 600 "$skew_postgres" start --image "${SKEW_PG_TAG:-$postgres_image}" \
+  --pin "$postgres_image" --name "$pg" --prefix "$prefix" --env-file "$work/postgres.env" --evidence "$pg_evidence" --private "$pg_private" -- \
   postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 \
   -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off) || die "could not start $pg (skew-postgres start exited $?)"
 step pg-started

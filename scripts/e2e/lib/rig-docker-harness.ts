@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptAssignments, scriptFunctions, shellQuote } from "./script-functions";
@@ -111,6 +111,12 @@ esac`;
 // A rig script that starts and stops the run's services with the fakes on PATH; WAIT is
 // rig_docker_wait. start_docker_postgres's dial of the container's address is logged, not made.
 export function rigScript(dir: string, body: string, wait = "2"): string {
+  const root = path.join(dir, "root");
+  for (const file of ["scripts/e2e/lib/postgres-image.sh", "bazel/images/images.MODULE.bazel"]) {
+    const destination = path.join(root, file);
+    mkdirSync(path.dirname(destination), { recursive: true });
+    copyFileSync(path.resolve(import.meta.dir, "../../..", file), destination);
+  }
   const functions = path.join(dir, "rig-functions.sh");
   writeFileSync(
     functions,
@@ -135,7 +141,7 @@ ${rigAssignment("rig_docker_wait")}
 ${rigAssignment("rig_backend")}
 ${rigAssignment("pg_query")}
 rig_docker_wait=${wait}
-root=${shellQuote(path.join(dir, "root"))} work=${shellQuote(path.join(dir, "work"))}
+root=${shellQuote(root)} work=${shellQuote(path.join(dir, "work"))}
 evidence=$work/evidence deployment_tag=legion-e2etest
 pg_container=pg-test pg_url= testpg_dir= nats_pid= nats_host=127.0.0.2
 fail() { printf 'fail: %s\\n' "$*" >>"$LOG"; exit 1; }

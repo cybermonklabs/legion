@@ -321,6 +321,10 @@ PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
 PATH_READERS[re.compile(ENVOY + r'/(internal/dispatch/)?go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
     ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
+POSTGRES_PARITY_READERS = {'bazel/postgres': {'service_image_version_test', 'pg_server_service_settings_test'}}
+PATH_READERS[re.compile(r'\.github/scripts/postgres-service-settings\.sh')] = POSTGRES_PARITY_READERS
+PATH_READERS[re.compile(r'bazel/images/images\.MODULE\.bazel')] = POSTGRES_PARITY_READERS
+PATH_READERS[re.compile(r'bazel/sh/test-lib\.sh|bazel/tools/(?:defs\.bzl|with-tools\.sh)')] = POSTGRES_PARITY_READERS
 REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_test'}}
 MUTANTS = tuple(f':(glob){tree}/**/testdata/mutants/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
 # A pattern, so that the BUILD file alone holds the number of parts.
@@ -344,6 +348,7 @@ RELATED_TESTS = {
     **MODULE_READERS,
     **API_DOCUMENT_READERS,
     'scripts/e2e/lib': E2E_PROGRAM_READERS['scripts/e2e/lib'] | E2E_SCRIPT_READERS['scripts/e2e/lib'],
+    **POSTGRES_PARITY_READERS,
     **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
     ENVOY + '/cmd/dispatch': set().union(*(readers[ENVOY + '/cmd/dispatch'] for readers in (
         API_DOCUMENT_READERS, MIGRATION_READERS, REMOVED_ROUTE_READERS))),
@@ -390,6 +395,7 @@ NAMED_LABELS = {label for package, names in (*RELATED_TESTS.items(), *MUTANT_REA
 NAMED_LABELS.update(*(label_places(label) for label in DISTANT_TESTS))
 
 ALWAYS_REQUIRED = {
+    '//bazel/images:postgres_image_pins_test',
     '//packages/envoy:edited_migrations',
     '//packages/envoy:squawk_migrations',
     '//scripts:check_biome_tree_daemon',
@@ -623,6 +629,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
     notes_changed = False
     path_patterns = set()
     for status, path in changed_file_statuses(base, head):
+        path_patterns.update(pattern for pattern in PATH_READERS if pattern.fullmatch(table_name(path)))
         entry = CHANGELOG_ENTRY.fullmatch(path)
         modes = {tree[path] for tree in (old_paths, paths) if path in tree}
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
@@ -638,7 +645,6 @@ def changed_inputs(base, head, *, exclude_docs=False):
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
-        path_patterns.update(pattern for pattern in PATH_READERS if pattern.fullmatch(table_name(path)))
         if path == 'packages/contracts/BUILD.bazel' and status == 'M' and documents_rule(base) != documents_rule(head):
             path_patterns.add(API_DOCUMENT)
         if is_broker_input(path):

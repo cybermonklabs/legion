@@ -59,21 +59,8 @@ spec:
           emptyDir: {sizeLimit: 1Gi}
       initContainers:
         - name: postgres
-          image: ghcr.io/cybermonklabs/legion-worker@sha256:c9d5d67bc87299644ba26e40a5353bf85643e15437de120f9c2852298e01d6b9
+          image: ghcr.io/cybermonklabs/legion/ci@sha256:5fdc1141dfb12f51370968bac78576cf0af38fbc10435bef65e4454328452e81
           restartPolicy: Always
-          command:
-            - /bin/bash
-            - -c
-            - |
-              set -euo pipefail
-              export LANG=en_US.utf8
-              bin=/usr/lib/postgresql/18/bin
-              if [ ! -s "$PGDATA/PG_VERSION" ]; then
-                install -d -m 0700 "$PGDATA"
-                "$bin/initdb" -D "$PGDATA" -U postgres --pwfile=<(printf '%s\n' "$POSTGRES_PASSWORD") $POSTGRES_INITDB_ARGS
-                printf 'host all all all scram-sha-256\n' >>"$PGDATA/pg_hba.conf"
-              fi
-              exec "$bin/postgres" -D "$PGDATA" -c listen_addresses='*' -c unix_socket_directories= "$@"
           args: ${PG_ARGS}
           securityContext:
             allowPrivilegeEscalation: false

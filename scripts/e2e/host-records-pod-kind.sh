@@ -175,9 +175,11 @@ printf '%s\n' "cluster=$kind_cluster" "image=$image" "image_id=$image_id" "commi
 if [ -n "$base_image" ]; then kind_sandbox_load_image "$base_image"; fi
 pg_password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
 (umask 077 && printf 'POSTGRES_PASSWORD=%s\n' "$pg_password" >"$work/postgres.env")
+# shellcheck source-path=SCRIPTDIR source=lib/postgres-image.sh
+. "$root/scripts/e2e/lib/postgres-image.sh"
 kind_sandbox_deadline 600 docker run -d --name "$pg" --network kind --cpus 2 --memory 2g --shm-size 1g --tmpfs /var/lib/postgresql -p 127.0.0.1::5432 \
   --env-file "$work/postgres.env" \
-  ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442 \
+  "$postgres_image" \
   postgres -c max_connections=400 >"$evidence/postgres-container.txt" || fail 'start the isolated PostgreSQL container'
 rm -f -- "$work/postgres.env"
 ready_by=$((SECONDS + 90))

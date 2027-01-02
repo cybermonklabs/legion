@@ -817,7 +817,10 @@ tool_harness_test(
     name = "release_check_daemon_rollback_test",
     size = "small",
     src = ".github/scripts/release-check-daemon-rollback.test.sh",
-    data = [".github/scripts/release-check-daemon-rollback.sh"],
+    data = [
+        ".github/scripts/release-check-daemon-rollback.sh",
+        "//bazel/images:postgres_image_owner",
+    ],
     tools = ["git"],
 )
 

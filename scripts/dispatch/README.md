@@ -94,15 +94,15 @@ bun scripts/dispatch/meaning-search-check.ts \
 ```
 
 `--lexeme-database` takes a Postgres URL (`postgres://` or `postgresql://`) or the path of a
-server's `.s.PGSQL.5432` socket. Any Postgres 18 works, as production and CI run 18: the check uses only
+server's `.s.PGSQL.5432` socket. Any Postgres 18 works, as CI runs 18: the check uses only
 the built-in `english` configuration, in one statement per pair with every value bound, and
 reads or writes no table.
 
-A throwaway PostgreSQL 18.6, the version production runs, that listens only on a unix socket in
-`$TMPDIR/pg`, from zonky's pinned Linux x86-64 binaries on Maven Central.
+A throwaway PostgreSQL 18.7, the version of CI's server (`//bazel/postgres:server`), that listens
+only on a unix socket in `$TMPDIR/pg`, from zonky's pinned Linux x86-64 binaries on Maven Central.
 
 ```bash
-pg="$TMPDIR/pg" v=18.6.0 && mkdir -p "$pg" && (
+pg="$TMPDIR/pg" v=18.7.0 && mkdir -p "$pg" && (
   flock 9 && cd "$pg" || exit 1
   # Ask the socket, never pg_ctl status: each role of an issue pod has its own PID namespace, so
   # postmaster.pid names a process only in the role that started the server.

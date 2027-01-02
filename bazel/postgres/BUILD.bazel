@@ -1,6 +1,7 @@
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/sh:defs.bzl", "deadline_test", "harness_test")
+load("//bazel/tools:defs.bzl", "with_tools_test")
 load(":defs.bzl", "postgres_server")
 load(":snapshot.bzl", "postgres_snapshot")
 
@@ -150,6 +151,66 @@ deadline_test(
     ],
 )
 
+_PARITY_LAYOUTS = [
+    "@ci_pgvector_textsearch_linux_amd64",
+    "@ci_pgvector_textsearch_linux_arm64_v8",
+]
+
+_PARITY_INPUTS = [
+    ":bin_postgres",
+    ":postgres",
+    ":server_parity.json",
+    ":server_parity_postgres",
+    "service_image_test_lib.sh",
+    "//:.github/scripts/postgres-service-settings.sh",
+    "//bazel/sh:test-lib.sh",
+] + _PARITY_LAYOUTS
+
+_PARITY_ARGS = [
+    "$(rlocationpath :server_parity_postgres)",
+    "$(rlocationpath :bin_postgres)",
+    "$(rlocationpath :server_parity.json)",
+    "$(rootpath //:.github/scripts/postgres-service-settings.sh)",
+] + ["$(rlocationpath %s)" % image for image in _PARITY_LAYOUTS]
+
+with_tools_test(
+    name = "pg_server_service_settings_test",
+    size = "small",
+    args = _PARITY_ARGS + [
+        "$(rootpath pg_server_in_memory.sh)",
+        "$(rootpath pg_server.sh)",
+    ],
+    command_case = True,
+    data = _PARITY_INPUTS + [
+        "pg_server.sh",
+        "pg_server_in_memory.sh",
+    ],
+    tags = ["block-network"],
+    test = "pg_server_service_settings.test.sh",
+    tools = [
+        "dispatch_script_shells",
+        "jq",
+        "python",
+        "tar",
+    ],
+)
+
+with_tools_test(
+    name = "service_image_version_test",
+    size = "small",
+    args = _PARITY_ARGS,
+    command_case = True,
+    data = _PARITY_INPUTS,
+    tags = ["block-network"],
+    test = "service_image_version.test.sh",
+    tools = [
+        "dispatch_script_shells",
+        "jq",
+        "python",
+        "tar",
+    ],
+)
+
 sh_binary(
     name = "pg_ready",
     srcs = ["pg_ready.sh"],
@@ -158,6 +219,7 @@ sh_binary(
 
 postgres_server(
     name = "server",
+    parity_test_data = True,
     visibility = ["//visibility:public"],
 )
 

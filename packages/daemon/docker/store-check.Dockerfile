@@ -25,9 +25,8 @@ RUN mkdir -p /out \
       "Third-party software in the Legion store check image. Legion is Apache License 2.0. Debian package terms are in /usr/share/doc/<package>/copyright." \
       "Go modules compiled into /usr/local/bin/legion-store-check" /tmp/go-notices
 
-FROM docker.io/library/postgres:18@sha256:979bccfde35445db618c65107d27d08c6c21339d8dc3ad4c830c6633947be0e4
+FROM ghcr.io/cybermonklabs/legion/ci@sha256:5fdc1141dfb12f51370968bac78576cf0af38fbc10435bef65e4454328452e81
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
-ENV PATH=/usr/lib/postgresql/18/bin:/usr/bin:/bin
 RUN pg_restore --version
 COPY --from=build /out/legion-store-check /usr/local/bin/legion-store-check
 COPY --from=build /out/THIRD_PARTY_NOTICES /usr/share/doc/legion/THIRD_PARTY_NOTICES

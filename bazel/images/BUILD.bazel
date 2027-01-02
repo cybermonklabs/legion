@@ -1,6 +1,8 @@
 load("@rules_pkg//pkg:tar.bzl", "pkg_tar")
 load("//bazel/go:defs.bzl", "all_files")  # keep
+load("//bazel/sh:defs.bzl", "deadline_test", "harness_test")
 load(":defs.bzl", "ci_image_loaders")
+load(":tree_scan.bzl", "tree_scan")
 
 exports_files(
     [
@@ -13,6 +15,50 @@ exports_files(
 all_files()
 
 ci_image_loaders()
+
+filegroup(
+    name = "postgres_image_owner",
+    srcs = [
+        "images.MODULE.bazel",
+        "//scripts/e2e/lib:postgres-image.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+tree_scan(
+    name = "postgres_image_pin_scan",
+    srcs = "//:tree",
+    scan = "postgres_image_pin_scan.py",
+)
+
+deadline_test(
+    name = "postgres_image_pins_test",
+    size = "small",
+    src = "postgres_image_pins.test.sh",
+    args = ["$(rlocationpath :postgres_image_pin_scan)"],
+    command_case = True,
+    data = [
+        "postgres_image_pin_exceptions.tsv",
+        ":postgres_image_owner",
+        ":postgres_image_pin_scan",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+)
+
+harness_test(
+    name = "postgres_image_pin_scan_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "bazel/images",
+        "postgres_image_pin_scan_test",
+    ],
+    data = [
+        "postgres_image_pin_scan.py",
+        "postgres_image_pin_scan_test.py",
+    ],
+)
 
 pkg_tar(
     name = "worker_notice_sources",

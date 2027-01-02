@@ -311,7 +311,7 @@
 #   check-stream  c-stream. Builds the D/api/tests/issuelists test binary at ISSUE_LIST_COMMIT and runs it against
 #                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, collating under
 #                 en_US.UTF-8 with the libc provider as CI's does (start_test_pg), started with the
-#                 settings of CI's Postgres services, .github/scripts/postgres-service-settings.sh
+#                 settings of CI's PostgreSQL servers, .github/scripts/postgres-service-settings.sh
 #                 --command) with DISPATCH_ISSUE_LIST_SCALE_TESTS=1, without which the five scale
 #                 tests skip: the eleven stream tests in one run, the heap test in a run of its own,
 #                 and the four priority-list harness tests in a third. Then the block on the

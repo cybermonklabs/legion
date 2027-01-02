@@ -933,6 +933,26 @@ class RequiredTest(RequiredFixture):
                                  [tests for pattern, tests in readers.items()
                                   if rendered.keys() & tests.keys() and pattern.fullmatch(path)])
 
+    def test_inputs_outside_the_postgres_package_select_both_parity_tests(self):
+        selector = runpy.run_path(str(SCRIPT))
+        both = {'//bazel/postgres:pg_server_service_settings_test', '//bazel/postgres:service_image_version_test'}
+        tree = {'bazel/postgres': '100644'}
+        for path, definitions, expected in (
+            ('.github/scripts/postgres-service-settings.sh', tree, both),
+            ('.github/scripts/postgres-service-settings.sh', {}, set()),
+            ('.github/scripts/postgres-service-settings.test.sh', tree, set()),
+            ('bazel/images/images.MODULE.bazel', tree, both),
+            ('bazel/images/images.MODULE.bazel', {}, set()),
+            ('bazel/sh/test-lib.sh', tree, both),
+            ('bazel/tools/with-tools.sh', tree, both),
+            ('bazel/images/tags.bzl', tree, set()),
+            ('.github/scripts/ci-required.py', tree, set()),
+            ('bazel/postgres/pg_server.sh', tree, set()),
+        ):
+            with self.subTest(path=path, definitions=definitions):
+                patterns = {pattern for pattern in selector['PATH_READERS'] if pattern.fullmatch(path)}
+                self.assertEqual(expected, selector['path_targets'](patterns, definitions))
+
     def test_a_change_of_dispatchs_routes_selects_the_test_of_the_served_ones(self):
         related = runpy.run_path(str(SCRIPT))['related_targets']
         api = 'packages/envoy/internal/dispatch/api'
@@ -1101,6 +1121,27 @@ go_test rule //pkg:userns_test_shard_1
         squawk = '//packages/envoy:squawk_migrations'
         self.write('.github/scripts/ci-required.py', selector_text(squawk, always_required=True))
         self.assert_a_listed_check_cannot_go('packages/envoy', squawk, '//packages/envoy:edited_migrations')
+
+    def test_every_change_requires_the_postgres_pin_check(self):
+        pins = '//bazel/images:postgres_image_pins_test'
+        self.write('.github/scripts/ci-required.py', selector_text(always_required=True))
+        self.base = self.commit()
+        self.write('README.md', 'changed')
+        head = self.commit()
+        self.comparison('source file //:BUILD.bazel')
+        self.assertIn(f'{pins}\n', self.select(head, 'source file //:BUILD.bazel').stdout)
+
+    def test_a_change_that_only_lists_the_postgres_pin_check_as_failing_omits_it(self):
+        pins = '//bazel/images:postgres_image_pins_test'
+        self.write('.github/scripts/ci-required.py', selector_text(always_required=True))
+        self.base = self.commit()
+        self.write('.github/scripts/ci-required.py', selector_text(pins, always_required=True))
+        head = self.commit()
+        self.comparison('source file //:BUILD.bazel')
+        omitted = self.select(head, 'source file //:BUILD.bazel')
+        self.assertNotIn(pins, omitted.stdout)
+        self.assertIn(f'Omitted from required check (this change only adds it to KNOWN_FAILURES): {pins}\n',
+                      omitted.stderr)
 
     def assert_a_listed_check_cannot_go(self, package, check, other):
         self.write(package + '/BUILD.bazel')
