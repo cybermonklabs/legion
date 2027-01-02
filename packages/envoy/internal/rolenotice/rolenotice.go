@@ -267,18 +267,24 @@ func ListenerDeadLetter(n Notice, sequence uint64, reportTo string) (contracts.E
 	return letter, key
 }
 
+const serviceKeeps = 72 * time.Hour
+
 // ServiceDeadLetter is the dead letter a role service sends for n, under the event id and the
 // dedupe key it chose when the message was sent. The letter carries both whole within noticeIDCap
 // bytes and cut past it (render), which keeps two ids apart: a session's client shows the letter
 // once by its event id. The role service drops a message for two reasons, RecipientRefused and
-// Expired, and it keeps a message for 72 hours, so its letter of an expiry, and of any other
-// reason, says that no read was recorded in that time and never speaks of the listener's hour. It
-// does not say, as the listener's letter does, that Envoy can answer a second send with the same
+// Expired, so its letter of an expiry, and of any other reason, says that no read was recorded and
+// never speaks of the listener's hour. It names the 72 hours for which a message is kept only if they
+// lie between KeptAt and DroppedAt: a message that no server can read ends before them, where the
+// operator of a move says so. It does not say, as the listener's letter does, that Envoy can answer a second send with the same
 // key as it answered the first: the role service answers that the message ended.
 func ServiceDeadLetter(n Notice, eventID, dedupeKey string) contracts.Envelope {
-	summary, explanation := "no read was recorded in 72 hours", "Envoy kept the message for 72 hours. No read was recorded. "+ReadRole
-	if n.Drop.Reason == RecipientRefused {
+	summary, explanation := "no read was recorded", "No read was recorded. "+ReadRole
+	switch {
+	case n.Drop.Reason == RecipientRefused:
 		summary, explanation = n.Drop.summary(), n.Drop.explanation()
+	case n.DroppedAt.Sub(n.KeptAt) >= serviceKeeps:
+		summary, explanation = summary+" in 72 hours", "Envoy kept the message for 72 hours. "+explanation
 	}
 	return n.letter(render(eventID, noticeIDCap), render(dedupeKey, noticeIDCap), summary, explanation, "", render(n.Key, keyCap))
 }

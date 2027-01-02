@@ -1090,6 +1090,10 @@ each, with the same seed files and entries. A request belongs to the set over wh
    The role service takes it as `NATIVE_NATS_URLS`, and then looks for seven of its nine stores on the new servers alone.
    Make those seven there first, and delete them on today's servers ([On two sets of NATS servers](../../cmd/role-service/README.md#on-two-sets-of-nats-servers)).
 
+**Before you go back,** move each group of roles that the role service serves back to the listeners.
+Nothing copies a store from the new servers to today's, and a release of the role service from before the program that moves a group may run only after that.
+Write a group's record with `envoy-role-service change-group` alone ([Move to the role service, and back](../../cmd/role-service/README.md#move-to-the-role-service-and-back)).
+
 **To go back**, first take the second address off the programs. Empty both settings 16 minutes later, or
 run the older release then. If they go first, today's servers finish an end whose connection may still stand
 on the new ones, for 15 minutes at most. The older release also asks again about each end that still waits
