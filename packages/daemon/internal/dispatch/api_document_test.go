@@ -106,18 +106,19 @@ func readAPIDocument(t *testing.T) *apiDocument {
 	document := &apiDocument{paths: map[string]map[string]*apiOperation{}, schemas: map[string]*apiSchema{}}
 	for _, dir := range apiDocumentDirs {
 		readEach(t, filepath.Join(dir, "paths"), document.paths, reflect.DeepEqual)
-		readEach(t, filepath.Join(dir, "components", "schemas"), document.schemas, sameButForRecipients)
+		readEach(t, filepath.Join(dir, "components", "schemas"), document.schemas, sameButForRecipientsAndOrder)
 	}
 	return document
 }
 
-// sameButForRecipients compares what the two documents state of one answer. Only the public document has
+// sameButForRecipientsAndOrder compares what the two documents state of one answer. Only the public document has
 // write_recipients, for the calls that may write into a conversation.
-func sameButForRecipients(known, stated any) bool {
+func sameButForRecipientsAndOrder(known, stated any) bool {
 	without := func(schema any) apiSchema {
 		bare := *schema.(*apiSchema)
 		bare.Properties = maps.Clone(bare.Properties)
 		delete(bare.Properties, "write_recipients")
+		bare.Required = slices.Sorted(slices.Values(bare.Required))
 		return bare
 	}
 	return reflect.DeepEqual(without(known), without(stated))

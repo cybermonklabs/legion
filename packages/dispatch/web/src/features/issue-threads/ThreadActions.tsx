@@ -149,13 +149,9 @@ export function useThreadActions(
   thread: MyReplyRow | undefined
 ): TurnActions | undefined {
   const queryClient = useQueryClient();
-  const id = thread?.kind === "comment" ? thread.thread_id : undefined;
-  const pinKind =
-    thread?.kind === "comment" || thread?.kind === "message" ? thread.kind : undefined;
-  const pinId =
-    pinKind === undefined || thread === undefined
-      ? undefined
-      : conversationItemId(pinKind, thread.thread_id);
+  const id =
+    thread?.kind === "comment" || thread?.kind === "message" ? thread.thread_id : undefined;
+  const pinId = id === undefined ? undefined : conversationItemId("comment", id);
   const [pinned, togglePin] = usePin(issueKey, pinId);
   const read = useQuery({ ...commentQuery(id), enabled: false });
   const issue = useQuery({ ...issueQuery(issueKey), enabled: false });
@@ -289,9 +285,10 @@ export function NewThreadPane({
             <div hidden={kind !== "message"}>
               <NewMessageThread
                 issueKey={issueKey}
-                onSent={(message) => {
+                onSent={(comment) => {
+                  void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] });
                   void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-                  onSent(message.id);
+                  onSent(comment.id);
                 }}
               />
             </div>
