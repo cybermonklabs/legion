@@ -9,4 +9,5 @@ import "github.com/sjawhar/envoy/internal/dispatchcli"
 func Add(r dispatchcli.Registrar) {
 	group := r.Group("result", "Record, retract and list check results")
 	addResultRecord(r, group)
+	addResultRetract(r, group)
 }

@@ -236,7 +236,7 @@ func TestRecordKeepsBadBytesOfObservedTextAndRefusesThemElsewhere(t *testing.T) 
 	if err := run(t, "result record", x, "--issue", "DSP-42", "--check", "k1", "--verdict", "fail", "--commit", commitA, "--observed-file", "out.log"); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
-	wantJSON(t, x, 0, `{"actor":`+actorJSON+`,"check":"k1","commit":"`+commitA+`","verdict":"fail","observed":"a\ufffdb\ufffdc"}`)
+	wantJSON(t, x, 0, `{"actor":`+actorJSON+`,"check":"k1","commit":"`+commitA+`","verdict":"fail","observed":"`+"a\ufffdb\ufffdc"+`"}`)
 	x = &cmdtest.Exec{Files: files}
 	err := run(t, "result record", x, "--issue", "DSP-42", "--check", "k1", "--verdict", "fail", "--commit", commitA, "--negative-control-file", "nc.txt")
 	var failure *clikit.CommandError

@@ -3,16 +3,25 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "resultcmd",
     srcs = [
+        "issue.go",
         "result_record.go",
+        "result_record_project.go",
         "result_record_run.go",
+        "result_retract.go",
         "resultcmd.go",
+        "text.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatchcli/resultcmd",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/results",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/recipients",
+        "//packages/envoy/internal/runnerlog",
         "@com_github_spf13_cobra//:cobra",
     ],
 )
@@ -21,7 +30,10 @@ go_test(
     name = "resultcmd_test",
     srcs = [
         "fixtures_test.go",
+        "frame_test.go",
+        "result_record_project_test.go",
         "result_record_test.go",
+        "result_retract_test.go",
     ],
     deps = [
         ":resultcmd",

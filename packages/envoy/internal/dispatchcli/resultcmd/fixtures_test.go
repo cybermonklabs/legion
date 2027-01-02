@@ -103,6 +103,8 @@ func body(t *testing.T, v any) []byte {
 	return b
 }
 
+func jsonUnmarshal(b []byte, v any) error { return json.Unmarshal(b, v) }
+
 func reply(t *testing.T, raw string) cmdtest.Reply {
 	t.Helper()
 	if !json.Valid([]byte(raw)) {
