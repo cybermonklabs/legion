@@ -12,6 +12,7 @@ import {
 import { createStoreHold, type StoreHold } from "@legion/envoy-client/host/record-delivery";
 import { type RecordsOutage, recordsOutage } from "@legion/envoy-client/host/records-outage";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
+import { LoopSlice } from "@legion/pi-shared/loop-slice";
 import type { ContentBlock, PiApi, SessionContext } from "@legion/pi-shared/pi-types";
 import { stringField } from "@legion/pi-shared/read-once";
 import { confirmSessionSave } from "@legion/pi-shared/subagent-session";
@@ -27,11 +28,38 @@ import {
   saveWholeCard,
 } from "./card-room";
 import { ChildRefusedError, MOST_COPIES, subagentMailKey } from "./ended-subagent-mail";
-import { cardIdentity } from "./host-records";
+import { storedCardIdentity } from "./host-records";
 import { ENVOY_MESSAGE, withRepeatNote } from "./missed-messages";
 
 function messageOf(entry: unknown): unknown {
   return typeof entry === "object" && entry !== null && "message" in entry ? entry.message : entry;
+}
+
+type StoredMail =
+  | { readonly given: HandledIdentity }
+  | { readonly printed: HandledIdentity | undefined };
+
+const storedMails = new WeakMap<object, StoredMail | null>();
+
+function readStoredMail(message: object, sessionId: string): StoredMail | undefined {
+  if (stringField(message, "customType") !== ENVOY_MESSAGE) return undefined;
+  const details: unknown = "details" in message ? message.details : undefined;
+  if (typeof details !== "object" || details === null) return undefined;
+  if ("subagentIdentity" in details) {
+    const parsed = HandledIdentitySchema.safeParse(details.subagentIdentity);
+    return parsed.success ? { given: parsed.data } : undefined;
+  }
+  if (!("subagentDelivery" in details)) return undefined;
+  const content = () => ("content" in message ? message.content : undefined);
+  return { printed: storedCardIdentity(sessionId, details, content) };
+}
+
+function storedMail(message: object, sessionId: string): StoredMail | undefined {
+  const known = storedMails.get(message);
+  if (known !== undefined) return known ?? undefined;
+  const mail = readStoredMail(message, sessionId);
+  storedMails.set(message, mail ?? null);
+  return mail;
 }
 
 function identityOf(
@@ -39,22 +67,65 @@ function identityOf(
   sessionId: string
 ): { readonly identity: HandledIdentity; readonly legacy: boolean } | undefined {
   const message = messageOf(entry);
-  if (
-    typeof message !== "object" ||
-    message === null ||
-    stringField(message, "customType") !== ENVOY_MESSAGE ||
-    !("details" in message)
-  ) {
-    return undefined;
+  if (typeof message !== "object" || message === null) return undefined;
+  const mail = storedMail(message, sessionId);
+  if (mail === undefined) return undefined;
+  if ("given" in mail) return { identity: mail.given, legacy: false };
+  return mail.printed === undefined
+    ? undefined
+    : { identity: { ...mail.printed, sessionId }, legacy: true };
+}
+
+const READ_AHEAD = Symbol.for("legion.pi-envoy.subagent-inbox.read-ahead.v1");
+
+interface AheadWork {
+  readonly entries: readonly unknown[];
+  readonly sessionId: string;
+  readonly stop: AbortSignal;
+  readonly read: PromiseWithResolvers<void>;
+}
+
+interface ReadingAhead {
+  readonly queue: AheadWork[];
+  pumping: boolean;
+}
+
+const shared = globalThis as typeof globalThis & { [READ_AHEAD]?: ReadingAhead };
+
+async function pumpAhead(ahead: ReadingAhead): Promise<void> {
+  const slice = new LoopSlice();
+  try {
+    for (let work = ahead.queue.shift(); work !== undefined; work = ahead.queue.shift()) {
+      try {
+        for (const entry of work.entries) {
+          if (slice.spent) await slice.next();
+          if (work.stop.aborted) break;
+          identityOf(entry, work.sessionId);
+        }
+        work.read.resolve();
+      } catch (error) {
+        work.read.reject(error);
+      }
+    }
+  } finally {
+    ahead.pumping = false;
   }
-  const { details } = message;
-  if (typeof details !== "object" || details === null) return undefined;
-  if (!("subagentIdentity" in details)) {
-    const identity = "subagentDelivery" in details ? cardIdentity(sessionId, message) : undefined;
-    return identity === undefined ? undefined : { identity, legacy: true };
+}
+
+function readAhead(
+  entries: readonly unknown[],
+  sessionId: string,
+  stop: AbortSignal
+): Promise<void> {
+  shared[READ_AHEAD] ??= { queue: [], pumping: false };
+  const ahead = shared[READ_AHEAD];
+  const read = Promise.withResolvers<void>();
+  ahead.queue.push({ entries, sessionId, stop, read });
+  if (!ahead.pumping) {
+    ahead.pumping = true;
+    queueMicrotask(() => void pumpAhead(ahead));
   }
-  const parsed = HandledIdentitySchema.safeParse(details.subagentIdentity);
-  return parsed.success ? { identity: parsed.data, legacy: false } : undefined;
+  return read.promise;
 }
 
 function isAnswer(message: unknown): boolean {
@@ -213,6 +284,7 @@ export class SubagentInbox {
   #room: (() => void) | undefined;
   #unwrittenBytes = 0;
   #loggedFallback = false;
+  #turn: Promise<void> = Promise.resolve();
 
   constructor(host: InboxHost) {
     this.#host = host;
@@ -255,12 +327,24 @@ export class SubagentInbox {
     const eventTurn = isEvent ? Promise.withResolvers<void>() : undefined;
     const earlierEvent = this.#eventTail;
     if (eventTurn !== undefined) this.#eventTail = eventTurn.promise;
+    const turn = Promise.withResolvers<void>();
+    const before = this.#turn;
+    this.#turn = turn.promise;
+    const reading = new AbortController();
     try {
       try {
-        const earlier = [...this.#pending.values()].flatMap((mail) =>
-          mail !== pending && mail.saving !== undefined ? [mail.saving] : []
+        const arrived = [...this.#pending.values()].filter((mail) => mail !== pending);
+        const read = readAhead(
+          entriesOf(context),
+          identity.sessionId,
+          AbortSignal.any([reading.signal, this.#closed.signal])
         );
-        if (eventTurn !== undefined) await earlierEvent;
+        await this.#until(Promise.all([read, before]));
+        if (eventTurn !== undefined) {
+          turn.resolve();
+          await earlierEvent;
+        }
+        const earlier = arrived.flatMap((mail) => (mail.saving === undefined ? [] : [mail.saving]));
         await this.#until(Promise.all(earlier));
         await this.#place(pending, {
           key,
@@ -273,12 +357,15 @@ export class SubagentInbox {
       } finally {
         eventTurn?.resolve();
       }
+      turn.resolve();
       await pending.settled.promise;
       this.#handled.push(identity);
     } catch (error) {
       pending.settled.reject(error);
       throw error;
     } finally {
+      void before.then(turn.resolve);
+      reading.abort();
       this.#pending.delete(key);
       if (this.#unreceipted.delete(pending) && this.#unreceipted.size === 0) {
         this.#stopReceiptPoll();
@@ -390,6 +477,9 @@ export class SubagentInbox {
       }
       pending.ended.signal.throwIfAborted();
       if (!this.#host.open()) throw new Error("the task subagent is closed");
+      if (context.sessionManager.getSessionId() !== pending.host) {
+        throw new Error("the task subagent's session changed before it got the message");
+      }
       if (pending.saving !== undefined) return;
       const journal = this.#readJournal(context);
       const lines = journal.lines(identity);
