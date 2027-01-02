@@ -39,6 +39,7 @@ var oldRecords = []string{
 		('step', 's3', '{"issue": "CORE-1"}'), ('plan', 'plan1', '{"issue": "CORE-1", "tasks": [{"id": "one"}]}'),
 		('attestation', 'a1', '{"issue": "CORE-2"}'), ('attestation_run', 'r1', '{"issue": "CORE-2"}'),
 		('pull_request_attestation', 'w1', '{"issue": "CORE-2"}'), ('step', 'without-an-issue', '{}'),
+		('claim_plan', 'CORE-1', '{"issue": "CORE-1", "claim_plan": {"id": "47f266ed-00a4-4668-862f-684f76426562", "version": 1, "tasks": [{"id": "prepare"}]}}'),
 		('milestone', 'CORE-1/m1', '{"issue": "CORE-1", "name": "Again", "order": 0, "tasks": ["one"], "done_at": null, "due_date": null, "removed": false}')) as held(kind, id, attributes)`,
 	`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 	select n.kind, n.id, 'part_of', 'issue', n.attributes->>'issue', '2026-12-03Z', ` + copyMaker + `, 0, true
@@ -54,11 +55,11 @@ var oldRecords = []string{
 }
 
 const (
-	oldNodeCount = 11
+	oldNodeCount = 12
 	oldNodesSQL  = `select kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event from priority_nodes
 		union all select kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event from workflow_nodes`
 	movedNodesSQL = `select kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event from graph_nodes
-		where kind in ('priority', 'step', 'plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')`
+		where kind in ('priority', 'step', 'plan', 'claim_plan', 'milestone', 'attestation', 'attestation_run', 'pull_request_attestation')`
 	oldTuplesSQL = `select seq + 1000000000000, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted from priority_tuples
 		union all select seq + 1500000000000, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted from workflow_tuples`
 	movedTuplesSQL = `select seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted from graph_tuples
@@ -505,7 +506,7 @@ func TestARowThatTheGraphLacksIsNamedAndGivesNoProof(t *testing.T) {
 func TestARunThatMeetsADifferenceLogsItAndLooksAgain(t *testing.T) {
 	t.Parallel()
 	database := storeWithOldRecords(t)
-	beforeTheCopy(t, database, `update workflow_nodes set kind = 'of-no-type' where id = 's3'`)
+	beforeTheCopy(t, database, `update workflow_nodes set kind = 'invented_kind', supertag = 'invented_kind' where id = 's3'`)
 	ctx, cancel := context.WithCancel(t.Context())
 	var lines bytes.Buffer
 	ended := make(chan struct{})
@@ -522,7 +523,7 @@ func TestARunThatMeetsADifferenceLogsItAndLooksAgain(t *testing.T) {
 	if copyProved(t, database) || !strings.Contains(lines.String(), "the graph differs from the old stores") {
 		t.Errorf("the copy is proved, or its log does not name the difference: %s", lines.String())
 	}
-	if held := copyOne[string](t, database, `select string_agg(concat_ws(' ', kind, id, detail), ', ') from table_copy_open`); held != "of-no-type s3 kind" {
+	if held := copyOne[string](t, database, `select string_agg(concat_ws(' ', kind, id, detail), ', ') from table_copy_open`); held != "invented_kind s3 kind" {
 		t.Errorf("the open rows are %q", held)
 	}
 }
@@ -567,7 +568,7 @@ func TestAnIssueThatTakesTooLongIsCopiedInSmallerParts(t *testing.T) {
 	copyRun(t, database, `create table parts (number int generated always as identity, facts int not null)`,
 		`create function slow_when_large() returns trigger language plpgsql as $$
 		declare facts int; begin
-			select count(*) into facts from written where from_kind <> 'priority' and from_id in (select id from workflow_nodes where attributes ? 'issue');
+			select count(*) into facts from written where from_kind not in ('priority', 'issue') and from_id in (select id from workflow_nodes where attributes ? 'issue');
 			if facts > 4 and exists (select from written where from_id = 's1') then perform pg_sleep(60); end if;
 			if facts > 0 then insert into parts (facts) values (facts); end if;
 			return null;
@@ -584,8 +585,8 @@ func TestAnIssueThatTakesTooLongIsCopiedInSmallerParts(t *testing.T) {
 		t.Fatalf("the copy is not proved: %s", lines.String())
 	}
 	wantTheGraphEqual(t, database, "after the slow parts")
-	if parts := copyOne[string](t, database, `select string_agg(facts::text, ' ' order by number) from parts`); parts != "4 4 4 4 4 4 4 1 8 1" {
-		t.Errorf("the facts came in parts of %s, want the 29 of the slow issue in fours and the 9 of the next one in eights", parts)
+	if parts := copyOne[string](t, database, `select string_agg(facts::text, ' ' order by number) from parts`); parts != "4 4 4 4 4 4 4 4 1 8 1" {
+		t.Errorf("the facts came in parts of %s, want the 33 of the slow issue in fours and the 9 of the next one in eights", parts)
 	}
 	if log := lines.String(); strings.Count(log, "kept its locks for its 1s") != 1 || strings.Contains(log, "level=ERROR") {
 		t.Errorf("the log does not name the one step that was stopped, or calls it an error: %s", log)

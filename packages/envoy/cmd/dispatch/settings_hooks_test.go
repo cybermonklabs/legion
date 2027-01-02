@@ -21,11 +21,11 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock"
+	dispatchroles "github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
@@ -769,8 +769,14 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		requireBoundedTestDuration(t, name, store.SmallIndexBuildBudget, func(boot bootConfig) time.Duration { return boot.SmallIndexBuildBudget })
 		databaseURL := databaseURLOf(t, storetest.Open(t))
 		for raw, want := range map[string]time.Duration{"6s": 6 * time.Second, "": store.SmallIndexBuildBudget} {
-			if got := openedServerStore(t, databaseURL, map[string]string{name: raw}).IndexBuildBudget(); got != want {
-				t.Errorf("%s=%q: the server's store gives each migration run the budget %v, want %v", name, raw, got, want)
+			boot := resolveWith(t, map[string]string{"DATABASE_URL": databaseURL, name: raw})
+			step, err := openConfiguredStore(testwait.Context(t), boot, storeOpenOptions(boot)...)
+			if err != nil {
+				t.Fatalf("open the store of the migrate step with %s=%q: %v", name, raw, err)
+			}
+			t.Cleanup(step.Pool.Close)
+			if got := step.IndexBuildBudget(); got != want {
+				t.Errorf("%s=%q: the step's store gives its migration run the budget %v, want %v", name, raw, got, want)
 			}
 		}
 	},
@@ -838,7 +844,7 @@ func rumTestOriginReachesOnlyTheForward(t *testing.T) {
 				t.Fatal("the loopback test origin did not replace the intake origin")
 			}
 			got := rumShellConfig(t, boot)
-			if len(got) != 5 || got["proxy"] != "/api/v2/rum/forward" {
+			if len(got) != 5 || got["proxy"] != "/api/internal/rum/forward" {
 				t.Fatal("the dashboard must still use the same-origin forward with a local intake")
 			}
 			for _, value := range got {

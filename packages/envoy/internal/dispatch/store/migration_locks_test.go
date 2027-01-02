@@ -5,7 +5,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -16,41 +15,32 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation applies each migration after the baseline and reads the locks that it
 // holds: at the end of its transaction, or while it waits for a holder where it builds or drops an index concurrently,
 // which no transaction may. None takes ACCESS EXCLUSIVE on a relation of the held list, the tables that long reads hold,
-// but those that testdata/lock_form_migrations.txt names. Each of these also runs behind a holder of each relation whose
+// but those that readLockFormMigrations names. Each of these also runs behind a holder of each relation whose
 // saves or reads it holds up, and has to show one of the lock forms (lockTrace).
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	formList, err := os.ReadFile("testdata/lock_form_migrations.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
-	lockForms := readBusyTables(string(formList))
-
+	lockForms := readLockFormMigrations(t)
 	allMigrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatalf("load embedded migrations: %v", err)
 	}
-	for _, name := range lockForms {
-		if !slices.ContainsFunc(allMigrations, func(m pgmigrate.Migration) bool { return m.Name == name }) {
-			t.Errorf("testdata/lock_form_migrations.txt names %s, which is no migration", name)
-		}
-	}
 
-	// A deployed database records every file that the newest baseline covers, so only the others are still to run.
-	pending := pgmigrate.PlanRun(allMigrations, nil, pgmigrate.Through(math.MaxInt)).Steps
+	var pending []pgmigrate.Migration
 	pendingSet := map[string]bool{}
-	pendingVersions := map[int]bool{}
-	for _, m := range pending {
-		pendingSet[strings.TrimSuffix(m.Name, ".up.sql")] = true
-		pendingVersions[m.Version] = true
+	for _, m := range allMigrations {
+		if m.Baseline == nil {
+			pending = append(pending, m)
+			pendingSet[strings.TrimSuffix(m.Name, ".up.sql")] = true
+		}
 	}
 
 	// wantAboveAccessRead is the exact locks above ACCESS SHARE that a migration takes on relations of
@@ -76,6 +66,35 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		},
 		"20261231213003_artifacts_person_nodes": {
 			"artifacts": {"ShareRowExclusiveLock"},
+		},
+		"20270101045900_refs_forms_owed_rule": {
+			"refs_forms_owed": {"AccessExclusiveLock"},
+		},
+		"20270101050001_refs_scopes_owe_both_queues": {},
+		"20270101050002_refs_forms_owed_takes_waiting_texts": {
+			"refs_forms_owed":   {"RowExclusiveLock"},
+			"refs_grammar_owed": {"ShareLock"},
+		},
+		"20270101050003_drop_block_refs_decisions_trigger": {
+			"block_refs": {"AccessExclusiveLock"},
+		},
+		"20270101050004_drop_comment_block_refs_decisions_trigger": {
+			"comment_block_refs": {"AccessExclusiveLock"},
+		},
+		"20270101050005_drop_ask_block_refs_decisions_trigger": {
+			"ask_block_refs": {"AccessExclusiveLock"},
+		},
+		"20270101050006_drop_message_block_refs_decisions_trigger": {
+			"message_block_refs": {"AccessExclusiveLock"},
+		},
+		"20270101050007_drop_comments_grammar_triggers": {
+			"comments": {"AccessExclusiveLock"},
+		},
+		"20270101050008_drop_messages_grammar_triggers": {
+			"messages": {"AccessExclusiveLock"},
+		},
+		"20270101050009_drop_asks_grammar_triggers": {
+			"asks": {"AccessExclusiveLock"},
 		},
 		"20270101054100_graph_supertags_work_records": {
 			"graph_nodes": {"RowExclusiveLock"}, "graph_tuples": {"RowExclusiveLock"},
@@ -107,6 +126,10 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"workflow_nodes":  {"ShareRowExclusiveLock"},
 			"workflow_tuples": {"ShareRowExclusiveLock"},
 		},
+		"20270101142004_drop_repo_projects": {
+			"projects":      {"AccessExclusiveLock"},
+			"repo_projects": {"AccessExclusiveLock"},
+		},
 		"20270101082500_drop_search_queue_notifications": {
 			"search_items_queue": {"AccessExclusiveLock"},
 		},
@@ -124,11 +147,33 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"events": {"AccessExclusiveLock", "ShareRowExclusiveLock"},
 		},
 		"20270101230813_drop_event_delivery_rollout": {},
+		userAgentsMigration: {
+			"key_fills":        {"RowExclusiveLock"},
+			"user_agent_pin":   {"RowExclusiveLock", "ShareRowExclusiveLock"},
+			"user_agent_read":  {"RowExclusiveLock", "ShareRowExclusiveLock"},
+			"user_agent_state": {"RowExclusiveLock", "ShareRowExclusiveLock"},
+		},
 		"20270102051855_graph_tuples_moved_links_in": {
 			"graph_tuples": {"ShareUpdateExclusiveLock"},
 		},
+		"20270102055302_graph_supertag_claim_plan": {
+			"graph_nodes": {"RowExclusiveLock"}, "graph_tuples": {"RowExclusiveLock"},
+		},
+		"20270102085125_comments_check_in_report": {
+			"comments": {"AccessExclusiveLock"},
+		},
+		"20270102085126_comments_check_in_report_check_in": {
+			"comments": {"ShareRowExclusiveLock"},
+		},
+		"20270102085127_comments_check_in_report_due": {
+			"comments": {"ShareUpdateExclusiveLock"},
+		},
 	}
 
+	wantAboveAccessRead["20270102075001_pull_request_claims_from_the_item"] = map[string][]string{}
+	wantAboveAccessRead["20270102075002_pull_request_heads_claims_gone"] = map[string][]string{
+		"pull_request_heads": {"AccessExclusiveLock"},
+	}
 	wantAboveAccessRead["20261230200008_comments_broadcast_id_fkey"] = map[string][]string{
 		"broadcasts": {"ShareRowExclusiveLock"},
 		"comments":   {"ShareRowExclusiveLock"},
@@ -168,8 +213,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	}
 
 	db := openEmptyTestStore(t)
-	if _, err := db.applyPending(ctx, allMigrations, func(version int) bool { return !pendingVersions[version] }); err != nil {
-		t.Fatalf("migrate through the baseline alone: %v", err)
+	if _, err := db.applyPending(ctx, allMigrations, pgmigratetest.Through(allMigrations, 0)); err != nil {
+		t.Fatalf("migrate through the baseline that covers no other file of the set: %v", err)
 	}
 
 	existingRelations := map[string]bool{}
@@ -233,7 +278,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatal(err)
 	}
 	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := control.Exec(ctx, "alter table public.comments add column lock_control text; select from public.messages limit 0", pgx.QueryExecModeSimpleProtocol); err != nil {
+	if _, err := control.Exec(ctx, "alter table public.comments add column lock_control text; select from public.asks limit 0", pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatal(err)
 	}
 	runnerConn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
@@ -281,7 +326,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatal(err)
 	}
 	if got := heldRelationLockErrors(controlLocks, existingRelations, nil, heldRelations); !slices.Equal(got, []string{"comments"}) {
-		t.Fatalf("a transaction that alters comments and reads messages violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
+		t.Fatalf("a transaction that alters comments and reads asks violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
 	}
 	if err := control.Rollback(ctx); err != nil {
 		t.Fatal(err)
@@ -305,8 +350,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		for relation := range standing {
 			existing[relation] = true
 		}
-		dropped := droppedRelations(t, ctx, runnerConn, standing)
-		for _, relation := range heldRelationLockErrors(locks, existing, dropped, heldRelations) {
+		_, gone := droppedRelations(t, ctx, runnerConn, standing)
+		for _, relation := range heldRelationLockErrors(locks, existing, gone, heldRelations) {
 			t.Errorf("%s took AccessExclusiveLock on held relation %s beside another existing relation", name, relation)
 		}
 		aboveRead := map[string][]string{}
@@ -484,3 +529,15 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 
 // droppedConcurrentIndex reads the index a marked migration's DROP INDEX CONCURRENTLY names.
 var droppedConcurrentIndex = regexp.MustCompile(`(?is)\bdrop\s+index\s+concurrently\s+if\s+exists\s+([\w."]+)`)
+
+func readLockFormMigrations(t *testing.T) []string {
+	t.Helper()
+	names, faults, err := lockFormMigrations(os.DirFS("testdata"), shippedMigrations(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fault := range faults {
+		t.Error(fault)
+	}
+	return names
+}

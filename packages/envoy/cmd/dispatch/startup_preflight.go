@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
 
+	dispatchroles "github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -22,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/serverlog"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/processor"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -98,6 +98,12 @@ func prepareStartup(build buildOptions) *startupState {
 		slog.Warn("dispatch: dev sign-in mounted: any email signs in at /auth/_dev/signin without the sign-in issuer; "+cookies, "origin", serverURL)
 	}
 
+	codec, err := documentCodec(boot.EditorCode)
+	if err != nil {
+		slog.Error("dispatch: the code that reads and writes Markdown", "error", err)
+		os.Exit(1)
+	}
+
 	signals, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	ctx, cancelWork := context.WithCancelCause(context.Background())
 	state := &startupState{
@@ -107,6 +113,7 @@ func prepareStartup(build buildOptions) *startupState {
 		serverURL:       serverURL,
 		dataDir:         dataDir,
 		appCfg:          appCfg,
+		codec:           codec,
 		signals:         signals,
 		stopSignals:     stopSignals,
 		grace:           build.grace,

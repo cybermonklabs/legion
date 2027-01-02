@@ -27,7 +27,7 @@ go_test(
     glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 1,  # keep
+    shards = 2,  # keep
     shared_inner = True,  # keep
     tags = ["resources:memory:9600"],  # keep
     tools = [
@@ -74,11 +74,13 @@ go_test(
         "//packages/envoy/internal/dispatch/api/issues/results",
         "//packages/envoy/internal/dispatch/api/usecases",
         "//packages/envoy/internal/dispatch/apirefusal",
+        "//packages/envoy/internal/dispatch/app",
         "//packages/envoy/internal/dispatch/apptest",
         "//packages/envoy/internal/dispatch/asks/routes",
         "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/brokercall",
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/cievents/cieventstest",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -125,6 +127,7 @@ go_test(
         "//packages/envoy/roleresolution",
         "//packages/envoy/roleresolution/roleresolutiontest",
         "//packages/envoy/testcheckout",
+        "@com_github_danielgtaylor_huma_v2//:huma",
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",

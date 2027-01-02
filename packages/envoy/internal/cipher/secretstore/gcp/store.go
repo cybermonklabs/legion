@@ -287,6 +287,7 @@ func (g Store) read(ctx context.Context, source string, opts secretstore.ReadOpt
 		}
 	}
 	latest := source + "/versions/" + gcpLatest
+	// arch: sends id=broker-secret-store in="Secrets broker" to="Other outside services" via="AWS Secrets Manager HTTPS API, Google Secret Manager gRPC, or 1Password SDK" crosses="Secret records, stored values, versions, and metadata" direction="two-way"
 	out, err := g.Client.AccessSecretVersion(ctx, &secretmanagerpb.AccessSecretVersionRequest{Name: latest})
 	switch status.Code(err) {
 	case codes.OK:
@@ -314,16 +315,18 @@ func (g Store) read(ctx context.Context, source string, opts secretstore.ReadOpt
 	return string(data), out.GetName(), nil
 }
 
-// gcpErr is the store's gRPC code alone, never the status message, which can quote a request.
+// gcpErr is err reduced to its status code, all of Secret Manager's answer that the broker's words
+// repeat. A call that a cancellation ended, which Secret Manager's client answers as the code
+// Canceled or the context's own error, also holds context.Canceled (errors.Is), which the text does
+// not show, so a caller can tell its own leaving from a failure of the store's.
 func gcpErr(err error) error {
-	return storeCode(status.Code(err))
+	reduced := fmt.Errorf("%s", status.Code(err))
+	if errors.Is(err, context.Canceled) || status.Code(err) == codes.Canceled {
+		return cancelledCall{reduced}
+	}
+	return reduced
 }
 
-// storeCode is the gRPC code the store answered. Its text is the code's name alone.
-type storeCode codes.Code
+type cancelledCall struct{ error }
 
-func (c storeCode) Error() string { return codes.Code(c).String() }
-
-// StoreCode names the store's answer by its gRPC code, so that a caller can log the class of a
-// failure without its message: a missing grant (PermissionDenied) apart from an outage (Unavailable).
-func (c storeCode) StoreCode() string { return "gRPC code " + codes.Code(c).String() }
+func (c cancelledCall) Unwrap() []error { return []error{c.error, context.Canceled} }

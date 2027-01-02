@@ -351,6 +351,13 @@ func scopedCostOnlyReads() []scopedRead {
 		reads = append(reads, scopedRead{route: "/api/v2/artifacts/{id}", form: read.form, etag: true,
 			target: func(f *scopedReadFixture) string { return "/api/v2/artifacts/" + f.project + read.query }})
 	}
+	for _, read := range []struct{ form, include string }{
+		{"milestone forecast input", "timeline"},
+		{"milestone forecast waits", "milestones"},
+	} {
+		reads = append(reads, scopedRead{route: "/api/v2/issues/{key}", form: read.form,
+			target: scopedIssueV2("?include=" + read.include + "&exclude=artifacts")})
+	}
 	return append(reads,
 		scopedRead{route: "/api/v2/artifacts/{id}", form: "with its text and blocks at a cut", asOf: true,
 			target: func(f *scopedReadFixture) string {

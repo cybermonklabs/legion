@@ -31,7 +31,7 @@ func (s *cutStand) sessionOfFleet(t *testing.T, name string, issued time.Time) (
 
 func (s *cutStand) fleetForm(t *testing.T, name string, issued time.Time) url.Values {
 	t.Helper()
-	claims := s.google.Claims(poolFleetAccount, machineAudience)
+	claims := s.google.Claims(poolFleetUniqueID, machineAudience)
 	claims["email"], claims["email_verified"] = poolFleetAccount, true
 	claims["iat"], claims["exp"] = issued.Unix(), issued.Add(time.Hour).Unix()
 	return machineForm(s.google.Mint(t, s.googleKey, claims), name)

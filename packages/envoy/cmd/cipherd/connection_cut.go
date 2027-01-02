@@ -39,6 +39,9 @@ const (
 	// lostNamesLate leaves the most of a look for the hub while the broker's own database hangs.
 	lostNamesLate = time.Second
 
+	rightsAtOnce = 10_000
+	rightsLate   = lostNamesLate / 4
+
 	hubPart = "hub"
 
 	kindUnknown = "kind_unknown"
@@ -143,16 +146,34 @@ func (l *cutLooks) look(ctx context.Context) error {
 
 // writeEnded writes the end of each token that a loss of access ended and of each right that was revoked.
 // It forgets them only after that, so a process that stops in between leaves them to the next look, and a
-// row that stands two times does no harm.
+// row that stands two times does no harm. Of a large backlog of rights it writes the newest first, in
+// portions that each stay written, and leaves to the next looks what does not fit into rightsLate.
 func (l *cutLooks) writeEnded(ctx context.Context) error {
 	ctx, cancel := l.clock.WithTimeout(ctx, lostNamesLate)
 	defer cancel()
-	lost, err := l.rights.UnwrittenEnds(ctx)
-	if err != nil {
-		return err
+	rightsErr := l.writeRevoked(ctx)
+	return errors.Join(rightsErr, l.writeLost(ctx))
+}
+
+func (l *cutLooks) writeRevoked(ctx context.Context) error {
+	began := l.clock.Now()
+	for {
+		written, err := l.rights.HandOnEndedRights(ctx, rightsAtOnce, func(ctx context.Context, rights []oauthstore.EndedRight) error {
+			ended := make([]ends.End, len(rights))
+			for i, right := range rights {
+				ended[i] = ends.End{Kind: right.Kind, Record: right.Record, Cause: right.Cause}
+			}
+			return l.writeAll(ctx, ended)
+		})
+		if err != nil || written < rightsAtOnce || l.clock.Now().Sub(began) >= rightsLate {
+			return err
+		}
 	}
-	revoked, err := l.rights.EndedRights(ctx)
-	if err != nil || len(lost)+len(revoked) == 0 {
+}
+
+func (l *cutLooks) writeLost(ctx context.Context) error {
+	lost, err := l.rights.UnwrittenEnds(ctx)
+	if err != nil || len(lost) == 0 {
 		return err
 	}
 	losses := make([]string, len(lost))
@@ -163,18 +184,16 @@ func (l *cutLooks) writeEnded(ctx context.Context) error {
 			ended = append(ended, ends.End{Kind: "token", Record: token, Cause: "access_lost"})
 		}
 	}
-	numbers := make([]int64, len(revoked))
-	for i, right := range revoked {
-		numbers[i] = right.Number
-		ended = append(ended, ends.End{Kind: right.Kind, Record: right.Record, Cause: right.Cause})
-	}
-	err = logindb.InTx(ctx, l.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
-		return true, l.ends.WriteAll(ctx, tx, ended)
-	})
-	if err != nil {
+	if err := l.writeAll(ctx, ended); err != nil {
 		return err
 	}
-	return errors.Join(l.rights.EndsWritten(ctx, losses), l.rights.EndedRightsWritten(ctx, numbers))
+	return l.rights.EndsWritten(ctx, losses)
+}
+
+func (l *cutLooks) writeAll(ctx context.Context, ended []ends.End) error {
+	return logindb.InTx(ctx, l.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
+		return true, l.ends.WriteAll(ctx, tx, ended)
+	})
 }
 
 func (l *cutLooks) logEnded(err error) {

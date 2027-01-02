@@ -25,7 +25,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -53,6 +55,7 @@ type startupState struct {
 	serverURL   string
 	dataDir     string
 	appCfg      *auth.AppConfig
+	codec       doctext.Codec
 
 	signals     context.Context
 	stopSignals context.CancelFunc
@@ -78,28 +81,29 @@ type startupState struct {
 	leases          bootLeases
 	declaredCallers []string
 
-	natsTries        bus.StartTries
-	natsLog          *slog.Logger
-	natsClient       *bus.Client
-	replyPath        *bus.ReplyPath
-	outboxLaneWindow int
-	outboxRoundTrips *outbox.RoundTrips
-	presence         *streamPresence
-	agentStream      agentstream.Source
-	agentRelay       acpview.Dial
-	agentPublisher   core.AgentPublisher
-	natsAccess       natsAccesses
-	roleSender       rolesend.Sender
+	natsTries          bus.StartTries
+	natsLog            *slog.Logger
+	natsClient         *bus.Client
+	replyPath          *bus.ReplyPath
+	outboxLaneWindow   int
+	outboxRoundTrips   *outbox.RoundTrips
+	presence           *streamPresence
+	agentStream        agentstream.Source
+	agentRelay         acpview.Dial
+	agentPublisher     core.AgentPublisher
+	natsAccess         natsAccesses
+	envoyDirectory     func(*dispatchenvoy.Client) dispatchenvoy.Directory
+	privateCopyRefusal func(ctx context.Context, session, project string) (string, error)
+	roleSender         rolesend.Sender
+	roleHolders        *dispatchenvoy.RoleReader
 
-	database, requests        *store.Store
-	mergeWindow               []string
-	attributor                *delivery.Attributor
-	webDistDir                string
-	release                   readiness.Build
-	dashboardEntry            string
-	releaseEnv                releasePassEnv
-	fileStore                 files.Store
-	searchIndexesInBackground bool
+	database, requests *store.Store
+	mergeWindow        []string
+	attributor         *delivery.Attributor
+	webDistDir         string
+	release            readiness.Build
+	dashboardEntry     string
+	fileStore          files.Store
 
 	signIn                 *oidc.CodeFlow
 	people                 *peoplestore.PgPeopleStore
@@ -155,7 +159,6 @@ type startupState struct {
 	countStops         []stopStep
 	waitPush           func()
 	waitKeepWarm       func()
-	waitCancel         func()
 	waitMergeReads     func()
 	waitMergeBot       func()
 	upkeepStopped      <-chan struct{}
@@ -182,7 +185,6 @@ type startupWakes struct {
 	schema                                            <-chan struct{}
 	windowRefresh                                     <-chan struct{}
 	mergeWindow                                       []<-chan struct{}
-	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
@@ -193,4 +195,5 @@ type startupWakes struct {
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}
 	keptCounts                                        <-chan struct{}
+	itemClaimMarks                                    <-chan struct{}
 }

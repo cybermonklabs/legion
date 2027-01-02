@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -24,11 +23,12 @@ import (
 const notificationStreamName = bus.Stream
 
 type natsHealth struct {
-	client       *bus.Client
-	outbox       outboxStatus
-	presence     *streamPresence
-	roleDelivery string
-	access       natsAccesses
+	client          *bus.Client
+	outbox          outboxStatus
+	presence        *streamPresence
+	roleDelivery    string
+	sessionDelivery string
+	access          natsAccesses
 }
 
 type outboxStatus interface {
@@ -67,19 +67,20 @@ func replyPathStateName(state bus.ReplyPathState) string {
 	return "not_subscribed"
 }
 
-func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func dispatchHandler(handler http.Handler, registry *metrics.Registry, database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	issuers issuers, reads *gitHubReads) http.Handler {
 	mux := http.NewServeMux()
-	mountDispatchHandlers(mux, handler, registry, database, release, d, nats, publisher, fileStore, commit, announcer,
+	mountDispatchHandlers(mux, handler, registry, database, d, nats, publisher, fileStore, commit, announcer,
 		issuers, reads)
 	return refuseContentSniffing(routes.ServiceDescLink(mux))
 }
 
-func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, release *readiness.Build, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
+func mountDispatchHandlers(mux routing.Mux, handler http.Handler, registry *metrics.Registry, database *store.Store, d clock.Deadline, nats natsHealth, publisher *outbox.Outbox, fileStore files.Store, commit string, announcer *startup.Announcer,
 	issuers issuers, reads *gitHubReads) {
 	healthzPath.Handle(mux, healthzHandler(database, clock.Real(), d, nats, publisher, fileStore, commit, announcer,
 		issuers, reads))
-	readyzPath.HandleFunc(mux, readyzHandler(database, release, nats.outbox, nats.access))
+	readyzPath.HandleFunc(mux, readyzHandler(database, nats.outbox, nats.access))
+	// arch: receives id=kube-dispatch-probe at="Dispatch server" from="Kubernetes" via="Kubernetes exec, then HTTP over container loopback" crosses="Kubelet runs curl in the Dispatch container and uses its result for startup, liveness and readiness" direction="two-way"
 	livezPath.HandleFunc(mux, livez)
 	metricsPath.Handle(mux, registry.Handler())
 	routerPath.Handle(mux, handler)
@@ -255,6 +256,8 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 			MissingStreams     []string             `json:"missing_streams"`
 			RoleDelivery       string               `json:"role_delivery"`
 			RoleServiceReplies *envoybus.ReplyState `json:"role_service_replies"`
+			SessionDelivery    string               `json:"session_delivery"`
+			Refused            []string             `json:"refused"`
 			Files              *bool                `json:"files"`
 			SignIn             *bool                `json:"signin"`
 			ServiceTokens      *bool                `json:"service_tokens"`
@@ -267,6 +270,7 @@ func healthzHandler(database *store.Store, probeClock clock.Clock, d clock.Deadl
 		}{
 			OK: ok, DB: databaseOK, NATS: natsOK, outboxBody: outbox, MissingStreams: missingStreams,
 			RoleDelivery: nats.roleDelivery, RoleServiceReplies: nats.access.stateOf(roleServiceReplies),
+			SessionDelivery: nats.sessionDelivery, Refused: nats.access.refused(),
 			Files: filesOK, SignIn: signInOK, ServiceTokens: serviceTokensOK,
 			GitHub: reads.member(), Commit: reportedCommit, FleetCommit: announcer.FleetCommit(), SchemaVersion: schemaVersion,
 			OutboxPublisher: publisher.Publishing(), IdempotencyKeys: true,

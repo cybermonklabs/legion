@@ -1,5 +1,6 @@
-import { heldBy, isCheck, isStatement, nodeWords, parentLineOf, type TreeNode } from "./issue-tree";
+import { heldBy, isCheck, isStatement, parentLineOf, type TreeNode } from "./issue-tree";
 import type { FILTER_SIGNAL_WORDS, NodeType, Preset } from "./page-words";
+import { nodeWords } from "./tree-words";
 
 export type Filter = Exclude<Preset, "conversation" | "dashboard" | "threads">;
 

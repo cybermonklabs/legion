@@ -77,7 +77,7 @@ const (
 		"<id> row is one user_threads row, and what the page drew in it is that row's version," +
 		" a non-negative integer"
 	inboxDismissSeenTakesAgent = "takes newest_reply and unread_replies: an " +
-		inboxDismissAgentPrefix + "<id> row has no user_threads row and so no version, and what" +
+		inboxDismissAgentPrefix + "<id> row has no version, and what" +
 		" the page drew in it is the newest session reply it showed and the ids it drew as unread"
 )
 

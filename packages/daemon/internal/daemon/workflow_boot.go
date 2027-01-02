@@ -36,6 +36,15 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store, run s
 		if reset, err = record.ResetGatesAfterEarlierRelease(ctx, tx, w.records, w.dispatchProject, w.gatedSteps, startedAt); err != nil {
 			return err
 		}
+		owed, err := record.TakeOverKeptApprovals(ctx, tx, w.dispatchProject)
+		if err != nil {
+			return err
+		}
+		for _, root := range owed {
+			if err := w.engine.CatchUpOnWhatTheTreeIsOwed(ctx, tx, root); err != nil {
+				return err
+			}
+		}
 		if err := recordTaskEndsToldFrom(ctx, tx, w.dispatchProject, startedAt); err != nil {
 			return err
 		}

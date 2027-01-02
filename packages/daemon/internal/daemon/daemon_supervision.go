@@ -175,7 +175,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	hello := sup.helloResolver(tokens, cfg.WorkerRPCTimeout)
 	listener, err := stream.Listen(draining, p.stream,
 		hello, stream.Options{
-			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Modes: p.paneModes,
+			RPCTimeout: cfg.WorkerRPCTimeout, Log: log, Listen: p.streamListen, Alerts: alerts, Modes: p.paneModes,
 			RecordTaskScopeEnd:            sup.recordTaskScopeEnd,
 			NegotiateModelTotalsOnConnect: true,
 		})
@@ -218,7 +218,7 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 	if launcher, ok := rt.(taskway.Launcher); ok && agentRuns != nil {
 		conns = taskway.Conns(conns, agentRuns, launcher)
 	}
-	gated := gateLaunch(tokens.Recording(recordingOwnerTold(st, record.NewStore())), p.release, p.checkLaunch)
+	gated := gateLaunch(tokens.Recording(owingWhatATaskLeaves(recordingOwnerTold(st, record.NewStore()), st, p.engine)), p.release, p.checkLaunch)
 	gated.codexIssues, gated.podTries = p.codexIssues, p.podTriesStopped
 	sup.deps = supervise.Deps{
 		Runtime:           rt,
@@ -280,8 +280,12 @@ func openSupervision(boot context.Context, cfg config.Config, log *slog.Logger, 
 		Clock:                   p.clock,
 		Log:                     log,
 		ClaimWriteRefused:       p.claimWriteRefused,
-		Worker:                  func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
-		BoundWrite:              pg.BoundAfterAcquire,
+		LockedOut: func(token claim.Token, generation uint64) (bool, time.Duration, bool) {
+			out, locked := listener.LockedOut(token)
+			return lockOutHold(out, locked, generation, time.Now())
+		},
+		Worker:     func(ctx context.Context) context.Context { return pg.Worker(ctx, pg.ClassSupervise) },
+		BoundWrite: pg.BoundAfterAcquire,
 		Limits: supervise.Limits{
 			LaunchFailures: cfg.LaunchFailureLimit,
 			PromptFailures: cfg.PromptFailureLimit,

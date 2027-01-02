@@ -186,7 +186,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["answers_at_a_cut_%d" % part for part in range(1, 5)] + ["caller_reads_%d" % part for part in range(1, 11)] + ["first_commits_%d" % part for part in range(1, 7)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
+    for group in ["answers_at_a_cut_%d" % part for part in range(1, 5)] + ["caller_reads_%d" % part for part in range(1, 11)] + ["check_ins_%d" % part for part in range(1, 5)] + ["first_commits_%d" % part for part in range(1, 7)] + ["issue_dependencies_%d" % part for part in range(1, 3)] + ["issue_keys_%d" % part for part in range(1, 4)] + ["issue_trees_%d" % part for part in range(1, 4)] + ["open_head_states_%d" % part for part in range(1, 3)] + ["route_inventory_%d" % part for part in range(1, 3)] + [
         "other_project_walk_%d" % part
         for part in range(1, 5)
     ] + [
@@ -196,7 +196,6 @@ _PARTS = {
         "gate_answers",
         "listener_results",
         "longer_logs",
-        "open_head_states",
         "published_states",
         "read_class_drive",
         "read_only_results",
@@ -235,6 +234,7 @@ _PARTS = {
         "condition_words",
         "cut_asks_messages",
         "cut_candidate_reads",
+        "cut_document_asks",
         "cut_task_comments",
         "hidden_direct_messages",
         "hidden_keyword_answers",
@@ -398,6 +398,10 @@ _PARTS = {
     ),
     "dependency_unrelated_trees_test": _part(
         ["dependency_unrelated_trees"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_unrelated_writes_test": _part(
+        ["dependency_unrelated_writes"],
         check = _SKIPS_CHECK,
     ),
     "dispatch_cli_test": _part(
@@ -897,7 +901,7 @@ _PARTS = {
         plain = True,
         tags = _MEMORY + ["cpu:4"],
     )
-    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["document_refusals_%d" % part for part in range(1, 5)] + ["held_refusals_%d" % part for part in range(1, 5)] + ["sight_walk_%d" % part for part in range(1, 13)] + ["limited_walk_%d" % part for part in range(1, 13)]
+    for group in ["caller_writes_%d" % part for part in range(1, 19)] + ["document_refusals_%d" % part for part in range(1, 5)] + ["held_refusals_%d" % part for part in range(1, 5)] + ["sight_walk_%d" % part for part in range(1, 17)] + ["limited_walk_%d" % part for part in range(1, 17)]
 } | {
     # Each test keeps three servers and their databases until it ends, so two run at one time: four
     # fill the room that a small test's PostgreSQL has in /dev/shm.

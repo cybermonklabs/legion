@@ -130,7 +130,7 @@ To run the fill, as the tables' owner:
 
 1. Read `select paused from key_fill_control;` and `select count(started_at) from key_fills where done_at is distinct from started_at;`: the fill has not begun while they say true and 0.
    The query leaves out each step that is recorded as started and ended at one moment, because the fill did not run it.
-   The migration of `check_ins` records its own, and the worker records `embedding_issue_sources` and `search_coverage_issues` when it drops their tables with the older search upkeep.
+   The migration that makes `check_ins` and the one that ends the step of `project_role_holder_marks` record theirs, and the worker records `embedding_issue_sources` and `search_coverage_issues` when it drops their tables with the older search upkeep.
 
 2. If the meaning vector fill is running, pause it with `update meaning_vectors_fill set paused = true;`, which also holds back each partition's first index build.
 
@@ -229,8 +229,12 @@ A session id longer than 1,905 bytes gets no row, and the pass logs its event.
 The file text extractor claims the latest owed version first, so that a version inserted during the backfill does not wait for every older file.
 A version that the release before inserts during a roll has a lane of its own, so it is read at once.
 Where a search items worker of the release before takes that version's queue row first, search finds the file only after the roll, and only with `DISPATCH_FILE_SEARCH=all`.
-The backlog lane, which reads the files stored before this server started, pauses 30 s for each MiB of text so that it does not hold up other search writes; with thousands of files it takes days.
+The backlog lane, which reads the files stored before this server started, takes at most 250,000 bytes of text a second, so that it does not hold up other search writes.
+It counts only the text that a search reads, at most 64 KiB of each file.
+It also stands still while at least `DISPATCH_TEXT_FILL_PAUSE_BACKENDS` other clients of the database are in a transaction, as [the two search fills](/legion/dispatch/running-dispatch/) do, and its log says when such a pause starts and ends.
 Only with `DISPATCH_FILE_SEARCH=all` does that lane also bring into the search table each stored text file that the table lacks, a file that another process left out during a roll among them.
+Of such files it takes up to 100 at once, with at most 1 MiB of such text together.
+So 200,000 files with 5 GB of such text take about six hours on a database that is not busy.
 
 ### The version pass
 
@@ -239,8 +243,6 @@ The newest version of each document stays whole in `markdown`.
 A run of versions with equal text keeps one body, held by the run's highest version, and each other version of the run stores one copy of that text that names the highest version as its base.
 Every other older version is a delta against the version after it, but for a whole text kept so that a read of any version reaches one within 15 steps.
 A version write still stores a whole row, and each version keeps its stored search vector; the pass changes only how the text is stored, and every version reads back as it did.
-Each call first reads the live processes, and a call that finds one with no row in `server_process_version_forms`, a process of a build before `legion-envoy-v42.0.0`, writes nothing.
-It logs `dispatch: version pass waits for every live process to read delta rows`, whose `waiting` names each such process, once each time the set of them changes.
 
 The pass works from owed marks, one row of `artifact_version_pass_owed` for each document it owes: each insert of a document version stamps its document's mark, and the sweep marks each stored document once.
 A call claims up to 16 owed documents, the oldest mark first, for 5 minutes, and plans at most 64 changes and reads at most 32 MiB of version text to compute deltas.
@@ -370,3 +372,30 @@ A save that makes the words of its version itself logs `dispatch: a save made th
 While saves do so, a builder logs once a minute `dispatch: too many document versions wait for their search words, so each save makes its own until they are made`, with the number of versions, their bytes and the time of the oldest.
 
 To read what waits: `select count(*), sum(octet_length(markdown)), min(created_at) from artifact_versions where search is null and mime is null`.
+
+### The words of documents in rows
+
+The same two builders store the words of each document's newest version in the table `document_words`, one row for each word (`Store.StoreDocumentWords`).
+No search reads the table yet.
+A builder does so for one document at a time, whenever it finds no version that it can take: none waits, or those that wait are left out after a failure or are in the hands of another builder.
+
+First come the documents that were saved since their rows were stored.
+For such a document, the builder writes only the rows of the words whose places changed.
+Then the first builder of each process takes the documents that have no rows yet, which is the first fill of the table.
+A new document has no rows either, so it always goes this way, also long after the fill has ended, and it waits whenever the fill would rest.
+One process fills at a time: each document of the fill takes the lease `document-words-fill`.
+To find the documents, each process reads `document_search` at most once a second for each of the two kinds, 32 documents at a time.
+That read took 8 ms over 159,000 documents when none waited, and it grows with their number.
+
+The first fill rests while the whole PostgreSQL server writes more than 10 MB of write-ahead log a second, whoever writes it.
+Before each document it reads how much log was written, and it waits until the time since then has paid for it at that rate, for at most ten seconds' worth.
+A version that waits for its words, or a document that has rows and was saved again, does not wait for that.
+When the fill has rested for ten minutes, a builder logs `dispatch: the first fill of document_words rests, because the server writes more write-ahead log than the fill allows`, with the bytes that the server wrote each second and the limit.
+It logs that again after each further ten minutes.
+
+A document whose rows cannot be stored is logged with its version (`dispatch: store the search words of a document in rows`).
+It is left out and tried again as a version is, and the other documents go on.
+While 32 such documents wait to be tried again, no other document is stored.
+
+To read how far the fill is: `select count(*) filter (where words_version is null) as without_rows, count(*) filter (where words_version <> number) as of_an_older_version, count(*) as documents from document_search where search is not null`.
+A document whose newest version was deleted stays in `without_rows`, because the fill leaves it out, so that number can stop above zero.

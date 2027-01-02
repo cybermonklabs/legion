@@ -65,8 +65,6 @@ func (w *sightWalk) projects(writer sightCaller, repo string) {
 			ask("the project's settings", patch, v+key, at, map[string]any{"default_assignee": "alice", "gated_steps": []string{"spec"}})
 			ask("the project's settings back", patch, v+key, at, map[string]any{"gated_steps": []string{}})
 		}
-		ask("a source of specs", put, v+key+"/spec-sources/{owner}/{repo}", at+"/spec-sources/"+repo, map[string]any{"branch": "main"})
-		ask("the source of specs removed", remove, v+key+"/spec-sources/{owner}/{repo}", at+"/spec-sources/"+repo, map[string]any{})
 		w.send(sightCaller{login: "alice"}, sightWrite{step: "the controller", method: put, path: at + "/controller", body: map[string]any{"session": nil}})
 		ask("the controller cleared", put, v+key+"/controller", at+"/controller", map[string]any{"session": nil})
 		ask("a source of the architecture", put, v+key+"/architecture-sources/{owner}/{repo}", at+"/architecture-sources/"+repo, map[string]any{"branch": "main"})

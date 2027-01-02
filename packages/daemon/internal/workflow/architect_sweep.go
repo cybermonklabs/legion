@@ -147,7 +147,10 @@ func (e *Engine) enqueueArchitectStart(ctx context.Context, tx pgx.Tx, root reco
 	if promoted {
 		readmission = root.Readmitted()
 	}
-	return e.EnqueueNaming(ctx, tx, root.Key, root.Tree, record.SuperviseRequest{Op: "start", Tree: root.Tree,
+	if err := e.EnqueueNaming(ctx, tx, root.Key, root.Tree, record.SuperviseRequest{Op: "start", Tree: root.Tree,
 		Role: claim.RoleArchitect, Generation: root.GenerationOf("start", claim.RoleArchitect), Task: task, Entry: entry, Kept: kept,
-		Readmission: readmission}, kept, e.now())
+		Readmission: readmission}, kept, e.now()); err != nil || kept == nil || kept.Approved == 0 {
+		return err
+	}
+	return e.CatchUpOnTheNextApproval(ctx, tx, root.Tree, kept.Step, e.now())
 }

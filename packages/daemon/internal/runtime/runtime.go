@@ -137,7 +137,7 @@ var ErrSessionFileMissing = errors.New("the recorded session file is missing")
 
 var ErrSessionStore = errors.New("the session store could not be asked")
 
-var ErrProjectReleased = errors.New("the project release holds every pod of the project until the daemon's next boot")
+var ErrProjectReleased = errors.New("the project release holds every pod of the project until it finishes")
 
 var ErrScopedVolumeIncompatible = errors.New("the configured disk cannot reuse its existing claim")
 
@@ -446,8 +446,8 @@ func (u UnsentReports) Keeps(podUID string) string {
 // is away.
 const UnknownReportsBound = 5 * time.Minute
 
-// UnansweredReportReader reads what the launcher of an ended process said of the reports that the process left
-// and that Dispatch has not answered. known is false while that launcher can still tell and has not.
+// UnansweredReportReader reads what the launcher of an ended process said of the reports and the declared waits that the
+// process left and that Dispatch has not answered. known is false while that launcher can still tell and has not.
 type UnansweredReportReader interface {
 	UnansweredReports(loc Locator) (count int, known bool)
 }

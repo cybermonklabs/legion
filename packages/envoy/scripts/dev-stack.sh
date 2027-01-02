@@ -372,8 +372,10 @@ MACHINE_CLIENT_ID="dev-stack-machine"
 MACHINE_SECRET_FILE="$WORK_DIR/machine-client-secret"
 FLEET_SERVICE="example-fleet"
 FLEET_ACCOUNT="example-fleet@example-project.iam.gserviceaccount.com"
+FLEET_UNIQUE_ID="100000000000000000001"
 PERSON_FLEET_SERVICE="example-controller"
 PERSON_FLEET_ACCOUNT="example-controller@example-project.iam.gserviceaccount.com"
+PERSON_FLEET_UNIQUE_ID="100000000000000000002"
 METADATA_SCRIPT="$WORK_DIR/dev-metadata.py"
 
 BOX2_DIR="$WORK_DIR/box-two"
@@ -687,7 +689,7 @@ start_broker() {
   : >"$1"
   start_with_only "$1" PATH="$PATH" \
     BROKER_DATABASE_URL="$BROKER_POOL_DATABASE_URL" \
-    BROKER_ACCESS_TOKEN_SECONDS="${BROKER_ACCESS_TOKEN_SECONDS:-900}" \
+    BROKER_ACCESS_TOKEN_SECONDS="${BROKER_ACCESS_TOKEN_SECONDS:-540}" \
     BROKER_LISTEN_ADDR="127.0.0.1:0" \
     BROKER_PUBLIC_URL="http://127.0.0.1:0" \
     BROKER_METRICS_LISTEN_ADDR="127.0.0.1:0" \
@@ -708,6 +710,7 @@ start_broker() {
     BROKER_GOOGLE_OIDC_ISSUER="$ISSUER_URL" \
     BROKER_GOOGLE_OIDC_AUDIENCE="$MACHINE_CLIENT_ID" \
     BROKER_VM_SERVICES="$FLEET_SERVICE=$FLEET_ACCOUNT $PERSON_FLEET_SERVICE=$PERSON_FLEET_ACCOUNT" \
+    BROKER_VM_UNIQUE_IDS="$FLEET_ACCOUNT=$FLEET_UNIQUE_ID $PERSON_FLEET_ACCOUNT=$PERSON_FLEET_UNIQUE_ID" \
     BROKER_VM_EXCHANGE_ACCOUNTS="$PERSON_FLEET_ACCOUNT=$EXCHANGE_PROJECT=$APPROVER_LOGIN" \
     BROKER_SIGNIN_DEVICE_AUDIENCE="$DEVICE_CLIENT_ID" \
     BROKER_SERVICE_LOGINS="legion-daemon=$REGISTRAR_ACCOUNT $PRIV_SERVICE=$PRIV_ACCOUNT" \
@@ -810,7 +813,8 @@ if [ "$WITH_DISPATCH" = true ]; then
     dispatch_passed+=(--pass "${setting%%=*}")
   done
   start_with_only "$DISPATCH_LOG" "${dispatch_settings[@]}" -- \
-    "$PYTHON3_BIN" "$HELD_PORT" exec --from "$KEEPER_SOCKET" --fd-env DISPATCH_LISTEN_FD "${dispatch_passed[@]}" -- "$BIN_DIR/dispatch"
+    "$PYTHON3_BIN" "$HELD_PORT" exec --from "$KEEPER_SOCKET" --fd-env DISPATCH_LISTEN_FD "${dispatch_passed[@]}" -- \
+    "$REPO_ROOT/packages/envoy/scripts/serve-dispatch.sh" "$BIN_DIR/dispatch"
   DISPATCH_PID=$started_pid
   await dispatch "$DISPATCH_PID" "$DISPATCH_LOG" "$DISPATCH_LOG" 'the address it serves on' dispatch_addr_in
   DISPATCH_URL="http://$awaited"
@@ -844,6 +848,11 @@ SECRET_FILE = "$MACHINE_SECRET_FILE"
 # first box's port with its own.
 ACCOUNT = os.environ.get("DEV_STACK_METADATA_ACCOUNT") or "$FLEET_ACCOUNT"
 PORT_FILE = os.environ.get("DEV_STACK_METADATA_PORT_FILE") or "$WORK_DIR/metadata-port"
+# The broker admits a machine by its service account's unique ID, the token's sub, and each
+# account's ID here is the one BROKER_VM_UNIQUE_IDS gives it.
+UNIQUE_IDS = {"$FLEET_ACCOUNT": "$FLEET_UNIQUE_ID", "$PERSON_FLEET_ACCOUNT": "$PERSON_FLEET_UNIQUE_ID"}
+if ACCOUNT not in UNIQUE_IDS:
+    raise SystemExit("DEV_STACK_METADATA_ACCOUNT names no machine of this stack: " + ", ".join(UNIQUE_IDS))
 IDENTITY_PATH = "/computeMetadata/v1/instance/service-accounts/default/identity"
 CACHE_SECONDS = 600
 
@@ -867,7 +876,7 @@ def mint():
     authorization = post(ISSUER + "/device_authorization",
                          form={"client_id": CLIENT_ID, "scope": "openid email"})
     post(ISSUER + "/_dev/sign-in-as",
-         body={"sub": ACCOUNT, "email": ACCOUNT, "email_verified": True})
+         body={"sub": UNIQUE_IDS[ACCOUNT], "email": ACCOUNT, "email_verified": True})
     post(ISSUER + "/_dev/approve-device-code", body={"user_code": authorization["user_code"]})
     answered = post(ISSUER + "/token", form={
         "grant_type": "urn:ietf:params:oauth:grant-type:device_code",

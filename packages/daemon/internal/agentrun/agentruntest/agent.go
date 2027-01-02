@@ -30,7 +30,9 @@ const Model = "claude-scripted-1"
 // codex-acp 2.18.0 does. Steered can give the outcome of such a message in the agent's place. The message
 // is then only in the queue, as with Codex until its next request to the model, and Turn.Write puts it
 // into the conversation. Keeps leaves it in that queue when its turn is stopped or fails, and takes
-// one during a turn that the agent started itself too, as Oh My Pi does.
+// one during a turn that the agent started itself too, as Oh My Pi does. With Joins, session/load sends each
+// message as Oh My Pi does: its texts as one and then its pictures, under a new ID, and in the _meta of each update the ID
+// that the client gave it and the time at which it came into the conversation.
 // Each message stands there under the ID that the client gave it. Unchanged is an
 // adapter as its makers publish it: it takes no such ID, and does not say that it takes one.
 // Aside takes the prompts and the steered messages in the agent's place, with their IDs, and answers when it likes: a
@@ -43,7 +45,8 @@ const Model = "claude-scripted-1"
 // mode with session/set_mode says nothing of the current mode. With InAnswer the settings after a change
 // of the mode with session/set_config_option come in the answer only, as when Claude Code answers before it
 // reports the mode. Copies offers session/fork, and is called for each prompt to a copy and with an empty
-// Prompt before the answer to session/fork. Rewinds offers _session/rewind to a client that asks for cursors, and is called for each one that comes while no turn
+// Prompt before the answer to session/fork. With CopyMeta, that offer and its answer have this _meta, and a copy ends
+// with session/close alone, as with Oh My Pi 19. Rewinds offers _session/rewind to a client that asks for cursors, and is called for each one that comes while no turn
 // runs. It can give a reason or an error in the agent's place. As with Claude Code the first prompt of the
 // conversation has no cursor, a prompt that the turn did not show cannot be taken back, and what was taken
 // back stays in the file. With Empty, a turn that
@@ -65,12 +68,14 @@ type Agent struct {
 	Steered   func(message string) (outcome string)
 	Unshown   bool
 	Keeps     bool
+	Joins     bool
 	Commands  []string
 	Hang      func() <-chan struct{}
 	Answer    func() *acp.RequestError
 	Settings  map[string]string
 	InAnswer  bool
 	Copies    func(*Copy)
+	CopyMeta  map[string]any
 	Rewinds   func(cursor string) (reason string, refusal *acp.RequestError)
 	Empty     bool
 	Local     []string
@@ -97,11 +102,12 @@ func (r Request) Text() string {
 
 // Copy is a copy of the conversation that session/fork made, or a subagent's session of one. Settings are
 // the values that the answer to session/fork has: those of the conversation, and those that the request
-// sets. Agent.Copies can change them.
+// sets. Meta is the _meta of that answer. Agent.Copies can change both.
 type Copy struct {
 	ID       string
 	Prompt   string
 	Settings map[string]string
+	Meta     map[string]any
 
 	live *live
 }
@@ -312,6 +318,7 @@ type live struct {
 	store       store
 	total       float64
 	compactions bool
+	notices     bool
 	cursors     bool
 	set         map[string]string
 	turn        *Turn
@@ -477,6 +484,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			Session struct {
 				Compaction *struct{} `json:"compaction"`
 				Cursors    *struct{} `json:"cursors"`
+				Notices    *struct{} `json:"notices"`
 			} `json:"session"`
 		} `json:"clientCapabilities"`
 		Cursor string `json:"cursorId"`
@@ -492,6 +500,7 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	case acp.AgentMethodInitialize:
 		l.mu.Lock()
 		l.compactions = asked.Client.Session.Compaction != nil
+		l.notices = asked.Client.Session.Notices != nil
 		l.cursors = l.agent.Rewinds != nil && asked.Client.Session.Cursors != nil
 		l.mu.Unlock()
 		initialized := map[string]any{
@@ -505,8 +514,12 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 			"authMethods": []any{},
 		}
 		if l.agent.Copies != nil {
-			initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)["fork"] = map[string]any{}
-			initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)["delete"] = map[string]any{}
+			session := initialized["agentCapabilities"].(map[string]any)["sessionCapabilities"].(map[string]any)
+			if l.agent.CopyMeta == nil {
+				session["fork"], session["delete"] = map[string]any{}, map[string]any{}
+			} else {
+				session["fork"] = map[string]any{"_meta": l.agent.CopyMeta}
+			}
 		}
 		meta := map[string]any{}
 		if !l.agent.Unchanged {
@@ -562,19 +575,22 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	case acp.AgentMethodSessionSetMode:
 		l.change(id, method, params)
 	case acp.AgentMethodSessionFork:
-		copied := &Copy{ID: uuid.NewString(), Settings: l.values(), live: l}
+		copied := &Copy{ID: uuid.NewString(), Settings: l.values(), Meta: l.agent.CopyMeta, live: l}
 		for _, first := range asked.Settings {
 			copied.Settings[first.Option] = first.Value
 		}
 		l.agent.Copies(copied)
 		answer := map[string]any{"sessionId": copied.ID, "configOptions": optionsOf(copied.Settings)}
+		if copied.Meta != nil {
+			answer["_meta"] = copied.Meta
+		}
 		if mode, set := copied.Settings["mode"]; set {
 			answer["modes"] = map[string]any{"currentModeId": mode, "availableModes": []any{
 				map[string]any{"id": mode, "name": "Now"}, map[string]any{"id": "plan", "name": "Plan"},
 			}}
 		}
 		l.reply(id, answer)
-	case acp.AgentMethodSessionDelete:
+	case acp.AgentMethodSessionDelete, acp.AgentMethodSessionClose:
 		l.reply(id, map[string]any{})
 	case acp.AgentMethodSessionPrompt:
 		if l.store.conversation != asked.Session {
@@ -679,6 +695,18 @@ func (l *live) cursor(message string, anchor map[string]any) {
 	}
 }
 
+func (l *live) sendAgain(message string, at time.Time, blocks ...acp.ContentBlock) (id string) {
+	id, params := message, map[string]any{"sessionId": l.store.conversation}
+	if l.agent.Joins {
+		id, params["_meta"] = uuid.NewString(), map[string]any{legionacp.KeyMessageID: message, legionacp.KeyAt: at.UnixMilli()}
+	}
+	for _, block := range blocks {
+		params["update"] = map[string]any{"sessionUpdate": "user_message_chunk", "messageId": id, "content": block}
+		l.send(map[string]any{"method": acp.ClientMethodSessionUpdate, "params": params})
+	}
+	return id
+}
+
 func (l *live) replay(row row) {
 	switch {
 	case row.Type == "user" && row.Parent != "":
@@ -687,14 +715,18 @@ func (l *live) replay(row row) {
 			"_meta": map[string]any{"claudeCode": map[string]any{"parentToolUseId": row.Parent}},
 		})
 	case row.Type == "user" && row.Origin.Kind == "human":
-		for _, part := range row.parts() {
-			if part.Type == "text" {
-				l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.ID, "content": acp.TextBlock(part.Text)})
+		var blocks []acp.ContentBlock
+		if l.agent.Joins {
+			blocks = row.joined()
+		} else {
+			for _, text := range row.texts() {
+				blocks = append(blocks, acp.TextBlock(text))
 			}
 		}
-		l.cursor(row.ID, map[string]any{"type": "user_message", "messageId": row.ID, "position": "before"})
+		id := l.sendAgain(row.ID, row.At, blocks...)
+		l.cursor(row.ID, map[string]any{"type": "user_message", "messageId": id, "position": "before"})
 	case row.Attachment.Type == "queued_command":
-		l.update(map[string]any{"sessionUpdate": "user_message_chunk", "messageId": row.Attachment.ID, "content": acp.TextBlock(textOf(row.Attachment.Prompt))})
+		l.sendAgain(row.Attachment.ID, row.At, acp.TextBlock(textOf(row.Attachment.Prompt)))
 	case row.Type == "user":
 		for _, part := range row.parts() {
 			if part.Type == "tool_result" {
@@ -1024,6 +1056,40 @@ func (t *Turn) Use(tool, title string, input map[string]any) string {
 	return id
 }
 
+// Delegate starts a subagent with the tool Agent, which waits for it, and gives the ID of the call. The adapter does not
+// show such a call to a client that has subagents, so only Claude Code's own message of the subagent's task tells of it.
+// More changes that message.
+func (t *Turn) Delegate(description string, more map[string]any) string {
+	id := callID()
+	t.Begin(id, description, more)
+	return id
+}
+
+// Begin says that the task of a subagent began, for which the call with this ID waits. More changes that message.
+func (t *Turn) Begin(call, description string, more map[string]any) {
+	message := map[string]any{
+		"type": "system", "subtype": "task_started", "task_id": taskOf(call), "tool_use_id": call, "task_type": "local_agent",
+		"subagent_type": "general-purpose", "description": description, "is_backgrounded": false, "spawn_depth": 1, "prompt": "Look.",
+	}
+	maps.Copy(message, more)
+	t.live.raw(message)
+}
+
+// Change says what changed in the task of Begin: its status, or that it went to the background.
+func (t *Turn) Change(call string, patch map[string]any) {
+	t.live.raw(map[string]any{"type": "system", "subtype": "task_updated", "task_id": taskOf(call), "patch": patch})
+}
+
+// Return says that the task of Begin ended with this status.
+func (t *Turn) Return(call, status string) {
+	t.live.raw(map[string]any{
+		"type": "system", "subtype": "task_notification", "task_id": taskOf(call), "tool_use_id": call, "status": status,
+		"output_file": "", "summary": "It looked.",
+	})
+}
+
+func taskOf(call string) string { return "a" + strings.TrimPrefix(call, "toolu_") }
+
 func callID() string { return "toolu_" + strings.ReplaceAll(uuid.NewString(), "-", "") }
 
 func (t *Turn) announce(id, command string) {
@@ -1068,6 +1134,19 @@ func (t *Turn) Compaction(status string) {
 		update["error"] = "the summary failed"
 	}
 	t.live.update(update)
+}
+
+// Warn gives a warning of the program itself, which the conversation does not keep. Like the real adapters, it
+// writes the warning as words of the agent for a client that reads no notices.
+func (t *Turn) Warn(title string) {
+	t.live.mu.Lock()
+	reads := t.live.notices
+	t.live.mu.Unlock()
+	if !reads {
+		t.live.update(map[string]any{"sessionUpdate": "agent_message_chunk", "content": acp.TextBlock("Warning: " + title + "\n\n")})
+		return
+	}
+	t.live.update(map[string]any{"sessionUpdate": "notice", "severity": "warning", "title": title})
 }
 
 // Reply shows the prompt, says text and completes the turn.

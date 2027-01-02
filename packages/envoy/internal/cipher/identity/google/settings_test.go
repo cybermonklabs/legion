@@ -23,7 +23,7 @@ func validVMEnv() map[string]string {
 		"BROKER_GOOGLE_OIDC_AUDIENCE": "example-broker",
 		"BROKER_VM_SERVICES":          "example-service=" + exampleVMServiceAccount,
 		"BROKER_VM_PROJECTS":          exampleVMServiceAccount + "=example-project",
-		"BROKER_VM_INSTANCES":         exampleVMServiceAccount + "=example-vm-*",
+		"BROKER_VM_INSTANCES":         exampleVMServiceAccount + "=1234567890",
 	}
 }
 
@@ -40,7 +40,7 @@ func TestLoadReadsTheVMServices(t *testing.T) {
 	if want := map[string]string{exampleVMServiceAccount: "example-service"}; !maps.Equal(servicesByAccount(c), want) {
 		t.Fatalf("ServicesByAccount = %v, want %v", servicesByAccount(c), want)
 	}
-	pinned := []google.GoogleEntry{{Account: exampleVMServiceAccount, Service: "example-service", CloudProject: "example-project", Instance: "example-vm-*"}}
+	pinned := []google.GoogleEntry{{Account: exampleVMServiceAccount, Service: "example-service", CloudProject: "example-project", InstanceID: "1234567890"}}
 	if !slices.Equal(c.Machines, pinned) {
 		t.Fatalf("Machines = %+v, want %+v: the two pins are read into the entry and nowhere else", c.Machines, pinned)
 	}
@@ -50,7 +50,7 @@ func TestLoadReadsTheVMServices(t *testing.T) {
 	two["BROKER_GOOGLE_OIDC_AUDIENCE"] = " \texample-broker\n"
 	two["BROKER_VM_SERVICES"] += "\texample-service=" + second
 	two["BROKER_VM_PROJECTS"] += "\n" + second + "=example-other"
-	two["BROKER_VM_INSTANCES"] += "\t" + second + "=example-vm-[0-9]*"
+	two["BROKER_VM_INSTANCES"] += "\t" + second + "=1234567891"
 	c, err = google.LoadConfig(getenv(two))
 	if err != nil {
 		t.Fatal(err)
@@ -62,8 +62,8 @@ func TestLoadReadsTheVMServices(t *testing.T) {
 		t.Fatalf("ServicesByAccount with two accounts = %v, want %v", servicesByAccount(c), want)
 	}
 	bothPinned := []google.GoogleEntry{
-		{Account: exampleVMServiceAccount, Service: "example-service", CloudProject: "example-project", Instance: "example-vm-*"},
-		{Account: second, Service: "example-service", CloudProject: "example-other", Instance: "example-vm-[0-9]*"},
+		{Account: exampleVMServiceAccount, Service: "example-service", CloudProject: "example-project", InstanceID: "1234567890"},
+		{Account: second, Service: "example-service", CloudProject: "example-other", InstanceID: "1234567891"},
 	}
 	if !slices.Equal(c.Machines, bothPinned) {
 		t.Fatalf("Machines with two accounts = %+v, want %+v", c.Machines, bothPinned)
@@ -106,7 +106,7 @@ func TestTheVMExchangeAccountsGiveAFleetItsPersonAndProject(t *testing.T) {
 	e := validVMEnv()
 	e["BROKER_VM_SERVICES"] += " example-other=" + second
 	e["BROKER_VM_PROJECTS"] += " " + second + "=example-other"
-	e["BROKER_VM_INSTANCES"] += " " + second + "=example-vm-*"
+	e["BROKER_VM_INSTANCES"] += " " + second + "=1234567891"
 	e["BROKER_VM_EXCHANGE_ACCOUNTS"] = exampleVMServiceAccount + "=EXAMPLE=ada@example.com=example-fleet-1"
 	c, err := google.LoadConfig(getenv(e))
 	if err != nil {
@@ -115,12 +115,12 @@ func TestTheVMExchangeAccountsGiveAFleetItsPersonAndProject(t *testing.T) {
 	want := []google.GoogleEntry{
 		{
 			Account: exampleVMServiceAccount, Service: "example-service",
-			CloudProject: "example-project", Instance: "example-vm-*",
+			CloudProject: "example-project", InstanceID: "1234567890",
 			Project: "EXAMPLE", Person: "ada@example.com", Session: "example-fleet-1",
 		},
 		{
 			Account: second, Service: "example-other",
-			CloudProject: "example-other", Instance: "example-vm-*",
+			CloudProject: "example-other", InstanceID: "1234567891",
 		},
 	}
 	if !slices.Equal(c.Machines, want) {
@@ -180,7 +180,7 @@ func TestTheVMExchangeJobAccountsGiveAFleetAJobsProjects(t *testing.T) {
 	want := []google.GoogleEntry{
 		{
 			Account: exampleVMServiceAccount, Service: "example-service",
-			CloudProject: "example-project", Instance: "example-vm-*",
+			CloudProject: "example-project", InstanceID: "1234567890",
 			Job: jobList(t, "EXAMPLE"), Session: "example-fleet-job",
 		},
 		{Account: second, Service: "example-other", Job: jobList(t, "public,PRIVA")},
@@ -248,8 +248,9 @@ func TestAVMAccountIsPinnedToBothOrToNeither(t *testing.T) {
 	}
 	const other, third = "other-fleet@example-project.iam.gserviceaccount.com", "third-fleet@example-project.iam.gserviceaccount.com"
 	for name, values := range map[string][2]string{
-		"BROKER_VM_PROJECTS":  {"example-project", "example-project"},
-		"BROKER_VM_INSTANCES": {"example-vm-*", "example-vm-*"},
+		"BROKER_VM_PROJECTS":   {"example-project", "example-project"},
+		"BROKER_VM_INSTANCES":  {"1234567890", "1234567891"},
+		"BROKER_VM_UNIQUE_IDS": {"100000000000000000001", "100000000000000000002"},
 	} {
 		for range 20 {
 			e := validVMEnv()
@@ -265,17 +266,13 @@ func TestAVMAccountIsPinnedToBothOrToNeither(t *testing.T) {
 		{"BROKER_VM_PROJECTS", "Example_Project"},
 		{"BROKER_VM_PROJECTS", "123456789012"},
 		{"BROKER_VM_PROJECTS", "example-project=x"},
-		{"BROKER_VM_INSTANCES", "example-vm-["},
-		{"BROKER_VM_INSTANCES", "[!t]*"},
-		{"BROKER_VM_INSTANCES", "example-vm-*/"},
-		{"BROKER_VM_INSTANCES", "Example-VM-*"},
-		{"BROKER_VM_INSTANCES", "example-vm-*=x"},
-		{"BROKER_VM_INSTANCES", "example.vm.*"},
-		{"BROKER_VM_INSTANCES", "example_vm_*"},
-		{"BROKER_VM_INSTANCES", "a{b,c}"},
-		{"BROKER_VM_INSTANCES", `example-vm-\*`},
-		{"BROKER_VM_INSTANCES", "example-vm^x"},
-		{"BROKER_VM_INSTANCES", "^example-vm-*"},
+		{"BROKER_VM_INSTANCES", "example-vm-*"},
+		{"BROKER_VM_INSTANCES", "0"},
+		{"BROKER_VM_INSTANCES", "+123"},
+		{"BROKER_VM_INSTANCES", "0123"},
+		{"BROKER_VM_INSTANCES", "123=x"},
+		{"BROKER_VM_UNIQUE_IDS", "not-a-number"},
+		{"BROKER_VM_UNIQUE_IDS", ""},
 		{"BROKER_VM_INSTANCES", ""},
 		{"BROKER_VM_PROJECTS", ""},
 		{"BROKER_VM_PROJECTS", "short"},
@@ -290,12 +287,12 @@ func TestAVMAccountIsPinnedToBothOrToNeither(t *testing.T) {
 			t.Errorf("LoadConfig(%s=%q) = %v, want a refusal naming it and the entry", row.name, bad, err)
 		}
 	}
-	for _, glob := range []string{"example-vm-[0-9]*", "example-vm-[^x]?", "*"} {
+	for _, id := range []string{"1", "18446744073709551615"} {
 		e := validVMEnv()
-		e["BROKER_VM_INSTANCES"] = exampleVMServiceAccount + "=" + glob
+		e["BROKER_VM_INSTANCES"] = exampleVMServiceAccount + "=" + id
 		c, err := google.LoadConfig(getenv(e))
-		if err != nil || len(c.Machines) != 1 || c.Machines[0].Instance != glob {
-			t.Errorf("LoadConfig(BROKER_VM_INSTANCES glob %q) = %+v, %v; want it accepted", glob, c.Machines, err)
+		if err != nil || len(c.Machines) != 1 || c.Machines[0].InstanceID != id {
+			t.Errorf("LoadConfig(BROKER_VM_INSTANCES id %q) = %+v, %v; want it accepted", id, c.Machines, err)
 		}
 	}
 	for _, setting := range []string{"BROKER_VM_PROJECTS", "BROKER_VM_INSTANCES"} {
@@ -312,7 +309,7 @@ func TestAVMAccountIsPinnedToBothOrToNeither(t *testing.T) {
 		values []string
 	}{
 		"BROKER_VM_PROJECTS":  {"project id", []string{"example-other", "example-project"}},
-		"BROKER_VM_INSTANCES": {"instance-name glob", []string{"example-other", "example-vm-*"}},
+		"BROKER_VM_INSTANCES": {"numeric instance id", []string{"1234567891", "1234567890"}},
 	} {
 		kind := row.kind
 		for _, other := range row.values {
@@ -332,7 +329,7 @@ func TestAKubernetesSubjectIsRefusedAsAVMAccount(t *testing.T) {
 	e := validVMEnv()
 	e["BROKER_VM_SERVICES"] = "example-service=" + subject
 	e["BROKER_VM_PROJECTS"] = subject + "=example-project"
-	e["BROKER_VM_INSTANCES"] = subject + "=example-vm-*"
+	e["BROKER_VM_INSTANCES"] = subject + "=1234567890"
 	_, err := google.LoadConfig(getenv(e))
 	if want := `BROKER_VM_SERVICES must name user-managed service accounts, <account id>@<project id>.iam.gserviceaccount.com, got "example-service=` + subject + `"`; err == nil || err.Error() != want {
 		t.Fatalf("LoadConfig with a Kubernetes subject in BROKER_VM_SERVICES = %v, want %q", err, want)

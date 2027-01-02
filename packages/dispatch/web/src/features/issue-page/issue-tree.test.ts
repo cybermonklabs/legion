@@ -35,13 +35,7 @@ import { textSourceOf } from "../refs/text-references";
 import { wordsOf } from "../refs/tree-fragment";
 import { chipName, drawnLine, FIRST_LINE_LIMIT, firstLineOf } from "./first-line";
 import { historyItem } from "./issue-address";
-import {
-  buildIssueTree,
-  lineWordsRaw,
-  type NodeChip,
-  nodeWords,
-  type TreeNode,
-} from "./issue-tree";
+import { buildIssueTree, lineWordsRaw, type NodeChip, type TreeNode } from "./issue-tree";
 import { useNodeLine } from "./node-line";
 import { NODE_TYPE_NAMES, nodeStateWord, PRESET_NAMES } from "./page-words";
 import { filterSignals, presetView } from "./presets";
@@ -52,6 +46,7 @@ import { blockNodeId, checkStanding, nodeIdOf } from "./statement-rules";
 import { targetNaming, treeContext } from "./target-naming";
 import { treeRows } from "./tree-fold";
 import { decisionBehind, nodesInOrder } from "./tree-keys";
+import { nodeWords } from "./tree-words";
 import {
   statementCounts,
   statementStandings,
@@ -3477,6 +3472,21 @@ test("an issue addresses a node as its tree does, from the issue alone", () => {
   const context = treeContext({ issue });
   expect(references.map(context.nodeIdOf)).toEqual(references.map(alone));
 });
+
+test.each([
+  ["artifact", `dispatch://${KEY}/artifact/plan-md`, ":::plan_task{#t1}"],
+  ["comment", `dispatch://${KEY}/comment/c1`, ":::plan_task{#t1}"],
+  ["message", `dispatch://${KEY}/message/m1`, ":::plan_task{#t1} example"],
+  ["block", `dispatch://${KEY}/artifact/plan-md#b-t1`, "Ship it."],
+] as const)(
+  "the excerpt of a target of kind %s loses an opener only when the target is a block",
+  (kind, ref, words) => {
+    const name = kind === "block" ? `:::plan_task{#t1}\n${words}\n:::` : words;
+    const issue = issueDetails([artifact("a-spec", SPEC, "spec.md", true)]);
+    const context = treeContext({ issue, targets: [{ gone: false, kind, name, ref }] });
+    expect(context.excerptOf(ref)).toBe(words);
+  }
+);
 
 test("a result node holds the server's reading of its observed text where the read sends one", () => {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);

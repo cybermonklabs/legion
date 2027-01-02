@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testdispatchstep"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -143,6 +144,10 @@ func startLiveDispatch(t *testing.T, binary, migrated string, grant core.Permiss
 	})
 	databaseURL := copyDatabase(t, migrated)
 	github := newDispatchGitHub(t)
+	dispatchConn, dispatchErrs := connect(t, uri, seeds.dispatch)
+	dispatchJS, err := dispatchConn.JetStream(testnats.MaxWait(t))
+	require.NoError(t, err)
+	require.NoError(t, bustest.ProvisionWebhookRedelivery(dispatchJS, 1))
 	process, port := startDispatch(t, binary, databaseURL, uri, seeds.dispatch, github.server.URL)
 	requireHealthy(t, process, port, dispatchHealthy)
 	t.Logf("Dispatch fixture reached /healthz in %s", time.Since(began).Round(time.Millisecond))
@@ -150,7 +155,6 @@ func startLiveDispatch(t *testing.T, binary, migrated string, grant core.Permiss
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
 	sessionConn, sessionErrs := connect(t, uri, seeds.session)
-	dispatchConn, dispatchErrs := connect(t, uri, seeds.dispatch)
 	return liveDispatch{server: server, github: github, process: process, port: port, uri: uri, clientSeed: seeds.client,
 		conn: conn, errs: errs, js: js, sessionConn: sessionConn, sessionErrs: sessionErrs,
 		dispatchConn: dispatchConn, dispatchErrs: dispatchErrs}
@@ -255,6 +259,7 @@ func startDispatch(t *testing.T, binary, databaseURL, natsURL, seed, githubURL s
 		"HOME=" + home,
 		"XDG_CONFIG_HOME=" + filepath.Join(home, "config"),
 	}
+	require.NoError(t, testdispatchstep.Run(t.Context(), binary, cmd))
 	held.Pass(cmd, "DISPATCH_LISTEN_FD")
 	return cmdtest.Start(t, "Dispatch", cmd), held.Port
 }

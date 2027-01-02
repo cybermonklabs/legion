@@ -36,6 +36,7 @@ packages/envoy/internal/dispatch/specgraph/testdata/citations/repo/* the module 
 packages/envoy-client/test/fixtures/*_test.go Go sources that the envoy-client ci-report tests read as their fixtures, in no Go module
 packages/envoy/infra/frontdoor-tailscale/servetest/*_test.go a Go module of its own outside go.work, on the Go of Tailscale, that requires tailscale.com, which no Bazel repository holds: the front-door image build runs it (packages/envoy/infra/frontdoor-tailscale/frontdoor-tailscale.Dockerfile, .github/workflows/frontdoor-tailscale-image.yaml)
 packages/envoy/infra/gcp/clusteredhub_file_kind_test.go no Bazel test runs it: .github/workflows/hub-file-restart-kind.yaml runs scripts/e2e/hub-file-restart-kind.sh, which builds it with go test -c -tags gcpautomation,hubkind and runs it on a kind cluster; //packages/envoy/infra/gcp:gcp_hubkind_build_test compiles it
+packages/envoy/internal/singlenodetest/setup_test.go no Bazel test runs it: .github/workflows/setup-proofs.yaml runs scripts/e2e/one-machine-setup.sh, which runs it with go test -tags onemachine on a machine with Docker; //packages/envoy/internal/singlenodetest:onemachine_build_test compiles it
 packages/pi-legion/scripts/skill-scenarios/daemon-pane_test.go //packages/pi-legion:bun_test runs these tests through daemon-pane.test.ts: go test -c -overlay compiles this file as packages/daemon/cmd/daemon-pane/main_test.go, then the Bun row runs that real test binary; no standalone Go package lives at this path
 packages/envoy/agentloop/gateway_live_test.go no job runs it today: packages/envoy/agentloop/prove-live-gateway.sh runs its live calls to the model gateway by hand
 packages/envoy/internal/dispatch/mdengine/merge2_test.go the external editor-engine proof job runs bundle parity and isolate recovery from packages/envoy with go test -tags dispatch_editor_engine ./internal/dispatch/mdengine
@@ -123,6 +124,7 @@ from bazel_patterns import QueryFailed, RuleGraph, path_of  # noqa: E402
 from casecap.bun_timeouts import _CHECK_PATH as BUN_TIMEOUTS_CHECK, held_files, registration_scope, tracked_files  # noqa: E402
 from casecap.graph import check as check_test_cases  # noqa: E402
 from size_ratchet import change_base, check as check_test_sizes, check_deadlines  # noqa: E402
+import main_run  # noqa: E402
 import slow_tests  # noqa: E402
 
 sys.path.insert(0, "bazel/go")
@@ -537,6 +539,7 @@ try:
 except (OSError, ValueError):
     slow_rows = {}
 problems.extend(f"slow tests: {problem}" for problem in slow_tests.targetless_rows(graph, slow_rows))
+problems.extend(f"tests of main: {problem}" for problem in main_run.check(graph))
 go_name_status = go_names.wait()
 print(f"test inventory: bazel/go/go_name_lists.py ended {time.monotonic() - names_started:.0f} s after it started")
 go_name_problems, go_name_warnings = name_list_verdict(scratch / "go-name-records", go_name_status)

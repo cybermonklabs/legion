@@ -93,39 +93,6 @@
       "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
     ],
-    "GET /v1/linux/ordinary/installs": [
-      "400 invalid_install_request",
-      "401 PROOF_INVALID",
-      "403 MEMBERSHIP_HELD",
-      "403 install_unverified",
-      "405 method_not_allowed",
-      "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE",
-      "503 ROSTER_UNAVAILABLE",
-      "503 install_unverified",
-      "503 population_unknown"
-    ],
-    "GET /v1/linux/ordinary/installs/{admission}/observations/{observation}/github/{path...}": [
-      "401 PROOF_INVALID",
-      "403 MEMBERSHIP_HELD",
-      "403 install_unverified",
-      "405 method_not_allowed",
-      "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE",
-      "503 ROSTER_UNAVAILABLE",
-      "503 install_unverified"
-    ],
-    "GET /v1/linux/ordinary/installs/{admission}/observations/{observation}/runs": [
-      "400 invalid_install_request",
-      "401 PROOF_INVALID",
-      "403 MEMBERSHIP_HELD",
-      "403 install_unverified",
-      "405 method_not_allowed",
-      "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE",
-      "503 ROSTER_UNAVAILABLE",
-      "503 install_unverified"
-    ],
     "GET /v1/nats-hold": [
       "400 bad_request",
       "403 not_operator",
@@ -539,6 +506,7 @@
     ],
     "POST /v1/launcher-credentials/token": [
       "400 INVALID_REQUEST",
+      "400 REASON_HOLDS_CREDENTIAL",
       "400 REQUEST_INVALID",
       "401 TOKEN_EXPIRED",
       "401 TOKEN_INVALID",
@@ -580,50 +548,6 @@
       "500 INTERNAL",
       "503 DATABASE_UNAVAILABLE",
       "503 ISSUER_UNAVAILABLE"
-    ],
-    "POST /v1/linux/ordinary/installs": [
-      "400 invalid_install_request",
-      "401 PROOF_INVALID",
-      "403 MEMBERSHIP_HELD",
-      "403 install_unverified",
-      "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE",
-      "503 ROSTER_UNAVAILABLE",
-      "503 install_unverified"
-    ],
-    "POST /v1/linux/ordinary/installs/retire-request": [
-      "400 invalid_install_request",
-      "401 PROOF_INVALID",
-      "403 MEMBERSHIP_HELD",
-      "403 install_unverified",
-      "404 install_unknown",
-      "409 install_ambiguous",
-      "409 install_superseded",
-      "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE",
-      "503 ROSTER_UNAVAILABLE",
-      "503 install_unverified"
-    ],
-    "POST /v1/linux/ordinary/installs/{admission}/observations/{observation}/import": [
-      "400 invalid_import_receipt",
-      "401 PROOF_INVALID",
-      "403 MEMBERSHIP_HELD",
-      "403 install_unverified",
-      "409 import_conflict",
-      "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE",
-      "503 ROSTER_UNAVAILABLE",
-      "503 install_unverified"
-    ],
-    "POST /v1/linux/ordinary/installs/{admission}/retire": [
-      "400 invalid_install_request",
-      "401 PROOF_INVALID",
-      "403 MEMBERSHIP_HELD",
-      "403 install_unverified",
-      "503 DATABASE_UNAVAILABLE",
-      "503 HOLD_UNCHECKABLE",
-      "503 ROSTER_UNAVAILABLE",
-      "503 install_unverified"
     ],
     "POST /v1/machine-logins/lookup": [
       "400 CODE_REQUIRED",
@@ -670,6 +594,17 @@
       "429 RATE_LIMITED",
       "503 DATABASE_UNAVAILABLE",
       "503 issuer_unavailable"
+    ],
+    "POST /v1/nats/sessions/{session}/end": [
+      "400 invalid",
+      "403 not_operator",
+      "403 service_ended",
+      "404 no_path",
+      "409 other_path",
+      "429 RATE_LIMITED",
+      "500 INTERNAL",
+      "503 issuer_unavailable",
+      "503 try_again"
     ],
     "POST /v1/oauth/device_authorization": [],
     "POST /v1/oauth/exchange/pane-sessions": [
@@ -868,6 +803,7 @@
       "400 INVALID_REQUEST",
       "400 MIXED_APPROVERS",
       "400 PENDING_VALUE",
+      "400 REASON_HOLDS_CREDENTIAL",
       "400 REQUEST_INVALID",
       "400 SESSION_ID_INPUT",
       "400 TARGET_REFUSED",
@@ -984,6 +920,15 @@
       "503 DATABASE_UNAVAILABLE",
       "503 issuer_unavailable"
     ],
+    "PUT /v1/nats/old-path": [
+      "400 invalid",
+      "403 not_operator",
+      "403 service_ended",
+      "409 setting_is_native",
+      "429 RATE_LIMITED",
+      "503 issuer_unavailable",
+      "503 try_again"
+    ],
     "PUT /v1/nats/sessions/{session}/path": [
       "400 invalid",
       "403 not_operator",
@@ -991,6 +936,7 @@
       "404 no_path",
       "409 change_open",
       "409 not_offered",
+      "409 old_path_ended",
       "409 other_path",
       "409 program_too_old",
       "409 transfer_used",
@@ -1446,6 +1392,66 @@
         "restore_gen"
       ]
     },
+    "POST /v1/nats/sessions/{session}/end": {
+      "invalid": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "no_path": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "not_operator": [
+        "change",
+        "current",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "hold_id",
+        "message",
+        "path",
+        "restore_gen"
+      ],
+      "other_path": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "service_ended": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "try_again": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ]
+    },
     "POST /v1/person-signins/{id}/revoke": {
       "service_ended": [
         "current",
@@ -1692,6 +1698,58 @@
         "restore_gen"
       ]
     },
+    "PUT /v1/nats/old-path": {
+      "invalid": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "issuer_unavailable": [
+        "current",
+        "error",
+        "hold_id",
+        "message",
+        "restore_gen"
+      ],
+      "not_operator": [
+        "change",
+        "current",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "hold_id",
+        "message",
+        "path",
+        "restore_gen"
+      ],
+      "service_ended": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "setting_is_native": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ],
+      "try_again": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
+      ]
+    },
     "PUT /v1/nats/sessions/{session}/path": {
       "change_open": [
         "change",
@@ -1742,6 +1800,14 @@
         "message",
         "path",
         "restore_gen"
+      ],
+      "old_path_ended": [
+        "change",
+        "error",
+        "from_path_ended",
+        "from_path_ends",
+        "message",
+        "path"
       ],
       "other_path": [
         "change",

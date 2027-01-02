@@ -1,6 +1,5 @@
 import { afterEach, beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
 import type {
-  Artifact,
   Ask,
   CommentRead,
   HandoffSummary,
@@ -11,6 +10,7 @@ import type {
   MyReplyRow,
   MyReplyThreadRow,
 } from "@legion/contracts";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -670,6 +670,27 @@ for (const kind of ["comment", "agent"] as const) {
   });
 }
 
+// The issue page's Threads tab draws this pane, and there the head stands in a box that scrolls
+// and so cuts off whatever is drawn inside it. A menu drawn inside the pane was cut off there.
+test("an opened thread's More menu is drawn outside the pane, so the pane's scrolling box cannot cut it off", async () => {
+  const read = holdRead("comment");
+  const { view } = drawSubject(subjectRow("comment"));
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    await read.answer(SUBJECT);
+    expect(await within(pane).findByText(REPLY)).toBeVisible();
+    const more = pane.querySelector<HTMLElement>("[data-ask-more]");
+    if (more === null) throw new Error("the pane drew no More in its head");
+    await userEvent.setup().click(more);
+    const menu = await screen.findByRole("menu");
+    expect(within(menu).getByRole("menuitem", { name: "Open page" })).toBeVisible();
+    expect(pane.contains(menu), "the More menu is drawn inside the pane").toBe(false);
+  } finally {
+    view.unmount();
+    read.restore();
+  }
+});
+
 for (const kind of ["comment", "agent"] as const) {
   test(`an opened ${kind} whose first read failed, retried without a connection, hands the focus on once the read lands`, async () => {
     const read = holdRead(kind);
@@ -897,7 +918,7 @@ test("a comment on a project document shows its subject over the error when the 
     await read.answer(SUBJECT);
     const failure = await within(pane).findByRole("alert");
     expect(timesShown(pane, SUBJECT)).toBe(1);
-    getProjectArtifact.mockResolvedValue({ id: "artifact-9" } as unknown as Artifact);
+    getProjectArtifact.mockResolvedValue({ id: "artifact-9" } as unknown as ArtifactV2);
     await userEvent.setup().click(within(failure).getByRole("button", { name: "Retry" }));
     expect(await within(pane).findByText(REPLY)).toBeVisible();
     expect(within(pane).queryByRole("alert")).toBeNull();

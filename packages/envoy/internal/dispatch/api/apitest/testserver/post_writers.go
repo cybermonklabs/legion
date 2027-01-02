@@ -63,7 +63,7 @@ var PostWriters = []postWriter{
 	}},
 	{http.MethodPatch, "/api/v2/comments/{id}", func(t *testing.T, rig *ReleaseOneRig) {
 		comment := rig.Comment(t, "")
-		rig.Answered(t, "the comment's edit", rig.Alice(t, http.MethodPatch, "/api/v2/comments/"+comment, map[string]any{"body": apitest.InventoryBody("An edited comment")}))
+		rig.Answered(t, "the comment's edit", rig.Alice(t, http.MethodPatch, "/api/v2/comments/"+comment, map[string]any{"body": apitest.InventoryBody("An edited comment"), "words_revision": nil}))
 	}},
 	{http.MethodPut, "/api/v2/comments/{id}/body", func(t *testing.T, rig *ReleaseOneRig) {
 		comment := rig.Comment(t, "")

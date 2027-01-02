@@ -46,7 +46,7 @@ export interface TextReferences extends ReferenceLinking {
 export function useTextReferences(
   text: string | readonly string[],
   source?: TextSource,
-  { wholeText = false }: TextExtent = {},
+  { fetchProjectKeys = false, wholeText = false }: TextExtent & { fetchProjectKeys?: boolean } = {},
   knownIssues: readonly string[] = NO_ISSUES
 ): TextReferences {
   const origins = dispatchOrigins();
@@ -56,7 +56,7 @@ export function useTextReferences(
   );
   const { keys: writtenKeys, prefixes, questions } = written.needs;
 
-  const projects = useProjectKeys();
+  const projects = useProjectKeys(fetchProjectKeys);
   const client = useQueryClient();
   const keys = useMemo(
     () =>

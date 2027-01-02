@@ -114,8 +114,8 @@ func (r *formerHeadsRig) formerHeads(repo string, number int) []string {
 func formerHeadsOf(t *testing.T, ctx context.Context, pool *store.Pool, repo string, number int) []string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
-		select head_sha || '@' || coalesce(to_char(event_at at time zone 'UTC', 'HH24:MI:SS'), '-')
-		from pull_request_former_heads where lower(repo) = lower($1) and number = $2 order by head_sha`, repo, number)
+		select distinct head_sha || '@' || coalesce(to_char(left_event_at at time zone 'UTC', 'HH24:MI:SS'), '-')
+		from pull_request_item_heads where repo = lower($1) and number = $2 and left_at is not null order by 1`, repo, number)
 	if err != nil {
 		t.Fatalf("read the former heads of %s#%d: %v", repo, number, err)
 	}
@@ -351,12 +351,12 @@ func TestASynchronizeEnvelopeRecordsItsBeforeAsAFormerHead(t *testing.T) {
 			t.Fatalf("Acme/Widgets#%d is at %.4s, want %.4s", number, row.head, formerH2)
 		}
 		var keyed []string
-		rows, err := rig.pool.Query(rig.ctx, `select repo || '@' || head_sha from pull_request_former_heads where number = $1`, number)
+		rows, err := rig.pool.Query(rig.ctx, `select distinct repo || '@' || head_sha from pull_request_item_heads where number = $1 and left_at is not null`, number)
 		if err == nil {
 			keyed, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		}
-		if err != nil || !slices.Equal(keyed, []string{"Acme/Widgets@" + formerH1}) {
-			t.Fatalf("the former heads of #%d = %v, %v; want %.4s under Acme/Widgets, the key the row is stored under", number, keyed, err, formerH1)
+		if err != nil || !slices.Equal(keyed, []string{"acme/widgets@" + formerH1}) {
+			t.Fatalf("the former heads of #%d = %v, %v; want %.4s under acme/widgets, as every spelling of the name is stored", number, keyed, err, formerH1)
 		}
 	})
 

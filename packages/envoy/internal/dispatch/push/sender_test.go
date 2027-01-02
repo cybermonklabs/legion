@@ -256,7 +256,7 @@ func TestSenderSendsOnePushForEachWait(t *testing.T) {
 		f.requests(4)
 
 		f.exec(`insert into comments (ask_id, issue_key, author, body, turn) values ($1, $2, '{"kind":"user","id":"author"}', 'Needs agent', 'agent')`, f.ask("Agent's turn?"), issueKey)
-		f.exec(`insert into user_ask_snooze (login, ask_id, snoozed_until) values ($1, $2, $3)`, subscriberLogin, f.ask("Snoozed?"), f.clock.Now().Add(time.Hour))
+		storetest.PutAside(t, f.db, subscriberLogin, f.ask("Snoozed?"), f.clock.Now().Add(time.Hour))
 		f.exec(`insert into issues (key, project_key, number, title, status, created_by, closed_at, rank) values ('PUSH-2', 'PUSH', 2, 'Closed', 'done', '{"kind":"user","id":"author"}', now(), 'V')`)
 		f.exec(`insert into asks (issue_key, author, question) values ('PUSH-2', '{"kind":"user","id":"author"}', 'Closed issue?')`)
 		f.pass()
@@ -270,7 +270,7 @@ func TestSenderSendsWhenASnoozeEnds(t *testing.T) {
 	f.device(canonical, 0)
 	id := f.ask("Snoozed?")
 	start := f.clock.Now()
-	f.exec(`insert into user_ask_snooze (login, ask_id, snoozed_until) values ($1, $2, $3)`, subscriberLogin, id, start.Add(30*time.Second))
+	storetest.PutAside(t, f.db, subscriberLogin, id, start.Add(30*time.Second))
 	f.start(f.config())
 	f.clock.AwaitArmedAt(t, "first periodic compare", start.Add(time.Minute))
 	f.requests(0)

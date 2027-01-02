@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/reasoncheck"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -135,6 +136,14 @@ func (s *Service) verifyLauncherRequest(ctx context.Context, compact string, now
 	return obj, nil
 }
 
+// checkLauncherRequest verifies a new launcher_credential request object: a person's machine login
+// or Dispatch sign-in (LoginDevice, and its preflight CheckPersonLogin) and a service's token
+// login (TokenLogin). It refuses a reason in which the credential detector finds something that
+// looks like a credential with reasoncheck.ErrSuspectedCredential, whose fixed message holds no
+// part, length or position of the reason, before the request object's jti, the record a person
+// approves or a launcher credential is written (reasoncheck.Check; on a device login the
+// provider's transaction, which holds the device code, is then rolled back). A launcher signs an
+// empty reason, which passes.
 func (s *Service) checkLauncherRequest(compact string, now time.Time, check func(record.RequestObject) error) (record.RequestObject, error) {
 	obj, err := record.VerifyRequestObject(compact, s.Audience, s.Skew, now)
 	if err != nil {
@@ -142,6 +151,9 @@ func (s *Service) checkLauncherRequest(compact string, now time.Time, check func
 	}
 	if len(obj.Details) != 1 || obj.Details[0].Type != record.KindLauncherCredential {
 		return record.RequestObject{}, fmt.Errorf("%w: exactly one launcher_credential detail is required", record.ErrRequestInvalid)
+	}
+	if err := reasoncheck.Check(obj.Reason); err != nil {
+		return record.RequestObject{}, err
 	}
 	if s.Enroll.Projects != nil {
 		if err := record.CheckReasonProjects(obj.Reason); err != nil {

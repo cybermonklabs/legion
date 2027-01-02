@@ -19,7 +19,10 @@ go_library(
         "words.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/usecases/asking",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -34,6 +37,7 @@ go_library(
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
         "//packages/envoy/internal/dispatch/inbox/threads",
+        "//packages/envoy/internal/dispatch/marks",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",
         "//packages/envoy/internal/dispatch/platform/threadpage",

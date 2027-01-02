@@ -493,10 +493,10 @@ const layerMerged = `((l->>'observed_merged')::boolean or l->>'commit'<>'')`
 func (s *Store) TopHeadMovedAfter(ctx context.Context, repo string, number int, currentHead string, cutoff time.Time) (bool, error) {
 	var found bool
 	err := s.pool.QueryRow(ctx, `select exists (
-		select from pull_request_former_heads f
-		join pull_request_heads h on h.repo=f.repo and h.number=f.number
-		where lower(f.repo)=any(check_states_repo_spellings($1)) and f.number=$2
-		  and h.state='open' and h.head_sha=$3 and f.head_sha<>h.head_sha and f.event_at>$4)`,
+		select from pull_request_item_heads i
+		join pull_request_heads h on lower(h.repo)=i.repo and h.number=i.number
+		where i.repo=any(check_states_repo_spellings($1)) and i.number=$2 and i.left_at is not null
+		  and h.state='open' and h.head_sha=$3 and i.head_sha<>lower(h.head_sha) and i.left_event_at>$4)`,
 		repo, number, currentHead, cutoff).Scan(&found)
 	return found, err
 }

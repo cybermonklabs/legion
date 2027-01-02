@@ -44,8 +44,8 @@ func RowSecurityMetadataFor(classes RowSecurityList, table string) (RowSecurityM
 	if entry.TargetOnly && !entry.sourceRuled() {
 		return RowSecurityMetadata{}, fmt.Errorf("row security: %s keeps only its target, and its source is not settled", table)
 	}
-	if !entry.sourceRuled() && slices.ContainsFunc(entry.Parents, func(parent RowSecurityParent) bool { return parent.Table == "repo_projects" }) {
-		return RowSecurityMetadata{}, fmt.Errorf("row security: %s has unresolved repository ownership authority; legacy routing is not ownership evidence", table)
+	if !entry.sourceRuled() && entry.OfRepository {
+		return RowSecurityMetadata{}, fmt.Errorf("row security: %s belongs to the project of its repository, and no relation records that project", table)
 	}
 	if table == "search_records" || table == "search_opened_hits" {
 		return searchRecordMetadata(classes, table), nil
@@ -143,7 +143,7 @@ func searchRecordMetadata(classes RowSecurityList, table string) RowSecurityMeta
 		return metadata
 	}
 	kept := `coalesce(t.filters->'projects', '[]'::jsonb)`
-	keyProjects := `case when t.shape = 'issue-key' then array` + text.WrittenKeyProjectsSQL("t.words") + ` else '{}' end`
+	keyProjects := `case when t.shape in ('issue-key', 'references') then array` + text.WrittenKeyProjectsSQL("t.words") + ` else '{}' end`
 	metadata.ExpectedKeys = `select` +
 		` array(select distinct key from (` +
 		` select jsonb_array_elements_text(` + kept + `) as key` +

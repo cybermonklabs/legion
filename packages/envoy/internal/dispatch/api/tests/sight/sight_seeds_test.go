@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -194,7 +195,7 @@ func (p sightPlanter) plantSettings() {
 	p.t.Helper()
 	t, tour, f := p.t, p.tour, p.f
 	repo, daemon := tour.ArchitectureRepo(t), sightHiddenDaemon(t)
-	f.Plant(repo, "the repository of HIDDEN's architecture and specs", "architecture_sources and spec_sources")
+	f.Plant(repo, "the repository of HIDDEN's architecture and specs", "architecture_sources and events, settings.spec_source.updated")
 	f.Plant(daemon, "the address of HIDDEN's Legion daemon", "the project's settings")
 	f.Plant("planted127repository", "the default repository that HIDDEN had for a time", "events, project.updated")
 	apitest.SeedExec(t, tour.Database, "sign "+apitest.SightControl+" in", `insert into people (email) values ($1) on conflict (email) do nothing`, apitest.SightControl)
@@ -204,7 +205,6 @@ func (p sightPlanter) plantSettings() {
 		body map[string]any
 	}{
 		{"/api/v2/projects/" + apitest.SightHidden + "/architecture-sources/" + repo, map[string]any{"branch": "main"}},
-		{"/api/v2/projects/" + apitest.SightHidden + "/spec-sources/" + repo, map[string]any{"branch": "main"}},
 		{hidden + "/legion/daemon", map[string]any{"state_url": daemon}},
 		{hidden + "/default-assignee", map[string]any{"assignee": "planted55guest@example.com"}},
 		{hidden + "/default-repository", map[string]any{"repo": "acme/planted127repository"}},
@@ -212,6 +212,12 @@ func (p sightPlanter) plantSettings() {
 	} {
 		apitest.RequireTaken(t, "write "+setting.path, apitest.DispatchRequest(t, tour.Handler, http.MethodPut, setting.path, setting.body, "alice"), http.StatusOK)
 	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	apitest.AccessWrite(t, tour.Database, "the stored event of a spec source that HIDDEN had", func(tx pgx.Tx) error {
+		_, err := api.ServerDepsForTest(tour.Served).Events.Append(t.Context(), tx, model.SpecSourceUpdated.New(model.Event{ProjectKey: new(apitest.SightHidden)}, alice,
+			model.SpecSourceEventPayload{Source: model.SpecSource{Project: apitest.SightHidden, Repo: repo, Branch: "main", Enabled: true, CreatedBy: alice}}))
+		return err
+	})
 	apitest.SeedExec(t, tour.Database, "name HIDDEN's controller", `insert into project_controllers
 		(project_key, session, written_at, publication_revision, published_session) values ($1, $2, now(), 1, $2)`,
 		apitest.SightHidden, apitest.SightHiddenSession)
@@ -378,7 +384,7 @@ func seedHiddenSnippet(t *testing.T, tour *testserver.RouteTour, f *routedrives.
 	apitest.SeedExec(t, tour.Database, "name the snippet's repository as HIDDEN's default",
 		`update projects set default_repo = $1 where key = $2`, sightSnippetRepository, apitest.SightHidden)
 	apitest.SeedExec(t, tour.Database, "record GitHub's decision that the snippet's repository is PUBLIC", `
-		insert into github_repository_visibility (repository, repository_id, visibility, generation, validated_at)
+		insert into github_repository_generations (repository, visibility_repository_id, visibility, visibility_generation, visibility_checked_at)
 		values ($1, 4242, 'PUBLIC', 0, now())`, sightSnippetRepository)
 	content := "Notes." + f.Plant("planted39snippet", "the text of a file of HIDDEN's repository", "github_snippet_files") + "\n"
 	apitest.SeedExec(t, tour.Database, "keep the snippet's file in the shared cache", `

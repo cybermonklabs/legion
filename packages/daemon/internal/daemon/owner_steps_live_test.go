@@ -62,23 +62,9 @@ func (l *ownerStepsLive) planWritten(steps []string) string {
 	if ref := "dispatch://" + l.key + "/artifact/plan-md"; !strings.Contains(printed, ref) {
 		t.Fatalf("`dispatch artifact --issue %s --name plan.md` printed %q, want the reference %s", l.key, printed, ref)
 	}
-	var summary struct {
-		Documents []struct {
-			ID   string `json:"id"`
-			Slug string `json:"slug"`
-		} `json:"documents"`
-	}
-	if err := l.personRead("/api/v1/issues/"+l.key+"/summary", &summary); err != nil {
-		t.Fatalf("read the documents of %s: %v", l.key, err)
-	}
-	id := ""
-	for _, document := range summary.Documents {
-		if document.Slug == "plan-md" {
-			id = document.ID
-		}
-	}
-	if id == "" {
-		t.Fatalf("the documents of %s are %+v, want one of the slug plan-md", l.key, summary.Documents)
+	id, err := documentWithSlug(l.key, "plan-md", l.personRead)
+	if err != nil {
+		t.Fatal(err)
 	}
 	read, err := dispatch.New(l.dispatch.base, api.DaemonAPIVersion(), dispatch.BearerTransport(l.dispatch.token, nil)).PlanDocument(context.Background(), id, 1)
 	if err != nil {
@@ -288,8 +274,8 @@ type ownerStepsHandoff struct {
 func (l *ownerStepsRig) handoffRecorded(issue, word, session, report string) (ownerStepsHandoff, error) {
 	t := l.t
 	t.Helper()
-	var listed []ownerStepsHandoff
-	if err := l.personRead("/api/v1/issues/"+issue+"/handoffs", &listed); err != nil {
+	var listed wholeList[ownerStepsHandoff]
+	if err := l.personRead("/api/v2/issues/"+issue+"/handoffs?limit=200", &listed); err != nil {
 		t.Fatalf("read the handoffs of %s: %v", issue, err)
 	}
 	ofWord := slices.DeleteFunc(listed, func(record ownerStepsHandoff) bool { return record.Phase != word })
@@ -297,7 +283,7 @@ func (l *ownerStepsRig) handoffRecorded(issue, word, session, report string) (ow
 		return ownerStepsHandoff{}, fmt.Errorf("%s holds %d %s records, want the one the completion wrote: %+v", issue, len(ofWord), word, ofWord)
 	}
 	var read ownerStepsHandoff
-	if err := l.personRead("/api/v1/handoffs/"+ofWord[0].ID, &read); err != nil {
+	if err := l.personRead("/api/v2/handoffs/"+ofWord[0].ID, &read); err != nil {
 		t.Fatalf("read the %s record %s of %s: %v", word, ofWord[0].ID, issue, err)
 	}
 	if !writtenForStep(read.Author.Kind, read.Author.ID, read.StepSession, issue, session) {

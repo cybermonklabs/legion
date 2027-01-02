@@ -55,7 +55,61 @@ if [[ -n $mode ]]; then
   extra_args+=("--invocation_id=$TRAIN_MEDIUM_INVOCATION")
 fi
 if [[ $mode == --replay ]]; then
-  printf '%s\n' "${@:4}" > "$work/labels"
+  python3 -I -c '
+import os, stat, sys
+for package in dict.fromkeys(label[2:].partition(":")[0] for label in sys.argv[1:]):
+    for name in ("BUILD.bazel", "BUILD"):
+        path = os.path.join(package, name)
+        try:
+            os.lstat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError as error:
+            sys.exit(f"UNKNOWN: cannot read {path}: {error}")
+        try:
+            mode = os.stat(path).st_mode
+        except OSError as error:
+            sys.exit(f"UNKNOWN: cannot read {path}: {error}")
+        if not stat.S_ISREG(mode):
+            sys.exit(f"UNKNOWN: {path} is not a regular file")
+        print(f"//{package}:{name}")
+        break
+' "${@:4}" > "$work/main-build-files"
+  : > "$work/main-targets"
+  if [[ -s $work/main-build-files ]]; then
+    patterns=$(python3 -I -c '
+import json, sys
+print(" ".join(json.dumps(line.rpartition(":")[0] + ":*") for line in sys.stdin.read().splitlines()))
+' < "$work/main-build-files")
+    "$bazel" "${bazel_startup[@]}" query --lockfile_mode=error --noline_terminator_null --output=label_kind \
+      "set($patterns)" > "$work/main-targets"
+  fi
+  python3 -I -c '
+import re, sys
+build_files, targets, labels = open(sys.argv[1]).read().splitlines(), open(sys.argv[2]).read(), sys.argv[3:]
+packages = {name.rpartition(":")[0] for name in build_files}
+if "\0" in targets:
+    sys.exit("UNKNOWN: the Bazel query printed a NUL byte, so it did not print one target per line")
+held, listed = set(), set()
+for line in targets.splitlines():
+    match = re.fullmatch("([A-Za-z_][A-Za-z0-9_]* rule|source file|generated file|package group|environment group) "
+                         "(//[^:]*):([^:]+)", line)
+    if not match or match[2] not in packages:
+        sys.exit(f"UNKNOWN: the Bazel query printed {line!r}, which is no target of a queried package")
+    kind, label = match[1], f"{match[2]}:{match[3]}"
+    if match[3] == "*":
+        sys.exit(f"UNKNOWN: {label} is a target named *, so its package pattern names only that target")
+    listed.add(label)
+    if re.fullmatch(".*_test rule", kind):
+        held.add(label)
+if missing := [name for name in build_files if name not in listed]:
+    sys.exit(f"UNKNOWN: Bazel did not list {missing[0]}, so it did not list every target of that package")
+for label in labels:
+    if label in held:
+        print(label)
+    else:
+        print(f"Not at main, so not replayed: {label}", file=sys.stderr)
+' "$work/main-build-files" "$work/main-targets" "${@:4}" > "$work/labels"
 else
   code=0
   LEGION_TESTED_BUILD_SERVICE=false BAZEL="$selector_bazel" python3 -I "$work/selector/.github/scripts/ci-required.py" \

@@ -242,8 +242,8 @@ run_attempt() {
   dispatch_port=$(dispatch_listening_port "$run_dir/logs/dispatch.log") ||
     fail "Dispatch logged no port; see $run_dir/logs/dispatch.log"
   dispatch_url=http://127.0.0.1:$dispatch_port
-  await_start dispatch "$dispatch_pid" 60 "Dispatch to answer /api/v1/whoami" \
-    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "$dispatch_url/api/v1/whoami"
+  await_start dispatch "$dispatch_pid" 60 "Dispatch to answer /api/v2/me" \
+    curl -fsS -o /dev/null -H 'Authorization: Bearer e2e-token' "$dispatch_url/api/v2/me"
   note "Dispatch on $dispatch_url"
   pass
 

@@ -110,15 +110,24 @@ func TestDispatchClusterOnlyTakesRegionalNetworkTrueAndRefusesFalse(t *testing.T
 	require.Equal(t, dispatchClusterOnlyGolden(t), dispatchRegistrations(m))
 }
 
+func TestDispatchClusterOnlyTakesMigrateStepFalse(t *testing.T) {
+	t.Parallel()
+	args := dispatchClusterOnlyArgs()
+	args.MigrateStep = pulumi.BoolRef(false)
+	m, err := runDispatchClusterOnly(t, args)
+	require.NoError(t, err)
+	require.Equal(t, dispatchClusterOnlyGolden(t), dispatchRegistrations(m))
+}
+
 type dispatchInput struct {
 	input string
 	set   func(*gcp.DispatchArgs)
 }
 
 func dispatchClusterOnlyRefusals() []dispatchInput {
-	return slices.Concat(dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup, dispatchCancelAppGroup, []dispatchInput{
+	return slices.Concat(dispatchSandboxTailnetGroup, dispatchSandboxSignInGroup, []dispatchInput{
 		{"signInWorkspaceDomains", func(a *gcp.DispatchArgs) { a.SignInWorkspaceDomains = []string{"example.net"} }},
-		{"migrateStep", func(a *gcp.DispatchArgs) { a.MigrateStep = true }},
+		{"migrateStep", func(a *gcp.DispatchArgs) { a.MigrateStep = pulumi.BoolRef(true) }},
 		{"migrateDeadlineSeconds", func(a *gcp.DispatchArgs) { a.MigrateDeadlineSeconds = pulumi.IntRef(300) }},
 		{"parentStatusRuleProjects", func(a *gcp.DispatchArgs) { a.ParentStatusRuleProjects = []string{"ACME"} }},
 		{"issueCreateScope", func(a *gcp.DispatchArgs) { a.IssueCreateScope = true }},
@@ -138,14 +147,12 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"iapAudience", func(a *gcp.DispatchArgs) { a.IapAudience = pulumi.String(dispatchIAPAudience) }},
 		{"loadBalancerSourceRanges", func(a *gcp.DispatchArgs) { a.LoadBalancerSourceRanges = dispatchLoadBalancerRanges }},
 		{"networkEndpointGroupName", func(a *gcp.DispatchArgs) { a.NetworkEndpointGroupName = dispatchNEGName }},
+		{"signInFrontend", func(a *gcp.DispatchArgs) { a.SignInFrontend = signInFrontendInput() }},
 		{"envoyImage", func(a *gcp.DispatchArgs) { a.EnvoyImage = dispatchEnvoyImage }},
 		{"cloudSqlProxyImage", func(a *gcp.DispatchArgs) { a.CloudSqlProxyImage = dispatchProxyImage }},
 		{"mergeWindowImage", func(a *gcp.DispatchArgs) { a.MergeWindowImage = dispatchMergeWindowImage }},
 		{"mergeWindowRepos", func(a *gcp.DispatchArgs) { a.MergeWindowRepos = []string{"owner-a/repo-a"} }},
 		{"mergeWindowQueueCaps", func(a *gcp.DispatchArgs) { a.MergeWindowQueueCaps = map[string]int{"owner-a/repo-a": 6} }},
-		{"mergeWindowRunningHolderLimits", func(a *gcp.DispatchArgs) {
-			a.MergeWindowRunningHolderLimits = map[string]string{"owner-a/repo-a": "90m"}
-		}},
 		{"mergeBotModes", func(a *gcp.DispatchArgs) { a.MergeBotModes = map[string]string{"owner-a/repo-a": "print"} }},
 		{"mergeBotGroupSizes", func(a *gcp.DispatchArgs) { a.MergeBotGroupSizes = map[string]int{"owner-a/repo-a": 4} }},
 		{"mergeBotStacks", func(a *gcp.DispatchArgs) { a.MergeBotStacks = []string{"owner-a/repo-a"} }},
@@ -158,6 +165,8 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"nativeNatsUrls", func(a *gcp.DispatchArgs) { a.NativeNatsUrls = []string{"nats://one.example:4222"} }},
 		{"ownReplyInbox", func(a *gcp.DispatchArgs) { a.OwnReplyInbox = true }},
 		{"roleDelivery", func(a *gcp.DispatchArgs) { a.RoleDelivery = "listener" }},
+		{"sessionDelivery", func(a *gcp.DispatchArgs) { a.SessionDelivery = "listener" }},
+		{"dispatchEndpoints", func(a *gcp.DispatchArgs) { a.DispatchEndpoints = true }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
 		}},
@@ -187,7 +196,6 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		{"githubLinkClientSecretName", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretName = "example-github-link-oauth" }},
 		{"githubLinkClientSecretKey", func(a *gcp.DispatchArgs) { a.GitHubLinkClientSecretKey = "link-key-not-a-secret" }},
 		{"verdictAppId", func(a *gcp.DispatchArgs) { a.VerdictAppId = pulumi.StringRef("5341240") }},
-		{"mergeGroupCancels", func(a *gcp.DispatchArgs) { a.MergeGroupCancels = []string{"acme/widgets/ci.yaml"} }},
 		{"databaseVersion", func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef("POSTGRES_18") }},
 		{"databaseTier", func(a *gcp.DispatchArgs) { a.DatabaseTier = pulumi.StringRef("db-custom-4-15360") }},
 		{"databaseAvailabilityType", func(a *gcp.DispatchArgs) { a.DatabaseAvailabilityType = pulumi.StringRef("REGIONAL") }},

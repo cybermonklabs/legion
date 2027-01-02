@@ -14,7 +14,6 @@
 ["TestAPriorityDescriptionNested4000DeepReadsBackAsATreeOfItsOwnText"]	300
 ["TestAPriorityDescriptionTreeSaysWhetherItIsExact"]	300
 ["TestAProjectCreateCarriesItsVisibilityOnItsEvent"]	300
-["TestAProjectCreateInsertsItsRankOrderRow"]	300
 ["TestAProjectNameOverTheCapIsCapExceededForABearerAndAPerson"]	300
 ["TestAProjectScopedTokenCommentsOnAnotherProjectsIssue"]	300
 ["TestAProjectScopedTokenCreatesAnIssueInAnotherProject"]	300
@@ -31,7 +30,6 @@
 ["TestAV2PriorityListCarriesEachDescriptionsTree"]	300
 ["TestAVisibleNameWithFormatCharactersIsAcceptedForABearerAndAPerson"]	300
 ["TestAnInvalidProjectIsRefusedForABearerAndAPerson"]	300
-["TestAnIssueReadAtACutResolvesNoDefaultWithTheMappingTableDropped"]	300
 ["TestAnIssueResolvesToItsProjectsDefaultRepository"]	300
 ["TestArchitectureTreeCountsAttachedWork"]	300
 ["TestArchitectureTreeWithoutSource"]	300

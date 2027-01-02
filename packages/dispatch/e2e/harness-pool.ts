@@ -65,8 +65,12 @@ function templateMigration(env: NodeJS.ProcessEnv): ((url: string) => Promise<vo
     try {
       await execFileAsync(
         "bash",
-        [migrateDatabase, resolve(dispatchPackage, server), url, webDistOf("a"), ...exports],
-        { cwd: envoyDirectory, env: settings, maxBuffer: 64 * 1024 * 1024 }
+        [migrateDatabase, resolve(dispatchPackage, server), webDistOf("a"), ...exports],
+        {
+          cwd: envoyDirectory,
+          env: { ...settings, DATABASE_URL: url },
+          maxBuffer: 64 * 1024 * 1024,
+        }
       );
       await sqlAt(url, [readFileSync(dropOlderUpkeep, "utf8")]);
     } catch (error) {

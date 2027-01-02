@@ -1114,6 +1114,10 @@ func (m *Machine) AskExactTask(asker Claim, id string, launch claim.TaskLaunch, 
 	return AskedTask{Task: p.Task, DeliveryID: id}
 }
 
+func (m *Machine) sentOut(d Delivery) bool {
+	return !d.ConfirmedAt.IsZero() || !d.DeliveredAt.IsZero() || m.send != nil || m.awaitsResult()
+}
+
 func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, request RequestDeliver, byCommand bool) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -1125,7 +1129,7 @@ func (m *Machine) AdoptQueuedTaskDelivery(ctx context.Context, id string, reques
 	if adopted && (*pending.TaskLaunch != *request.TaskLaunch || pending.TaskLaunchProof != request.TaskLaunchProof) {
 		return ErrDeliveryPending
 	}
-	sent := !pending.ConfirmedAt.IsZero() || !pending.DeliveredAt.IsZero() || m.send != nil || m.awaitsResult()
+	sent := m.sentOut(*pending)
 	if adopted && (sent || pending.Task == request.Task) {
 		return nil
 	}
@@ -1354,6 +1358,11 @@ func (m *Machine) retirePending(ctx context.Context) error {
 
 func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, turnSettled bool) error {
 	p := m.claim.Pending
+	if p.ConfirmedAt.IsZero() {
+		if err := m.claimWriteFailed(m.pendingWriteMethod(), m.writeCarried(ctx)); err != nil {
+			return err
+		}
+	}
 	m.disarm(TimerPromptRetry)
 	retired := m.stored()
 	var completion PhaseCompletion
@@ -1437,12 +1446,12 @@ func (m *Machine) retirePendingWithCompletion(ctx context.Context, completed, tu
 		m.recorded(ctx, err)
 		return err
 	}
-	m.retirementLanded(ctx, retired.State)
+	m.retirementLanded(ctx, retired.State, retired.TurnOutcomes)
 	return nil
 }
 
-func (m *Machine) retirementLanded(ctx context.Context, state ClaimState) {
-	m.rowWritten(state)
+func (m *Machine) retirementLanded(ctx context.Context, state ClaimState, outcomes []TurnOutcome) {
+	m.rowWritten(state, outcomes)
 	if m.owedWrite != nil {
 		m.owedWrite.retire = ""
 	}

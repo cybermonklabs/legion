@@ -23,12 +23,18 @@ func EnsureProjectOwners(ctx context.Context, pool *store.Pool, fallback string,
 			if err != nil {
 				return err
 			}
+			ctx := store.WithBackgroundPass(ctx)
 			for _, key := range ownerless {
 				var committed func()
-				if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-					var err error
-					committed, err = give(ctx, tx, key, fallback)
-					return err
+				if err := pool.InBackground(ctx, store.BackgroundStep{
+					Name: "project-owners", Subject: key, Hold: -1, OutsidePlaces: true,
+					Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+						return store.LockOwner(ctx, tx, store.ProjectOwner(key))
+					},
+					Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+						committed, err = give(ctx, tx, key, fallback)
+						return err
+					},
 				}); err != nil {
 					return fmt.Errorf("give project %s to the person DISPATCH_PROJECT_OWNER_FALLBACK names: %w", key, err)
 				}
@@ -51,7 +57,7 @@ func EnsureProjectOwners(ctx context.Context, pool *store.Pool, fallback string,
 	}
 	return fmt.Errorf("%d project(s) have no owner, because each one's default assignee never signed in, and %s: %s. "+
 		"Set DISPATCH_PROJECT_OWNER_FALLBACK to the email of a full member who has signed in, and that person becomes "+
-		"their owner at the next boot; or give each one an owner with `envoy-dispatch project-owner <KEY> <email>`",
+		"their owner at the next run of `envoy-dispatch migrate`; or give each one an owner with `envoy-dispatch project-owner <KEY> <email>`",
 		len(stranded), because, strings.Join(stranded, ", "))
 }
 

@@ -3,15 +3,15 @@ package access
 import (
 	"net/http"
 
+	projectswire "github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/projects/{key}/membership", Caller: routing.Caller{Kind: routing.CallerAccessAccount},
+		Method: http.MethodGet, Pattern: "/projects/{key}/membership", Caller: routing.Caller{Kind: routing.CallerAccessAccount}, Versions: routing.OnlyV2,
 		Internal: core.InternalAddress{Programs: []core.Program{core.SecretsBroker}},
 		Sight:    routing.SightPath, FullMembersOnly: true, AccessAccountsReach: true,
 		Description: "Read whether the person ?person= names may see the project, with the project's owner, visibility " +
@@ -23,7 +23,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:  (&Server{Server: s}).getProjectAccessAnswer,
 		Read:     core.ReadNoHistory,
 		Query:    projectAccessAnswerQuery{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: model.AccessAnswer{}},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: projectswire.AccessAnswer{}},
 		Resource: "membership", Kind: routing.KindSingleton,
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, AccessAccountRefusal},
 	}

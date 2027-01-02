@@ -18,7 +18,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -361,6 +363,70 @@ func TestTheMoveLeavesARowReplacedDuringItsGuardRead(t *testing.T) {
 	}
 	if row, held := readParentRow(t, ctx, pool, forkRepo, 90); !held || row.readVia != nil {
 		t.Fatalf("(%s, 90) = %+v (held %v), want it as stored", forkRepo, row, held)
+	}
+}
+
+// A move takes the link-read keys of its two repositories in one statement, in the order of the
+// keys, as the walk of stored pull requests takes its pairs (lockStoredPullRequestHeads), so the
+// two never wait on each other in a cycle: while another transaction holds the lower key, the move
+// waits for it holding neither, and while another holds the higher key, the move waits for it
+// holding the lower one, which it took first.
+func TestAMoveTakesTheLinkReadKeysOfBothRepositoriesInTheirOrder(t *testing.T) {
+	t.Parallel()
+	const number = 91
+	for _, holdsLower := range []bool{true, false} {
+		name := "the higher key held"
+		if holdsLower {
+			name = "the lower key held"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			var forkFirst bool
+			if err := pool.QueryRow(ctx, `select hashtextextended('pull-request-link-read:' || lower($1) || '#' || $3::bigint::text, 0)
+				< hashtextextended('pull-request-link-read:' || lower($2) || '#' || $3::bigint::text, 0)`, forkRepo, parentRepo, number).Scan(&forkFirst); err != nil {
+				t.Fatal(err)
+			}
+			lower, higher := parentRepo, forkRepo
+			if forkFirst {
+				lower, higher = forkRepo, parentRepo
+			}
+			held, other := higher, lower
+			if holdsLower {
+				held, other = lower, higher
+			}
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+			if _, err := advisorystore.LockPullRequestLinkReads(held, []int64{int64(number)}).Exec(ctx, holder); err != nil {
+				t.Fatalf("hold the link-read key of %s#%d: %v", held, number, err)
+			}
+			reconcile := NewReconcile(pool, nil, events.NewBroker(), NewAttributor())
+			done := make(chan error, 1)
+			go func() {
+				_, err := reconcile.moveParentRow(ctx, parentRowCandidate{repo: higher, number: number, urlRepo: lower})
+				done <- err
+			}()
+			testwait.Eventually(t, "the move to wait for the held key", func() bool { return advisoryWaiter(t, ctx, pool) })
+			free, err := advisorystore.TryPullRequestLinkReadShared(other, number).Try(ctx, holder)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if holdsLower && !free {
+				t.Errorf("the move holds the link-read key of %s#%d while it waits for %s#%d's", higher, number, lower, number)
+			}
+			if !holdsLower && free {
+				t.Errorf("the move waits for the link-read key of %s#%d without the lower key of %s#%d, want it taken first", higher, number, lower, number)
+			}
+			if err := holder.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err := <-done; err != nil {
+				t.Fatalf("move (%s, %d): %v", higher, number, err)
+			}
+		})
 	}
 }
 
@@ -1336,7 +1402,7 @@ func TestARekeyKeepsTheLaterCutoffOfTheTwoRows(t *testing.T) {
 				}
 			}
 			for _, former := range row.droppedFormer {
-				if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
+				if _, err := pool.Exec(ctx, `select pull_request_commit_left($1, $2, $3, $4, now())`,
 					dropped, number, former, t1); err != nil {
 					t.Fatalf("store the former head %.7s of %s#%d: %v", former, dropped, number, err)
 				}
@@ -1386,7 +1452,7 @@ func TestARekeyPrunesAnUndatedFormerHeadOnlyUnderACutoff(t *testing.T) {
 			pool, ctx := deliveryTestPool(t)
 			const number = 541
 			surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
-			if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, $2, $3)`,
+			if _, err := pool.Exec(ctx, `select pull_request_commit_left($1, $2, $3, null, now())`,
 				dropped, number, formerH0); err != nil {
 				t.Fatalf("store the former head %.7s of %s#%d with no time: %v", formerH0, dropped, number, err)
 			}
@@ -1431,8 +1497,8 @@ func TestARekeyKeepsFormerHeadsOfTheMergedLifetime(t *testing.T) {
 	write(push)
 
 	if _, err := pool.Exec(ctx, `
-		insert into pull_request_former_heads (repo, number, head_sha, event_at)
-		values ($1, $2, $3, $4), ($1, $2, $5, $6)
+		select pull_request_commit_left($1, $2, head, event_at, now())
+		from (values ($3::text, $4::timestamptz), ($5, $6)) former(head, event_at)
 	`, dropped, number, formerH0, pushed, formerH3, t0); err != nil {
 		t.Fatalf("store former heads under %s#%d: %v", dropped, number, err)
 	}
@@ -1464,7 +1530,7 @@ func TestARekeyCopiesFormerHeadsFromTheDroppedMergedRow(t *testing.T) {
 	t0, pushed, merged := formerHeadsAt(0), formerHeadsAt(10), formerHeadsAt(20)
 	surviving, dropped := forkRowBesideItsParents(t, ctx, pool, number, t0)
 
-	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha, event_at) values ($1, $2, $3, $4)`,
+	if _, err := pool.Exec(ctx, `select pull_request_commit_left($1, $2, $3, $4, now())`,
 		dropped, number, formerH0, pushed); err != nil {
 		t.Fatalf("store former head under %s#%d: %v", dropped, number, err)
 	}
@@ -1485,7 +1551,9 @@ func TestARekeyCopiesFormerHeadsFromTheDroppedMergedRow(t *testing.T) {
 func formerHeadsKeyedUnder(t *testing.T, ctx context.Context, pool *store.Pool, number int) []string {
 	t.Helper()
 	rows, err := pool.Query(ctx, `
-		select repo || '@' || head_sha from pull_request_former_heads where number = $1 order by repo, head_sha`, number)
+		select distinct h.repo || '@' || i.head_sha from pull_request_item_heads i
+		join pull_request_heads h on lower(h.repo) = i.repo and h.number = i.number
+		where i.number = $1 and i.left_at is not null order by 1`, number)
 	if err != nil {
 		t.Fatalf("read the former heads of #%d: %v", number, err)
 	}

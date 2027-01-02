@@ -159,7 +159,7 @@ var unreadableRoutes = []unreadableRoute{
 	{label: "v1-comment-edit", method: http.MethodPatch, pattern: "/api/v1/comments/{id}", seed: unreadableComment,
 		body: map[string]any{"body": "The proof's edit of the comment."}, actor: true, refused: `{"body":7}`},
 	{label: "v2-comment-edit", method: http.MethodPatch, pattern: "/api/v2/comments/{id}", seed: unreadableComment,
-		body: map[string]any{"body": "The proof's edit of the comment."}, actor: true, refused: `{"body":7}`},
+		body: map[string]any{"body": "The proof's edit of the comment.", "words_revision": nil}, actor: true, refused: `{"body":7}`},
 	{label: "v2-comment-body", method: http.MethodPut, pattern: "/api/v2/comments/{id}/body", seed: unreadableComment,
 		body: map[string]any{"body": "The proof's body of the comment."}, actor: true, ifMatch: true, refused: `{"body":7}`},
 	{label: "v1-comment-delete", method: http.MethodDelete, pattern: "/api/v1/comments/{id}", seed: unreadableComment, actor: true,

@@ -24,6 +24,7 @@ export class StandInEnvoy {
   modes: DeliveryModes = { kind: "known", takes: ["aside", "btw", "steer"] }
   stream: ChannelConnection = NO_CONNECTION
   servers: PathServers = PATH_SERVERS
+  place: number | null = null
   dial: ReturnType<typeof nativeDial> | undefined
   #path: "native" | "legacy"
   #held: NatsToken | undefined
@@ -48,7 +49,8 @@ export class StandInEnvoy {
       return {
         trade: async () => {
           this.#tokens += 1
-          this.#held ??= { ...pathToken(`token-${this.#tokens}`, this.#path), session }
+          const token = pathToken(`token-${this.#tokens}`, this.#path, "", this.place)
+          this.#held ??= { ...token, session }
           return this.#held
         },
         held: () => this.#held,

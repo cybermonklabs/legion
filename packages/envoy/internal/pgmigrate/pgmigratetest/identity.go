@@ -95,7 +95,7 @@ func RunIdentityChecks(t *testing.T, table string, fresh func(t *testing.T) (Dat
 			t.Fatalf("the runner accepted the boot; want a refusal naming %q", wants)
 		}
 		t.Logf("refusal: %v", err)
-		for _, want := range append(wants, "reset it (drop it, create it empty and let the server migrate it)") {
+		for _, want := range append(wants, "reset it (drop it, create it empty and run the migrations again)") {
 			if !strings.Contains(err.Error(), want) {
 				t.Errorf("refusal = %q, want it to say %q", err, want)
 			}

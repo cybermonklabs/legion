@@ -1004,7 +1004,7 @@ func TestALowerLayersUnreadAnswerLeavesARunningUpperLayerRunning(t *testing.T) {
 				pull(2, issueAt("ACME", 10), layerOf(5, "b3")),
 				pull(3, issueAt("ACME", 30), layerOf(5, "main")),
 			)
-			running := mergewindow.BotTake{Running: true, Checks: []string{"before_merge"}}
+			running := mergewindow.BotTake{Running: true}
 			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: running, 3: row.take}}
 			a := answerOf(s.BaseSHA, []conflicts.Question{
 				{Head: headOf(1), Protected: headOf(2)},
@@ -1134,7 +1134,7 @@ func TestALayerInFlightAddsNoWaitToTheLayersAboveIt(t *testing.T) {
 	s.Bot = &mergewindow.BotFacts{InFlight: []mergewindow.HeadRef{{Number: 2, Head: headOf(2)}}, Takes: map[int]mergewindow.BotTake{
 		1: {Take: true},
 		3: {Unread: "the Dispatch results of #3's issue", ResultsUnread: true},
-		4: {Running: true, Checks: []string{"before_merge"}},
+		4: {Running: true},
 	}}
 	a := answerOf(s.BaseSHA, []conflicts.Question{
 		{Head: headOf(1), Protected: headOf(3)},
@@ -1227,6 +1227,195 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 	}
 }
 
+// TestADraftLeavesAConfirmedHoldAtItsHead: a draft holds nobody and shows the verdict of its
+// head's top subjects, so a draft at a ready pull request's head leaves a hold that the window
+// confirms there as it is. The head fails with the same title, with the draft and without it, and
+// the draft's own line names the holder too.
+//
+//   - With no queue cap, and under a cap of 1, 2 and 3: #1 at rank 40 and #3 at rank 50 are ready,
+//     #2 at rank 20 has its required checks unread, and #4 has its Dispatch issue unread. #3's
+//     landing adds a conflict to #1, so #1 holds #3, whatever is read of #2 and #4. Draft #9 at
+//     rank 50 is at #3's head. Under a cap the replay of the unread facts has more outcomes than
+//     it tries. With no cap the replay tries them all and #3 is Held, so that row is the control
+//     that passes with a window that counts the draft.
+//   - #2 at rank 10 holds ready #10 at rank 30, and the worker has not answered whether #10 adds
+//     a conflict to #3 at rank 20, whose required checks GitHub reported only at an older head.
+//     Draft #1 at rank 50 or at rank 5 is at #10's head. Its line must also say that the window
+//     cannot tell whether #3 holds the head too, as #10's line says.
+//
+// A window that counts the draft as a pull request that can lift the hold makes the head
+// action_required, and a draft line that does not show the confirmed hold says that the draft is
+// not judged.
+//
+// A draft whose own landing conflicts with main keeps its own line: draft #1 at #10's head is the
+// upper layer of GitHub's stack 7 above #4, and the worker answers that the change of #1's stack
+// conflicts with main. The head still fails, held by #2, but #1's line says that #1 conflicts with
+// main, not that #2 holds #1.
+//
+// A read can still make a draft lift the hold where its GitHub facts or its stack are unread, so
+// beside such a draft the window does not confirm the hold, and the head is action_required. Draft
+// #1 at rank 5 whose state is unread or whose read is overdue may be ready for review: it would
+// then rank above #2, and once the worker answers about #3, free #10's head. Draft #1 at rank 50
+// whose stack is unread, beside #2 in GitHub's stack 7, may be a layer of that stack: #10's head
+// would then join it, and the window does not ask whether a pull request conflicts with its own
+// stack, so #2 would not hold #10. Draft #1 based on b4, which is the head branch of no pull
+// request of the window, may be a layer of #2's stack too, since the window cannot trace its stack
+// to main. A window that counts only a draft's unread state confirms the hold beside the last three.
+//
+// The same holds where every question is answered and #2 holds #10 alone: draft #1 at rank 5
+// whose state is unread or whose read is overdue may be ready for review, and would then free
+// #10's head. A replay that takes the overdue draft as a read draft holds #10 beside it.
+func TestADraftLeavesAConfirmedHoldAtItsHead(t *testing.T) {
+	t.Parallel()
+	owed := time.Unix(1_700_000_000, 0).UTC()
+	draft := func(p *mergewindow.PullRequest) { p.Draft = true }
+	stateUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadState} }
+	readOwed := func(p *mergewindow.PullRequest) { p.ReadOwedSince = &owed }
+	stackUnread := func(p *mergewindow.PullRequest) { p.Unread = []string{mergewindow.UnreadStack} }
+	type row struct {
+		name      string
+		prs       []mergewindow.PullRequest
+		draft     mergewindow.PullRequest
+		limit     int
+		edges     []edge
+		pending   bool
+		pull      int
+		holder    int
+		possible  int
+		baseBelow int
+		lifts     bool
+	}
+	heldByRank := []mergewindow.PullRequest{
+		pull(1, issueAt("ACME", 40)),
+		pull(2, issueAt("ACME", 20), unreadChecks),
+		pull(3, issueAt("ACME", 50)),
+		pull(4, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #4"}),
+	}
+	unanswered := []mergewindow.PullRequest{
+		pull(2, issueAt("ACME", 10)),
+		pull(3, issueAt("ACME", 20), checksReadAtOlderHead),
+		pull(10, issueAt("ACME", 30)),
+	}
+	stacked := slices.Clone(unanswered)
+	stacked[0] = pull(2, issueAt("ACME", 10), layerOf(7, "main"))
+	layered := append(slices.Clone(unanswered), pull(4, issueAt("ACME", 60), layerOf(7, "main")))
+	answered := []mergewindow.PullRequest{pull(2, issueAt("ACME", 10)), pull(10, issueAt("ACME", 30))}
+	var rows []row
+	for _, limit := range []int{0, 1, 2, 3} {
+		rows = append(rows, row{
+			name: fmt.Sprintf("a hold by rank beside unread facts of others, queue cap %d", limit), prs: heldByRank,
+			draft: pull(9, issueAt("ACME", 50), atHead(headOf(3)), draft), limit: limit,
+			edges: []edge{{headOf(3), headOf(1)}}, pull: 3, holder: 1,
+		})
+	}
+	rows = append(rows,
+		row{
+			name: "a hold beside an unanswered question", prs: unanswered,
+			draft: pull(1, issueAt("ACME", 50), atHead(headOf(10)), draft),
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, holder: 2, possible: 3,
+		},
+		row{
+			name: "a hold beside an unanswered question and a draft of higher rank", prs: unanswered,
+			draft: pull(1, issueAt("ACME", 5), atHead(headOf(10)), draft),
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, holder: 2, possible: 3,
+		},
+		row{
+			name: "a hold beside an unanswered question and a draft whose own landing conflicts with main", prs: layered,
+			draft: pull(1, issueAt("ACME", 50), atHead(headOf(10)), draft, layerOf(7, "b4")),
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, holder: 2, baseBelow: 4,
+		},
+		row{
+			name: "a hold beside an unanswered question and a draft whose state is unread", prs: unanswered,
+			draft: pull(1, issueAt("ACME", 5), atHead(headOf(10)), draft, stateUnread),
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, holder: 2, lifts: true,
+		},
+		row{
+			name: "a hold beside an unanswered question and a draft whose read is overdue", prs: unanswered,
+			draft: pull(1, issueAt("ACME", 5), atHead(headOf(10)), draft, readOwed),
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, holder: 2, lifts: true,
+		},
+		row{
+			name: "a hold beside an unanswered question and a draft whose stack is unread", prs: stacked,
+			draft: pull(1, issueAt("ACME", 50), atHead(headOf(10)), draft, layerOf(7, "main"), stackUnread),
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, holder: 2, lifts: true,
+		},
+		row{
+			name: "a hold beside an unanswered question and a draft whose landing run is not shown", prs: unanswered,
+			draft: pull(1, issueAt("ACME", 50), atHead(headOf(10)), draft, layerOf(7, "b4")),
+			edges: []edge{{headOf(10), headOf(2)}}, pending: true, pull: 10, holder: 2, lifts: true,
+		},
+		row{
+			name: "a hold with every question answered and a draft whose state is unread", prs: answered,
+			draft: pull(1, issueAt("ACME", 5), atHead(headOf(10)), draft, stateUnread),
+			edges: []edge{{headOf(10), headOf(2)}}, pull: 10, holder: 2, lifts: true,
+		},
+		row{
+			name: "a hold with every question answered and a draft whose read is overdue", prs: answered,
+			draft: pull(1, issueAt("ACME", 5), atHead(headOf(10)), draft, readOwed),
+			edges: []edge{{headOf(10), headOf(2)}}, pull: 10, holder: 2, lifts: true,
+		},
+	)
+	for _, r := range rows {
+		t.Run(r.name, func(t *testing.T) {
+			t.Parallel()
+			judge := func(number int, prs ...mergewindow.PullRequest) (mergewindow.HeadVerdict, mergewindow.PullRequestVerdict) {
+				t.Helper()
+				s := window(prs...)
+				if r.limit > 0 {
+					s = capped(r.limit, inQueue(), prs...)
+				}
+				a := answer(s, r.edges...)
+				if r.pending {
+					delete(a, mergewindow.ConflictKey{Base: s.BaseSHA, Head: headOf(r.pull), Protected: headOf(3)})
+				}
+				for key, given := range a {
+					if r.baseBelow != 0 && key.Below == headOf(r.baseBelow) && key.Head == headOf(r.pull) {
+						given.Verdict, given.Files = conflicts.VerdictChangeConflictsBase, []string{"m.txt"}
+						a[key] = given
+					}
+				}
+				return verdictOf(t, mergewindow.Evaluate(s, a).Heads, number)
+			}
+			title := fmt.Sprintf("Held by #%d", r.holder)
+			wantHead, want := judge(r.pull, r.prs...)
+			if wantHead.Conclusion != "failure" || wantHead.Title != title {
+				t.Fatalf("without a draft, #%d's head = %s %q; want failure %q\nsummary:\n%s",
+					r.pull, wantHead.Conclusion, wantHead.Title, title, wantHead.Summary)
+			}
+			withDraft := append(slices.Clone(r.prs), r.draft)
+			gotHead, got := judge(r.pull, withDraft...)
+			if r.lifts {
+				if gotHead.Conclusion != "action_required" {
+					t.Fatalf("with draft #%d, which a read can make lift the hold, #%d's head = %s %q; want action_required, the hold not confirmed\nsummary:\n%s",
+						r.draft.Number, r.pull, gotHead.Conclusion, gotHead.Title, gotHead.Summary)
+				}
+				return
+			}
+			if gotHead.Conclusion != wantHead.Conclusion || gotHead.Title != wantHead.Title || got.Kind != want.Kind || got.Line != want.Line {
+				t.Fatalf("with draft #%d, #%d's head = %s %q, #%d kind %v with line %q; want %s %q, kind %v with line %q, as without it\nsummary:\n%s",
+					r.draft.Number, r.pull, gotHead.Conclusion, gotHead.Title, r.pull, got.Kind, got.Line,
+					wantHead.Conclusion, wantHead.Title, want.Kind, want.Line, gotHead.Summary)
+			}
+			_, d := judge(r.draft.Number, withDraft...)
+			if r.baseBelow != 0 {
+				if !strings.Contains(d.Line, "conflicts with main") || strings.Contains(d.Line, "merges first") {
+					t.Fatalf("draft #%d's line = %q; want it to say that #%d conflicts with main, and not that #%d holds it\nsummary:\n%s",
+						r.draft.Number, d.Line, r.draft.Number, r.holder, gotHead.Summary)
+				}
+				return
+			}
+			if !strings.Contains(d.Line, fmt.Sprintf("#%d merges first", r.holder)) {
+				t.Fatalf("draft #%d's line = %q; want it to show the hold by #%d, the verdict of #%d at its head\nsummary:\n%s",
+					r.draft.Number, d.Line, r.holder, r.pull, gotHead.Summary)
+			}
+			if possible := fmt.Sprintf("cannot tell whether #%d holds it too", r.possible); r.possible != 0 && !strings.Contains(d.Line, possible) {
+				t.Fatalf("draft #%d's line = %q; want it to say that the window %s, as #%d's line %q says\nsummary:\n%s",
+					r.draft.Number, d.Line, possible, r.pull, got.Line, gotHead.Summary)
+			}
+		})
+	}
+}
+
 // TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold: the title and the line say
 // that the window cannot tell whether a pull request holds the subject only where some outcome of
 // the unread fact makes that pull request hold the subject. In each row the subject is Not judged
@@ -1275,17 +1464,9 @@ func TestAHoldWithMoreFactsThanTheReplayTriesKeepsThePossibleHolders(t *testing.
 //     read only at older heads. That is more facts than the replay tries, so the line keeps the
 //     possible holders of the window's judgement: #4 to #7, which may rank above #1, and not #3,
 //     which can at best tie with it. The control is #3 with an issue.
-//   - #2 conflicts with #1, its own issue is unread, and its required check runs at its head
-//     under a running-holder limit, so it holds lower work while the check runs, with the merge
-//     bot off and where the bot gives the answer it gives for a rank not read (WouldTake). Where
-//     its issue ranks above #1's, it holds #1, so #1 is not judged, and its title and line name
-//     #2's issue once, as the one fact that decides it, though both the rank and the bot's answer
-//     wait on it. The control is #2 whose check failed, which holds nothing, so #1 is free.
-//   - #3 conflicts with #1, the lower layer of a stack whose upper layer #2 ranks first and whose
-//     checks were read only at an older head. #1's required check runs under a running-holder
-//     limit. Where the merge bot lets #1 hold while it runs (BotTake.Running), a read of #2's
-//     checks can make #2 lend #1 its rank, so #3 is not judged and its line names #1. The control
-//     is a bot that does not take #1, where #3 is free.
+//   - #2 conflicts with #1, its own issue is unread, and its required check runs or failed at its
+//     head, with the merge bot off and where the bot gives the answer it gives for a rank not read
+//     (WouldTake). It holds nothing whatever its issue ranks, so #1 is free and names nobody.
 func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testing.T) {
 	t.Parallel()
 	type named struct {
@@ -1516,29 +1697,22 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 			}
 		}
 	})
-	t.Run("a pull request that holds lower work while its check runs, its issue unread", func(t *testing.T) {
+	t.Run("a pull request whose required check keeps it from ready and whose issue is unread", func(t *testing.T) {
 		t.Parallel()
-		const issue = "the Dispatch issue of #2"
 		for _, row := range []struct {
-			name       string
-			conclusion string
-			bot        bool
-			want       mergewindow.VerdictKind
+			name              string
+			state, conclusion string
+			bot               bool
 		}{
-			{"its check runs", "", false, mergewindow.NotJudged},
-			{"its check failed", "FAILURE", false, mergewindow.Free},
-			{"its check runs and the merge bot has not read its rank", "", true, mergewindow.NotJudged},
-			{"its check failed and the merge bot has not read its rank", "FAILURE", true, mergewindow.Free},
+			{"its check runs", "IN_PROGRESS", "", false},
+			{"its check failed", "COMPLETED", "FAILURE", false},
+			{"its check runs and the merge bot has not read its rank", "IN_PROGRESS", "", true},
+			{"its check failed and the merge bot has not read its rank", "COMPLETED", "FAILURE", true},
 		} {
-			s := window(pull(1, issueAt("ACME", 30)), pull(2, mergewindow.DeliveryRank{Unread: issue, LinkUnread: true}, func(p *mergewindow.PullRequest) {
+			s := window(pull(1, issueAt("ACME", 30)), pull(2, mergewindow.DeliveryRank{Unread: "the Dispatch issue of #2", LinkUnread: true}, func(p *mergewindow.PullRequest) {
 				run := &p.GitHubReadiness.HeadChecks.Contexts[0]
-				run.State, run.Conclusion = "IN_PROGRESS", ""
-				if row.conclusion != "" {
-					run.State, run.Conclusion = "COMPLETED", row.conclusion
-				}
-				p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+				run.State, run.Conclusion = row.state, row.conclusion
 			}))
-			s.RunningHolderLimit = 90 * time.Minute
 			if row.bot {
 				take := (mergebot.View{Bot: &mergebot.Bot{}}).WouldTake(t.Context(), s, s.PullRequests[1], s.BaseSHA)
 				if take.Take || take.Running || take.Unread == "" {
@@ -1547,46 +1721,8 @@ func TestANotJudgedCheckNamesAPossibleHolderOnlyWhereAReadCanMakeItHold(t *testi
 				s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: {Take: true}, 2: take}}
 			}
 			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(1), headOf(2)})).Heads, 1)
-			asked := false
-			for _, n := range v.Asked {
-				asked = asked || n == 2
-			}
-			named := slices.Contains(possibleHolders(v.Line), 2)
-			if v.Kind != row.want || asked != (row.want == mergewindow.NotJudged) || named != asked {
-				t.Fatalf("%s: #1 = kind %v, title %q, line %q, names %v; want kind %v, and #2 named %t",
-					row.name, v.Kind, h.Title, v.Line, v.Asked, row.want, row.want == mergewindow.NotJudged)
-			}
-			if row.want == mergewindow.NotJudged && (!slices.Equal(v.Unread, []string{issue}) || len(v.Asked) != 1) {
-				t.Fatalf("%s: #1 is not judged on %q, naming %v; want it not judged on %q alone, which both #2's rank and the merge bot's answer wait on",
-					row.name, v.Unread, v.Asked, issue)
-			}
-		}
-	})
-	t.Run("a running holder that an upper layer's unread checks would lend a rank", func(t *testing.T) {
-		t.Parallel()
-		for _, row := range []struct {
-			name string
-			take mergewindow.BotTake
-			want mergewindow.VerdictKind
-		}{
-			{"the merge bot lets it hold while its check runs", mergewindow.BotTake{Running: true}, mergewindow.NotJudged},
-			{"the merge bot does not take it", mergewindow.BotTake{}, mergewindow.Free},
-		} {
-			s := window(
-				pull(1, issueAt("ACME", 30), layerOf(5, "main"), func(p *mergewindow.PullRequest) {
-					p.GitHubReadiness.HeadChecks.Contexts[0].State, p.GitHubReadiness.HeadChecks.Contexts[0].Conclusion = "IN_PROGRESS", ""
-					p.RequiredCheckStart = time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
-				}),
-				pull(2, issueAt("ACME", 10), layerOf(5, "b1"), checksReadAtOlderHead),
-				pull(3, issueAt("ACME", 20)),
-			)
-			s.RunningHolderLimit = 90 * time.Minute
-			s.Bot = &mergewindow.BotFacts{Takes: map[int]mergewindow.BotTake{1: row.take, 3: {Take: true}}}
-			h, v := verdictOf(t, mergewindow.Evaluate(s, answer(s, edge{headOf(3), headOf(1)})).Heads, 3)
-			named := slices.Contains(possibleHolders(v.Line), 1)
-			if v.Kind != row.want || named != (row.want == mergewindow.NotJudged) {
-				t.Fatalf("%s: #3 = kind %v, title %q, line %q, names %v; want kind %v, and the line naming #1 %t",
-					row.name, v.Kind, h.Title, v.Line, v.Asked, row.want, row.want == mergewindow.NotJudged)
+			if v.Kind != mergewindow.Free || len(v.Asked) != 0 || slices.Contains(possibleHolders(v.Line), 2) {
+				t.Fatalf("%s: #1 = kind %v, title %q, line %q, names %v; want it free, naming nobody", row.name, v.Kind, h.Title, v.Line, v.Asked)
 			}
 		}
 	})

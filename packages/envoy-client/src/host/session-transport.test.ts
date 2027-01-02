@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, jest, test } from "bun:test";
+import { afterEach, describe, expect, jest, spyOn, test } from "bun:test";
 import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
 import { ENVOY_PRESENCE_PROTOCOL } from "@legion/contracts/envoy-native";
 import { rightsTo } from "../../test/native/hub-bench";
@@ -9,10 +9,11 @@ import { messageFor } from "../errors";
 import type { HostWord, RoleName } from "../native/host";
 import type { RoleHolder } from "../native/mail-options";
 import type { NatsToken } from "../nats-credential";
+import { encodeProjectRecord } from "../project-record";
 import { createNativeRegistry, type NativeRegistry } from "./native-registry";
 import type { RecordRuntime } from "./record-runtime";
 import type { Binding } from "./records";
-import type { NativeSessionPayload } from "./records-native";
+import { movedDebt, type NativeSessionPayload, PATH_LOSS, replacedChain } from "./records-native";
 import { BINDING, T0 } from "./records-test-fixtures";
 import type { SessionGiven, SessionMailOpening } from "./session-mail";
 import {
@@ -22,6 +23,7 @@ import {
   type NewRecord,
   NextWorld,
   news,
+  POST,
   PROTO,
   type Process,
   ProtoWorld,
@@ -34,6 +36,7 @@ import {
   World,
 } from "./session-mail-host-test-fixtures";
 import {
+  COMMAND_NOT_RUN,
   claimedAgainWords,
   HANDLED_ELSEWHERE,
   movingWords,
@@ -123,6 +126,7 @@ class Desk {
   readonly transport: SessionTransport;
   relay: RelayStart | undefined;
   path = "native";
+  place: number | null = null;
   holder = HOLDER;
   readonly epoch = 7n;
   saysHolder: () => RoleHolder = () => ({
@@ -240,7 +244,7 @@ class Desk {
 
   #trade(): NatsToken {
     this.#tokens += 1;
-    this.#held = pathToken(`token-${this.#tokens}`, this.path);
+    this.#held = pathToken(`token-${this.#tokens}`, this.path, "", this.place);
     return this.#held;
   }
 }
@@ -399,7 +403,12 @@ describe("one owner of a session's transport", () => {
     const desk = new Desk(world);
     const opening = Promise.withResolvers<void>();
     const setup = desk.process.setup.bind(desk.process);
+    let isNoted = false;
     desk.process.setup = () => {
+      if (!isNoted) {
+        isNoted = true;
+        return setup();
+      }
       world.store.setOutage("read");
       opening.resolve();
       return setup();
@@ -575,9 +584,10 @@ describe("a session that another one replaces", () => {
     old: Desk,
     {
       save,
+      servers,
       view,
       ...replaces
-    }: Partial<Replacement & Pick<SessionTransportSetup, "save" | "view">> = {},
+    }: Partial<Replacement & Pick<SessionTransportSetup, "save" | "servers" | "view">> = {},
     path = "native",
     world: World = new NextWorld()
   ): Promise<Desk> => {
@@ -586,6 +596,7 @@ describe("a session that another one replaces", () => {
     const setup = {
       replaces: { session: old.transport, roles: [], ...replaces },
       ...(save === undefined ? {} : { save }),
+      ...(servers === undefined ? {} : { servers }),
       ...(view === undefined ? {} : { view }),
     };
     const next = new Desk(world, setup, old.steps);
@@ -796,6 +807,8 @@ describe("a session that another one replaces", () => {
     await next.transport.close();
   });
 
+  const namesOf = (desk: Desk): readonly string[] =>
+    (desk.library.options.start.replaced ?? []).map(({ session }) => session);
   const worldOf = (sessionId: string): World => {
     class OtherWorld extends World {
       override get binding(): Binding {
@@ -863,6 +876,182 @@ describe("a session that another one replaces", () => {
     await next.transport.close();
     await killed.transport.close();
   });
+
+  test.each([
+    { what: "has not run again", hasReturned: false, replaces: ["between-a", SESSION] },
+    { what: "has run again", hasReturned: true, replaces: [] },
+  ])(
+    "a session that Envoy first hears of at a later start names the ones before it only where the last of them has not run again: it $what",
+    async ({ hasReturned, replaces }) => {
+      const first = await open();
+      const left = await replace(first, {}, "no path", worldOf("between-a"));
+      const killed = await replace(left, {}, "no path", worldOf("last"));
+      await killed.transport.close();
+      await left.transport.close();
+      if (hasReturned) {
+        const back = new Desk(left.world);
+        await back.start();
+        expect(back.requests.at(-1)?.replaces).toEqual([SESSION]);
+        await back.transport.close();
+      }
+
+      const next = new Desk(killed.world);
+      await next.start();
+      expect(namesOf(next)).toEqual(replaces);
+      const later = await replace(next, {}, "native", worldOf("later"));
+      expect(namesOf(later)).toEqual(["last", ...replaces]);
+      await later.transport.close();
+    }
+  );
+
+  test.each([
+    { opened: "before the switch and closed again", word: "named" },
+    { opened: "after the switch", word: "left out" },
+  ])(
+    "a session that a second program opened $opened is $word at a later start of the next one",
+    async ({ word }) => {
+      const isBefore = word === "named";
+      const first = await open();
+      const look = async (): Promise<void> => {
+        const second = new Desk(first.world);
+        await second.start();
+        await second.transport.close();
+        await first.world.settle();
+      };
+      if (isBefore) await look();
+      const next = await replace(first, {}, "no path", worldOf("next"));
+      expect(next.requests.at(-1)?.replaces).toEqual([SESSION]);
+      await next.transport.close();
+      if (!isBefore) await look();
+
+      const later = new Desk(next.world);
+      await later.start();
+      expect(namesOf(later)).toEqual(isBefore ? [SESSION] : []);
+      await later.transport.close();
+    }
+  );
+
+  test("a session that two programs left, and that runs again, is left out by both sessions after it", async () => {
+    const first = await open();
+    const second = await open(first.world);
+    const next = await replace(first, {}, "no path", worldOf("next"));
+    const other = await replace(second, {}, "no path", worldOf("other"));
+    await next.transport.close();
+    await other.transport.close();
+    const again = await open(first.world);
+    await again.transport.close();
+
+    for (const { world } of [next, other]) {
+      const later = await open(world);
+      expect(namesOf(later)).toEqual([]);
+      await later.transport.close();
+    }
+  });
+
+  test.each([
+    { went: "nobody", names: [SESSION] },
+    { went: "a person", names: [] },
+  ])(
+    "a session that moves from the relay to the native path names the one before it only where nobody went back: $went did",
+    async ({ went, names }) => {
+      const first = await open();
+      const world = worldOf("next");
+      const read = spyOn(world.earlier, "get");
+      const next = await replace(first, {}, "legacy", world);
+      if (went === "a person") await (await open(first.world)).transport.close();
+      expect(read.mock.calls).toEqual([]);
+      await next.moveTo("native");
+      expect(namesOf(next)).toEqual(names);
+      await next.transport.close();
+    }
+  );
+
+  test("a start on the relay reads no record of an older session", async () => {
+    const first = await open();
+    const next = await replace(first, {}, "legacy", worldOf("next"));
+    await next.transport.close();
+    const read = spyOn(next.world.earlier, "get");
+    const later = new Desk(next.world);
+    later.path = "legacy";
+    await later.start();
+    expect(later.steps).toEqual(["the relay starts"]);
+    expect(read.mock.calls).toEqual([]);
+    await later.transport.close();
+  });
+
+  test("a close that comes while the native path reads the older sessions does not wait for them", async () => {
+    const world = new World();
+    let reads = 0;
+    const desk = new Desk(world, {
+      view: async () => {
+        reads += 1;
+        return reads === 1 ? await desk.runtime.view() : await new Promise(() => undefined);
+      },
+    });
+    await desk.start();
+    expect(reads).toBe(3);
+    let hasClosed = false;
+    void desk.transport.close().then(() => {
+      hasClosed = true;
+    });
+    await world.settle();
+    expect(hasClosed).toBe(true);
+    expect(desk.steps).toEqual([]);
+  });
+
+  test("a session that a program starts again before it follows the switch stays named", async () => {
+    const first = await open();
+    const next = await replace(first, {}, "no path", worldOf("next"));
+    await next.transport.close();
+    const again = await open(first.world);
+    const followed = await replace(again, {}, "no path", next.world);
+    await followed.transport.close();
+
+    const later = await open(next.world);
+    expect(namesOf(later)).toEqual([SESSION]);
+    await later.transport.close();
+  });
+
+  test("a session that a person went back to is left out also by the one after the next", async () => {
+    const first = await open();
+    const between = await replace(first, {}, "no path", worldOf("between"));
+    const back = await open(first.world);
+    const last = await replace(between, {}, "native", worldOf("last"));
+    expect(namesOf(last)).toEqual(["between"]);
+    await last.transport.close();
+    await back.transport.close();
+  });
+
+  test.each([
+    { where: "this release wrote", reads: [SESSION] },
+    { where: "an older release wrote", reads: [] },
+    { where: "a host without a native server wrote", reads: [] },
+  ])(
+    "a switch reads no record of the session that it leaves, and a later start reads $reads from a record that $where",
+    async ({ where, reads }) => {
+      const isOnRelay = where.startsWith("a host");
+      const servers = isOnRelay ? { relay: PATH_SERVERS.relay, native: undefined } : PATH_SERVERS;
+      const first = new Desk(new World(), { servers });
+      await first.start();
+      const world = worldOf("next");
+      const read = spyOn(world.earlier, "get");
+      const asked = (): string[] => read.mock.calls.map(([session]) => session);
+      const save: SessionTransportSetup["save"] = async ({ replaces, ...payload }) => {
+        const older = replaces?.map(({ leftId: _, ...entry }) => entry);
+        const kept = where.startsWith("an older") ? older : replaces;
+        world.seed(named({ ...payload, ...(kept === undefined ? {} : { replaces: kept }) }));
+      };
+      const path = isOnRelay ? "legacy" : "native";
+      const next = await replace(first, { save, servers }, path, world);
+      expect(next.steps).toContain(isOnRelay ? "the relay starts" : "the library starts");
+      expect(asked()).toEqual([]);
+      await next.transport.close();
+
+      const later = await open(world);
+      expect(asked()).toEqual([...reads]);
+      await later.transport.close();
+    }
+  );
 
   test("a claim that Envoy does not answer keeps it open for five seconds", async () => {
     const desk = await open();
@@ -1061,7 +1250,7 @@ describe("a session that another one replaces", () => {
     isSilent = false;
     const second = await start();
     const replaces = [SESSION, "old-a"];
-    expect(new Set(second.requests.at(-1)?.replaces)).toEqual(new Set(replaces));
+    expect(second.requests.at(-1)?.replaces).toEqual(replaces);
     expect(isNamed).toBe(true);
     await second.transport.close();
   });
@@ -1166,6 +1355,21 @@ describe("a role that is taken by force", () => {
     await desk.transport.close();
   });
 
+  test("moves with the epoch of a holder of whom nobody can say whether it runs", async () => {
+    const world = new World();
+    const desk = new Desk(world);
+    desk.saysHolder = () => ({
+      result: "unavailable",
+      retry_after_ms: 120_000,
+      holder_epoch: desk.epoch,
+    });
+    await desk.start();
+    await desk.transport.native()?.takeRole(ROLE);
+    await world.settle();
+    expect([desk.holder, world.read]).toEqual([SESSION, []]);
+    await desk.transport.close();
+  });
+
   test("stays where it is without one, and the agent reads who has it", async () => {
     const world = new World();
     const desk = new Desk(world);
@@ -1251,7 +1455,10 @@ describe("a saved card that another session handled", () => {
     const { native, owed } = await world.view();
     const waits = owed.map(({ identity }) => desk.transport.untilEnded(identity));
     expect(waits).toEqual([expect.any(Promise)]);
-    if (movesBack) await desk.moveTo("native");
+    if (movesBack) {
+      await desk.moveTo("native");
+      desk.library.listStored();
+    }
     expect(world.read).toEqual([]);
     await world.becomeFree();
     expect(world.read).toEqual([`${HANDLED_ELSEWHERE}\n(card) words m-14`]);
@@ -1261,6 +1468,163 @@ describe("a saved card that another session handled", () => {
     expect(native.oldestOpenStoredAt).toEqual(expect.any(Number));
     expect(after.native.oldestOpenStoredAt).toBe(native.oldestOpenStoredAt);
     await desk.transport.close();
+  });
+
+  const ELSEWHERE = { mail: { handled_elsewhere: "yes", origin_project: "ACME" } } as const;
+  const postOf = (id: string) => `${id.slice(2)}${POST.slice(2)}`;
+  const savedOnNative = async (
+    words: (id: string) => string,
+    ...projects: readonly string[]
+  ): Promise<World> => {
+    const world = new World(follows());
+    world.hasQueue = true;
+    world.isBusy = true;
+    const desk = new Desk(world, { deliveryModes: { kind: "known", takes: ["steer"] } });
+    await desk.start();
+    const { host } = desk.library.options;
+    await host.save(news({ projectRecord: encodeProjectRecord({ losses: [], projects }) }));
+    for (let index = 10; index < 15; index += 1) {
+      const id = `m-${index}`;
+      const item = personsMessage(id, words(id), ELSEWHERE, { post: postOf(id) });
+      void host.give({ ...item, answer: () => undefined } as SessionGiven);
+    }
+    await world.settle();
+    await desk.transport.close();
+    return world;
+  };
+  const onRelay = async (world: World): Promise<Desk> => {
+    const desk = new Desk(world);
+    desk.path = "legacy";
+    await desk.start();
+    return desk;
+  };
+
+  test("is taken back by a Stop on the relay, for good", async () => {
+    const world = await savedOnNative((id) => `words ${id}`);
+    const desk = await onRelay(world);
+    const [saved = expect.unreachable()] = (await world.view()).owed;
+    const copyWaits = desk.transport.untilEnded(saved.identity) ?? expect.unreachable();
+    const stopped = await desk.transport.stopUnfinished();
+    expect(stopped?.map(({ delivery, end }) => [delivery.id, end])).toEqual([
+      [postOf("m-14"), "not-known"],
+    ]);
+    await copyWaits;
+    await world.becomeFree();
+    await desk.transport.close();
+    await (await onRelay(world)).transport.close();
+    expect(world.read).toEqual([]);
+    expect((await world.view()).owed).toEqual([]);
+  });
+
+  test.each([
+    { path: "native", project: "ACME", shows: true },
+    { path: "native", project: "SECRET", shows: false },
+    { path: "legacy", project: "ACME", shows: true },
+    { path: "legacy", project: "SECRET", shows: false },
+  ])(
+    "of $project that a /clear brought along shows on the $path path only once the new session's rights are known: $shows",
+    async ({ path, project, shows }) => {
+      const left = await savedOnNative((id) => `words ${id}`, "ACME", "SECRET");
+      const before = await left.view();
+      const world = new World(follows());
+      for (const { identity, debt } of before.owed) {
+        if (debt.kind !== "card" || debt.handledElsewhere === undefined) continue;
+        const handledElsewhere = { ...debt.handledElsewhere, project };
+        const moved = movedDebt({ ...debt, handledElsewhere }, "earlier-a", before.native);
+        const mine = { ...identity, sessionId: SESSION };
+        world.seed({ kind: "owed", payload: { identity: mine, debt: moved } });
+      }
+      const opening = Promise.withResolvers<void>();
+      const desk = new Desk(world, {
+        startRelay: async (given) => {
+          given.connection(true);
+          await opening.promise;
+          return { close: async () => undefined, sendFrame: () => true, onOrder: () => undefined };
+        },
+      });
+      desk.path = path;
+      await desk.start();
+      expect(world.read).toEqual([]);
+      if (path === "native") {
+        const projectRecord = encodeProjectRecord({ losses: [], projects: ["ACME"] });
+        desk.library.listStored();
+        await desk.library.options.host.save(news({ projectRecord }));
+      }
+      opening.resolve();
+      await world.settle();
+      expect(world.read).toEqual(shows ? [expect.stringContaining("words m-14")] : []);
+      expect((await world.view()).owed).toEqual([]);
+      await desk.transport.close();
+    }
+  );
+
+  test.each([
+    { which: "that the session has lost since", before: ["ACME", "SECRET"], shows: false },
+    { which: "that it never had by name", before: ["ACME"], shows: true },
+  ])("of a project $which shows on the relay: $shows", async ({ before, shows }) => {
+    const world = await savedOnNative((id) => `words ${id}`, ...before);
+    const { owed } = await world.view();
+    for (const { identity, debt } of owed) {
+      if (debt.kind !== "card" || debt.handledElsewhere === undefined) continue;
+      const handledElsewhere = { ...debt.handledElsewhere, project: "SECRET" };
+      world.seed({ kind: "owed", payload: { identity, debt: { ...debt, handledElsewhere } } });
+    }
+    world.isBusy = false;
+    const desk = await onRelay(world);
+    expect(world.read).toEqual(shows ? [`${HANDLED_ELSEWHERE}\n(card) words m-14`] : []);
+    expect((await world.view()).owed).toEqual([]);
+    await desk.transport.close();
+  });
+
+  test.each([
+    { when: "at once", dies: false },
+    { when: "after a death between its line and the answer", dies: true },
+  ])(
+    "that is a command tells its sender on the relay that it did not run, $when",
+    async ({ dies }) => {
+      const world = await savedOnNative((id) => `!deploy ${id}`);
+      world.isBusy = false;
+      const neverSaved = new Promise<never>(() => undefined);
+      if (dies)
+        world.holdWrite = (batch) =>
+          batch.some(({ kind, payload }) => kind === "owed" && payload.debt.kind === "answer")
+            ? neverSaved
+            : undefined;
+      let desk = await onRelay(world);
+      expect(world.read).toHaveLength(1);
+      expect(world.posts).toHaveLength(dies ? 0 : 1);
+      world.holdWrite = () => undefined;
+      await desk.transport.close();
+      desk = await onRelay(world);
+      await desk.transport.close();
+      expect(world.read).toEqual([expect.stringContaining("!deploy m-14")]);
+      expect(world.posts).toEqual([
+        { id: postOf("m-14"), result: { body: COMMAND_NOT_RUN, followUp: true } },
+      ]);
+      expect((await world.view()).owed).toEqual([]);
+    }
+  );
+
+  test("an answer that the native path had saved goes out on the relay, once", async () => {
+    const world = new World(follows());
+    const first = new Desk(world);
+    await first.start();
+    world.refusePost = () => new TypeError("fetch failed");
+    const command = personsMessage("m-1", "!deploy");
+    void first.library.options.host.give({ ...command, answer: () => undefined } as SessionGiven);
+    await world.settle();
+    await first.transport.close();
+    expect([world.commands, world.posts]).toEqual([["!deploy"], []]);
+    world.refusePost = () => undefined;
+    for (let start = 0; start < 2; start += 1) {
+      const desk = await onRelay(world);
+      await world.pass(60_000);
+      await desk.transport.close();
+    }
+    expect(world.posts).toEqual([
+      { id: POST, result: { body: "ran !deploy", command_outcome: "ran" } },
+    ]);
+    expect(world.commands).toEqual(["!deploy"]);
   });
 
   test("shows although the store gives no answer as the relay starts and the record of another card is damaged", async () => {
@@ -1373,5 +1737,253 @@ describe("one list of topics for both paths", () => {
       `report ${REMOVED.eventId}`,
     ]);
     await desk.transport.close();
+  });
+});
+
+describe("a session whose way back to the relay no move has led", () => {
+  const MISSING = "may be missing";
+  const told = ({ read }: World): readonly string[] =>
+    read.filter((text) => text.includes(MISSING));
+  const startsOn = async (
+    world: World,
+    path: "native" | "legacy",
+    place: number | null = null
+  ): Promise<Desk> => {
+    const desk = new Desk(world);
+    desk.path = path;
+    desk.place = place;
+    await desk.start();
+    return desk;
+  };
+  const wasOnNative = async (): Promise<World> => {
+    const world = new World();
+    await (await startsOn(world, "native")).transport.close();
+    return world;
+  };
+  const earlier = { session: "old", path: "native", connectedAt: T0, listConfirmedAt: T0 } as const;
+
+  test.each([
+    { number: "the number 0", place: 0, now: 1, atTheNextZero: 1 },
+    { number: "the number 1", place: 1, now: 0, atTheNextZero: 0 },
+    { number: "no number", place: null, now: 0, atTheNextZero: 1 },
+  ])(
+    "reads $now times at $number that messages may be missing, and $atTheNextZero times after a start with 0",
+    async ({ place, now, atTheNextZero }) => {
+      const world = await wasOnNative();
+      await (await startsOn(world, "legacy", place)).transport.close();
+      expect(told(world)).toHaveLength(now);
+      await (await startsOn(world, "legacy", 0)).transport.close();
+      expect(told(world)).toHaveLength(atTheNextZero);
+    }
+  );
+
+  test("reads it in a running program too, and once more after the next stay on native", async () => {
+    const desk = await startsOn(new World(), "native", 0);
+    await desk.moveTo("legacy");
+    expect(told(desk.world)).toEqual([
+      expect.stringMatching(/^.*Messages to this session since .+ Look up in Dispatch/),
+    ]);
+    await desk.moveTo("legacy");
+    expect(told(desk.world)).toHaveLength(1);
+    await desk.moveTo("native");
+    await desk.moveTo("legacy");
+    expect(told(desk.world)).toHaveLength(2);
+    await desk.transport.close();
+  });
+
+  test.each([
+    { stood: "native", to: "legacy", place: 0, lines: 1 },
+    { stood: "native", to: "legacy", place: 1, lines: 1 },
+    { stood: "native", to: "legacy", place: 2, lines: 0 },
+    { stood: "native", to: "legacy", place: 3, lines: 0 },
+    { stood: "relay", to: "native", place: 1, lines: 1 },
+    { stood: "relay", to: "native", place: 3, lines: 0 },
+    { stood: "relay", to: "legacy", place: 1, lines: 0 },
+    { stood: "relay", to: "legacy", place: 0, lines: 0 },
+    { stood: "native", to: "native", place: 1, lines: 0 },
+  ] as const)(
+    "reads $lines times that messages may be missing, where it stood on $stood with the number 2 and $to comes with $place",
+    async ({ stood, to, place, lines }) => {
+      const world = await wasOnNative();
+      world.seed(named({ pathAnswer: { path: stood, place: 2 } }));
+      await (await startsOn(world, to, place)).transport.close();
+      expect((await world.view()).native.pathAnswer).toEqual({
+        path: to === "native" ? "native" : "relay",
+        place,
+      });
+      await (await startsOn(world, to, place)).transport.close();
+      expect(told(world)).toHaveLength(lines);
+    }
+  );
+
+  test("reads it without a time on native with a lower number, where it only ever stood on the relay", async () => {
+    const world = new World();
+    await (await startsOn(world, "legacy", 2)).transport.close();
+    expect(told(world)).toEqual([]);
+    await (await startsOn(world, "native", 1)).transport.close();
+    expect(told(world)).toEqual([
+      expect.stringContaining("Messages to this session may be missing. Look up in Dispatch"),
+    ]);
+  });
+
+  test.each([0, null])(
+    "hears nothing at the next start on the relay, and hears of the next loss after native has opened with the number %p",
+    async (place) => {
+      const world = await wasOnNative();
+      for (const [path, number, lines] of [
+        ["legacy", 0, 1],
+        ["legacy", 0, 1],
+        ["native", place, 1],
+        ["legacy", 0, 2],
+      ] as const) {
+        await (await startsOn(world, path, number)).transport.close();
+        expect(told(world)).toHaveLength(lines);
+      }
+    }
+  );
+
+  test("reads it once the number comes, where the relay stands already", async () => {
+    const world = await wasOnNative();
+    const desk = await startsOn(world, "legacy");
+    expect(told(world)).toEqual([]);
+    desk.place = 0;
+    await desk.moveTo("legacy");
+    expect(told(world)).toHaveLength(1);
+    await desk.transport.close();
+  });
+
+  test.each([
+    { row: "on native", entry: earlier, lines: 1 },
+    { row: "on native once", entry: { ...earlier, path: "relay" }, lines: 1 },
+    {
+      row: "on no known path",
+      entry: { ...earlier, path: "relay", connectedAt: "not-known" },
+      lines: 1,
+    },
+    { row: "only on the relay", entry: { session: "old", path: "relay" }, lines: 0 },
+    {
+      row: "on native, and its mail came here",
+      entry: { ...earlier, answer: { answer: "taken" } },
+      lines: 0,
+    },
+    { row: "on native, and its agent was told", entry: { ...earlier, owesNoLoss: true }, lines: 0 },
+  ] as const)(
+    "reads $lines times of the mail of a session that it replaced and that was $row",
+    async ({ entry, lines }) => {
+      const world = new World(named({ replaces: [entry] }));
+      await (await startsOn(world, "legacy", 0)).transport.close();
+      const words = expect.stringContaining(
+        "Messages to session old, which this one replaced, may be"
+      );
+      expect(told(world)).toEqual(Array(lines).fill(words));
+    }
+  );
+
+  const relayTold = { session: "old", path: "relay", owesNoLoss: true } as const;
+  test.each([
+    {
+      row: "told its agent of a loss at first, and was on native later",
+      left: [relayTold, earlier],
+      lines: 1,
+    },
+    {
+      row: "was on native at first, and told its agent of a loss later",
+      left: [earlier, relayTold],
+      lines: 0,
+    },
+  ] as const)(
+    "reads $lines times of the mail of a session that a person went back to, and that $row",
+    async ({ left: [first, later], lines }) => {
+      const world = new World(named({ replaces: [{ ...first, leftId: "first" }] }));
+      world.seed(named({ returned: ["old"] }));
+      world.seed(named({ replaces: [{ ...later, leftId: "later" }] }));
+      await (await startsOn(world, "legacy", 0)).transport.close();
+      expect(told(world)).toHaveLength(lines);
+    }
+  );
+
+  test.each([
+    { row: "has no record", read: { kind: "absent" }, lines: 0 },
+    { row: "has one that cannot be read", read: { kind: "unavailable", reason: "no" }, lines: 1 },
+  ] as const)(
+    "reads $lines times of the mail of an ended session that it replaced and that $row",
+    async ({ read, lines }) => {
+      const world = new World();
+      const process = world.launch();
+      const { binding, records } = world.openRecord();
+      const recordOf = async () => ({ binding, records: { ...records, read: async () => read } });
+      const desk = new Desk(world, {
+        mail: async () => ({ ...process.setup(), recordOf }),
+        replacedBefore: async () => ["old"],
+      });
+      desk.path = "legacy";
+      desk.place = 0;
+      await desk.start();
+      await desk.transport.close();
+      expect(told(world)).toHaveLength(lines);
+    }
+  );
+
+  test("reads it without a time where its record was lost and names none", async () => {
+    const world = new World(named({ recordLostAt: T0 }));
+    await (await startsOn(world, "legacy", 0)).transport.close();
+    expect(told(world)).toEqual([
+      expect.stringContaining("Messages to this session may be missing. Look up in Dispatch"),
+    ]);
+  });
+
+  test("reads it on native once the number is saved, also where native opened before that", async () => {
+    const isOpen = Promise.withResolvers<void>();
+    const world = new World();
+    const desk = new Desk(world, {
+      async save(payload) {
+        if (payload.pathAnswer?.path === "native") await isOpen.promise;
+        world.seed(named(payload));
+      },
+    });
+    desk.path = "legacy";
+    desk.place = 2;
+    await desk.start();
+    desk.place = 1;
+    await desk.moveTo("native");
+    expect(desk.libraries).toHaveLength(1);
+    expect(told(world)).toEqual([]);
+    isOpen.resolve();
+    await world.settle();
+    expect(told(world)).toHaveLength(1);
+    await desk.transport.close();
+  });
+
+  test("reads it where only a saved list says that it was on native", async () => {
+    const saved = {
+      topics: ["alerts"],
+      leavesOut: [],
+      at: { logId: "log-a", listSeq: "5", write: "a" },
+    };
+    const world = new World(named({ list: saved }));
+    await (await startsOn(world, "legacy", 0)).transport.close();
+    expect(told(world)).toHaveLength(1);
+  });
+
+  test("hears nothing of a session that it replaced where it stood on the relay before", async () => {
+    const pathAnswer = { path: "relay", place: 3 } as const;
+    const world = new World(named({ pathAnswer, replaces: [earlier] }));
+    await (await startsOn(world, "legacy", 0)).transport.close();
+    expect(told(world)).toEqual([]);
+  });
+
+  test("leaves the word to the session that replaces it, where it ends before the line shows", async () => {
+    const world = await wasOnNative();
+    expect(replacedChain(await world.view(), "relay")[0]?.owesNoLoss).toBeUndefined();
+    world.seed(
+      named({
+        pathAnswer: { path: "relay", place: 0 },
+        notices: [{ id: `${PATH_LOSS}a`, text: MISSING }],
+      })
+    );
+    expect(replacedChain(await world.view(), "relay")[0]?.owesNoLoss).toBeUndefined();
+    await (await startsOn(world, "legacy", 0)).transport.close();
+    expect(told(world)).toHaveLength(1);
+    expect(replacedChain(await world.view(), "relay")[0]?.owesNoLoss).toBe(true);
   });
 });

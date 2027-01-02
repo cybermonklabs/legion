@@ -55,7 +55,7 @@ func TestADocumentWhoseBlockPointerBreaksARuleIsRefusedOnEachRouteThatReadsIt(t 
 		{method: http.MethodPost, path: "artifacts/" + f.projectNotes.ID + "/comments", body: map[string]any{"body": "On it.", "anchor": projectNotes}},
 		{method: http.MethodPost, path: "artifacts/" + f.projectNotes.ID + "/asks", body: map[string]any{"question": "Why?", "anchor": projectNotes}},
 		{method: http.MethodPatch, path: "asks/" + f.askID, body: map[string]any{"question": "Which one now?"}},
-		{method: http.MethodPatch, path: "comments/" + patched, body: map[string]any{"body": "Edited."}},
+		{method: http.MethodPatch, path: "comments/" + patched, body: map[string]any{"body": "Edited.", "words_revision": nil}},
 		{method: http.MethodPut, path: "comments/" + saved + "/body", body: map[string]any{"body": "Saved."}, ifMatch: etag},
 		{method: http.MethodDelete, path: "comments/" + deleted},
 	} {

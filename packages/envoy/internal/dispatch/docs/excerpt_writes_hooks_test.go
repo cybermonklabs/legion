@@ -204,7 +204,7 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 
 		if _, err := database.Pool.Exec(ctx, `
 			insert into refs_forms_owed (kind, id) values ('artifact', $1::uuid)
-			on conflict (kind, id) do update set enqueued_at = now()
+			on conflict on constraint refs_forms_owed_pkey do update set enqueued_at = now()
 		`, doc); err != nil {
 			t.Fatalf("%s: owe document to forms queue: %v", order.name, err)
 		}

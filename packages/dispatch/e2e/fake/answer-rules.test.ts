@@ -3,7 +3,7 @@ import { connect } from "node:net";
 import { JSON_REQUEST_MAX_BYTES } from "@legion/contracts/dispatch-api-constants";
 
 import { ruleOf } from "./answer-rules";
-import { answers, type Endpoint } from "./endpoint";
+import { answers, type Endpoint, refusal } from "./endpoint";
 import { mediaTypeKey, mountedRoute, OWN_BODY_LIMITS, V1_UNKEYED_WRITES } from "./request-keys";
 import type { Scenario } from "./scenarios/scenario";
 import { shellScenario } from "./scenarios/shell";
@@ -293,6 +293,45 @@ test("a refusal under /api/v2 is a problem, as Dispatch writes it", async () => 
     status: 503,
     title: "Service Unavailable",
     type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#overloaded",
+  });
+});
+
+test("an endpoint's own refusal is a problem under /api/v2 and keeps its two members under /api/v1", async () => {
+  const refused = async (path: string) => {
+    const running = fake(
+      scenarioWith({
+        answer: () => refusal("INVALID_QUERY", "limit must be a number", 400),
+        method: "GET",
+        path,
+      })
+    );
+    const response = await fetch(`${running.url}${path}`);
+    return {
+      body: await response.json(),
+      report: await report(running),
+      status: response.status,
+      type: response.headers.get("content-type"),
+    };
+  };
+
+  expect(await refused("/api/v2/me/inbox")).toMatchObject({
+    body: {
+      code: "INVALID_QUERY",
+      detail: "limit must be a number",
+      error: "limit must be a number",
+      status: 400,
+      title: "Bad Request",
+      type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#invalid_query",
+    },
+    report: { checked: 1, offContract: [] },
+    status: 400,
+    type: "application/problem+json",
+  });
+  expect(await refused("/api/v1/me/answers")).toEqual({
+    body: { code: "INVALID_QUERY", error: "limit must be a number" },
+    report: expect.objectContaining({ checked: 1, offContract: [] }),
+    status: 400,
+    type: "application/json",
   });
 });
 

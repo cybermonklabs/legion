@@ -624,7 +624,7 @@ func TestStoredOrderAcceptWithABrowserEditBetweenItsOperations(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	service.addConnection(artifactID, 1, storedOrderBob)
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		if err := service.AcceptSuggestion(ctx, artifactID, "", "s1", "Primary", alice); err != nil {
+		if _, err := service.AcceptSuggestion(ctx, artifactID, "", "s1", "Primary", alice); err != nil {
 			return fmt.Errorf("accept: %w", err)
 		}
 		editAsPeer(t, service, artifactID, replaceRun("Second.", "Second, bob."))
@@ -729,7 +729,7 @@ func (s *soakStore) AppendUpdateTx(ctx context.Context, tx pgx.Tx, room string, 
 func (s *Service) unstoredRoomUpdates(room string) int {
 	state := s.room(room)
 	state.mu.Lock()
-	unstored := state.pendingUpdates
+	unstored := int(state.pendingUpdates.Load())
 	state.mu.Unlock()
 	unstored += int(state.durableAppends.Load())
 	if live := s.srv.GetDoc(room); live != nil {

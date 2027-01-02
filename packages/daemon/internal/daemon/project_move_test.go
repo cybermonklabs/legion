@@ -600,7 +600,7 @@ func TestAProjectMovesToAnotherClusterAndBack(t *testing.T) {
 			wakes := m.restartOn(t, first, rd, true)
 			m.checkStarts(t, first, rd, wakes)
 		}},
-		{"a restart on the same configuration during an unfinished release starts the stopped claims and adopts the pods it had not reached", m.restartDuringRelease},
+		{"a restart on the same configuration during an unfinished release goes on with it, and the start after its finish starts each claim once", m.restartDuringRelease},
 		{"the control: a hand deletion with no release, then a restart on the second cluster's configuration, is charged and loses the work", m.handDeletion},
 	}
 	for _, step := range steps {
@@ -739,50 +739,84 @@ func (m *projectMove) restartDuringRelease(t *testing.T) {
 		t.Fatalf("the unfinished release had stopped %v and left running %v, want claims of both", stopped, unreached)
 	}
 	running, _ := r.readRelease()
+	created := len(r.aimed().createdNames())
 	r.restart()
-	testwait.Receive(t, "the interrupted project release command to exit", done)
-	ended, _ := r.readRelease()
-	if ended.ID != running.ID || ended.EndedBy != store.ProjectReleaseEndedByBoot || ended.FinishedAt != nil {
-		t.Errorf("the unfinished release reads %+v after the restart, want release %d ended by a boot before it finished", ended, running.ID)
-	}
 	defer func() {
 		if t.Failed() {
 			now := m.claimsNow()
-			for _, token := range stopped {
-				t.Logf("stopped %s: before %+v, now %+v", token, rd.before[token], now[token])
-			}
-			for token, was := range unreached {
-				t.Logf("unreached %s: before the restart %+v, now %+v", token, was, now[token])
+			for _, token := range rd.stopped {
+				t.Logf("%s: before %+v, now %+v", token, rd.before[token], now[token])
 			}
 		}
 	}()
-	moveEventually(t, "the claims the unfinished release stopped running again, and the pods it had not reached adopted", func() bool {
-		now := m.claimsNow()
-		for token, was := range unreached {
-			if c := now[token]; !idleRigRunningWord(c.state) || c.pod != was.pod {
-				return false
+	moveEventually(t, "the restarted daemon's release holding the two pods for its bound", func() bool {
+		armed := 0
+		for _, when := range m.boundClock.Armed() {
+			if when.Equal(running.BoundAt) {
+				armed++
 			}
 		}
-		for _, token := range stopped {
-			c := now[token]
-			if !idleRigRunningWord(c.state) || c.registered <= rd.before[token].registered {
-				return false
-			}
-		}
-		return true
+		return armed == 2
 	})
+	carried, _ := r.readRelease()
+	if carried.ID != running.ID || !carried.BoundAt.Equal(running.BoundAt) || carried.EndedAt != nil || carried.FinishedAt != nil {
+		t.Fatalf("the release reads %+v after the restart, want release %d still running to its bound %s", carried, running.ID, running.BoundAt)
+	}
 	now = m.claimsNow()
+	for _, token := range stopped {
+		if c := now[token]; c.state != string(api.ClaimQueued) || !c.releaseStopped || c.registered != rd.before[token].registered {
+			t.Errorf("the claim %s, which the release had stopped, reads %+v after the restart, want it stopped by the release until that finishes", token, c)
+		}
+	}
 	for token, was := range unreached {
-		if c := now[token]; c.registered != was.registered || c.session != was.session {
+		if c := now[token]; c.pod != was.pod || c.registered != was.registered || c.session != was.session {
 			t.Errorf("the claim %s of a pod the release had not reached reads %+v after the restart, want the process it had adopted, %+v", token, c, was)
 		}
 	}
-	for _, token := range stopped {
-		if now[token].session != rd.before[token].session {
-			t.Errorf("the stopped claim %s runs on session %q, want %q", token, now[token].session, rd.before[token].session)
+	if got := len(r.aimed().createdNames()); got != created {
+		t.Errorf("the cluster's Sandboxes were made %d times by the restarted daemon's release, want the %d before the restart", got, created)
+	}
+
+	m.boundClock.Set(running.BoundAt)
+	moveEventually(t, "the restarted daemon's release finished", func() bool {
+		release, ok := r.releaseNow()
+		return ok && release.ID == running.ID && release.FinishedAt != nil
+	})
+	followed := testwait.Receive(t, "the end of the project release command that the restart interrupted", done)
+	if followed.command.code == 0 && (followed.release.ID != running.ID || followed.release.FinishedAt == nil) {
+		t.Errorf("the project release command that the restart interrupted exited 0 with %+v, want release %d finished", followed.release, running.ID)
+	}
+	finished, _ := r.readRelease()
+	if finished.Result.Failure != "" || len(finished.Result.Claims) != len(rd.stopped) {
+		t.Errorf("the restarted daemon's release finished with %+v, want it whole with the %d claims it stopped", finished.Result, len(rd.stopped))
+	}
+	for _, line := range finished.Result.Sandboxes {
+		if line.Outcome != api.ReleaseDeleted || line.Reason != "" {
+			t.Errorf("the restarted daemon's release finished with the line %s, want the Sandbox deleted", lineJSON(line))
 		}
 	}
-	m.checkNoCharge(t, rd.before, "the restart during the unfinished release")
+	for _, line := range finished.Result.Claims {
+		if line.Ended != api.ReleasedClaimStopped || !line.BootStarts {
+			t.Errorf("the restarted daemon's release finished with the claim line %+v, want the claim stopped by the release and started again", line)
+		}
+	}
+	r.restart()
+	moveEventually(t, "each claim the release stopped, before or after the restart, running again with its start settled", func() bool {
+		now := m.claimsNow()
+		for _, token := range rd.stopped {
+			if c := now[token]; !idleRigRunningWord(c.state) || c.registered <= rd.before[token].registered {
+				return false
+			}
+		}
+		return m.unheldProcesses(t, rd.stopped) == "" && m.unsettledStarts(t) == ""
+	})
+	now = m.claimsNow()
+	for _, token := range rd.stopped {
+		if c, was := now[token], rd.before[token]; c.registered != was.registered+1 || was.session != "" && c.session != was.session {
+			t.Errorf("the claim %s reads %+v after the release, want it started once on the session of %+v", token, c, was)
+		}
+	}
+	m.checkNoCharge(t, rd.before, "the release a restart interrupted")
 }
 
 func (m *projectMove) handDeletion(t *testing.T) {

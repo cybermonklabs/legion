@@ -34,28 +34,16 @@ type releasePassEnv struct {
 	Events               *events.Broker
 	WebDistDir           string
 	DashboardTimeout     time.Duration
-	FailOnPruneError     bool
 }
 
-const (
-	movedPostsCopyReleasePass = iota
-	movedPostWritersReleasePass
-	workflowStepOrderReleasePass
-	workflowTaskAttemptKeysReleasePass
-	personNodesReleasePass
-	parentStatusReleasePass
-	projectOwnersReleasePass
-	dashboardReleasePass
-)
-
 var releasePasses = [...]releasePass{
-	movedPostsCopyReleasePass: {
+	{
 		Name: readiness.PassMovedPostsCopy,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			return copyMovedPosts(ctx, env.Database)
 		},
 	},
-	movedPostWritersReleasePass: {
+	{
 		Name: readiness.PassMovedPostWritersCopy,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			done, err := store.CopyMovedPostWriters(ctx, env.Database.Pool)
@@ -75,19 +63,19 @@ var releasePasses = [...]releasePass{
 			return nil
 		},
 	},
-	workflowStepOrderReleasePass: {
+	{
 		Name: readiness.PassWorkflowStepOrderFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			return env.Database.FillWorkflowStepOrder(ctx)
 		},
 	},
-	workflowTaskAttemptKeysReleasePass: {
+	{
 		Name: readiness.PassWorkflowTaskAttemptKeysFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			return env.Database.FillWorkflowTaskAttemptKeys(ctx)
 		},
 	},
-	personNodesReleasePass: {
+	{
 		Name: readiness.PassPersonNodesFill,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			ended, err := readiness.PassEnded(ctx, env.Database.Pool, readiness.PassPersonNodesFill)
@@ -106,7 +94,7 @@ var releasePasses = [...]releasePass{
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassPersonNodesFill, env.Build)
 		},
 	},
-	parentStatusReleasePass: {
+	{
 		Name: readiness.PassParentStatusRepair,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			if !env.ParentStatusDeps.ParentStatusRule.On() {
@@ -118,13 +106,13 @@ var releasePasses = [...]releasePass{
 			return readiness.RecordPassReceipt(ctx, env.Database.Pool, readiness.PassParentStatusRepair, env.Build)
 		},
 	},
-	projectOwnersReleasePass: {
+	{
 		Name: readiness.PassProjectOwners,
 		Run: func(ctx context.Context, env releasePassEnv) error {
 			return projectowners.EnsureProjectOwners(poolguard.WithTransactionTracking(ctx), env.Database.Pool, env.ProjectOwnerFallback, giveOwnerlessProject(env.Events))
 		},
 	},
-	dashboardReleasePass: {
+	{
 		Name: readiness.PassDashboardAssets,
 		Run:  runReleaseDashboard,
 	},
@@ -147,11 +135,7 @@ func runReleaseDashboard(ctx context.Context, env releasePassEnv) error {
 
 	pruned, err := dashboard.Prune(ctx, pool)
 	if err != nil {
-		if env.FailOnPruneError {
-			return fmt.Errorf("prune dashboard builds: %w", err)
-		}
-		slog.Error("dispatch: prune dashboard builds", "error", err)
-		return nil
+		return fmt.Errorf("prune dashboard builds: %w", err)
 	}
 	slog.Info("dispatch: pruned dashboard builds", "builds", pruned.Builds, "assets", pruned.Assets)
 	return nil

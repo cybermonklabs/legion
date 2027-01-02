@@ -11,6 +11,7 @@ import { coordsOutsideFolds } from "./outliner-folds";
 import { activateOnTouch, documentQuoteRange } from "./quote-selection";
 import { createRecordMark, placementOf, removeRecordMark } from "./record-mark-retype";
 import { oneRun, quoteOf, selectedText, severalCells, type TextRanges } from "./selected-text";
+import { frozenTableSelection } from "./table-frame-protection";
 
 const actionBarKey = new PluginKey("dispatch-action-bar");
 const MARGIN = 12;
@@ -186,7 +187,13 @@ class ActionBarController {
     if (anchor !== null) positionBar(this.bar, this.view, anchor);
   });
 
+  private readonly onTableViewChange = () => this.update(this.view);
+
   private readonly handleSelectionChange = () => {
+    if (frozenTableSelection(this.view)) {
+      this.hideBar();
+      return;
+    }
     if (this.quoteButton !== undefined) {
       if (this.isTouchSelection()) {
         this.selectionChangedAt = Date.now();
@@ -216,7 +223,16 @@ class ActionBarController {
   private readonly handlePointerDown = (event: PointerEvent) => {
     this.lastPointerType = event.pointerType;
     this.pointerDown = true;
-    if (this.isTouchSelection()) this.hideBar();
+    if (this.isTouchSelection()) {
+      this.hideBar();
+    } else if (
+      event.button === 0 &&
+      this.view.editable &&
+      event.target instanceof Element &&
+      this.view.dom.contains(event.target.closest("td, th"))
+    ) {
+      this.bar.style.pointerEvents = "none";
+    }
   };
 
   private readonly handleMouseDown = (event: MouseEvent) => {
@@ -234,6 +250,10 @@ class ActionBarController {
     if (!this.pointerDown) return;
     this.pointerDown = false;
     if (this.isTouchSelection()) this.scheduleTouchBar();
+  };
+
+  private readonly restoreBarPointerEvents = () => {
+    if (this.bar.style.pointerEvents === "none") this.bar.style.pointerEvents = "";
   };
 
   private readonly handleEditorFocusIn = () => {
@@ -270,6 +290,9 @@ class ActionBarController {
 
     document.addEventListener("selectionchange", this.handleSelectionChange);
     document.addEventListener("pointerup", this.handlePointerUp);
+    document.addEventListener("mouseup", this.restoreBarPointerEvents);
+    document.addEventListener("pointercancel", this.restoreBarPointerEvents);
+    window.addEventListener("blur", this.restoreBarPointerEvents);
     document.addEventListener("touchend", this.handlePointerUp);
     document.addEventListener("touchcancel", this.handlePointerUp);
     view.dom.addEventListener("pointerdown", this.handlePointerDown);
@@ -277,6 +300,7 @@ class ActionBarController {
     view.dom.addEventListener("touchstart", this.handleTouchStart);
     view.dom.addEventListener("focusin", this.handleEditorFocusIn);
     view.dom.addEventListener("focusout", this.handleEditorFocusOut);
+    view.dom.addEventListener("proof-table-view-change", this.onTableViewChange);
     window.addEventListener("scroll", this.handleScroll, true);
     window.addEventListener("resize", this.handleScroll);
   }
@@ -285,8 +309,12 @@ class ActionBarController {
     this.positionRead.cancel();
     this.destroyed = true;
     if (controllers.get(this.view) === this) controllers.delete(this.view);
+    this.view.dom.removeEventListener("proof-table-view-change", this.onTableViewChange);
     document.removeEventListener("selectionchange", this.handleSelectionChange);
     document.removeEventListener("pointerup", this.handlePointerUp);
+    document.removeEventListener("mouseup", this.restoreBarPointerEvents);
+    document.removeEventListener("pointercancel", this.restoreBarPointerEvents);
+    window.removeEventListener("blur", this.restoreBarPointerEvents);
     document.removeEventListener("touchend", this.handlePointerUp);
     document.removeEventListener("touchcancel", this.handlePointerUp);
     this.view.dom.removeEventListener("pointerdown", this.handlePointerDown);
@@ -302,6 +330,12 @@ class ActionBarController {
 
   update(view: EditorView): void {
     this.view = view;
+    if (frozenTableSelection(view)) {
+      this.lastRange = null;
+      this.lastQuote = undefined;
+      this.hideBar();
+      return;
+    }
     const access = accessOf(view);
     const range = selectedText(view.state);
     const quote = this.quoteButton === undefined ? undefined : documentQuoteRange(view.dom);
@@ -397,7 +431,7 @@ class ActionBarController {
   }
 
   act(kind: BarActionKind, range: TextRanges | null): boolean {
-    if (!isRangeValid(this.view, range)) return false;
+    if (frozenTableSelection(this.view) || !isRangeValid(this.view, range)) return false;
     if (kind === "suggest" && severalCells(this.view.state)) return false;
     if (kind === "define") {
       const onDefine = this.options.onDefine;

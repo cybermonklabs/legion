@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `pull_request_heads` no longer repeats which issues claim a pull request. `pull_request_items` holds them. `pull_request_heads` loses `item_claim_issue_keys`, `item_claims_unread`, `item_own_claimed`, `item_words_unread` and the index `pull_request_heads_search_keys`.
+time: 2027-01-02T07:50:00Z
+custom:
+  Issue: INFRA-10506

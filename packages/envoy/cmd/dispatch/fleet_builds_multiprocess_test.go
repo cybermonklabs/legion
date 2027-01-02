@@ -149,7 +149,13 @@ func requireAnnouncedBuildLists(t *testing.T, database *store.Store, commits ...
 	}
 	want := refs.TupleKinds()
 	emits := []string{"step.recorded", "plan.recorded", "milestone.recorded"}
-	fields := []string{"handoff.recorded:waits_for", "result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran"}
+	fields := []string{
+		"handoff.recorded:waits_for",
+		"milestone.recorded:expected_change",
+		"milestone.recorded:status_change",
+		"result.recorded:request_id", "result.recorded:attempt_id", "result.recorded:ran",
+		"comment.created:check_in_report", "comment.edited:check_in_report", "comment.resolved:check_in_report", "comment.deleted:check_in_report",
+	}
 	for i, row := range read {
 		if row.commit != commits[i] {
 			t.Errorf("announcement %d names the commit %s, want %s", i, row.commit, commits[i])
@@ -347,9 +353,9 @@ func TestDashboardRestartOnTheSameBuildWritesNoAssetBytes(t *testing.T) {
 	database := pair.databaseURL(t)
 	_, natsURL := multiprocessNATS(t)
 	build := writeDashboardBuild(t, "a")
-	first := startOnBuild(t, database, natsURL, build)
-	if !first.loggedLine(logLine("dispatch: published dashboard assets", "assets", strconv.Itoa(len(build.assets)), "written", strconv.Itoa(len(build.assets)))) {
-		t.Fatalf("the first boot did not write every one of the build's %d files:\n%s", len(build.assets), first.Output.String())
+	env := map[string]string{"DATABASE_URL": database, "DISPATCH_WEB_DIST": build.dir}
+	if first := releaseResult(t, env, 0, "", "migrate"); !logLine("dispatch: published dashboard assets", "assets", strconv.Itoa(len(build.assets)), "written", strconv.Itoa(len(build.assets))).in(first) {
+		t.Fatalf("the first migrate did not write every one of the build's %d files:\n%s", len(build.assets), first)
 	}
 	assetRows := func() string {
 		var rows string
@@ -366,22 +372,19 @@ func TestDashboardRestartOnTheSameBuildWritesNoAssetBytes(t *testing.T) {
 		return at
 	}
 	rowsBefore, startedBefore := assetRows(), lastStarted()
-	first.Terminate(t)
-	first.WaitExit(t, "SIGTERM")
 
-	restarted := startOnBuild(t, database, natsURL, build)
-
-	if !restarted.loggedLine(logLine("dispatch: published dashboard assets", "assets", strconv.Itoa(len(build.assets)), "written", "0")) {
-		t.Errorf("the restart wrote asset bytes, want none:\n%s", restarted.Output.String())
+	if second := releaseResult(t, env, 0, "", "migrate"); !logLine("dispatch: published dashboard assets", "assets", strconv.Itoa(len(build.assets)), "written", "0").in(second) {
+		t.Errorf("the second migrate wrote asset bytes, want none:\n%s", second)
 	}
 	if rowsAfter := assetRows(); rowsAfter != rowsBefore {
-		t.Errorf("the restart changed asset rows: before %s, after %s", rowsBefore, rowsAfter)
+		t.Errorf("the second migrate changed asset rows: before %s, after %s", rowsBefore, rowsAfter)
 	}
 	if startedAfter := lastStarted(); !startedAfter.After(startedBefore) {
-		t.Errorf("the build's last start is %s after the restart, want later than %s", startedAfter, startedBefore)
+		t.Errorf("the build's last start is %s after the second migrate, want later than %s", startedAfter, startedBefore)
 	}
+	process := startOnBuild(t, database, natsURL, build)
 	for path, content := range build.assets {
-		if err := getAsset(http.DefaultClient, restarted, path, content); err != nil {
+		if err := getAsset(http.DefaultClient, process, path, content); err != nil {
 			t.Error(err)
 		}
 	}

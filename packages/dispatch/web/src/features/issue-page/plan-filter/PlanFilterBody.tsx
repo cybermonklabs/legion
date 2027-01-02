@@ -97,14 +97,11 @@ export function PlanFilterBody({
 }): ReactNode {
   const [steps, setSteps] = useState(false);
   const { artifacts } = tree;
-  // The whole plan's tasks by id, each as the plan hands it over first.
   const tasks = useMemo(() => {
     const held = new Map<string, TreeNode>();
     for (const node of plan) if (!held.has(node.id)) held.set(node.id, node);
     return held;
   }, [plan]);
-  // The documents the plan's tasks are blocks of, and each one's blocks in the order it is
-  // gives them. The plan document's blocks also give each task its estimate (`planTaskRows`).
   const documentIds = useMemo(() => taskDocumentIds(plan, artifacts), [artifacts, plan]);
   const written = useQueries({
     combine: blocksOf,
@@ -129,9 +126,6 @@ export function PlanFilterBody({
       })
     );
   }, [artifacts, documentIds, issue, plan, planId, written]);
-  // The view's tasks by id, each as the view gives it and once, as the order holds it: the rows
-  // drawn are those holding one of them, and none until the reads have answered, or until only
-  // the steps read stands failed or is read again (`slots/view-plan.tsx`).
   const drawsRows =
     reads.state === "answered" ||
     reads.state === "runs-again" ||
@@ -357,6 +351,7 @@ export function PlanFilterBody({
             <Timeline
               holdsEscape={tree.holdsEscape}
               issueKey={issue.key}
+              nodeOf={nodeOfRow}
               onFocusRow={focusRow}
               order={order}
             />
@@ -379,6 +374,7 @@ export function PlanFilterBody({
           holdsEscape={tree.holdsEscape}
           issueKey={issue.key}
           land={landOn}
+          nodeOf={nodeOfRow}
           onFocusRow={focusRow}
           onLand={land}
           only={only}

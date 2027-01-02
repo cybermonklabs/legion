@@ -211,9 +211,14 @@ func newProjectReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 	c := newProjectCall(cmd, stdout, stderr)
 	bound := c.flags.Duration("bound", 0, "how long the release waits for a role in a turn or reporting background work before it stops the pod's roles, which cuts the turn; a started agent's unfinished task holds its pod past it (default the daemon's pod_update_grace_minutes)")
 	wait := c.flags.Duration("wait", 0, "how long the whole command may take before it ends: once the daemon answered, saying the release goes on, and before that, saying it may not have started or, for a dry run, that it records and starts nothing (default the release's bound plus 30m once the daemon answers, and --bound plus 30m — 30m with no --bound — before the daemon answers and for a dry run)")
+	pause := c.flags.Int64("pause", 0, "release only if this is the operator's open pause: its id, which legion project pause prints; otherwise nothing is released. The project stays paused after the release, until legion project resume (without --pause, the release reads no pause)")
 	dryRun := c.flags.Bool("dry-run", false, "print what a release would do from the reads now, without the settle of replacement records: read no workspace, and stop and delete nothing")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
-		return runProjectRelease(ctx, c.operatorCall, *bound, *wait, *dryRun, *c.asJSON)
+		request := api.ProjectReleaseRequest{DryRun: *dryRun}
+		if c.flags.Changed("pause") {
+			request.Pause = pause
+		}
+		return runProjectRelease(ctx, c.operatorCall, request, *bound, *wait, *c.asJSON)
 	})
 	return cmd
 }
@@ -228,12 +233,15 @@ const releaseMayNotHaveStarted = "the release may not have started. Run this com
 
 const releaseDryRunStartsNothing = "a dry run records and starts nothing"
 
-func runProjectRelease(ctx context.Context, c *operatorCall, bound, wait time.Duration, dryRun, asJSON bool) int {
+func runProjectRelease(ctx context.Context, c *operatorCall, request api.ProjectReleaseRequest, bound, wait time.Duration, asJSON bool) int {
 	if code, ok := c.check("operator-token-file"); !ok {
 		return code
 	}
 	if bound < 0 || wait < 0 {
 		return clicmd.Refuse(c.cmd, "--bound and --wait must not be negative")
+	}
+	if request.Pause != nil && *request.Pause <= 0 {
+		return clicmd.Refuse(c.cmd, "--pause must be the id of a pause, a positive number")
 	}
 	op, ok := c.connect()
 	if !ok {
@@ -241,14 +249,13 @@ func runProjectRelease(ctx context.Context, c *operatorCall, bound, wait time.Du
 	}
 	began := time.Now()
 	c.until = waitUntil(began, wait, bound)
-	request := api.ProjectReleaseRequest{DryRun: dryRun}
 	if bound > 0 {
 		request.Bound = bound.String()
 	}
 	release, answer, cut, ok := releaseRequest(ctx, c, op, http.MethodPost, request)
 	if cut {
 		ended := releaseMayNotHaveStarted
-		if dryRun {
+		if request.DryRun {
 			ended = releaseDryRunStartsNothing
 		}
 		fmt.Fprintf(c.stderr, "%s: %s %s was not answered before the command's wait of %s ended; %s\n",
@@ -261,7 +268,7 @@ func runProjectRelease(ctx context.Context, c *operatorCall, bound, wait time.Du
 	if release.DryRun {
 		return printProjectRelease(c, release, answer, asJSON)
 	}
-	if dryRun {
+	if request.DryRun {
 		fmt.Fprintf(c.stderr, "%s: the daemon already ran release %d in this process, so it answered the dry run with that release; it is read as the release it is\n",
 			c.name(), release.ID)
 	}
@@ -416,9 +423,9 @@ func releasedClaimLine(line api.ReleasedClaim, dryRun bool) string {
 	words := []string{"claim", string(line.Token), orNone(line.Issue), string(line.Role), orNone(line.Session), orNone(string(line.Ended))}
 	switch {
 	case line.BootStarts && dryRun:
-		words = append(words, "(the next boot would start it)")
+		words = append(words, "(the next boot would start it, in a paused project only after the resume)")
 	case line.BootStarts:
-		words = append(words, "(the next boot starts it)")
+		words = append(words, "(the next boot starts it, in a paused project only after the resume)")
 	case line.Ended != "":
 		words = append(words, "(the next boot does not start it)")
 	}

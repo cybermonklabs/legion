@@ -173,7 +173,30 @@ func timedStatement(sql string) string {
 	return `select clock_timestamp(), * from (` + sql + ` offset 0) as taken`
 }
 
+func LockClickHouseMigration() Take {
+	return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
+}
+
+// LockGitHubGraphQLSlot takes installation's key of the GraphQL lane bulk names, for the session
+// of that lane's connection it is taken on.
+func LockGitHubGraphQLSlot(installation int64, bulk bool) Take {
+	return take(&GitHubGraphQLSlot, Exclusive, Session, strconv.FormatInt(installation, 10)+":"+strconv.FormatBool(bulk), installation, bulk)
+}
+
+func LockMachineLoginApprovals(email string, mode Mode) Take {
+	return take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
+}
+
 func LockMigration() Take { return take(&Migration, Tried, Session, "", MigrationKey) }
+
+func LockMigrationRun() Take {
+	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
+}
+
+func LockWorkflowTaskAttemptKeysFill() Take {
+	return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
+}
+
 func LockSessionOwners(logins []string) Take {
 	t := take(&SessionOwner, Exclusive, Transaction, "", logins)
 	t.keys = logins
@@ -195,8 +218,9 @@ func LockAccessGroupName(name string) Take {
 	return TakeOf(&AccessGroupName, Exclusive, Transaction, name)
 }
 
-func LockDeploymentIssueDependencies(mode Mode) Take {
-	return take(&DeploymentIssueDependencies, mode, Transaction, "")
+// LockMilestoneWaits serializes changes to the milestone wait graph.
+func LockMilestoneWaits() Take {
+	return take(&MilestoneWaits, Exclusive, Transaction, "")
 }
 
 // LockDependencyTree takes the lock of the issue tree whose root is the issue root in mode,
@@ -272,6 +296,12 @@ func TryProjectCopies(project string) Take {
 
 func LockDocumentRoom(room string, mode Mode, scope Scope) Take {
 	return TakeOf(&DocumentRoom, mode, scope, room)
+}
+
+// TryDocumentWords tries the lock of a document's rows in document_words until the transaction it
+// is sent in ends. Only the trigger of a removed version waits for that lock.
+func TryDocumentWords(artifactID string) Take {
+	return take(&DocumentWords, Tried, Transaction, artifactID, DocumentWordsNamespace, artifactID)
 }
 
 func LockDutyLease(lease string) Take {
@@ -409,6 +439,10 @@ func LockMeaningGraphBuilds() Take {
 	return take(&MeaningGraphBuilds, Shared, Session, "", MeaningGraphBuildsKey)
 }
 
+// LockGitHubSnippetCache takes the lock of the snippet cache's publication, of the deletion of a
+// name's files when the name passes to another repository, and of the cache's prune.
+func LockGitHubSnippetCache() Take { return take(&GitHubSnippetCache, Exclusive, Transaction, "") }
+
 // LockMergeBotStagingStart takes the lock of the start of repo's merge bot staging.
 func LockMergeBotStagingStart(repo string) Take {
 	return TakeOf(&MergeBotStagingStart, Exclusive, Transaction, repo)
@@ -519,12 +553,6 @@ func TrySessionFirstUses() Take {
 
 // TrySearchUpkeepRecount tries the key of the search upkeep's recount, for its transaction.
 func TrySearchUpkeepRecount() Take { return take(&SearchUpkeepRecount, Tried, Transaction, "") }
-
-// LockLegionFenceActivation takes the Legion fence's activation lock shared, as a raise does before
-// it reads the registry for a process of a build that does not check the fence.
-func LockLegionFenceActivation() Take {
-	return take(&LegionFenceActivation, Shared, Transaction, "", FenceActivationNamespace, FenceActivationKey)
-}
 
 // LockLegionFenceGate takes project's Legion fence gate exclusive, as a raise of its fence does.
 func LockLegionFenceGate(project string) Take {

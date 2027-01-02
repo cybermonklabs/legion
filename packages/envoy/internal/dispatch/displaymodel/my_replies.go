@@ -6,7 +6,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-type MyReplyRow struct {
+// MyReplyRowFields is the thread data shared by the v1 and v2 replies.
+type MyReplyRowFields struct {
 	ThreadID         string                 `json:"thread_id"`
 	Kind             string                 `json:"kind"`
 	AskType          string                 `json:"ask_type,omitempty" enum:"question,decision,approval"`
@@ -34,17 +35,42 @@ type MyReplyRow struct {
 	Anchor           *model.Anchor          `json:"anchor,omitempty"`
 	Session          *model.MyReplySession  `json:"session,omitempty"`
 	DismissedAt      *time.Time             `json:"dismissed_at,omitempty"`
+	Muted            *bool                  `json:"muted,omitempty" description:"On a reply row, whether the caller muted the thread: a muted thread stays dismissed and read through later writes until it is unmuted or put back in the Inbox. An agent row carries none."`
 	Version          *int64                 `json:"version,omitempty"`
-	CheckIn          *CheckInRowMark        `json:"check_in,omitempty" description:"The thread's check-in that is not removed, judged as GET /api/v2/issues/{key}?include=check_in judges it. Absent where the thread has none."`
+}
+
+type MyReplyRow struct {
+	MyReplyRowFields
+	CheckIn *CheckInRowMark `json:"check_in,omitempty" description:"The thread's check-in that is not removed, judged as GET /api/v2/issues/{key}?include=check_in judges it. Absent where the thread has none."`
 	model.NamedDocument
 }
 
-// CheckInRowMark gives the state, next due time and mark of the check-in in this thread.
+type MyReplyRowV2 struct {
+	MyReplyRowFields
+	AgentReply *MyReplyReply     `json:"agent_reply,omitempty" description:"The newest readable, undeleted write by an agent session in the thread. Its kind is reply for a comment or message and ask for a question. Absent where the thread has no such write."`
+	CheckIn    *CheckInRowMarkV2 `json:"check_in,omitempty" description:"The thread's check-in that is not removed, judged as GET /api/v2/issues/{key}?include=check_in judges it. Absent where the thread has none."`
+	model.NamedDocument
+}
+
+func (r MyReplyRowV2) V1() MyReplyRow {
+	row := MyReplyRow{MyReplyRowFields: r.MyReplyRowFields, NamedDocument: r.NamedDocument}
+	if r.CheckIn != nil {
+		row.CheckIn = &r.CheckIn.CheckInRowMark
+	}
+	return row
+}
+
+// CheckInRowMark gives the check-in's standing.
 type CheckInRowMark struct {
 	ID        string            `json:"id"`
 	State     string            `json:"state" enum:"active,paused"`
 	NextDueAt *time.Time        `json:"next_due_at" description:"Null while the check-in is paused or its issue is closed."`
 	Mark      model.CheckInMark `json:"mark"`
+}
+
+type CheckInRowMarkV2 struct {
+	CheckInRowMark
+	FromYou *bool `json:"from_you,omitempty" description:"True when the latest report is visible to the reader and has a From you item asking them to do something."`
 }
 
 type MyReplyReply struct {

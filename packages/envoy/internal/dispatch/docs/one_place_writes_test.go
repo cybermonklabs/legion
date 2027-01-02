@@ -323,7 +323,8 @@ func TestAnAcceptTakesItsOwnWordWhereTwoSuggestionsShareAMark(t *testing.T) {
 					d.settle(t)
 				}
 				if err := joinedWrite(service, func(ctx context.Context) error {
-					return service.AcceptSuggestion(ctx, d.artifactID, d.anchors[accepted].id, mark, "", model.Actor{Kind: "user", ID: "bob"})
+					_, err := service.AcceptSuggestion(ctx, d.artifactID, d.anchors[accepted].id, mark, "", model.Actor{Kind: "user", ID: "bob"})
+					return err
 				}); err != nil {
 					t.Fatalf("accept the suggestion: %v", err)
 				}

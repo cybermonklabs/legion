@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
@@ -43,10 +44,9 @@ func Authority(ctx context.Context, q store.Queryer, repository string, reader R
 	var granted *bool
 	err := store.AsOwnerIn(ctx, q, OwnerReadsSnippetAuthority, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `select clock_timestamp(), coalesce(g.generation, 0),
-			coalesce(v.repository_id, 0), v.visibility, v.generation, v.validated_at, p.granted, p.validated_at
+			coalesce(g.visibility_repository_id, 0), g.visibility, g.visibility_generation, g.visibility_checked_at, p.granted, p.validated_at
 			from (select $1::text as repository) r
 			left join github_repository_generations g using (repository)
-			left join github_repository_visibility v using (repository)
 			left join github_reader_proofs p on p.repository = r.repository and p.issuer = $2 and p.subject = $3
 			and p.github_user_id = $4 and p.connection_generation = $5 and p.token_generation = $6
 			and p.repository_generation = coalesce(g.generation, 0)`, repository, reader.Key.Issuer, reader.Key.Subject,
@@ -88,7 +88,7 @@ func Claim(ctx context.Context, pool *store.Pool, repository, key string) (ReadC
 	c, won := ReadClaim{Repository: repository}, false
 	err := store.AsOwnerIn(ctx, pool, OwnerClaimsSnippetRead, func(q store.Queryer) error {
 		err := q.QueryRow(ctx, `with started as (insert into github_repository_generations (repository) values ($1) on conflict do nothing)
-			select (select validated_at from github_repository_visibility where repository = $1)`, repository).Scan(&c.stored)
+			select (select visibility_checked_at from github_repository_generations where repository = $1)`, repository).Scan(&c.stored)
 		if err != nil {
 			return err
 		}
@@ -118,7 +118,7 @@ func FileForNobody(ctx context.Context, q store.Queryer, repository, commit, pat
 	err := store.AsOwnerIn(ctx, q, OwnerReadsSnippetCache, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `update github_snippet_files set used_at = clock_timestamp()
 			where cache_key = $1 and repository = $2 and commit_sha = $3 and path = $4 returning content, undrawable,
-			coalesce((select repository_id from github_repository_visibility where repository = $2), 0)`,
+			coalesce((select visibility_repository_id from github_repository_generations where repository = $2), 0)`,
 			CacheKey(repository, commit, path), repository, commit, path).Scan(&f.Content, &f.Undrawable, &f.RepositoryID)
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -166,16 +166,16 @@ type Publication struct {
 // Where another read stored a different visibility while c's read ran, nobody can say which one is the
 // newer. So Publish ends the repository's evidence, and every reader asks GitHub again. It stores an
 // overtaken answer all the same, as evidence that has ended, so that a third read which overlaps both
-// still finds the difference. Each store moves validated_at on, which Claim reads to tell one stored
-// answer from the next.
+// still finds the difference. Each store moves visibility_checked_at on, which Claim reads to tell
+// one stored answer from the next.
 //
 // Another repository id than the stored one means that the name has passed to another repository. It
 // always ends the evidence, and the stored files of the name go, so that each stored file is of the
 // repository whose id is stored. The first id of a name that has stored files and no stored visibility
 // counts as another one, because nobody can say whose files they are. An answer without an id leaves
-// the stored id as it is. An installation event of GitHub names a repository by its id alone, so until
-// an answer with the new id stands, the name keeps no id and an event of any repository ends its
-// evidence.
+// visibility_repository_id as it is. An installation event of GitHub names a repository by its id
+// alone, so repository_id is null, and an event of any repository ends the evidence, until an answer
+// with an id stands. visibility_repository_id names a new repository at once.
 //
 // Publish locks the repository's generation before the claim's row. The row of a lost claim belongs to
 // the read that took over, which deletes it at the end of its own Publish, so in the other order the
@@ -238,7 +238,7 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 			}
 		}
 		if len(result.Files) > 0 {
-			if err := lockSnippetCachePublication(ctx, tx); err != nil {
+			if _, err := advisorystore.LockGitHubSnippetCache().Exec(ctx, tx); err != nil {
 				return err
 			}
 			for _, f := range result.Files {
@@ -288,15 +288,15 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 func storeVisibility(ctx context.Context, tx pgx.Tx, c ReadClaim, result Publication, current bool) (bool, error) {
 	learned := result.Decision
 	var passed, contradicted bool
-	err := tx.QueryRow(ctx, `select $3::bigint <> 0 and coalesce(v.repository_id <> $3, exists (select from github_snippet_files where repository = $1)),
-		coalesce(v.validated_at is distinct from $2::timestamptz and v.visibility <> $4, false)
-		from (values ($1::text)) as named (repository) left join github_repository_visibility v using (repository)`,
+	err := tx.QueryRow(ctx, `select $3::bigint <> 0 and coalesce(visibility_repository_id <> $3, exists (select from github_snippet_files where repository = $1)),
+		coalesce(visibility_checked_at is distinct from $2::timestamptz and visibility <> $4, false)
+		from github_repository_generations where repository = $1`,
 		c.Repository, c.stored, result.RepositoryID, string(learned.Visibility)).Scan(&passed, &contradicted)
 	if err != nil {
 		return false, err
 	}
 	if passed {
-		if err := lockSnippetCachePublication(ctx, tx); err != nil {
+		if _, err := advisorystore.LockGitHubSnippetCache().Exec(ctx, tx); err != nil {
 			return false, err
 		}
 		if _, err := tx.Exec(ctx, `with refs as (delete from github_snippet_refs where repository = $1)
@@ -309,22 +309,12 @@ func storeVisibility(ctx context.Context, tx pgx.Tx, c ReadClaim, result Publica
 			return false, err
 		}
 	}
-	_, err = tx.Exec(ctx, `insert into github_repository_visibility as v
-		(repository, repository_id, visibility, generation, validated_at) values ($1, $2, $3, $4, $5)
-		on conflict (repository) do update set repository_id = coalesce(nullif(excluded.repository_id, 0), v.repository_id),
-		visibility = excluded.visibility, generation = greatest(v.generation, excluded.generation),
-		validated_at = greatest(excluded.validated_at, v.validated_at + interval '1 microsecond')`,
-		c.Repository, result.RepositoryID, string(learned.Visibility), result.Generation, learned.DecidedAt)
-	if err != nil {
-		return false, err
-	}
 	stands := current && !passed && !contradicted
 	_, err = tx.Exec(ctx, `update github_repository_generations
-		set repository_id = case when $3 or repository_id = $2 then nullif($2::bigint, 0) end where repository = $1`,
-		c.Repository, result.RepositoryID, stands)
+		set repository_id = case when $6 or repository_id = $2 then nullif($2::bigint, 0) end,
+		visibility_repository_id = coalesce(nullif($2::bigint, 0), visibility_repository_id, 0), visibility = $3,
+		visibility_generation = greatest(visibility_generation, $4),
+		visibility_checked_at = greatest($5, visibility_checked_at + interval '1 microsecond') where repository = $1`,
+		c.Repository, result.RepositoryID, string(learned.Visibility), result.Generation, learned.DecidedAt, stands)
 	return stands, err
-}
-
-func lockSnippetCachePublication(ctx context.Context, tx pgx.Tx) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`)
 }

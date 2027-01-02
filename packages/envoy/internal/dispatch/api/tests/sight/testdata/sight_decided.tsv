@@ -15,7 +15,6 @@ agent	GET /api/v1/asks/{id}	claimant
 agent	GET /api/v1/asks/{id}	edits[].edited_by.id
 agent	GET /api/v1/asks/{id}	followers[].session_id
 agent	GET /api/v1/asks/{id}	replies[].author.id
-agent	GET /api/v1/asks/{id}/followers	followers[].session_id
 agent	GET /api/v1/block-links	to.changed_by[].id
 agent	GET /api/v1/comments/{id}	comment.addressed_to
 agent	GET /api/v1/comments/{id}	comment.author.id
@@ -202,7 +201,10 @@ agent	GET /api/v2/events	items[].payload.target
 agent	GET /api/v2/events	items[].payload.version.authors[].id
 agent	GET /api/v2/events/pages	pages[].events[].actor.act.session
 agent	GET /api/v2/events/pages	pages[].events[].actor.id
+agent	GET /api/v2/issues	items[].check_in.session_id
 agent	GET /api/v2/issues	items[].claim.actor.id
+agent	GET /api/v2/issues/{key}	check_in.session_id
+agent	GET /api/v2/issues/{key}	check_in_reminders[].session_id
 agent	GET /api/v2/issues/{key}	claim.actor.id
 agent	GET /api/v2/issues/{key}	open_asks[].last_reply.author.id
 agent	GET /api/v2/issues/{key}	timeline.outside_writes[].session_id
@@ -291,8 +293,12 @@ agent	GET /api/v2/issues/{key}/workflow	people.asks[].resolution.actor.id
 agent	GET /api/v2/issues/{key}/workflow	people.status.changed.actor.id
 agent	GET /api/v2/me/answers	items[].answer.act.session
 agent	GET /api/v2/me/answers	items[].through_token.session
+agent	GET /api/v2/me/inbox	items[].thread.agent_reply.author.act.session
+agent	GET /api/v2/me/inbox	items[].thread.agent_reply.author.id
 agent	GET /api/v2/me/inbox	items[].thread.reply.author.act.session
 agent	GET /api/v2/me/inbox	items[].thread.reply.author.id
+agent	GET /api/v2/me/threads	items[].agent_reply.author.act.session
+agent	GET /api/v2/me/threads	items[].agent_reply.author.id
 agent	GET /api/v2/me/threads	items[].reply.author.act.session
 agent	GET /api/v2/me/threads	items[].reply.author.id
 agent	GET /api/v2/messages/{id}	(after the writes) target
@@ -307,6 +313,7 @@ agent	GET /api/v2/messages/{id}	target
 agent	GET /api/v2/messages/{id}/corrections	deleted_by.id
 agent	GET /api/v2/messages/{id}/corrections	items[].edited_by.id
 agent	GET /api/v2/priorities	work_under_no_priority.issues[].claim.actor.id
+agent	GET /api/v2/projects/{key}/issues	items[].check_in.session_id
 agent	GET /api/v2/projects/{key}/issues	items[].claim.actor.id
 agent	GET /api/v2/reference-reads	items[].body.answer.act.session
 agent	GET /api/v2/reference-reads	items[].body.answers[].act.session

@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
@@ -67,9 +68,14 @@ type PullRequestHead struct {
 	keptForID                bool
 	creditableByID           bool
 	owesRead                 bool
+	itemEvidence             *itemHeadEvidence
+	itemWordsRefused         bool
 	commitRead               bool
 	taskBaseDue              bool
 	taskBase                 *taskPullBaseRead
+	fileCounts               []int
+	fileCountsReadAt         *time.Time
+	pullCreatedAt            *time.Time
 }
 
 func (h PullRequestHead) attributionRules() (credited, uncredited int) {
@@ -221,31 +227,45 @@ const endHeadLifetime = `
 			and (h.state <> 'merged' or $3::text = 'merged')
 		returning greatest(h.closed_at, h.opened_at) as cutoff
 	)
-	delete from pull_request_former_heads f using bounds
-	where lower(f.repo) = any(check_states_repo_spellings($1)) and f.number = $2
+	update pull_request_item_heads i set left_at = null, left_event_at = null
+	from bounds
+	where i.repo = any(check_states_repo_spellings($1)) and i.number = $2 and i.left_at is not null
 		and $3::text <> 'merged'
-		and bounds.cutoff is not null and (f.event_at is null or f.event_at <= bounds.cutoff)`
+		and bounds.cutoff is not null and (i.left_event_at is null or i.left_event_at <= bounds.cutoff)`
 
 const recordFormerHead = `
-	insert into pull_request_former_heads (repo, number, head_sha, event_at)
-	select h.repo, h.number, $3, $4::timestamptz from pull_request_heads h
-	where h.repo = $1 and h.number = $2 and h.state = 'open'
-		and (greatest(h.closed_at, h.opened_at) is null or $4::timestamptz > greatest(h.closed_at, h.opened_at))
-	on conflict (repo, number, head_sha) do update
-		set event_at = greatest(pull_request_former_heads.event_at, excluded.event_at)`
+	with head as (
+		select regexp_replace(lower(h.repo), '\.git$', '') as repo, h.number,
+			regexp_replace(lower(coalesce(h.read_via, '')), '\.git$', '') as read_via
+		from pull_request_heads h
+		where h.repo = $1 and h.number = $2 and h.state = 'open'
+			and (greatest(h.closed_at, h.opened_at) is null or $4::timestamptz > greatest(h.closed_at, h.opened_at))
+	), known as (
+		update pull_request_item_heads i
+		set left_event_at = greatest(i.left_event_at, $4::timestamptz), left_at = coalesce(i.left_at, now())
+		from head where i.repo = head.repo and i.number = head.number and i.head_sha = lower($3)
+		returning 1
+	)
+	insert into pull_request_item_heads (repo, number, head_sha, read_via, left_at, left_event_at)
+	select head.repo, head.number, lower($3), head.read_via, now(), $4::timestamptz
+	from head where not exists (select from known)`
+
+func (head PullRequestHead) completes() bool {
+	return head.AttributionComplete && head.keep == nil
+}
 
 func (head PullRequestHead) seedsBranch() bool {
 	return head.State == "merged" && head.BaseRef != "" && head.MergeCommitSHA != ""
 }
 
-func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored bool, err error) {
+func headIssueBefore(ctx context.Context, tx pgx.Tx, repoFull string, number int) (issue *string, stored, open bool, err error) {
 	if err := store.ReadLockedRows(ctx, tx, func(row pgx.CollectableRow) error {
 		stored = true
-		return row.Scan(&issue)
-	}, `select issue_key from pull_request_heads where repo = $1 and number = $2 for no key update`, repoFull, number); err != nil {
-		return nil, false, fmt.Errorf("read the issue of %s#%d: %w", repoFull, number, err)
+		return row.Scan(&issue, &open)
+	}, `select issue_key, coalesce(state = 'open', false) from pull_request_heads where repo = $1 and number = $2 for no key update`, repoFull, number); err != nil {
+		return nil, false, false, fmt.Errorf("read the issue of %s#%d: %w", repoFull, number, err)
 	}
-	return issue, stored, nil
+	return issue, stored, open, nil
 }
 
 func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) { _ = store.RollbackDetached(ctx, tx) }
@@ -385,7 +405,11 @@ const upsertHeadRecreatedRepo = `($17::boolean and $20::bigint > 0 and $21::bigi
 	and stored.pull_repository_id > 0 and stored.pull_repository_id <> $20::bigint
 	and stored.pull_request_id > 0 and stored.pull_request_id <> $21::bigint)`
 
-var upsertHeadKeepsBase = `(` + upsertHeadReplaced + ` or ` + headEventBaseConflict("$17::boolean") + `
+var upsertHeadBaseConflict = headEventBaseConflict("$17::boolean")
+
+var upsertHeadCountBase = "case when " + upsertHeadBaseConflict + " then stored.base_ref else excluded.base_ref end"
+
+var upsertHeadKeepsBase = `(` + upsertHeadReplaced + ` or ` + upsertHeadBaseConflict + `
 	or excluded.base_sha_head is null
 	and excluded.head_sha = stored.head_sha and excluded.base_ref = stored.base_ref
 	and excluded.event_at is not distinct from stored.event_at)`
@@ -412,13 +436,43 @@ func LockPullRequestHead(ctx context.Context, tx pgx.Tx, repo string, number int
 }
 
 func lockHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
-	return store.LockAdvisory(ctx, tx, store.PullRequestHeadLockOf(repo, number))
+	if err := store.LockAdvisory(ctx, tx, store.PullRequestHeadLockOf(repo, number)); err != nil {
+		return err
+	}
+	return markPullRequestWriter(ctx, tx, []string{repo}, []int{number})
+}
+
+func lockHeadWrite(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	if err := LockRepositoryHeadWrites(ctx, tx, []string{repo}); err != nil {
+		return err
+	}
+	return lockHeadLinkReadOf(ctx, tx, repo, number)
+}
+
+func markPullRequestWriter(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
+	_, err := tx.Exec(ctx, store.PullRequestWritersMark, repos, numbers)
+	return err
+}
+
+func shareHeadLinkReadOf(ctx context.Context, tx pgx.Tx, repo string, number int) error {
+	return store.LockAdvisoryShared(ctx, tx, store.PullRequestHeadLockOf(repo, number))
 }
 
 func lockObservedPullHead(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
-	return LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{{
+	return lockWrittenPullHeads(ctx, tx, []report.ResultPullRequest{{
 		Repository: head.Repo, Number: head.Number, RepositoryID: head.PullRepositoryID, PullID: head.PullRequestID,
 	}})
+}
+
+func lockWrittenPullHeads(ctx context.Context, tx pgx.Tx, pulls []report.ResultPullRequest) error {
+	if err := LockPullRequestHeadWrites(ctx, tx, pulls); err != nil {
+		return err
+	}
+	repos, numbers := make([]string, len(pulls)), make([]int, len(pulls))
+	for i, pull := range pulls {
+		repos[i], numbers[i] = pull.Repository, pull.Number
+	}
+	return markPullRequestWriter(ctx, tx, repos, numbers)
 }
 
 // LockPullRequestHeadWrites takes repository and named pull locks before the immutable identities
@@ -515,7 +569,8 @@ var upsertHeadQuery = `
 		verified_head_repository, verified_repository_head_sha, verified_repository_event_at, pull_request_author,
 		verified_repository_pull_repository_id, verified_repository_pull_request_id,
 		base_sha, base_sha_head, base_sha_ref, base_sha_event_at, held_repository_id,
-		task_base_route_event_at, task_base_route_read_at
+		task_base_route_event_at, task_base_route_read_at,
+		file_counts, file_counts_head_sha, file_counts_base_ref, file_counts_read_at, pull_created_at
 	)
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
 		case when ` + insertHeadEnvelopeIdentityDue + ` then 0 else ` + upsertHeadRule.rule("$7::text") + ` end,
@@ -529,7 +584,10 @@ var upsertHeadQuery = `
 		case when not $17::boolean or $24::text <> '' then $3 end, $5, $11,
 		case when $25::bigint > 0 then $25::bigint end,
 		case when ` + insertTaskMergeOrder + ` then $11 end,
-		case when ` + insertTaskMergeOrder + ` then coalesce($29::timestamptz, clock_timestamp()) end)
+		case when ` + insertTaskMergeOrder + ` then coalesce($29::timestamptz, clock_timestamp()) end,
+		$30::bigint[], case when $30::bigint[] is not null then $3 end,
+		case when $30::bigint[] is not null then $5 end, case when $30::bigint[] is not null then $31::timestamptz end,
+		$32::timestamptz)
 	on conflict (lower(repo), number) do update set
 		(` + headLaidColumns + `) = (` + strings.Join(upsertHeadRules, ", ") + `),
 		facts_at = ` + upsertHeadFacts + `,
@@ -575,7 +633,25 @@ var upsertHeadQuery = `
 		base_sha_ref = case when ` + upsertHeadKeepsBase + ` then stored.base_sha_ref else excluded.base_sha_ref end,
 		base_sha_event_at = case when ` + upsertHeadKeepsBase + ` then stored.base_sha_event_at else excluded.base_sha_event_at end,
 		base_sha_unordered = case when ` + upsertHeadReplaced + ` then stored.base_sha_unordered
-			else ` + headEventBaseConflict("$17::boolean") + ` end,
+			else ` + upsertHeadBaseConflict + ` end,
+		pull_created_at = case when ` + upsertHeadReplaced + ` then stored.pull_created_at
+			when ` + upsertHeadOtherPull + ` or ` + upsertHeadRecreatedRepo + ` then excluded.pull_created_at
+			else coalesce(stored.pull_created_at, excluded.pull_created_at) end,
+		size_read_tried_at = case when not ` + upsertHeadReplaced + `
+			and (` + upsertHeadNewMerge + ` or stored.state <> excluded.state or stored.base_ref <> ` + upsertHeadCountBase + `)
+			then null else stored.size_read_tried_at end,
+		(file_counts, file_counts_head_sha, file_counts_base_ref, file_counts_read_at) = (
+			select counts, head, base, read_at from (values
+				(excluded.file_counts, excluded.file_counts_head_sha, excluded.file_counts_base_ref, excluded.file_counts_read_at,
+					case when not ` + upsertHeadReplaced + ` and excluded.file_counts_base_ref = ` + upsertHeadCountBase + ` then 1 end),
+				(stored.file_counts, stored.file_counts_head_sha, stored.file_counts_base_ref, stored.file_counts_read_at,
+					case when stored.state = excluded.state and not ` + upsertHeadOtherPull + `
+						and (excluded.merged_at is null or stored.merged_at = excluded.merged_at)
+						and (` + upsertHeadReplaced + ` or
+							(stored.file_counts_head_sha, stored.file_counts_base_ref) = (excluded.head_sha, ` + upsertHeadCountBase + `))
+					then 2 end)
+			) as observed(counts, head, base, read_at, priority)
+			where counts is not null and priority is not null order by read_at desc nulls last, priority limit 1),
 		head_before_sha = case when ` + upsertHeadReplaced + ` then stored.head_before_sha
 			when excluded.head_before_sha is not null or excluded.head_sha <> stored.head_sha then excluded.head_before_sha
 			else stored.head_before_sha end
@@ -593,6 +669,11 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		!commitid.Valid(head.HeadSHA) || commitid.Zero(head.HeadSHA) || head.BaseRef == "" {
 		baseSHA = ""
 	}
+	counts := head.fileCounts
+	if (head.State != "open" && (head.State != "merged" || mergedAt == nil)) ||
+		!commitid.Valid(head.HeadSHA) || commitid.Zero(head.HeadSHA) || head.BaseRef == "" {
+		counts = nil
+	}
 	credited, uncredited := head.attributionRules()
 	var repositoryObservation *string
 	if head.VerifiedHeadRepository != "" ||
@@ -605,9 +686,30 @@ func upsertHeadRow(ctx context.Context, db store.Queryer, head PullRequestHead) 
 		head.AttributionComplete, credited, mergeCommit, mergedAt, head.FromEvent, head.Before, head.ReadVia,
 		head.PullRepositoryID, head.PullRequestID, repositoryObservation, head.PullRequestAuthor, baseSHA,
 		head.HeldRepositoryID, head.unreadMarks, uncredited, head.eventOnly, taskMergeObservedAt(ctx, head),
+		counts, head.fileCountsReadAt, head.pullCreatedAt,
 	).Scan(&applied, &marked, &issue)
 	if err != nil {
 		return false, false, nil, fmt.Errorf("store the head of %s#%d: %w", head.Repo, head.Number, err)
+	}
+	if !applied && head.FromEvent && len(counts) != 0 && head.fileCountsReadAt != nil &&
+		head.PullRepositoryID > 0 && head.PullRequestID > 0 {
+		err := db.QueryRow(ctx, `
+			update pull_request_heads
+			set file_counts = $7, file_counts_head_sha = $3, file_counts_base_ref = $4, file_counts_read_at = $8,
+				pull_created_at = coalesce(pull_created_at, $12)
+			where repo = $1 and number = $2 and state = $10
+			  and merged_at is not distinct from $11
+			  and head_sha = $3 and base_ref = $4
+			  and pull_repository_id = $5 and pull_request_id = $6
+			  and event_at > $9
+			  and (file_counts is null or (file_counts_head_sha, file_counts_base_ref) is distinct from ($3, $4)
+			       or file_counts_read_at is null or file_counts_read_at <= $8)
+			returning true`,
+			head.Repo, head.Number, head.HeadSHA, head.BaseRef, head.PullRepositoryID, head.PullRequestID,
+			counts, head.fileCountsReadAt, head.EventAt, head.State, mergedAt, head.pullCreatedAt).Scan(new(bool))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return false, false, nil, fmt.Errorf("store the size of the unchanged head of %s#%d: %w", head.Repo, head.Number, err)
+		}
 	}
 	return applied, marked, issue, nil
 }
@@ -702,10 +804,15 @@ const storeReadInputs = `update pull_request_heads set read_inputs_digest = $3 w
 func storedCommitKeys(ctx context.Context, db store.Queryer, repoFull string, number int, head, base string, pullID int64) (*commitKeys, error) {
 	var keys commitKeys
 	err := db.QueryRow(ctx, `
-		select commit_keys, commit_trailer_keys from pull_request_heads
-		where lower(repo) = lower($1) and number = $2 and commit_keys_head = $3 and commit_keys_base = $4 and commit_keys_version = $5
-			and not `+anotherPullRequest("pull_request_id", "$6::bigint")+`
-		order by repo limit 1`, repoFull, number, head, base, attributiontext.Version, pullID).Scan(&keys.keys, &keys.trailerKeys)
+		select h.commit_keys, h.commit_trailer_keys, exists (
+			select from pull_request_items i
+			where i.repo = $6 and i.number = h.number and i.own_inputs->>'head_sha' = $3 and i.own_inputs->>'base_ref' = $4
+				and (i.own_inputs->>'version')::integer = $5 and i.own_inputs->'inputs'->'CommitKeys' = to_jsonb(h.commit_keys)
+				and i.own_inputs->'inputs'->'CommitTrailerKeys' = to_jsonb(h.commit_trailer_keys)
+		) from pull_request_heads h
+		where lower(h.repo) = lower($1) and h.number = $2 and h.commit_keys_head = $3 and h.commit_keys_base = $4 and h.commit_keys_version = $5
+			and not `+anotherPullRequest("h.pull_request_id", "$7::bigint")+`
+		order by h.repo limit 1`, repoFull, number, head, base, attributiontext.Version, refs.RepoKey(repoFull), pullID).Scan(&keys.keys, &keys.trailerKeys, &keys.whole)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return nil, nil

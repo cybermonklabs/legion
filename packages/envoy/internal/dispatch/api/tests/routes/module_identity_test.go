@@ -53,6 +53,9 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 	"DELETE /api/v2/machine-logins/{id}": {
 		{Name: "a machine login the caller did not approve", Change: brokerRefuses(http.MethodPost, "/v1/launcher-credentials/{id}/revoke-by-approver", "NOT_APPROVER", http.StatusForbidden), Code: apicode.NotApprover},
 	},
+	"GET /api/v2/me/credential-requests": {
+		{Name: "a page_token no page answered", Change: brokerRefuses(http.MethodGet, "/v1/pending", "PAGE_INVALID", http.StatusBadRequest), Code: apicode.PageTokenInvalid},
+	},
 	"GET /api/v2/me/signins": {
 		{Name: "the broker's refusal of the person", Change: brokerRefuses(http.MethodGet, "/v1/person-signins", "PERSON_REQUIRED", http.StatusBadRequest), Code: apicode.PersonRequired},
 	},
@@ -70,6 +73,7 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 const callerNoBoxSession = "a session move is reserved by a session's own box sign-in token alone, the reservation a consumption needs, and no caller of these worlds presents one"
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
+	"POST /api/internal/access/logins":   {postCall: noObject},
 	"POST /api/v2/machine-login-lookups": {postCall: noObject},
 	"POST /api/v2/me/agent-tokens":       {postCall: noObject},
 	"POST /api/v2/session-moves":         {postCall: noObject},

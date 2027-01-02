@@ -2,6 +2,7 @@
   "additionalProperties": false,
   "properties": {
     "empty": {
+      "description": "Why the list is empty, where no priority is live.",
       "type": "string"
     },
     "items": {
@@ -20,22 +21,24 @@
       "type": "integer"
     },
     "priority_work_parked": {
-      "$ref": "#/components/schemas/PriorityWorkParkedV2"
+      "$ref": "#/components/schemas/PriorityWorkParkedV2",
+      "description": "The open issues in backlog or icebox that state a live priority of their own, one that no issue above them has."
     },
     "total": {
       "type": "integer"
     },
     "work_under_no_priority": {
-      "$ref": "#/components/schemas/WorkUnderNoPriorityV2"
+      "$ref": "#/components/schemas/WorkUnderNoPriorityV2",
+      "description": "The open issues in flight (in_progress, testing, needs_review, retro) that advance no live priority."
     }
   },
   "required": [
+    "work_under_no_priority",
+    "priority_work_parked",
     "items",
     "total",
     "limit",
-    "offset",
-    "work_under_no_priority",
-    "priority_work_parked"
+    "offset"
   ],
   "type": "object"
 }

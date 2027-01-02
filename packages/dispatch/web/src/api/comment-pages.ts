@@ -1,6 +1,4 @@
-import type { CommentThreadPage } from "@legion/contracts";
-
-import type { CommentRead, CommentWithTrees } from "./types";
+import type { CommentRead, CommentThreadPage, CommentWithTrees } from "@legion/contracts";
 
 type CommentThreadAnswer = CommentWithTrees & { readonly replies: CommentWithTrees[] | null };
 

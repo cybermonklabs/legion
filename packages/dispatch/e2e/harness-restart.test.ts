@@ -86,14 +86,17 @@ server.serve_forever()
     `#!/bin/bash
 set -eu
 root=\${0%/*}
-printf '%s\\n' "\${1:-serve}" >> "$root/invoked"
+printf '%s\\n' "\${*:-serve}" >> "$root/invoked"
 if [ "\${1:-}" = settings ]; then exec cat "$root/settings.json"; fi
+if [ "\${1:-}" = migrate ]; then exit 0; fi
 exec python3 -S "$root/server.py"
 `,
     { mode: 0o755 }
   );
   return binary;
 }
+
+const oneStart = ["settings", "migrate --help", "migrate", "serve"];
 
 const busUrl = "nats://127.0.0.1:4222";
 
@@ -249,7 +252,7 @@ test("an ordinary one-server stop and start changes its PID while retaining its 
   expect(record.before.key).not.toBe("");
   expect(record.after.pid).not.toBe(record.before.pid);
   expect(record.after).toEqual({ ...record.before, pid: record.after.pid });
-  expect(result.originalInvocations).toEqual(["settings", "serve", "settings", "serve"]);
+  expect(result.originalInvocations).toEqual([...oneStart, ...oneStart]);
   expect(result.alternateInvocations).toEqual([]);
 });
 
@@ -326,7 +329,7 @@ test("two-server B replacement and restore keep A running and preserve B's held 
   expect(record.restored).toEqual({ ...record.b, pid: record.restored.pid });
   expect(record.aAfterRestore).toEqual(record.a);
   expect(record.proxiedAfterRestore).toEqual(record.restored);
-  expect(result.alternateInvocations).toEqual(["settings", "serve"]);
+  expect(result.alternateInvocations).toEqual(oneStart);
 });
 
 test("only a stack started for one case takes the terminal-case reset, and then refuses every control", async () => {

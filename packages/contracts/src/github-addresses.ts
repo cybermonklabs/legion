@@ -205,6 +205,12 @@ export const GITHUB_ADDRESSES: readonly GitHubAddressRow[] = [
     address: null,
     cited: ["https://github.com/o/r/issues/8"],
   },
+  { value: "https://github.com/o/r/pull/7#https://github.com/o/r/pull/7.diff", address: null },
+  {
+    value:
+      "https://github.com/o/r/pull/7#https://patch-diff.githubusercontent.com/raw/o/r/pull/7.diff",
+    address: { kind: "pull", owner: "o", name: "r", number: 7 },
+  },
   {
     value: "https://github.com/o/r/issues/7?ref=github.com",
     address: null,

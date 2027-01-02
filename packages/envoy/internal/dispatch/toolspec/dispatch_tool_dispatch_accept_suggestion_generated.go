@@ -7,7 +7,7 @@ import "encoding/json"
 
 var _ = declareTool(1700, DispatchTool{
 	Name:        "dispatch_accept_suggestion",
-	Description: "Apply the suggested replacement and resolve its thread. Dispatch saves a new document version named after the suggestion. Any session or person may decide a suggestion on an open issue or a project document. Each suggestion takes one decision total. On ALREADY_ACTIONED, read the existing decision. On ANCHOR_ORPHANED, use dispatch resolve-comment to close the thread. A successful accept can warn that the replacement is missing or unconfirmed. Reread the document instead of accepting again.",
+	Description: "Apply the suggested replacement and resolve its thread. Dispatch saves a new document version named after the suggestion. The output gives the changed sentence as it reads after the accept, and the number of the newest version from before it. Any session or person may decide a suggestion on an open issue or a project document. Each suggestion takes one decision total. On ALREADY_ACTIONED, read the existing decision. On ANCHOR_ORPHANED, use dispatch resolve-comment to close the thread. A successful accept can warn that the replacement is missing or unconfirmed. Reread the document instead of accepting again.",
 	Arguments: []ToolField{
 		{Name: "comment", Kind: ToolFieldString, Required: true, Description: "Comment id (uuid), or a dispatch://KEY/comment/<id> or dispatch://PROJECT/artifact/<slug>/comment/<id> reference; a reference accepts an 8+ character id prefix that is unique on its owner."},
 	},

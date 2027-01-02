@@ -250,7 +250,7 @@ func createDocument(t *testing.T, p *dispatchProcess, project, title, markdown s
 
 func appendParagraph(t *testing.T, p *dispatchProcess, artifactID, paragraph string) {
 	t.Helper()
-	p.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", paragraphEdit(t, paragraph), http.StatusOK)
+	p.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", paragraphEdit(t, paragraph), http.StatusOK)
 }
 
 func paragraphEdit(t *testing.T, paragraph string) string {
@@ -634,7 +634,7 @@ func TestTwoReleasesEditAPictureAfterEachOther(t *testing.T) {
 	}
 	editReadOn := func(t *testing.T, reader, writer documentSide, artifactID, find, with string) {
 		t.Helper()
-		writer.process.call(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", jsonBody(t, map[string]any{
+		writer.process.call(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", jsonBody(t, map[string]any{
 			"ops":          []map[string]string{{"op": "replace", "find": find, "with": with}},
 			"precondition": map[string]string{"document": reader.process.documentToken(t, artifactID)},
 		}), http.StatusOK)
@@ -739,13 +739,13 @@ func TestAMoveByThePreviousBuildChangesNoDefinitionOfTheListOfTerms(t *testing.T
 		Findings []struct{ Rule, Detail string }            `json:"findings"`
 	}
 	var read specForm
-	getJSON(t, current, "/api/v1/artifacts/"+keeperID+"/spec-form", &read)
+	getJSON(t, current, "/api/v2/artifacts/"+keeperID+"/spec-form", &read)
 	if len(read.Terms) != 1 || read.Terms[0].Term != "lease" || read.Terms[0].Issue != keeper || read.Terms[0].Definition != listedLease {
 		t.Errorf("after the %s moved %s under %s and %s under %s, the current build's list is %+v; want lease once, from %s: %q",
 			builds.previousName(), earlier, root, keeper, level, read.Terms, keeper, listedLease)
 	}
 	var moved specForm
-	getJSON(t, current, "/api/v1/artifacts/"+earlierID+"/spec-form", &moved)
+	getJSON(t, current, "/api/v2/artifacts/"+earlierID+"/spec-form", &moved)
 	if want := "spec.md version 1 of " + keeper + " already defines this term."; len(moved.Findings) != 1 || moved.Findings[0].Rule != "term-second-definition" ||
 		!strings.HasPrefix(moved.Findings[0].Detail, want) {
 		t.Errorf("the current build's read of %s, which the %s moved under the root, has findings %+v; want one term-second-definition that starts %q",
@@ -1371,19 +1371,20 @@ func awaitReferencesSettled(t *testing.T, builds *twoBuilds, artifactID string) 
 	t.Helper()
 	reading := testwait.ReadingContext(t)
 	wakeTwoBuildBlockIndexUntil(t, builds.database, "the document "+artifactID+" to owe no re-index", func() (string, bool) {
-		var queued, indexed bool
+		var indexed bool
 		var owed string
 		if err := builds.database.Pool.QueryRow(reading, `
-			select exists (select 1 from refs_grammar_owed where id = $1::uuid),
-			       coalesce((select b.version = (select max(v.number) from artifact_versions v where v.artifact_id = $1::uuid)
+			select coalesce((select b.version = (select max(v.number) from artifact_versions v where v.artifact_id = $1::uuid)
 			                   and b.store_owed_at is null
 			                 from document_block_versions b where b.artifact_id = $1::uuid), false),
-			       coalesce((select string_agg(kind, ', ' order by kind) from refs_grammar_owed where id = $1::uuid), '')
-		`, artifactID).Scan(&queued, &indexed, &owed); err != nil {
+			       coalesce((select string_agg(o.kind, ', ' order by o.kind) from refs_forms_owed o
+			                 where o.id = $1::uuid and (o.kind <> 'scope'
+			                   or exists (select from refs_grammar_owed g where g.kind = o.kind and g.id = o.id))), '')
+		`, artifactID).Scan(&indexed, &owed); err != nil {
 			return fmt.Sprintf("read what the document %s owes: %v", artifactID, err), false
 		}
 		return fmt.Sprintf("re-index queue rows %q, block index at its latest version with no store mark %v", owed, indexed),
-			!queued && indexed
+			owed == "" && indexed
 	})
 }
 

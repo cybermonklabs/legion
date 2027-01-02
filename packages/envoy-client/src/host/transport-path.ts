@@ -1,5 +1,5 @@
 import { PATH_ASK_EVERY_MS, sleep } from "@legion/cipher-client/token-client";
-import { PATH_ANOTHER_LIST } from "@legion/cipher-client/wire";
+import { PATH_ANOTHER_LIST, PATH_OLD_ENDED } from "@legion/cipher-client/wire";
 import type { DeliveryCapability } from "@legion/contracts";
 import { inboundTimestamp } from "../delivery";
 import type { PathServers, RelayAlone } from "../envoy-settings";
@@ -11,6 +11,7 @@ import {
   tokenNotReady,
   untilReplaced,
 } from "../nats-credential";
+import type { OnPath } from "./path-loss";
 import type { TakeOrder } from "./session-mail";
 
 export type TransportPath = "relay" | "native";
@@ -69,22 +70,26 @@ function nativeServers(
   return native ?? { unavailable: NO_NATIVE_SERVER };
 }
 
+export const REPLACES_MAX = 16;
+
+export const canGoNative = (capabilities: NativePathCapabilities, servers: PathServers): boolean =>
+  !("unavailable" in nativeServers(capabilities, servers));
+
 export function tokenPathRequest(input: {
   readonly capabilities: NativePathCapabilities;
   readonly servers: PathServers;
   readonly firstConnectionStands: boolean;
   readonly replaced: readonly TokenReplacement[];
 }): TokenPathRequest {
-  const paths: TokenPathRequest["paths"] =
-    "unavailable" in nativeServers(input.capabilities, input.servers)
-      ? ["legacy"]
-      : ["legacy", "native"];
+  const paths: TokenPathRequest["paths"] = canGoNative(input.capabilities, input.servers)
+    ? ["legacy", "native"]
+    : ["legacy"];
   if (input.firstConnectionStands) return { paths };
   const replaces: string[] = [];
   for (const replacement of input.replaced) {
     if (replacement.answer !== undefined) continue;
     replaces.push(replacement.session);
-    if (replaces.length === 16) break;
+    if (replaces.length === REPLACES_MAX) break;
   }
   return replaces.length === 0 ? { paths } : { paths, replaces };
 }
@@ -144,6 +149,7 @@ export interface TransportPathOptions<Context> {
   readonly startRelay: (input: TransportFactoryInput<Context>) => Promise<TransportConnection>;
   readonly startNative: (input: TransportFactoryInput<Context>) => Promise<TransportConnection>;
   readonly tell: (notice: PathNotice) => void;
+  readonly onPath: OnPath;
   readonly onError: (error: unknown) => void;
   readonly random?: () => number;
 }
@@ -183,6 +189,11 @@ type Choice =
   | PathChoice
   | Extract<TransportPathStatus, { readonly kind: "waiting-modes" | "unknown" | "unavailable" }>;
 
+function reportPath({ session, token: { path, pathPlace } }: NatsToken, onPath: OnPath): void {
+  if (path === "native" || path === "legacy")
+    onPath(session, path === "native" ? "native" : "relay", pathPlace);
+}
+
 const SHORT_REASON = /^[a-z0-9_]{1,32}$/;
 
 function unusable(missing: string, pathProblem: string): Choice {
@@ -202,6 +213,7 @@ function choose(
 ): Choice {
   const { path, pathProblem, authority } = answer.token;
   if (path === "legacy" || (path === "" && pathProblem === "")) return relay;
+  if (path === "" && pathProblem === PATH_OLD_ENDED) return PATH_HAS_ENDED;
   if (path !== "native") return unusable("on which path this session is", pathProblem);
   if (authority === null) return unusable("what this session may see", pathProblem);
   if ("unavailable" in native) return { kind: "unavailable", reason: native.unavailable };
@@ -209,6 +221,11 @@ function choose(
     ? { kind: "waiting-modes", path: "native" }
     : { kind: "path", path: "native", servers: native };
 }
+
+const PATH_HAS_ENDED: Choice = {
+  kind: "unknown",
+  reason: `Envoy has ended the mail path of this session (${PATH_OLD_ENDED}), and only a new session gets messages`,
+};
 
 const ARRIVE_AGAIN = "Messages arrive again.";
 
@@ -221,6 +238,7 @@ const isAlive = ({ token }: NatsToken): boolean => token.expiresAt.getTime() > D
 export function relayAlone(host: {
   readonly tell: (text: string) => void;
   readonly wasNative: () => Promise<boolean>;
+  readonly onPath: OnPath;
   readonly waits: boolean;
 }): RelayAlone {
   return ({ servers, nativeLeftOut, named, silent }) => {
@@ -261,6 +279,7 @@ export function relayAlone(host: {
             pathless = undefined;
           }
           const answer = await named.trade(signal, waitForReady);
+          reportPath(answer, host.onPath);
           const choice = choose(answer, ways, undefined);
           if (!("reason" in choice)) {
             pathless = undefined;
@@ -435,8 +454,13 @@ export function createTransportPath<Context>(
     }
   }
 
-  function take(answer: NatsToken, path: TransportPath): boolean {
+  function keep(answer: NatsToken): void {
     newest = answer;
+    reportPath(answer, options.onPath);
+  }
+
+  function take(answer: NatsToken, path: TransportPath): boolean {
+    keep(answer);
     const isSelected = selects(answer, path);
     if (isSelected) clearRetry();
     else void settle();
@@ -608,7 +632,7 @@ export function createTransportPath<Context>(
   async function ask(): Promise<void> {
     if (options.broker !== undefined) {
       try {
-        newest = await newAnswer(options.broker, life.signal, true);
+        keep(await newAnswer(options.broker, life.signal, true));
       } catch (error) {
         failed(error);
         return;

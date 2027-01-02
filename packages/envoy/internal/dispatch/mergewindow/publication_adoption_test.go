@@ -39,8 +39,8 @@ func TestARunAdoptedWhileASuccessMayLandIsNotConfirmed(t *testing.T) {
 	h.Evaluator.GitHub = h.GitHubClient()
 	now := h.Clock.Now()
 	var rid, sid int64
-	if err := h.Store.Pool.QueryRow(ctx, `insert into merge_window_post_attempts (installation,attempted_at,repo,head_sha,unresolved,creates_run)
-		values ('installation:1',$1,$2,$3,true,true) returning id`, now.Add(-10*time.Second), mergewindowtest.Repo, x.p).Scan(&rid); err != nil {
+	if err := h.Store.Pool.QueryRow(ctx, `insert into check_run_post_attempts (installation,attempted_at,repo,head_sha,check_name,unresolved,creates_run)
+		values ('installation:1',$1,$2,$3,'merge-window',true,true) returning id`, now.Add(-10*time.Second), mergewindowtest.Repo, x.p).Scan(&rid); err != nil {
 		t.Fatal(err)
 	}
 	r := stamped(base.Add(time.Second))
@@ -54,12 +54,13 @@ func TestARunAdoptedWhileASuccessMayLandIsNotConfirmed(t *testing.T) {
 		t.Fatal(err)
 	}
 	// R's receipt, as publicationReceipt records it, then S2's journal, as beginPublication writes it.
-	publicationSQL(t, h, fmt.Sprintf(`update merge_window_post_attempts set received_run_id=%d, observe_after=null where id=%d`, run, rid))
-	if err := h.Store.Pool.QueryRow(ctx, `insert into merge_window_post_attempts (installation,attempted_at,repo,head_sha,unresolved,creates_run,success_held_until,observe_after)
-		values ('installation:1',$1,$2,$3,true,true,$4,$4) returning id`, now.Add(-5*time.Second), mergewindowtest.Repo, x.p, now.Add(70*time.Second)).Scan(&sid); err != nil {
+	publicationSQL(t, h, fmt.Sprintf(`update check_run_post_attempts set received_run_id=%d, observe_after=null
+		where id = any((select check_run_attempts_in_turn(array[%d]))::bigint[])`, run, rid))
+	if err := h.Store.Pool.QueryRow(ctx, `insert into check_run_post_attempts (installation,attempted_at,repo,head_sha,check_name,unresolved,creates_run,success_held_until,observe_after)
+		values ('installation:1',$1,$2,$3,'merge-window',true,true,$4,$4) returning id`, now.Add(-5*time.Second), mergewindowtest.Repo, x.p, now.Add(70*time.Second)).Scan(&sid); err != nil {
 		t.Fatal(err)
 	}
-	publicationSQL(t, h, fmt.Sprintf(`update merge_window_verdicts set confirmed=false where head_sha='%s'`, x.p))
+	publicationSQL(t, h, fmt.Sprintf(`update check_run_verdicts set confirmed=false where head_sha='%s'`, x.p))
 	h.Settle(2, x.q)
 	posted := len(h.Posted())
 

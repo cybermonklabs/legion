@@ -1550,7 +1550,6 @@ const coreSource: ArchitectureSource = {
   components: 0,
   created_at: "2026-09-10T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
-  enabled: true,
   last_commit: null,
   last_error: null,
   last_sync_at: null,
@@ -1849,6 +1848,32 @@ test("shows a compact blocker link only when asks await the viewer", async () =>
     expect(screen.queryByRole("link", { name: /Blocked on you/ })).not.toBeInTheDocument();
   } finally {
     clear.restore();
+  }
+});
+
+test("Documents offers New document beside Blocked on you while its list loads and after the list failed, and Issues does not", async () => {
+  const user = userEvent.setup();
+  const page = renderPage("/projects/CORE/documents", undefined, "alice", 1);
+  const list = Promise.withResolvers<never>();
+  page.listProjectArtifacts.mockReturnValue(list.promise);
+  try {
+    const create = await screen.findByRole("button", { name: "New document" });
+    const blocked = await screen.findByRole("link", { name: "Blocked on you · 1" });
+    expect(screen.getByLabelText("Loading project documents")).toBeTruthy();
+    expect(create.compareDocumentPosition(blocked)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await user.click(create);
+    await user.paste("Design notes");
+    await act(async () => list.reject(new ApiError(400, { code: "BAD", error: "no list" })));
+    expect(await screen.findByText("Could not load documents.")).toBeTruthy();
+    expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Design notes");
+    await user.click(screen.getByRole("tab", { name: "Issues" }));
+    expect(screen.queryByRole("button", { name: "New document" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("form", { name: "New document" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Documents" }));
+    expect(screen.getByRole("button", { name: "New document" })).toBeTruthy();
+    expect(screen.queryByRole("form", { name: "New document" })).not.toBeInTheDocument();
+  } finally {
+    page.restore();
   }
 });
 

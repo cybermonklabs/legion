@@ -40,7 +40,7 @@
 #### Checks and pushes
 
 - **Targeted runs.** Take turns with subagents on targeted checks. Use separate test databases and ports. Keep tests and migrations off the database named by `OMP_SESSION_SQL_DSN_FILE`.
-- **CI.** Run only needed CI jobs by hand. Speed up slow checks without dropping them or moving them. Do not repeat passed runs on unchanged inputs. Rerun a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error) once, with `gh run rerun <run-id> --failed`, or without `--failed` where the repository's guide says to rerun all jobs; restart any other red run only as **Restarting CI** says. A merge queue runs only the slow suites its own selection chooses, not every suite the pull request omitted.
+- **CI.** Run only needed CI jobs by hand. Speed up slow checks, but keep every required check and the revision it must cover. Moving a check to a smaller place where the same fault still shows is not dropping it; keep the identity, data, interface or deployment when it affects the result. Do not repeat passed runs on unchanged inputs. Rerun a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error) once, with `gh run rerun <run-id> --failed`, or without `--failed` where the repository's guide says to rerun all jobs; restart any other red run only as **Restarting CI** says. A merge queue runs only the slow suites its own selection chooses, not every suite the pull request omitted.
 - **Merge checks.** The merge window's check, `Legion merge order` or `merge-window`, `merge-bot` and `Dispatch verification` (Legion verification) report merge state.
   Only the role that merges, enqueues or leaves the pull request with a merge route waits on a required merge check.
   A required `merge-bot` check passes just before the merge. No run or a failed run of `merge-bot` is not a failed CI job. Dispatch posts no `merge-bot` check if the trunk does not require it.
@@ -74,6 +74,9 @@
 - **Report your current attempt.** When the role instructions call for completion, report as the end of your task's text says. Keep check evidence with the results, repository reviews on GitHub and plans in `plan.md`. <!-- task_by_command: yes -->
 - **On a refused completion,** follow the refusal. If the attempt was replaced or stopped, read the task record before acting again. <!-- task_by_command: no -->
 - **On a refused report,** follow the refusal. If the attempt was replaced or stopped, read `dispatch steps --issue <key>` before acting again. <!-- task_by_command: yes -->
+
+- **A task that needs a pod of its own.** Use this request only when you have evidence that your own assigned work needs more memory than this pod can provide. The memory guard stopping a command needed for your task, your assigned workload causing the container to run out of memory, and the task naming a build that exceeds the pod's memory limit are evidence. A container-wide out-of-memory notice can describe another role's workload. Before your next work action, write `SEPARATE-POD <ISSUE> <task> <reason>` once on a line of its own. Start at the beginning of the line, without a list marker, quote mark, indent or code fence. Give this issue's key, the plan task's ID and the reason the assigned work needs more memory. Omit the line when the work fits. Continue your work in the assigned environment, following the deployment's instructions for any work that needs more memory.
+
 - **Wakes.** Wait for the result's wake. Do not poll or sleep, except in the shell wait for a claimed log or artifact copy under **CI reads**. You can also sleep in the shell in the rate-limit wait under **GitHub App budget**. <!-- task_by_command: no -->
 - **Wakes.** Wait for the result's wake. Do not poll. Sleep in the shell only in a wait that these instructions name. <!-- task_by_command: yes -->
   Repeat no CI or pull request read in a loop or after a `sleep`.
@@ -197,8 +200,9 @@
   If you cannot give them, make that GitHub read yourself.
 - **Human partner.** Reach the person behind the issue through Dispatch, where your role permits it.
 - **Read code.** Query Legion's CodeGraph index for exploration and impact. When the index is absent, stale, still warming up or cannot answer, search and read the source directly.
-  Before each `codegraph` call, run `find <directory>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, where `<directory>` is the working copy that you query.
-  If `find` prints the path, Legion is building the index: read the source, and make no `codegraph` call, `status` included.
+  Before each local `codegraph` call (one whose `repo` and `ref` are absent or empty), run `find <directory>/.codegraph/legion-warm.lock -mmin -1 2>/dev/null`, where `<directory>` is the working copy that you query.
+  If `find` prints the path, Legion is building the index: read the source, and make no local `codegraph` call, `status` included.
+  A call with a nonempty `repo` or `ref` asks the hosted CodeGraph service, not this index, so the warm-up does not stop it.
   Do not run `codegraph init`, `index`, `sync` or `unlock`: Legion alone builds the index.
 - **Skills.** Keep specs and plans in Dispatch, not in the repository. When a skill says to finish the branch, complete the Legion handoff your task calls for.
   - **A worktree** is the jj workspace named in your task's `Working copy:` line. Prefer jj in it. After a git write there, run `jj git import`.

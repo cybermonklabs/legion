@@ -16,15 +16,11 @@ var EventPageForTest = EventPage
 
 var GitHubCommitRefForTest = gitHubCommitRef
 
-type GoingRouteMutationForTest = GoingRouteMutation
-
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
 var LockDirectPostForTest = LockDirectPost
 
 var LockSpecTermsForTest = lockSpecTerms
-
-const MarksBesideTheInboxForTest = MarksBesideTheInbox
 
 func NewOpenApprovalRequestForTest(f OpenApprovalRequestFieldsForTest) *OpenApprovalRequest {
 	return &OpenApprovalRequest{author: f.Author, id: f.Id, waitingOn: f.WaitingOn}
@@ -56,8 +52,6 @@ func OpenApprovalRequestWaitingOnForTest(v *OpenApprovalRequest) string { return
 
 var ParseEventListOptionsForTest = ParseEventListOptions
 
-type PersonMarksLockForTest = personMarksLock
-
 var ReadJSONBodyForTest = ReadJSONBody
 
 var RouteRowPolicyForTest = RouteRow.policy
@@ -83,10 +77,6 @@ const TestHookTimeoutForTest = testHookTimeout
 type TestHookWaitForTest = TestHookWait
 
 const TestHooksChannelForTest = TestHooksChannel
-
-var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
-
-var UnreadDirectRepliesCTEOfForTest = UnreadDirectRepliesCTE
 
 type WriteConflictHookForTest = WriteConflictHook
 

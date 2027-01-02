@@ -75,7 +75,11 @@ const (
 	pinnedFleetService     = "example-fleet"
 	poolFleetService       = "example-pool"
 	fleetCloudProject      = "example-project"
-	fleetInstanceGlob      = "example-vm-*"
+	fleetInstanceID        = "1234567890"
+	otherFleetInstanceID   = "1234567891"
+	pinnedFleetUniqueID    = "100000000000000000001"
+	poolFleetUniqueID      = "100000000000000000002"
+	requesterBoxUniqueID   = "100000000000000000003"
 	fleetInstanceName      = "example-vm-7"
 	fleetProject           = "FLEET"
 	fleetPerson            = "grace@example.com"
@@ -990,7 +994,7 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 		status, body := poolLive.exchange(t, machineForm(subject, "example-pool-1"))
 		token, _ := body["access_token"].(string)
 		if status != http.StatusOK || token == "" {
-			t.Fatalf("the exchange of %s's identity token = %d %v, want 200: an entry that pins neither a project nor an instance name takes a token carrying no Compute Engine claims", poolFleetAccount, status, body)
+			t.Fatalf("the exchange of %s's identity token = %d %v, want 200: an entry that pins neither a project nor an instance ID takes a token carrying no Compute Engine claims", poolFleetAccount, status, body)
 		}
 		poolCredential, _ = body[oauthwire.ExtraCredentialID].(string)
 		if poolCredential == "" {
@@ -1185,7 +1189,7 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 			form:   machineForm(mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, "", ""), "example-unpinned"),
 			status: http.StatusBadRequest, code: "invalid_request",
 			says:   "carrying no Compute Engine identity",
-			proves: "an entry that pins a project and an instance name refuses a token that says nothing at all about where it was minted",
+			proves: "an entry that pins a project and an instance ID refuses a token that says nothing about where it was minted",
 		},
 		{
 			name:   "a machine of another Compute Engine project mints nothing",
@@ -1195,11 +1199,11 @@ func TestTheBinaryExchangesAMachinesGoogleIdentityToken(t *testing.T) {
 			proves: "the entry's project pin is compared with the token's own google.compute_engine claims",
 		},
 		{
-			name:   "a machine whose instance name the pattern does not match mints nothing",
-			form:   machineForm(mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, "example-other-1"), "example-other-name"),
+			name:   "another instance with the same name mints nothing",
+			form:   machineForm(mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName, otherFleetInstanceID), "example-other-id"),
 			status: http.StatusBadRequest, code: "invalid_request",
-			says:   "minted on the instance example-other-1",
-			proves: "the entry's instance-name pattern is compared with the token's own instance name",
+			says:   "minted on instance ID " + otherFleetInstanceID,
+			proves: "the broker compares the instance ID, not the instance name",
 		},
 		{
 			name:   "a token minted for another audience mints nothing",
@@ -1250,7 +1254,7 @@ func projectAccessStandIn(t *testing.T) *projectaccesstest.Server {
 	return projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
 		privateProject: {Visibility: "private", Owner: privateOwner, Listed: []string{restricted}},
 		publicProject:  {Visibility: "public", Owner: privateOwner},
-	}, map[string]string{restricted: projectaccess.MemberRestricted, privateOwner: projectaccess.MemberFull, fullMember: projectaccess.MemberFull})
+	}, map[string]string{restricted: projectaccess.MemberRestricted, privateOwner: projectaccess.MemberFull, fullMember: projectaccess.MemberFull, listedNowhere: projectaccess.MemberFull})
 }
 
 func projectAccessEnv(t *testing.T, databaseURL string, cluster, github *oidctest.Issuer, server *projectaccesstest.Server) []string {
@@ -1334,23 +1338,21 @@ func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 		return answer
 	}
 
-	t.Run("a trade naming a project its person may see is answered a token listing exactly that project", func(t *testing.T) {
-		live, _, body := trade(t, privateOwner, "example-host-carol-1", "carol-box-1", privateProject)
-		if got := projectsOf(t, introspected(t, live, body, privateOwner)); !slices.Equal(got, []string{privateProject}) {
-			t.Fatalf("%s's token names the projects %v, want exactly [%s]", privateOwner, got, privateProject)
-		}
-	})
-	t.Run("a trade naming a project its person may not see is refused", func(t *testing.T) {
-		live, status, body := trade(t, listedNowhere, "example-host-alice-1", "alice-box-1", privateProject)
-		if token, _ := body["access_token"].(string); token != "" {
-			_, answer := live.introspect(t, token, apiToken)
-			t.Fatalf("the broker answered %s's trade naming %s with a token naming %v; a trade naming a project its person may not see must be refused", listedNowhere, privateProject, projectsOf(t, answer))
-		}
-		description, _ := body["error_description"].(string)
-		if status != http.StatusBadRequest || body["error"] != "invalid_request" || !strings.Contains(description, "cannot see: "+privateProject) {
-			t.Fatalf("%s's trade naming %s = %d %v %q, want 400 invalid_request naming %s", listedNowhere, privateProject, status, body["error"], description, privateProject)
-		}
-	})
+	for _, c := range []struct{ project, who, host, session string }{
+		{"a private one that its person sees", privateOwner, "example-host-carol-1", "carol-box-1"},
+		{"one that its person does not see", listedNowhere, "example-host-alice-1", "alice-box-1"},
+	} {
+		t.Run("a machine login's trade naming a public project and "+c.project+" is answered a token for the public one alone", func(t *testing.T) {
+			live, _, body := trade(t, c.who, c.host, c.session, privateProject+" "+publicProject)
+			if got := projectsOf(t, introspected(t, live, body, c.who)); !slices.Equal(got, []string{publicProject}) {
+				t.Fatalf("%s's token names the projects %v, want %s alone", c.who, got, publicProject)
+			}
+			asked, _ := body[oauthwire.ExtraIssuedProjects].([]any)
+			if named := projectsOf(t, body); !slices.Equal(named, []string{publicProject}) || !slices.Equal(asked, []any{privateProject, publicProject}) {
+				t.Fatalf("%s's trade was answered %v, want issued_projects [%s %s] beside projects [%s]", c.who, body, privateProject, publicProject, publicProject)
+			}
+		})
+	}
 	t.Run("a restricted member's trade naming none is refused", func(t *testing.T) {
 		_, status, body := trade(t, restricted, "example-host-bob-1", "bob-box-1", "")
 		description, _ := body["error_description"].(string)
@@ -1397,16 +1399,28 @@ func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 func TestTheProjectsClaimSurvivesTheStore(t *testing.T) {
 	t.Parallel()
 	databaseURL := storetest.URL(t)
-	cluster, github := oidctest.New(t), oidctest.New(t)
+	cluster, github, google := oidctest.New(t), oidctest.New(t), oidctest.New(t)
 	clusterKey := cluster.PublishKey(t, "cluster-key")
 	github.PublishKey(t, "github-key")
+	googleKey := google.PublishKey(t, "google-key")
 	apiToken := accountToken(t, cluster, clusterKey, apiAccount)
 	binary, giveUp := brokerGivingUp(t)
-	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(projectAccessEnv(t, databaseURL, cluster, github, projectAccessStandIn(t)), giveUp)})
+	env := append(projectAccessEnv(t, databaseURL, cluster, github, projectAccessStandIn(t)),
+		"BROKER_GOOGLE_OIDC_ISSUER="+google.URL(),
+		"BROKER_GOOGLE_OIDC_AUDIENCE="+machineAudience,
+		"BROKER_VM_SERVICES="+pinnedFleetService+"="+pinnedFleetAccount,
+		"BROKER_VM_PROJECTS="+pinnedFleetAccount+"="+fleetCloudProject,
+		"BROKER_VM_INSTANCES="+pinnedFleetAccount+"="+fleetInstanceID,
+		"BROKER_VM_UNIQUE_IDS="+pinnedFleetAccount+"="+pinnedFleetUniqueID,
+		"BROKER_SIGNIN_DEVICE_AUDIENCE="+deviceAudience)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: append(env, giveUp)})
 	broker.Await(t, "project access check")
 	const session = "carol-store-1"
-	live, access := devBoxSession(t, broker.Addr, apiToken, privateOwner, "example-host-carol-store")
-	status, body := live.exchange(t, machineTrade(access, session, publicProject+" "+privateProject))
+	form := signInForm(mintPersonToken(t, google, googleKey, privateOwner, deviceAudience, true, signInDomain),
+		mintMachineToken(t, google, googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName), session)
+	form.Set(oauthwire.FormProjects, publicProject+" "+privateProject)
+	live := newLiveBroker(broker.Addr, proofKey(t))
+	status, body := live.exchange(t, form)
 	token, _ := body["access_token"].(string)
 	if status != http.StatusOK || token == "" {
 		t.Fatalf("the trade for the session %s = %d %v, want an access token", session, status, body)
@@ -1607,28 +1621,41 @@ func googleExchangeEnv(t *testing.T, databaseURL string, cluster, github, google
 		"BROKER_GOOGLE_OIDC_ISSUER="+google.URL(),
 		"BROKER_GOOGLE_OIDC_AUDIENCE="+machineAudience,
 		"BROKER_VM_SERVICES="+pinnedFleetService+"="+pinnedFleetAccount+" "+poolFleetService+"="+poolFleetAccount,
+		"BROKER_VM_UNIQUE_IDS="+pinnedFleetAccount+"="+pinnedFleetUniqueID+" "+poolFleetAccount+"="+poolFleetUniqueID,
 		"BROKER_VM_PROJECTS="+pinnedFleetAccount+"="+fleetCloudProject,
-		"BROKER_VM_INSTANCES="+pinnedFleetAccount+"="+fleetInstanceGlob,
+		"BROKER_VM_INSTANCES="+pinnedFleetAccount+"="+fleetInstanceID,
 		"BROKER_VM_EXCHANGE_ACCOUNTS="+pinnedFleetAccount+"="+fleetProject+"="+fleetPerson,
 		"BROKER_SIGNIN_DEVICE_AUDIENCE="+deviceAudience,
 	)
 }
 
-func mintMachineToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, account, audience string, verified any, cloudProject, instance string) string {
+func mintMachineToken(t *testing.T, google *oidctest.Issuer, key *oidctest.Key, account, audience string, verified any, cloudProject, instance string, instanceIDs ...string) string {
 	t.Helper()
-	return google.Mint(t, key, machineClaims(google, account, audience, verified, cloudProject, instance))
+	return google.Mint(t, key, machineClaims(google, account, audience, verified, cloudProject, instance, instanceIDs...))
 }
 
-func machineClaims(google *oidctest.Issuer, account, audience string, verified any, cloudProject, instance string) map[string]any {
+func machineClaims(google *oidctest.Issuer, account, audience string, verified any, cloudProject, instance string, instanceIDs ...string) map[string]any {
 	claims := google.Claims(account, audience)
+	switch account {
+	case pinnedFleetAccount:
+		claims["sub"] = pinnedFleetUniqueID
+	case poolFleetAccount:
+		claims["sub"] = poolFleetUniqueID
+	case requesterBoxAccount:
+		claims["sub"] = requesterBoxUniqueID
+	}
 	claims["email"] = account
 	claims["email_verified"] = verified
 	if instance != "" {
+		id := fleetInstanceID
+		if len(instanceIDs) != 0 {
+			id = instanceIDs[0]
+		}
 		claims["google"] = map[string]any{"compute_engine": map[string]any{
 			"project_id":    cloudProject,
 			"zone":          "example-zone-a",
 			"instance_name": instance,
-			"instance_id":   "1234567890",
+			"instance_id":   id,
 		}}
 	}
 	return claims

@@ -57,6 +57,8 @@ function stop(why: string): never {
   process.exit(2);
 }
 
+if (!Array.isArray(rows) || rows.length === 0) stop("the parity table has no rows");
+
 type Answer<T> =
   | { readonly kind: "answer"; readonly status: number; readonly body: T }
   | { readonly kind: "refusal"; readonly status: number; readonly body: ErrorBody }

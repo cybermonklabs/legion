@@ -113,7 +113,6 @@ const source: ArchitectureSource = {
   components: 2,
   created_at: "2026-09-10T00:00:00Z",
   created_by: { id: "alice", kind: "user" },
-  enabled: true,
   last_commit: "3be61df5be90",
   last_error: null,
   last_sync_at: "2026-09-17T00:00:00Z",

@@ -60,14 +60,17 @@ import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
 import {
   childIssue,
+  outsideWrite,
   pullRequest,
   timelineDocument,
   timelineRead,
   timelineRun,
   timelineTask,
 } from "../timeline/timeline-fixture";
+import { OUTSIDE_WORDS } from "../timeline/timeline-outside";
 import { TIMELINE_WORDS } from "../timeline/timeline-words";
 import { NO_FAILED_READS } from "../tree-read-state";
+import { useIssueKeymap } from "../useIssueKeymap";
 import { axisFor, axisTicksFor } from "./GanttChart";
 import { type GanttTick, wallClock } from "./gantt-time";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
@@ -211,6 +214,11 @@ function IssueScope(): ReactNode {
   return null;
 }
 
+function IssueKeys(): ReactNode {
+  useIssueKeymap(KEY);
+  return null;
+}
+
 function Place(): ReactNode {
   const { hash, pathname } = useLocation();
   const focused = useFocusedNode();
@@ -252,6 +260,7 @@ function renderBody(
     addressActs,
     client: given,
     container,
+    keys = false,
     milestones = [],
     plan,
     published,
@@ -266,6 +275,7 @@ function renderBody(
     addressActs?: RefObject<AbortController | undefined>;
     client?: QueryClient;
     container?: HTMLElement;
+    keys?: boolean;
     milestones?: readonly MilestoneRead[] | null;
     plan?: readonly TreeNode[];
     published?: PublishedReferences;
@@ -318,6 +328,7 @@ function renderBody(
             <MarginProvider>
               <FocusedNodeProvider>
                 <IssueScope />
+                {keys ? <IssueKeys /> : null}
                 <Place />
                 <Publisher published={names} />
                 <ViewStage {...(addressActs === undefined ? {} : { acts: addressActs })}>
@@ -611,6 +622,59 @@ test("a plan task's row puts its task in Details by a key or a press, Enter shut
     expect(facts()[0]).toBe("");
     await user.click(row("t1"));
     expect([focusedTimelineRow(), ...facts()]).toEqual(["t1", D("t1"), start]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("each row of the Plan chart carries the marks the page's row readers use, so t then p lands on the chart's first row, a milestone too, and a plan task's row names its node", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const part: Partial<MilestoneRead> = {
+    done_at: null,
+    due_date: null,
+    due_date_by: null,
+    due_date_set_at: null,
+    id: "m1",
+    missing_tasks: [],
+    name: "First part",
+    order: 0,
+    tasks: ["t2"],
+    updated_at: "2026-11-24T12:00:00.000Z",
+    updated_by: { id: "architect", kind: "session" },
+  };
+  const view = renderBody(issue([task("t1"), task("t2", { needs: ["t1"] })]), {
+    keys: true,
+    milestones: [part as MilestoneRead],
+    timeline: timelineRead([
+      timelineTask("t1"),
+      timelineTask("t2", { needs: ["t1"] }),
+      timelineTask("x", { estimate_minutes: null, in_plan: false, label: "Other work" }),
+    ]),
+    written: ["t1", "t2"],
+  });
+  try {
+    const marks = (key: string) => {
+      const row = view.container.querySelector(`[data-timeline-task="${key}"]`);
+      return [
+        row?.hasAttribute("data-node-row"),
+        row?.getAttribute("data-node-id"),
+        row?.getAttribute("data-node-type"),
+      ];
+    };
+    await waitFor(() => expect(marks("t1")).toEqual([true, D("t1"), "plan_task"]));
+    expect(marks("x")).toEqual([true, "x", null]);
+    const first = timelineRows(view.container)[0] ?? "";
+    expect(first).toStartWith("milestone:");
+    expect(marks(first)).toEqual([true, first, null]);
+    await user.keyboard("tp");
+    await waitFor(() => expect(focusedTimelineRow()).toBe(first));
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(focusedTimelineRow()).not.toBe(first));
+    const moved = focusedTimelineRow() ?? "";
+    expect(document.activeElement?.getAttribute("data-node-id")).toBe(
+      view.container.querySelector(`[data-timeline-task="${moved}"]`)?.getAttribute("data-node-id")
+    );
   } finally {
     view.unmount();
   }
@@ -1784,8 +1848,6 @@ function stepFactsOf(row: HTMLElement): [string, string][] {
   ]);
 }
 
-// Under Steps a task's row says its estimate as its row in the chart does, and a task that holds
-// no size says "No estimate": a fact of the row's body, which the focused row draws.
 test("under Steps a task says its estimate, and a task with no size says No estimate", async () => {
   setViewport(1440);
   const view = renderBody(issue([task("t1"), task("t2")]), { sizes: { t1: 45 } });
@@ -1849,8 +1911,6 @@ test("while the plan's blocks read is out no row says No estimate, and once it a
   }
 });
 
-// With both documents' blocks answered and the steps read out, the view draws no row - no task
-// drawn as one Legion never ran before Legion's runs are in - and its tree reads busy.
 test("with the blocks answered and the steps read out, the timeline draws its rows and waits for nothing", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockReturnValue(new Promise<never>(() => {}));
@@ -2176,6 +2236,51 @@ test("an issue with no plan task draws the empty line, and under it the timeline
   }
 });
 
+test("an issue that only agents outside Legion wrote on draws the empty line, and under it their rows", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const view = renderSlot(
+    slotClient({
+      planBlocks: [],
+      steps: null,
+      timeline: timelineRead([], { outside_writes: [outsideWrite("s-out", -5, -3, 4)] }),
+    }),
+    issueRead()
+  );
+  try {
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["+outside s-out"]));
+    expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
+    expect(view.container.querySelectorAll("[data-plan-switch]")).toHaveLength(0);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("an issue whose outside writes could not be read says so under the empty line", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const view = renderSlot(
+    slotClient({
+      planBlocks: [],
+      steps: null,
+      timeline: timelineRead([], { omitted_outside_writes: null, outside_writes: null }),
+    }),
+    issueRead()
+  );
+  try {
+    await waitFor(() => expect(view.container.textContent).toContain(OUTSIDE_WORDS.unread));
+    expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
 test("an issue whose one task Legion made is in the plan draws its row and no empty line", async () => {
   setViewport(1440);
   const names = spyNames();
@@ -2221,8 +2326,6 @@ test("an issue with no plan task draws the empty line only once the timeline rea
   }
 });
 
-// An issue with no plan task and a steps read with no task draws the empty line and no switch,
-// after the one steps read the view sends.
 test("an issue with no plan task and no Legion task draws the empty line and no switch, after one steps read", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
@@ -2234,6 +2337,54 @@ test("an issue with no plan task and no Legion task draws the empty line and no 
     expect(listSteps.mock.calls).toEqual([[KEY]]);
   } finally {
     view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("the Plan reads an issue without a plan document once, then shows a saved claim outline", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const client = slotClient({ steps: null });
+  const issue = issueRead();
+  try {
+    await onFakeClock(async () => {
+      const view = renderSlot(client, {
+        ...issue,
+        artifacts: (issue.artifacts ?? []).filter((one) => one.role !== "plan"),
+        plan_artifact_id: "",
+      });
+      try {
+        await tick(301_000, 1_000);
+        expect(listSteps.mock.calls).toEqual([[KEY]]);
+        expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
+
+        listSteps.mockResolvedValue({
+          ...NO_STEPS,
+          claim_tasks: [
+            {
+              claim_plan: { id: "d1143036-08ea-4c92-9882-94cc688fda8f", version: 1 },
+              document: null,
+              needs: [],
+              planned: [{ name: "reviewer", state: "not started", step: 1 }],
+              steps: [],
+              task: "deliver",
+            },
+          ],
+        });
+        act(() =>
+          refreshQueries(client, [{ exact: true, queryKey: issueStepsQuery(KEY).queryKey }])
+        );
+        await tick(0);
+        expect(view.getByRole("region", { name: "Claim plan" }).textContent).toContain("reviewer");
+        expect(view.container.textContent).not.toContain(EMPTY_STATE_LINES.plan);
+      } finally {
+        view.unmount();
+        client.clear();
+      }
+    });
+  } finally {
     listSteps.mockRestore();
     names.mockRestore();
   }
@@ -2314,8 +2465,6 @@ test("an open issue past its due day with no plan task, output or issue under it
   }
 });
 
-// An address that names a task, with the steps read out: the timeline draws its rows, the task's
-// row takes the focus, and the view tells the stage it draws the task only with that row drawn.
 test("an address naming a task lands on its row while the steps read is out, and the view tells the stage only with its row drawn", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockReturnValue(new Promise<never>(() => {}));
@@ -2466,9 +2615,6 @@ test("a failed read again of a timeline that holds the addressed row keeps the r
   }
 });
 
-// A refresh that reaches the steps read - here one that names it exactly, as an event of the
-// issue that comes with a phase moving does (`changesSteps`) - starts the Steps tab's catch-up: a
-// read at once and again at 2 s. The view mounted over a steps read its cache holds sent none.
 test("a refresh that reaches the steps read asks it again at once, and again at the catch-up's 2 s", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
@@ -2492,9 +2638,6 @@ test("a refresh that reaches the steps read asks it again at once, and again at 
   }
 });
 
-// The view's reads follow events, never the age of an answer: mounted again past the steps
-// read's 30 s of freshness with no event between, it sends no steps read and draws its rows as
-// before; nor does it read at 2, 5 or 15 s after the mount.
 test("the view mounted again past 30 s with no event between sends no steps read", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
@@ -2531,8 +2674,6 @@ test("the view mounted again past 30 s with no event between sends no steps read
   }
 });
 
-// A refresh marked the steps read stale while the view was not mounted; the view mounted reads it
-// once, and starts no catch-up: no read at 2, 5 or 15 s after it.
 test("a steps read a refresh marked stale while the view was not mounted is read once as it mounts, with no catch-up", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
@@ -2561,9 +2702,6 @@ test("a steps read a refresh marked stale while the view was not mounted is read
   }
 });
 
-// R4: the chart allows one tick for each 3 rem of its axis column, 48 px in a font of 16 px, and
-// never more than 12: no tick on a column too narrow for one label, one tick below 96 px and two
-// from 96 px, and 12 from 576 px up.
 test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px, and one for each 96 px in a font of 32 px", () => {
   const widths = [47, 95, 96, 228, 624, 700];
   expect(widths.map((width) => axisTicksFor(width, 16))).toEqual([0, 1, 2, 4, 12, 12]);
@@ -2614,17 +2752,33 @@ test("a date that would stand on the hour before it takes the next step", () => 
 
 test("dates of months that would touch take the multiple of 28 days that gives them room", () => {
   const years = ["2025-01-01T12:00:00Z", "2026-11-24T19:00:00Z"] as const;
-  expect(axisWords("en-US", years, 228), "196 days").toEqual([
-    "Jan 2",
-    "Jul 17",
-    "Jan 29",
-    "Aug 13",
-  ]);
+  expect(axisWords("en-US", years, 228), "196 days").toEqual(["Jul 17", "Jan 29", "Aug 13"]);
   expect(axisWords("pt-BR", years, 228), "224 days").toEqual([
-    "2 de jan.",
     "14 de ago.",
     "26 de mar.",
     "5 de nov.",
+  ]);
+});
+
+test("a tick nearer the axis's start than its words are wide is left out, as its words would stand outside the chart", () => {
+  const near = ["2026-12-31T20:00:00Z", "2027-01-08T00:00:00Z"] as const;
+  expect(axisWords("en-US", near, 228), "Jan 1 is 5.3 px from the start").toEqual([
+    "Jan 3",
+    "Jan 5",
+    "Jan 7",
+  ]);
+  const fits = ["2026-12-31T04:00:00Z", "2027-01-04T04:00:00Z"] as const;
+  const cut = ["2026-12-31T06:00:00Z", "2027-01-04T06:00:00Z"] as const;
+  expect(axisWords("en-US", fits, 228), "Jan 1's 46 px at 47.5 px").toEqual([
+    "Jan 1",
+    "Jan 2",
+    "Jan 3",
+    "Jan 4",
+  ]);
+  expect(axisWords("en-US", cut, 228), "Jan 1's 46 px at 42.8 px").toEqual([
+    "Jan 2",
+    "Jan 3",
+    "Jan 4",
   ]);
 });
 

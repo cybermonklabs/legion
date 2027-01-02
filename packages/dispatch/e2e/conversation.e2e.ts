@@ -261,7 +261,7 @@ test("Conversation updates an open ask in place after an agent edit and preserve
 
 // SLOW(>=2s): an issue with a spec and a suggestion seeded, and another reader's rejection
 // written through the API before the press.
-test("Accept of a suggestion another reader decided says so, reads the thread again and offers no Retry", async ({
+test("Reject of a suggestion another reader decided says so, reads the thread again and offers no Retry", async ({
   browser,
 }) => {
   await createProject({ key: "SUGG", name: "Suggestion cards" });
@@ -284,14 +284,13 @@ test("Accept of a suggestion another reader decided says so, reads the thread ag
     );
     await page.goto(`/issues/${issue.key}/conversation`);
     const card = threadCard(page, suggestion.id);
-    const accept = card.getByRole("button", { name: "Accept suggestion" });
-    await expect(accept).toBeVisible();
+    const reject = card.getByRole("button", { name: "Reject suggestion" });
+    await expect(reject).toBeVisible();
     await rejectSuggestion(suggestion.id, { login: "bob" });
 
-    await accept.click();
+    await reject.click();
     await expect(card).toContainText("This suggestion was already decided.");
-    await expect(accept).toHaveCount(0);
-    await expect(card.getByRole("button", { name: "Reject suggestion" })).toHaveCount(0);
+    await expect(reject).toHaveCount(0);
     await expect(card.getByRole("button", { exact: true, name: "Retry" })).toHaveCount(0);
     await page
       .locator(`[data-turn="comment:${suggestion.id}"]`)
@@ -348,19 +347,19 @@ test("a decided suggestion whose thread could not be read again says so once, an
     await page.goto(`/issues/${issue.key}/conversation`);
     const conversation = page.getByRole("region", { name: "Conversation" });
     const card = threadCard(page, suggestion.id);
-    const accept = card.getByRole("button", { name: "Accept suggestion" });
-    await expect(accept).toBeVisible();
+    const reject = card.getByRole("button", { name: "Reject suggestion" });
+    await expect(reject).toBeVisible();
     await page
       .locator(`[data-turn="comment:${suggestion.id}"]`)
       .getByRole("button", { name: "Expand thread" })
       .click();
     await rejectSuggestion(suggestion.id, { login: "bob" });
     reads = "refused";
-    await accept.press("Enter");
+    await reject.press("Enter");
     const failed = page.getByText("Could not refresh the comments. Showing what was last loaded.");
     await expect(failed).toBeVisible({ timeout: 30_000 });
     await expect(failed, "one failed read is said once").toHaveCount(1);
-    await expect(accept, "a decided suggestion offers no Accept, read or not").toHaveCount(0);
+    await expect(reject, "a decided suggestion offers no Reject, read or not").toHaveCount(0);
     await expect(card.getByRole("button", { exact: true, name: "Resolve" })).toHaveCount(0);
     await expect(card.getByRole("button", { name: "Cancel reply" })).toBeFocused();
     await page.keyboard.press("Enter");
@@ -848,11 +847,11 @@ test("on a 360 px screen with a 32 px font, the links that open a reply stay ins
           : route.fallback()
     );
     await untilRoutesSeeRequests(page);
-    const followed = await page.request.put(`/api/v1/asks/${ask.id}/followers/e2e-large-letters`, {
+    const followed = await page.request.put(`/api/v2/asks/${ask.id}/followers/e2e-large-letters`, {
       data: {},
       headers: { Origin: dashboardOrigin },
     });
-    expect(followed.status()).toBe(204);
+    expect(followed.status()).toBe(200);
     const retry = turn.getByRole("button", { exact: true, name: "Replies unavailable — retry" });
     await expect(retry).toBeVisible({ timeout: 20_000 });
     expect(await pastTheThread(retry)).toBe(0);

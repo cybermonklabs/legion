@@ -83,6 +83,37 @@ func TestConcurrentAppInstallationLookupsShareOneHTTPReceiveAcrossPacing(t *test
 	}
 }
 
+func TestMissingInstallationObservationIsScopedToOnePass(t *testing.T) {
+	t.Parallel()
+	var lookups atomic.Int32
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/repos/acme/widgets/installation" {
+			githubtest.Unexpected(t, w, r)
+			return
+		}
+		lookups.Add(1)
+		http.NotFound(w, r)
+	}})
+	client := pageTestClient(t, base)
+	first := client.TrackMissingInstallations(t.Context())
+	if installed, err := client.Installed(first, "acme", "widgets"); installed || err != nil {
+		t.Fatalf("installation lookup returned %t, %v", installed, err)
+	}
+	if !client.SawMissingInstallation(first, "ACME/Widgets") || client.SawMissingInstallation(first, "acme/other") {
+		t.Fatal("the first pass must observe only the checked repository")
+	}
+	second := client.TrackMissingInstallations(t.Context())
+	if client.SawMissingInstallation(second, "acme/widgets") {
+		t.Fatal("the next pass inherited the first pass's 404")
+	}
+	if _, err := client.RepositoryToken(second, "acme", "widgets"); !errors.Is(err, ErrNoInstallation) {
+		t.Fatalf("token lookup returned %v, want a missing installation", err)
+	}
+	if !client.SawMissingInstallation(second, "acme/widgets") || lookups.Load() != 2 {
+		t.Fatalf("the next pass did not make and observe its own lookup, got %d total", lookups.Load())
+	}
+}
+
 func TestAnInstallationRepositoryLookupDoesNotInheritAnotherCallersRefusedPermit(t *testing.T) {
 	t.Parallel()
 	client := installationListing(t, 1)

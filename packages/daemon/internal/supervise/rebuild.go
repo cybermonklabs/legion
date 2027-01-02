@@ -177,8 +177,11 @@ func (m *Machine) awaitRead(ctx context.Context, ev Event) error {
 	case CompactEnded, ReportSettled:
 		request = true
 	}
-	if taken, ok := ev.(PodSessionTaken); ok {
-		m.notePodRegistration(taken)
+	switch ev := ev.(type) {
+	case PodSessionTaken:
+		m.notePodRegistration(ev)
+	case PodSessionRefused:
+		m.noteKeyRefusal(ev)
 	}
 	if end, numbered := ev.(StreamTurnEnd); request || (numbered && end.Number != 0) {
 		return m.rereadWait()
@@ -227,6 +230,7 @@ func (m *Machine) rebuild(ctx context.Context, row Claim) {
 	if p := m.previous; p != nil && row.Locator != nil && p.Incarnation == row.Locator.Incarnation {
 		m.previous, m.stopUnconfirmed = nil, false
 	}
+	m.capacityStored(row.TurnOutcomes)
 	m.build(row, doubtEventRefusedWrite)
 	m.confirmPodRegistration()
 	if process != nil && (row.Locator == nil || row.Locator.Incarnation != process.Incarnation) {

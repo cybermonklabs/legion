@@ -1,0 +1,12 @@
+{
+  "code": "PROJECT_PAUSE_MISMATCH",
+  "error": "project release from pause 6 refused: the project's open pause is another (pause 7, by the operator since 2026-11-15T09:00:00Z: the model provider is refusing every turn). The id must be the operator's pause that is open now; nothing was recorded, stopped or deleted",
+  "pause": {
+    "id": 7,
+    "since": "2026-11-15T09:00:00Z",
+    "by": {
+      "kind": "operator"
+    },
+    "reason": "the model provider is refusing every turn"
+  }
+}

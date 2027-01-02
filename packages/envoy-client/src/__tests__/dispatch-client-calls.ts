@@ -36,6 +36,20 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
         },
       ],
     }),
+  checkInReportForm: (client) => client.checkInReportForm("DSP-1"),
+  sendCheckInReport: (client) =>
+    client.sendCheckInReport("DSP-1", {
+      actor,
+      check_in_id: "0193f0aa-0000-7000-8000-000000000002",
+      fields: {
+        overall: "On time: the report reaches the thread today.",
+        finished: [],
+        doing: ["The command's tests."],
+        blocked: [],
+        from_you: [],
+        tasks: [],
+      },
+    }),
   issueTreeViewPage: (client) => client.issueTreeViewPage("DSP-1", "plan", "next-page"),
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),
   outsideDeadline: (client) => client.outsideDeadline(() => client.whoami()),
@@ -110,7 +124,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   listProjects: (client) => client.listProjects(),
   listArchitectureSources: (client) => client.listArchitectureSources("DSP"),
   syncArchitectureSources: (client) => client.syncArchitectureSources("DSP"),
-  listSpecSources: (client) => client.listSpecSources("DSP"),
   resolveAsk: (client) => client.resolveAsk("ask-1", { state: "resolved", reason: "Done.", actor }),
   answerAsk: (client) =>
     client.answerAsk("ask-1", { selected: ["Ship"], expected_edited_at: null, actor }),
@@ -236,7 +249,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   unfollowCommentThread: (client) => client.unfollowCommentThread("comment-1", "session-1", actor),
   listCommentThreadFollowers: (client) => client.listCommentThreadFollowers("comment-1"),
   getComment: (client) => client.getComment("comment-1", AT),
-  commentBlocks: (client) => client.commentBlocks("comment-1"),
   resolveComment: (client) => client.resolveComment("comment-1", actor),
   reopenComment: (client) => client.reopenComment("comment-1", actor),
   acceptSuggestion: (client) => client.acceptSuggestion("comment-1", actor),
@@ -255,6 +267,16 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   latestHandoff: (client) => client.latestHandoff("DSP-1", "implement"),
   handoff: (client) => client.handoff("handoff-1"),
   listSteps: (client) => client.listSteps("DSP-1"),
+  changeClaimStep: (client) =>
+    client.changeClaimStep("DSP-1", "prepare", { actor, action: "start" }),
+  saveClaimPlan: (client) =>
+    client.saveClaimPlan("DSP-1", {
+      id: "3f0c8a52-6d1e-5b7a-9c2d-4e8f1a6b7c90",
+      actor,
+      previous_version: 0,
+      version: 1,
+      tasks: [{ id: "prepare", needs: [], steps: [] }],
+    }),
   listIssueSubscribers: (client) => client.listIssueSubscribers("DSP-1"),
   listFinishedIssues: (client) =>
     client.listFinishedIssues("DSP", {

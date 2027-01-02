@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
@@ -24,7 +23,7 @@ func TestBackgroundItemIndexesCheckTheSchemaAtTheirActualCommit(t *testing.T) {
 			database, service := blockIndexService(t)
 			ctx := context.Background()
 			comment := createRawComment(t, database, ":::callout{#c-schema}\nSee #q1 and dispatch://CORE-1/spec.\n:::\n")
-			listed, err := refs.ListOwed(ctx, database.Pool, refs.RefsFormsOwed, 10)
+			listed, err := refs.ListOwedAfter(ctx, database.Pool, refs.Owed{}, 10)
 			if err != nil || len(listed) != 1 || listed[0].ID != comment {
 				t.Fatalf("owed=%+v error=%v, want the comment", listed, err)
 			}
@@ -130,68 +129,6 @@ func TestAnOvertakenDocumentIndexLeavesTheDocumentOwedWithNoFailure(t *testing.T
 	}
 	if at := blockIndexAt(t, database, document); at == nil || *at != 1 {
 		t.Fatalf("the next tick's index version=%v, want 1", at)
-	}
-}
-
-//nolint:paralleltest // it installs a process-wide block schema.
-func TestASeedBatchThatAnInstallOvertakesReadsItsSourcesAgain(t *testing.T) {
-	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	database, service := blockIndexService(t)
-	storeCodeComments(t, database)
-	seeder := newOneSourceSeeder()
-	committed, comments, atComments := 0, 0, false
-	seeder.held = func(batch refs.OneSourceSeedBatch) time.Duration {
-		committed++
-		if batch.Kind == "comment" {
-			comments += batch.Read
-		}
-		atComments = batch.Kind == "ask" && batch.NewKind
-		return 0
-	}
-	checks, installed := 0, false
-	OnTransactionSchemaCheckForTest(func() {
-		checks++
-		if atComments && !installed {
-			installed = true
-			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
-				t.Errorf("install at a seed batch's commit: %v", err)
-			}
-		}
-	})
-	testcleanup.Add(t, func() { OnTransactionSchemaCheckForTest(nil) })
-	if _, err := service.seedOneSource(context.Background(), seeder, 0); err != nil || !seeder.done {
-		t.Fatalf("the seed across an install: done %t, %v", seeder.done, err)
-	}
-	if !installed || checks != committed+1 {
-		t.Fatalf("installed %t, %d commit checks for %d committed batches, want one batch refused and read again", installed, checks, committed)
-	}
-	if owed := len(owedRowsOf(t, database, refs.RefsOneSourceSeedOwed.Table())); comments != codeComments || int64(owed) != seeder.seeded {
-		t.Fatalf("the committed batches read %d comments and owed %d sources, %d of them stored; want %d comments and each source once", comments, seeder.seeded, owed, codeComments)
-	}
-}
-
-//nolint:paralleltest // it installs a process-wide block schema.
-func TestAnOvertakenSeedBatchSpendsItsPassesTime(t *testing.T) {
-	pmdoctest.UseBlockSchema(t, pmdoctest.CalloutKindCreatableSince(t, pmdoc.BuiltSchemaVersion()+1))
-	database, service := blockIndexService(t)
-	storeCodeComments(t, database)
-	checks := 0
-	OnTransactionSchemaCheckForTest(func() {
-		if checks++; checks == 1 {
-			if err := pmdoc.Install(pmdoctest.CalloutKindCreatableSince(t, 1)); err != nil {
-				t.Errorf("install at a seed batch's commit: %v", err)
-			}
-		}
-	})
-	testcleanup.Add(t, func() { OnTransactionSchemaCheckForTest(nil) })
-	seeder := newOneSourceSeeder()
-	spent, err := service.seedOneSource(t.Context(), seeder, time.Nanosecond)
-	if err != nil || spent <= 0 || checks != 1 || seeder.seeded != 0 || seeder.done {
-		t.Fatalf("the pass spent %v over %d batches, seeded %d sources and is done %t (%v); want it to end after the overtaken batch with nothing seeded",
-			spent, checks, seeder.seeded, seeder.done, err)
-	}
-	if _, err := service.seedOneSource(t.Context(), seeder, 0); err != nil || !seeder.done {
-		t.Fatalf("the next pass is done %t (%v), want the whole seed", seeder.done, err)
 	}
 }
 

@@ -73,17 +73,17 @@ var (
 		Guards: "Blocker and parent changes involving a project before an earlier build's writer reads its dependency edges. This build takes it nowhere: it locks issue trees (dependency-tree).", ChanceMeeting: chance32,
 		Statements: []Statement{{Exclusive, Transaction, projectIssueDependenciesSQL}},
 	}
-	DeploymentIssueDependencies = Row{
-		Name: "deployment-issue-dependencies", Key: pair(hashName("dispatch-issue-dependencies-deployment"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
-		Guards:            "The wait graph of issues (parents, blockers and the needs of plan tasks) between two builds, and against the five functions that keep out a process that does not read plan needs. Each write of the graph by this build holds it shared, beside the locks of the issue trees that it reads and changes (dependency-tree). An earlier build's write holds it exclusive, and so do qualified_need_reader_floor, qualified_need_track_legacy_instance, begin_qualified_need_activation, finish_qualified_need_activation and cancel_qualified_need_activation.",
-		Why:               "An earlier build's write follows paths through projects it does not name, and a read before locking cannot determine which; the five functions decide for every plan and every process of the deployment.",
-		Statements:        []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}, {Shared, Transaction, deploymentIssueDependenciesShared}},
-		StatementCaptures: []StatementCapture{{Shared, Transaction, "4a975a39f108"}},
+	MilestoneWaits = Row{
+		Name: "milestone-waits", Key: pair(hashName("dispatch-milestone-waits"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "Changes to the graph of milestone waits, before the issue owner lock.",
+		Why:           "Two writes on different issues or projects can close a circle if both check the graph before either commits.",
+		KeyCapturedAt: "1f786b89e145",
+		Statements:    []Statement{{Exclusive, Transaction, milestoneWaitsSQL}},
 	}
 	DependencyTree = Row{
 		Name: "dependency-tree", Key: pair(literal(int64(DependencyTreeLockNamespace)), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One issue tree, named by its root: the parents, blockers, plan needs, own priorities, open or closed state, advances, repository and components of its issues. A write that changes one of them holds it exclusive. A write that only reads them, to check for a cycle, a parent's depth or an open child or to decide an inherited priority, holds it shared.",
+		Guards:        "One issue tree, named by its root: the parents, blockers, plan needs, own priorities, open or closed state, advances, repository and components of its issues. A write that changes one of them holds it exclusive. A write that only reads them, to check for a cycle, a parent's depth or an open child or to decide an inherited priority, holds it shared. The commit of such a write tries the lock of each tree whose issues' rows of priority_members and issue_resolved it computes, in the mode that the write's mark promises (dependency_trees_hold), and never waits for it there.",
 		Why:           "Locks on the trees a write reads or changes keep the graph checks valid without serializing writes on unrelated trees.",
 		ChanceMeeting: chance32,
 		KeyCapturedAt: "4a975a39f108",
@@ -201,6 +201,14 @@ var (
 		Statements: []Statement{{Exclusive, Transaction, documentRoomTransaction}, {Exclusive, Session, documentRoomSession}, {Tried, Session, documentRoomTry}, {Tried, Transaction, documentRoomTxTry}}, unlockSQL: documentRoomUnlock,
 		StatementCaptures: []StatementCapture{{Tried, Transaction, "300595b2"}},
 	}
+	DocumentWords = Row{
+		Name: "document-words", Key: pair(literal(int64(DocumentWordsNamespace)), hashInput("")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The rows of one document in document_words, and the two columns of document_search that say which rows count. The step that stores rows tries it (Store.StoreDocumentWords), and the trigger of a removed version waits for it (document_words_remove), so no step adds rows to a document whose rows a removal has deleted.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "977b19ca4d5",
+		Statements:    []Statement{{Tried, Transaction, documentWordsTry}},
+		SQLModes:      []SQLMode{{Mode: Exclusive, Function: "document_words_remove", KeyCapturedAt: "977b19ca4d5"}},
+	}
 	DutyLease = Row{
 		Name: "duty-lease", Key: pair(literal(int64(LeaseNamespace)), hashInput("")), Modes: Tried, Scopes: Session | Transaction, Extent: PerEntity,
 		Guards: "One pass of a named background duty, including work done outside transactions, or one transaction of a duty whose every unit is one transaction (duty.TryTransactionLease).",
@@ -246,15 +254,6 @@ var (
 		Why:        "Two boots, or a boot and a returning process, must take turns so the second observes the first's live row.",
 		Statements: []Statement{{Exclusive, Transaction, processRegistrySQL}},
 	}
-	LegionFenceActivation = Row{
-		Name: "legion-fence-activation", Key: pair(literal(int64(FenceActivationNamespace)), literal(int64(FenceActivationKey))),
-		Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
-		Guards:        "The registration of a process of a build that does not check the Legion fence against a raise of a fence: a raise holds it shared while it reads the registry for such a process (legion.RaiseFence), and the trigger on server_processes takes it exclusive for the registration of such a process (legion_fence_activation).",
-		Why:           "A raise of any project's fence must see each such process of the deployment, and each such registration must see each fence, so neither passes on what the other has not committed.",
-		KeyCapturedAt: "316a5f91",
-		Statements:    []Statement{{Shared, Transaction, fenceActivationShared}},
-		SQLModes:      []SQLMode{{Mode: Exclusive, Function: "legion_fence_activation", KeyCapturedAt: "316a5f91"}},
-	}
 	LegionFenceGate = Row{
 		Name: "legion-fence-gate", Key: pair(literal(int64(FenceGateNamespace)), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
@@ -276,7 +275,7 @@ var (
 	Migration = Row{
 		Name: "migration", Key: single(literal(MigrationKey)), Modes: Tried, Scopes: Session | Transaction, Extent: Deployment,
 		Guards:     "Application and recording of Dispatch schema migrations, including concurrent index builds; a batch of the key fill tries it shared beside its turn (store's takeBatchTurn), so it fills nothing while a migration holds it.",
-		Why:        "Booting runners must not apply the same migration twice, and a migration can span more than one transaction.",
+		Why:        "Two runners must not apply the same migration twice, and a migration can span more than one transaction.",
 		Statements: []Statement{{Tried, Session, migrationSQL}, {Tried, Transaction, migrationSharedTry}}, unlockSQL: migrationUnlock,
 		StatementCaptures: []StatementCapture{{Tried | Shared, Transaction, "ac6d4737"}},
 	}
@@ -431,14 +430,15 @@ var (
 		KeyCapturedAt: "288e6a65",
 		Statements:    []Statement{{Tried, Transaction, eventIDsRaiseTry}},
 	}
-	// PriorityMembers' statement takes it exclusive, through priority_members_lock, and only the SQL
-	// function priority_members_lock_shared (migration 20261206010100) takes it shared, so the row
-	// names that mode and its function apart (SQLModes), and the registry times only the exclusive
-	// take.
+	// PriorityMembers' statement takes it exclusive, through priority_members_lock, in a transaction
+	// that does not mark its issue trees (dispatch.dependency_locks). Only SQL takes it shared:
+	// priority_members_lock_shared, and in a marked transaction priority_members_lock and
+	// dependency_trees_hold too. So the row names that mode and its function apart (SQLModes), and the
+	// registry times only the exclusive take.
 	PriorityMembers = Row{
 		Name: "priority-members", Key: pair(hashName("dispatch-priority-members"), literal(0)), Modes: Exclusive | Shared, Scopes: Transaction, Extent: Deployment,
-		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) takes it exclusive before it reads a source row. The deferred triggers on issues of migrations 20261206010101 and 20261206095643 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair, issues_priority_members_delete and issues_priority_members_rank, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",
-		Why:           "A recompute reads its issue's chain or subtree (the parents and advances facts for priority_members; the parents, repositories, priorities and component rows for issue_resolved), which any issue's reparent or any such fact can change, so every recompute must read after every writer committed before it. The two projections share this one lock because their triggers fire on the same writes in an order that differs between transactions, and two locks taken in two orders would deadlock (migration 20261205103100).",
+		Guards:        "Every write of priority_members and issue_resolved: each recompute (priority_members_recompute, which the deferred triggers on issues and priority_tuples call at commit, and issue_resolved_recompute, which the deferred triggers on issues and issue_components call at commit) takes it before it reads a source row: shared in a transaction that marks that it holds its issue trees, and exclusive in any other. The deferred triggers on issues of migrations 20261206010101 and 20261206095643 that update the stored values of one issue's existing rows in place or delete a deleted issue's rows, and insert none (issues_priority_members_fields, issues_priority_members_pair, issues_priority_members_delete and issues_priority_members_rank, through priority_members_trigger_lock), and events_session_title, before it upserts the session's row of session_titles, take it shared through priority_members_lock_shared (migration 20261206010100) unless the transaction set dispatch.priority_members_exclusive.",
+		Why:           "A recompute reads its issue's chain or subtree (the parents and advances facts for priority_members; the parents, repositories, priorities and component rows for issue_resolved), which any issue's reparent or any such fact can change, so every recompute must read after every writer committed before it. The locks of the issue trees order the marked writers of one tree among themselves, and this lock orders every other writer with all. The two projections share this one lock because their triggers fire on the same writes in an order that differs between transactions, and two locks taken in two orders would deadlock (migration 20261205103100).",
 		KeyCapturedAt: "3dbd603c",
 		Statements:    []Statement{{Exclusive, Transaction, priorityMembersSQL}},
 		SQLModes:      []SQLMode{{Mode: Shared, Function: "priority_members_lock_shared", KeyCapturedAt: "dd5508d2"}},
@@ -598,5 +598,12 @@ var (
 		ChanceMeeting: chance8,
 		ReachedBy:     "The deferred trigger on person_node_notes (person_nodes_settle) takes it at the commit through person_nodes_bring, for every person whose list the write changed at once; each batch of the fill (store.FillPersonNodes) takes it for one person through the same function.",
 		KeyCapturedAt: "c67bbc91ab6a",
+	}
+	SourceValue = Row{
+		Name: "source-value", Key: pair(literal(int64(SourceValueNamespace)), hashNamedInputSlot()), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One value by which a pull request finds an issue: an issue's key, or the address of a GitHub issue or pull request that an issue links. Whoever stores what a pull request names takes each value that it does not find shared before it reads again, and the write that stores the issue or the link takes the value exclusive, so one of the two reads what the other committed.",
+		ChanceMeeting: chance10,
+		ReachedBy:     "An insert of issues fires issues_value_lock for each row, and an insert of issue_external_links fires issue_external_links_item_claims once for the statement: each takes it exclusive. A write of a pull request's head, delivery row or links takes it shared through lock_unfound_item_sources and settled_pull_request_item_claims, and the pass over the marked pull requests through settle_pull_request_item_claim_marks.",
+		KeyCapturedAt: "27891442ab42",
 	}
 )

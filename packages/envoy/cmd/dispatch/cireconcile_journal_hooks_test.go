@@ -49,9 +49,7 @@ func TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline(t *testing.T)
 			Events: broker, Docs: documents, ServerURL: "https://dispatch.example",
 		},
 	}
-	if !startup.buildAppContext() {
-		t.Fatal("application setup stopped before wiring the event reader")
-	}
+	startup.buildAppContext()
 
 	const (
 		owner       = "acme"

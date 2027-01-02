@@ -1,3 +1,4 @@
+load("//bazel:tree_files.bzl", "tree_files")
 load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_build", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
@@ -275,7 +276,7 @@ tool_harness_test(
     services = ["postgres_dispatch_client"],
     shard_count = 1,
     tags = [
-        "cpu:4",
+        "exclusive",
         "requires-docker",
         "x86_64",
     ],
@@ -299,6 +300,7 @@ with_tools_test(
         "scripts/e2e/nats-callout-sessions.sh",
         "--without-dispatch",
     ],
+    command_case = True,
     data = [
         "e2e/nats-callout-sessions.sh",
         "//:bazel_pins",
@@ -362,12 +364,14 @@ bun_build(
     with_tools_test(
         name = "verification_results_" + part + "_test",
         size = "small",
+        command_case = True,
         data = [
             ":verification_results_bundle",
             "//:bazel_pins",
             "//packages/dispatch:e2e/fake-listener-account-token",
             "//packages/envoy/cmd/dispatch:dispatch_test_plain",
             "//packages/envoy/internal/testnats/cmd/natsd:natsd_test_plain",
+            "//packages/envoy/scripts:serve-dispatch.sh",
             "//plugins/pi-dispatch:dispatch_cli_bundle",
             "//scripts/e2e/lib:reads_verification_results",
         ],
@@ -394,6 +398,32 @@ bun_build(
 test_suite(
     name = "verification_results_test",
     tests = [":verification_results_" + part + "_test" for part in _VERIFICATION_RESULTS_CASES],
+)
+
+# keep
+with_tools_test(
+    name = "typed_block_parity_test",
+    size = "small",
+    args = ["scripts/e2e/typed-block-parity.sh"],
+    data = [
+        "e2e/typed-block-parity.sh",
+        "e2e/typed-block-parity.ts",
+        "//:bazel_pins",
+        "//packages/envoy/cmd/dispatch:dispatch_test_plain",
+        "//packages/envoy/internal/dispatch/pmdoc:reads_typed_block_parity",
+        "//scripts/e2e/lib:reads_typed_block_parity",
+    ],
+    deadline = 60,
+    env = {"TYPED_BLOCK_PARITY_DISPATCH_RUNFILE": "$(rlocationpath //packages/envoy/cmd/dispatch:dispatch_test_plain)"},
+    services = ["postgres"],
+    test = "//bazel/sh:checkout.sh",
+    tools = [
+        "bun",
+        "bun_checkout",
+        "loopback_libpq",
+        "postgresql",
+        "source_tree",
+    ],
 )
 
 # keep
@@ -428,6 +458,7 @@ _BROKER_PROOFS = {
         name = "dispatch_broker_" + part + "_test",
         size = "small",
         args = [test_name],
+        command_case = True,
         data = [
             ":dispatch_broker_clients_bundle",
             "//:bazel_pins",
@@ -548,6 +579,10 @@ DELIVERY_INTENTS_CASES = [
     "role-held",
     "role-unheld",
     "controller-feed",
+    "native-running",
+    "native-stopped",
+    "native-private",
+    "native-role",
 ]
 
 # keep
@@ -557,6 +592,7 @@ bun_build(
         "e2e/dispatch-delivery-intents.ts",
         "//scripts/e2e/lib:dispatch-log-line.ts",
         "//scripts/e2e/lib:dispatch-request-line.ts",
+        "//scripts/e2e/lib:scoped-sessions.ts",
     ],
     command = [
         "bun",
@@ -575,11 +611,13 @@ bun_build(
         name = "dispatch_delivery_intents_" + case.replace("-", "_") + "_test",
         size = "small",
         args = ["scripts/e2e/dispatch-delivery-intents.sh"],
+        command_case = True,
         data = [
             "e2e/dispatch-delivery-intents.sh",
             ":delivery_intents_driver_bundle",
             "//:bazel_pins",
             "//packages/envoy:delivery_intents_binaries",
+            "//packages/envoy/scripts:serve-dispatch.sh",
             "//scripts/e2e/lib:reads_delivery_intents",
         ],
         deadline = 60,
@@ -988,6 +1026,32 @@ bun_script_test(
     tools = ["node"],
 )
 
+tree_files(
+    name = "typecheck_readers_tree",
+    srcs = ["//:tree"],
+    name_suffixes = [
+        ".bzl",
+        ".cjs",
+        ".cts",
+        ".js",
+        ".json",
+        ".jsonc",
+        ".jsx",
+        ".mjs",
+        ".mts",
+        ".ts",
+        ".tsx",
+    ],
+    names = [
+        "BUILD",
+        "BUILD.bazel",
+    ],
+    paths = [
+        ".github/typecheck-readers.json",
+        "package.json",
+    ],
+)
+
 bun_script_test(
     name = "typecheck_readers_test",
     size = "small",
@@ -996,7 +1060,7 @@ bun_script_test(
         "scripts/typecheck-readers.ts",
         "--check",
     ],
-    data = ["//:tree"],
+    data = [":typecheck_readers_tree"],
     directory = "",
     overlay = API_GENERATED,
     tags = [
@@ -1164,6 +1228,7 @@ exports_files(
         "e2e/issue-create-receiver.sh",
     ],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/daemon/internal/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
         "//packages/envoy/internal/cipher/identity/kubernetes:__pkg__",

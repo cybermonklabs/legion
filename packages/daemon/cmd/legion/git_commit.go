@@ -1,16 +1,23 @@
 package main
 
 import (
+	"bufio"
+	"crypto/rand"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/sjawhar/envoy/launcherwire"
 	"golang.org/x/sys/unix"
 
 	legionclaim "github.com/sjawhar/legion/daemon/internal/claim"
@@ -50,10 +57,54 @@ func agentSession(env map[string]string) string {
 			id = env["CLAUDE_CODE_SESSION_ID"]
 		}
 	}
+	if id == "" {
+		id = launcherSession(env[launcherwire.SocketVariable])
+	}
 	if !legionclaim.SessionIDRule.MatchString(id) {
 		return ""
 	}
 	return id
+}
+
+const launcherAnswerBound = 2 * time.Second
+
+var launcherSessions sync.Map
+
+func launcherSession(socket string) string {
+	if socket == "" {
+		return ""
+	}
+	if known, ok := launcherSessions.Load(socket); ok {
+		return known.(string)
+	}
+	session := askLauncherSession(socket)
+	launcherSessions.Store(socket, session)
+	return session
+}
+
+func askLauncherSession(socket string) string {
+	deadline := time.Now().Add(launcherAnswerBound)
+	conn, err := (&net.Dialer{Deadline: deadline}).Dial("unix", socket)
+	if err != nil {
+		return ""
+	}
+	defer conn.Close()
+	request := launcherwire.AgentRequest{ID: rand.Text()}
+	if err := conn.SetDeadline(deadline); err != nil {
+		return ""
+	}
+	if err := json.NewEncoder(conn).Encode(request); err != nil {
+		return ""
+	}
+	line, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil {
+		return ""
+	}
+	answer, err := launcherwire.DecodeAgentAnswer(line)
+	if identity, is := answer.(launcherwire.AgentIdentity); err == nil && is && identity.ID == request.ID {
+		return identity.Session
+	}
+	return ""
 }
 
 var gitIntRule = regexp.MustCompile(`^[ \t\n\v\f\r]*([+-]?(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[0-7]*|[1-9][0-9]*))([kKmMgG]?)$`)
@@ -91,8 +142,11 @@ type gitCommit struct {
 
 func commitWithTrailers(git gitReader, route stashRoute, args []string, env map[string]string) (gitCommit, error) {
 	written := gitCommit{args: slices.Concat(git.globals, []string{"commit"}, args)}
+	if gitIsolated(env) {
+		return written, nil
+	}
 	want := gitTrailers(env)
-	if len(want) == 0 || gitIsolated(env) {
+	if len(want) == 0 {
 		return written, nil
 	}
 	opts, ok := readCommitOptions(args)

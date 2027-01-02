@@ -149,7 +149,7 @@ func (t sendTarget) verdict(address, payload string) forwardVerdict {
 func (t *sendTarget) judgeEntry(ctx context.Context, logger *logging.Logger, probe relayProber) (probed bool) {
 	heard, err := relayUnprobed, error(nil)
 	if probed = t.entry.Delivery == session.DeliveryConsumer; probed {
-		heard, err = probe(ctx)
+		heard, err = probe(bus.WithoutReplyWait(ctx))
 	}
 	if heard == relayFailed {
 		logger.Warn("listener connection probe did not complete; the session counts as connected",
@@ -233,6 +233,9 @@ func decideSend(ctx context.Context, d *listenerDeps, target *sendTarget, duty s
 				return stopped, err
 			}
 			decision = stopped
+			if target.alias && target.away.err != nil {
+				target.judged = sessionUnanswered
+			}
 		}
 	}
 	if verdict := target.verdict(duty.address, duty.item.Payload); target.repeat == nil && verdict.refusal != "" {
@@ -260,6 +263,9 @@ func decideStopped(ctx context.Context, d *listenerDeps, target *sendTarget, dut
 	}
 	if !target.recorded {
 		return sendDecision{outcome: listenerwire.DispatchOutcomeUnknown, wakeOwed: true}, nil
+	}
+	if target.alias && target.away.err == nil {
+		return sendDecision{outcome: listenerwire.DispatchOutcomeUnknown}, nil
 	}
 	if refusal := d.client.UndeployedRefusal(ctx, duty.subject); refusal != nil {
 		return sendDecision{}, refusal

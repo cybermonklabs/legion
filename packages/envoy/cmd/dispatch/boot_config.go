@@ -6,8 +6,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	dispatchroles "github.com/sjawhar/envoy/dispatchsettings/roles"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
@@ -17,19 +17,18 @@ import (
 )
 
 type bootConfig struct {
-	RoleDelivery string
-	RoleCaller   dispatchenvoy.RoleCaller
+	RoleDelivery    string
+	RoleCaller      dispatchenvoy.RoleCaller
+	SessionDelivery string
 	bootTestSettings
 	DatabaseURL              string
 	Roles                    dispatchroles.Set
 	PoolSizes                store.PoolSizes
 	ConnectionBudget         connectionBudget
-	MigrateStep              bool
 	EnvoyURL                 string
 	NATSDisabled             bool
 	NATSCredential           natscred.Credential
 	NATSSeedRead             bool
-	NATSReplicas             int
 	NativeNATSURLs           []string
 	MachineID                string
 	SettleDelay              time.Duration

@@ -276,9 +276,6 @@ func runOnce(t *testing.T, c Case, run Trial, files window.Head) Outcome {
 		}
 		wroteNothing = true
 	}
-	// The faulted read is armed on every member, so it meets the second writer's read whichever
-	// member serves it, and taken back once that writer reaches its write or answers, so the read
-	// it fails is that writer's own and never a later reader's.
 	startSecond := func() {
 		started = rig.Hooks.Mark()
 		if run.Variant == FaultedRead {

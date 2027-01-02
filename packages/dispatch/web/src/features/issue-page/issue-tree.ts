@@ -156,14 +156,6 @@ export interface IssueTreeReads {
   readonly viewer?: string;
 }
 
-export function nodeWords(node: TreeNode): string {
-  if (node.type === "issue") {
-    const title = node.text;
-    return `${node.id} ${title}`;
-  }
-  return node.tree === undefined ? node.text : wordsOf(node.tree);
-}
-
 export type LineReading =
   | { readonly key?: string; readonly tree: DisplayTree }
   | { readonly markdown: string }
