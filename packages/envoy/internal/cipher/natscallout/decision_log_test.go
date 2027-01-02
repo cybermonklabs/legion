@@ -329,6 +329,16 @@ type signInStand struct {
 	inventory                                  *natsgrant.ProtectedConsumers
 }
 
+// fixedKey is no random one, which can have the form of an access key, and the log then hides it.
+func fixedKey(t *testing.T, kind nkeys.PrefixByte) (key nkeys.KeyPair, public string) {
+	t.Helper()
+	key, err := nkeys.FromRawSeed(kind, make([]byte, 32))
+	require.NoError(t, err)
+	public, err = key.PublicKey()
+	require.NoError(t, err)
+	return key, public
+}
+
 func newSignInStand(t *testing.T) *signInStand {
 	t.Helper()
 	_, url := testnats.Start(t)
@@ -339,6 +349,7 @@ func newSignInStand(t *testing.T) *signInStand {
 	s.replies, err = conn.SubscribeSync(s.box)
 	require.NoError(t, err)
 	s.issuer, _ = newIssuer(t)
+	s.server, s.serverPublic = fixedKey(t, nkeys.PrefixByteServer)
 	made := func(key nkeys.KeyPair, err error) (nkeys.KeyPair, string) {
 		require.NoError(t, err)
 		public, err := key.PublicKey()
@@ -347,7 +358,6 @@ func newSignInStand(t *testing.T) *signInStand {
 	}
 	s.xkey, s.xkeyPublic = made(nkeys.CreateCurveKeys())
 	s.curve, s.curvePublic = made(nkeys.CreateCurveKeys())
-	s.server, s.serverPublic = made(nkeys.CreateServer())
 	return s
 }
 
@@ -408,7 +418,7 @@ func (s *signInStand) signIn(t *testing.T, row signInRow, handler slog.Handler) 
 		}
 		settled = a.decideWithin(ctx, &turn{deciding: make(chan struct{}, 1), committing: make(chan struct{}, 1), ends: received.at.Add(decideBudget)})
 	}
-	_, userKey := testnats.User(t)
+	_, userKey := fixedKey(t, nkeys.PrefixByteUser)
 	a.answer(s.message(t, userKey, row), received, settled)
 	a.reportDecisions()
 
