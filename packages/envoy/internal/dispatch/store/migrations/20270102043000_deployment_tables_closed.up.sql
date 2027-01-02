@@ -57,9 +57,9 @@ language sql stable parallel safe security definer set search_path = pg_catalog,
     end
 $$;
 
--- What the merge window recorded last of one pull request. Nothing where it reads none of the repository. Whether the recorded
--- readiness is for the rules of the branch that a head on a base merges into is an answer of yes or no: in a stack that branch
--- can be another pull request's, whose name the caller need not see.
+-- What the merge window recorded last of one pull request. Nothing where it reads none of the repository. github_readiness is
+-- the recorded answer whole, so it names two base branches: the pull request's own, and the one that its stack merges into.
+-- rules_current says whether that answer is for the rules of the branch that a head on a base merges into.
 create function public.pull_request_window_state(p_repo text, p_number integer, p_base text default null, p_head text default null)
 returns table (
     repo text, head_sha text, draft boolean, first_review_at timestamptz, review_seen boolean,

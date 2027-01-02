@@ -3,6 +3,7 @@ package storetest
 import (
 	"context"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -30,8 +31,11 @@ func RequestClosedBy(t testing.TB, database *store.Store, atEnd func(func())) *s
 	return beside(t, database, store.OpenRequestPool, atEnd)
 }
 
+var openedToRequests sync.Map
+
 // OpenToRequests gives the roles of a request their rights on tables that their class closes, for a test of a step whose
-// route does not run as such a role yet. The change that moves the route gives it another way and takes the call out.
+// route does not run as such a role yet. The change that moves the route gives it another way and takes the call out. The request
+// index check of the test's process opens the same tables before it asks for a plan.
 func OpenToRequests(t testing.TB, database *store.Store, tables ...string) {
 	t.Helper()
 	for _, table := range tables {
@@ -39,6 +43,7 @@ func OpenToRequests(t testing.TB, database *store.Store, tables ...string) {
 			t.Fatalf("the class of %s does not close it: take it out of this call", table)
 		}
 		changeState(t, database, "grant select, insert, update, delete on public."+table+" to "+store.RequestRole+", "+store.OpenRole)
+		openedToRequests.Store(table, true)
 	}
 }
 

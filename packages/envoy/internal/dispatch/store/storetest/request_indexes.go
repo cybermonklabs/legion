@@ -249,26 +249,28 @@ func eventKeyExceptions() []indexException {
 // policies, with the tables that it loses it in. Only a test sends one as store.RequestRole: no server works under the
 // policies before these statements read as the owner. The change that moves one there takes it out of this list.
 var statementsBeforeTheOwnerReads = map[string][]string{
-	"internal/dispatch/api/access.(*Server).agentLastActivity":     {"events"},
-	"internal/dispatch/api/access.(*Server).agentOpenAskCounts":    {"asks"},
-	"internal/dispatch/api/core.RetainedCheckDefects":              {"check_results"},
-	"internal/dispatch/api/core/checkkit.OpenCheckDefects":         {"check_results"},
-	"internal/dispatch/api/core/legionkit.WorkflowAsksOf":          {"events"},
-	"internal/dispatch/api/issues.(*Server).ReadIssueParts":        {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/api/issues.timelineSignsQueryer.Query":      {"events", "workflow_run_launches"},
-	"internal/dispatch/api/issues/lists.scanIssuePageV2":           {"events", "workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/api/search.(*Server).readSearchRecordItems": {"search_records"},
-	"internal/dispatch/asks.(*Reads).SaidBy":                       {"artifacts", "asks", "issues", "projects"},
-	"internal/dispatch/asks.FactsUnchecked":                        {"artifacts", "events"},
-	"internal/dispatch/deliveryrank.(*Loaded).readInputs":          {"events", "workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/deliveryrank.readClosure":                   {"events", "workflow_run_launches", "workflow_run_reports"},
-	"internal/dispatch/goingrun.Create":                            {"issues", "projects"},
-	"internal/dispatch/issuetree.(*StoreSource).conversationNodes": {"artifacts", "asks", "comments", "messages"},
-	"internal/dispatch/refs.writeWindows":                          {"embeddings"},
-	"internal/dispatch/sessionanswers.PositionAt":                  {"asks", "events", "session_owners"},
-	"internal/dispatch/sessionanswers.list":                        {"asks", "comments", "events", "messages", "session_owners"},
-	"internal/dispatch/workflowstore.readTaskWorkflowFacts":        {"artifact_reviews"},
-	"internal/dispatch/workflowstore.workflowApprovalsOf":          {"design_gates"},
+	"internal/dispatch/api/access.(*Server).agentLastActivity":       {"events"},
+	"internal/dispatch/api/access.(*Server).agentOpenAskCounts":      {"asks"},
+	"internal/dispatch/api/core.RetainedCheckDefects":                {"check_results"},
+	"internal/dispatch/api/core/checkkit.OpenCheckDefects":           {"check_results"},
+	"internal/dispatch/api/core/legionkit.WorkflowAsksOf":            {"events"},
+	"internal/dispatch/api/issues/issuekit.LoadIssueForm":            {"artifacts"},
+	"internal/dispatch/api/issues/issuekit.RefuseTakenExternalLinks": {"issue_external_links"},
+	"internal/dispatch/api/issues.(*Server).ReadIssueParts":          {"artifacts", "events", "projects", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/api/issues.timelineSignsQueryer.Query":        {"events", "workflow_run_launches"},
+	"internal/dispatch/api/issues/lists.scanIssuePageV2":             {"events", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/api/search.(*Server).readSearchRecordItems":   {"search_records"},
+	"internal/dispatch/asks.(*Reads).SaidBy":                         {"artifacts", "asks", "issues", "projects"},
+	"internal/dispatch/asks.FactsUnchecked":                          {"artifacts", "events"},
+	"internal/dispatch/deliveryrank.(*Loaded).readInputs":            {"events", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/deliveryrank.readClosure":                     {"events", "workflow_run_launches", "workflow_run_reports"},
+	"internal/dispatch/goingrun.Create":                              {"issues", "projects"},
+	"internal/dispatch/issuetree.(*StoreSource).conversationNodes":   {"artifacts", "asks", "comments", "messages"},
+	"internal/dispatch/refs.writeWindows":                            {"embeddings"},
+	"internal/dispatch/sessionanswers.PositionAt":                    {"asks", "events", "session_owners"},
+	"internal/dispatch/sessionanswers.list":                          {"asks", "comments", "events", "messages", "session_owners"},
+	"internal/dispatch/workflowstore.readTaskWorkflowFacts":          {"artifact_reviews"},
+	"internal/dispatch/workflowstore.workflowApprovalsOf":            {"design_gates"},
 }
 
 func beforeTheOwnerReads(fault IndexFault, listed map[string][]string) bool {
@@ -491,6 +493,11 @@ func askDatabase(ctx context.Context, conn *pgx.Conn, statements []requestStatem
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	asked := askedStatements{server: conn.PgConn().ParameterStatus("server_version")}
+	for table := range openedToRequests.Range {
+		if _, err := tx.Exec(ctx, "grant select, insert, update, delete on public."+table.(string)+" to "+store.RequestRole); err != nil {
+			return askedStatements{}, fmt.Errorf("open %s, as a test did: %w", table, err)
+		}
+	}
 	if asked.catalog, err = prepareTables(ctx, tx, rows); err != nil {
 		return askedStatements{}, err
 	}

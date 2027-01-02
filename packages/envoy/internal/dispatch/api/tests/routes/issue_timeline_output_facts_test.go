@@ -237,9 +237,9 @@ func TestIssueTimelineKeepsFirstReviewWhenLatestReviewChanges(t *testing.T) {
 }
 
 // TestTheTimelineShowsFirstReviewsAsTheRoleOfARequest reads an issue's timeline as the role of a request, which has no right on the
-// tables of the merge window. It gets a reviewed pull request with the time of its first review, and one that waits for its first. Of a
-// pull request that only a record of an earlier delivery tells of, it gets no first review. Control: the read fails once one of the
-// functions that it asks has the rights of its caller.
+// tables of the merge window. It gets a reviewed pull request with the time of its first review, also where only a record of an earlier
+// delivery tells of that pull request, and one that waits for its first review. Control: the read fails once one of the functions that it
+// asks has the rights of its caller.
 func TestTheTimelineShowsFirstReviewsAsTheRoleOfARequest(t *testing.T) {
 	t.Parallel()
 	handler, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
@@ -262,11 +262,9 @@ func TestTheTimelineShowsFirstReviewsAsTheRoleOfARequest(t *testing.T) {
 		recordTimelineReview(t, tour, deps.MergeWindowRepos, number, "alice", 100*number, "approved", first)
 	}
 	expectTimelineFirstReview(t, tour, issue, reviewed, "open", first)
-	outputs := timelineReviewOutputs(t, tour, issue)
-	for number, awaits := range map[int]bool{waiting: true, recorded: false} {
-		if output := outputs[number]; string(output.FirstReviewAt) != "null" || output.AwaitsReview == nil || *output.AwaitsReview != awaits {
-			t.Errorf("pull #%d = %+v, want no first review and awaits_first_review = %t", number, output, awaits)
-		}
+	expectTimelineFirstReview(t, tour, issue, recorded, "merged", first)
+	if output := timelineReviewOutputs(t, tour, issue)[waiting]; string(output.FirstReviewAt) != "null" || output.AwaitsReview == nil || !*output.AwaitsReview {
+		t.Errorf("pull #%d = %+v, want no first review and awaits_first_review = true", waiting, output)
 	}
 	for _, function := range []string{"pull_request_window_state(text, integer, text, text)", "pull_request_reviewed(text, integer)"} {
 		apitest.SeedExec(t, database, "give a function the rights of its caller", "alter function public."+function+" security invoker")
