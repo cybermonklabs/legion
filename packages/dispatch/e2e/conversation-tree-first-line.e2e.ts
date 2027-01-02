@@ -76,10 +76,11 @@ test("tree-first-line at 1440 px: a Contents entry whose first line is longer th
 const ENDS = [
   ["prod/us-east/rollout", "prod/us-west/rollout"],
   ["prod/us-east/rollouts", "prod/us-west/rollouts"],
+  ["/productionreadiness", "/acceptancereadiness"],
   ["数据库迁移完成以后所有的读取都会经过新的", "索引在下一次发布时删除而不影响任何查询也不"],
 ] as const;
 
-// SLOW(>=2s): six posts, two widths, a page load and a zoom for each post.
+// SLOW(>=2s): eight posts, two widths, a page load and a zoom for each post.
 test("tree-first-line-apart: two posts whose long names differ near the limit keep what tells them apart above the row that is zoomed, at 1280 and 390 px", async ({
   page,
 }) => {

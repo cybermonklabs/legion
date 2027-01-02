@@ -68,6 +68,7 @@ test("what tells two long names apart stays, whatever the length of the run that
   for (const [east, west] of [
     ["prod/us-east/rollout", "prod/us-west/rollout"],
     ["prod/us-east/rollouts", "prod/us-west/rollouts"],
+    ["/productionreadiness", "/acceptancereadiness"],
     ["数据库迁移完成以后所有的读取都会经过新的", "索引在下一次发布时删除而不影响任何查询也不"],
     ["データベースの移行が完了した後の読み取りは", "古い索引は次のリリースで削除されるため影響"],
     ["us-east-rollout", "us-west-rollout"],
@@ -80,6 +81,27 @@ test("what tells two long names apart stays, whatever the length of the run that
     for (const [at, words] of cut.entries()) {
       expect(words).toBe(`${names[at]?.slice(0, CHIP_LIMIT - 1)}…`);
     }
+  }
+});
+
+test("a mark that no sentence puts around a word keeps the run in its place up to the limit", () => {
+  for (const mark of "/\\\\@#$%&*+=_-~|<>^`") {
+    for (const end of [`${mark}productionreadiness`, `productionreadiness${mark}`]) {
+      const name = `Deployment checklist ${end} of today`;
+      expect(chipWords(name), end).toBe(`${name.slice(0, CHIP_LIMIT - 1)}…`);
+    }
+  }
+  for (const mark of ".,:;!?") {
+    const name = `Deployment checklist ${mark}productionreadiness of today`;
+    expect(chipWords(name), mark).toBe(`${name.slice(0, CHIP_LIMIT - 1)}…`);
+  }
+  for (const end of [
+    "productionreadiness.",
+    "productionreadiness,",
+    "“productionready”",
+    "(productionready)",
+  ]) {
+    expect(chipWords(`Deployment checklist ${end} of today`), end).toBe("Deployment checklist…");
   }
 });
 

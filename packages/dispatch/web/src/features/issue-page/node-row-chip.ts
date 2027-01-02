@@ -10,7 +10,8 @@ const LONGEST_WORD = 20;
 
 const TRAILING_MARKS = /[\s,;:.!?·–—-]+$/u;
 
-const PLAIN_WORD = /^\p{P}*(?:\p{L}[\p{Ll}\p{Lo}\p{Lm}\p{M}\u0027\u2019]*|\p{Lu}+)\p{P}*$/u;
+const PLAIN_WORD =
+  /^["\u0027\p{Pi}\p{Ps}¿¡]*(?:\p{L}[\p{Ll}\p{Lo}\p{Lm}\p{M}\u0027\u2019]*|\p{Lu}+)["\u0027\p{Pf}\p{Pe}.,;:!?…]*$/u;
 
 const WRITTEN_WITHOUT_SPACES =
   /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Thai}\p{Script=Lao}\p{Script=Khmer}\p{Script=Myanmar}]/u;
