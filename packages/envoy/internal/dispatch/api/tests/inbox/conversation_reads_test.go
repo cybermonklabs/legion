@@ -329,7 +329,7 @@ func TestAReadOfAHiddenReplyWaitsForNoFirstPost(t *testing.T) {
 	rig.makePrivate(t)
 	narrow := rig.narrowToken(t)
 	root, replies := rig.conversation(t, seenSessions[countsPrivateProject])
-	apitest.HoldGateRow(t, rig.database, "the first post of the conversation", `select from comments where id = $1 for update`, root)
+	held := apitest.HoldGateRow(t, rig.database, "the first post of the conversation", `select from comments where id = $1 for update`, root)
 	for method, path := range map[string]string{
 		http.MethodPatch: "/api/v2/me/marks/agent/" + agent,
 		http.MethodPut:   "/api/v1/me/agents/" + agent + "/state",
@@ -342,6 +342,9 @@ func TestAReadOfAHiddenReplyWaitsForNoFirstPost(t *testing.T) {
 		hidden, says := answer(replies[0])
 		if missing < 400 || missing >= 500 || hidden != missing || says != said {
 			t.Errorf("%s %s answers a hidden reply with %d %s, and one that is not there with %d %s: want the same refusal", method, path, hidden, says, missing, said)
+		}
+		if _, err := held.Tx.Exec(t.Context(), `select 1`); err != nil {
+			t.Errorf("%s %s answers a hidden reply only once its first post is free: %v", method, path, err)
 		}
 	}
 }
