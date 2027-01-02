@@ -504,15 +504,23 @@ func (l *wireLint) judgeBody(p *examinedPackage, step string, expr ast.Expr) {
 	}
 	typ := p.info.TypeOf(expr)
 	if pointer, ok := types.Unalias(typ).(*types.Pointer); ok {
-		if named, ok := types.Unalias(pointer.Elem()).(*types.Named); ok && named.Obj().Pkg() != nil &&
-			named.Obj().Pkg().Path() == dispatchcliPath && named.Obj().Name() == "Multipart" {
-			return
-		}
 		typ = pointer.Elem()
+	}
+	if isMultipart(typ) {
+		return
 	}
 	if problem := l.judgeType(typ, true, dispatchwirePath); problem != "" {
 		l.finding(expr.Pos(), "step %s sends a body of %s", step, problem)
 	}
+}
+
+func isMultipart(typ types.Type) bool {
+	named, ok := types.Unalias(typ).(*types.Named)
+	if !ok || named.Obj().Pkg() == nil || named.Obj().Name() != "Multipart" {
+		return false
+	}
+	path := named.Obj().Pkg().Path()
+	return path == dispatchcliPath || path == dispatchclientPath
 }
 
 func (l *wireLint) judgeAnswer(p *examinedPackage, step string, expr ast.Expr) {

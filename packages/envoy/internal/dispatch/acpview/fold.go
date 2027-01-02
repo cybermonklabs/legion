@@ -80,6 +80,8 @@ type logID struct {
 	start int64
 }
 
+func (log logID) loaded(came int64) bool { return came < log.start }
+
 type row struct {
 	id         string
 	first      int64
@@ -93,7 +95,7 @@ type row struct {
 	user       bool
 	event      string
 	said       string
-	message    string
+	sent       sending
 	deliveryID string
 	author     *shownAuthor
 	state      *sendState
@@ -164,7 +166,7 @@ type subagent struct {
 
 func newFold(log logID, session string, from int64, whole bool) *fold {
 	f := &fold{
-		log: log, session: session, from: from, whole: whole, began: from, came: 1,
+		log: log, session: session, from: from, whole: whole, began: from, came: log.start,
 		replies: map[string]*row{}, events: map[string]*row{}, sent: map[string]*row{}, calls: map[string]*call{}, state: map[string]stateFrame{}, names: map[string]string{},
 	}
 	f.turn(0, "")
@@ -187,7 +189,7 @@ func (f *fold) add(l line) {
 	u := l.update
 	switch u.Kind {
 	case "user_message_chunk":
-		f.userMessage(l, l.savedAfter(before))
+		f.userMessage(l, f.log.loaded(min(l.came, before)))
 	case "agent_message_chunk":
 		f.replyChunk(l, textPart)
 	case "agent_thought_chunk":
@@ -309,7 +311,7 @@ func (f *fold) userMessage(l line, saved bool) {
 		return
 	}
 	r := f.writing
-	if r == nil || u.MessageID == "" || r.message != u.MessageID {
+	if r == nil || u.MessageID == "" || r.sent != u.sending() {
 		if saved {
 			f.endPart(l.number - 1)
 		}
@@ -318,7 +320,7 @@ func (f *fold) userMessage(l line, saved bool) {
 			id = cmp.Or(id, u.MessageID)
 		}
 		r = f.sentRow(l, id)
-		r.message = u.MessageID
+		r.sent = u.sending()
 		f.writing = r
 	}
 	r.touch(l)
@@ -491,7 +493,7 @@ func (f *fold) toolCall(l line, begins bool) {
 	u := l.update
 	c := f.calls[u.ToolCallID]
 	if c == nil {
-		c = &call{id: u.ToolCallID, first: l.number, cut: !begins && l.came != 0}
+		c = &call{id: u.ToolCallID, first: l.number, cut: !begins && !f.log.loaded(l.came)}
 		f.calls[u.ToolCallID] = c
 	}
 	c.shown, c.said = l.number, l.number

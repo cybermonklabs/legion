@@ -1,0 +1,45 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch GET /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 direct.route
+fake-route dispatch GET /api/v2/comments/ae11c0de-5b3c-4e3a-98d2-2c78443dd281 issuepost.route
+
+# A reply to a post to an agent with no --delivery exits 1 with DELIVERY_REQUIRED after exactly one read and no write, and names --delivery and the three modes.
+dispatch-exit 1 comment reply cf893806-5b3c-4e3a-98d2-2c78443dd280 --body 'Rebased on main.'
+! stdout .
+stderr DELIVERY_REQUIRED
+stderr '\-\-delivery'
+stderr btw
+stderr aside
+stderr steer
+fake-count dispatch GET /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280 1
+fake-count dispatch POST /api/v2/agents/01a2d63d-0000-7000-8000-000000000001/comments 0
+fake-count dispatch POST /api/v2/comments/cf893806-5b3c-4e3a-98d2-2c78443dd280/direct-replies 0
+
+# A reply with --delivery to a post that is not to an agent exits 1 with DELIVERY_NOT_ALLOWED after exactly one read and no write.
+dispatch-exit 1 comment reply ae11c0de-5b3c-4e3a-98d2-2c78443dd281 --delivery btw --body 'On it.'
+! stdout .
+stderr DELIVERY_NOT_ALLOWED
+stderr '\-\-delivery'
+fake-count dispatch GET /api/v2/comments/ae11c0de-5b3c-4e3a-98d2-2c78443dd281 1
+fake-count dispatch POST /api/v2/issues/DSP-7/comments 0
+fake-count dispatch POST /api/v2/agents/01a2d63d-0000-7000-8000-000000000001/comments 0
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/comments/{id}": {"get": {"parameters": [{"in": "path", "name": "id"}, {"in": "query", "name": "session"}]}}, "/api/v2/issues/{key}/comments": {"get": {}, "post": {}}, "/api/v2/comments/{id}/direct-replies": {"post": {"parameters": [{"in": "query", "name": "follow_up"}]}}, "/api/v2/agents/{session_id}/messages": {"post": {}}, "/api/v2/me": {"get": {}}, "/api/v2/agents/{session_id}/comments": {"post": {"requestBody": {"content": {"application/json": {"schema": {"properties": {"body": {}, "delivery": {}, "reply_to": {}}}}}}}}}}
+
+-- direct.route --
+[{"body_file": "direct.json"}]
+
+-- direct.json --
+{"id": "cf893806-5b3c-4e3a-98d2-2c78443dd280", "issue_key": null, "direct_session_id": "01a2d63d-0000-7000-8000-000000000001", "body": "Please rebase.", "author": {"kind": "person", "id": "sami@theorem.dev"}, "deliveries": [{"attempt": 1, "state": "delivered", "delivery": "btw", "session_id": "01a2d63d-0000-7000-8000-000000000001"}]}
+
+-- issuepost.route --
+[{"body_file": "issuepost.json"}]
+
+-- issuepost.json --
+{"id": "ae11c0de-5b3c-4e3a-98d2-2c78443dd281", "issue_key": "DSP-7", "body": "The check failed.", "author": {"kind": "person", "id": "sami@theorem.dev"}}

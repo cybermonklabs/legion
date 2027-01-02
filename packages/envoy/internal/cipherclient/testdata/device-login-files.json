@@ -19,10 +19,7 @@
       "refresh_token": "fixture-refresh",
       "expires_at": "2040-01-02T15:04:05.006Z",
       "broker": "https://broker.example",
-      "dispatch_scopes": [
-        "p0",
-        "person"
-      ],
+      "dispatch_scopes": ["p0", "person"],
       "access_token": "fixture-access",
       "access_expires_at": "2040-01-02T12:34:56.789Z",
       "access_life_seconds": 301
@@ -120,10 +117,7 @@
       "refresh_token": "fixture-refresh",
       "expires_at": "2040-01-02T15:04:05.006Z",
       "broker": "https://broker.example",
-      "dispatch_scopes": [
-        "p0",
-        "person"
-      ]
+      "dispatch_scopes": ["p0", "person"]
     }
   },
   {
@@ -135,10 +129,7 @@
       "refresh_token": "fixture-refresh",
       "expires_at": "2040-01-02T15:04:05.006Z",
       "broker": "https://broker.example",
-      "dispatch_scopes": [
-        "p0",
-        "person"
-      ]
+      "dispatch_scopes": ["p0", "person"]
     }
   },
   {
@@ -150,10 +141,7 @@
       "refresh_token": "fixture-refresh",
       "expires_at": "2040-01-02T15:04:05.006Z",
       "broker": "https://broker.example",
-      "dispatch_scopes": [
-        "p0",
-        "person"
-      ],
+      "dispatch_scopes": ["p0", "person"],
       "access_token": "fixture-access",
       "access_expires_at": "2040-01-02T12:34:56.789Z"
     }
@@ -167,10 +155,7 @@
       "refresh_token": "fixture-refresh",
       "expires_at": "2040-01-02T15:04:05.006Z",
       "broker": "https://broker.example",
-      "dispatch_scopes": [
-        "p0",
-        "person"
-      ],
+      "dispatch_scopes": ["p0", "person"],
       "access_token": "fixture-access",
       "access_expires_at": "2040-01-02T12:34:56.789Z"
     }
@@ -184,10 +169,7 @@
       "refresh_token": "fixture-refresh",
       "expires_at": "2040-01-02T15:04:05.006Z",
       "broker": "https://broker.example",
-      "dispatch_scopes": [
-        "p0",
-        "person"
-      ],
+      "dispatch_scopes": ["p0", "person"],
       "access_token": "fixture-access",
       "access_expires_at": "2040-01-02T12:34:56.789Z"
     }
@@ -201,10 +183,7 @@
       "refresh_token": "fixture-refresh",
       "expires_at": "2040-01-02T15:04:05.006Z",
       "broker": "https://broker.example",
-      "dispatch_scopes": [
-        "p0",
-        "person"
-      ],
+      "dispatch_scopes": ["p0", "person"],
       "access_token": "fixture-access",
       "access_expires_at": "2040-01-02T12:34:56.789Z"
     }
@@ -218,10 +197,7 @@
       "refresh_token": "fixture-refresh",
       "expires_at": "2040-01-02T15:04:05.006Z",
       "broker": "https://broker.example",
-      "dispatch_scopes": [
-        "p0",
-        "person"
-      ],
+      "dispatch_scopes": ["p0", "person"],
       "access_token": "fixture-access",
       "access_expires_at": "2040-01-02T12:34:56.789Z"
     }
