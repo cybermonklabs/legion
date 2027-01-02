@@ -50,6 +50,8 @@
 //   - The server refuses a mirror that takes batches, and refuses each purge of a store whose messages cannot be
 //     purged, a term that it never turns off again. So the message log gets these terms once its mirror becomes the
 //     store, after the last purge.
+//   - A server gives a request no answer where the login has no right to it. It says so on the connection alone, so a
+//     request without an answer looks there first, and the command ends with what the server said.
 //   - A server closes a connection to which it owes more than 64 MB. So each reader of the comparison asks for 2 MB at
 //     a time: 27 of them, three for each of nine stores, stay under that on one connection.
 //   - A server passes over a request to end a connection that names no reply, so each one waits for its answer.

@@ -113,11 +113,14 @@ func (c *Cluster) Listener(ctx context.Context, on bool) error {
 		}
 	}
 	for ; ; _ = pause(ctx, readPause) {
-		if stands, err = deployments.Get(ctx, c.Webhooks, metav1.GetOptions{}); err != nil {
+		now, err := deployments.Get(ctx, c.Webhooks, metav1.GetOptions{})
+		if err == nil {
+			stands = now
+			if s := stands.Status; s.ObservedGeneration >= stands.Generation && s.Replicas == pods && s.ReadyReplicas == pods {
+				return nil
+			}
+		} else if ctx.Err() == nil {
 			return kubeclient.WithoutAddress(err)
-		}
-		if s := stands.Status; s.ObservedGeneration >= stands.Generation && s.Replicas == pods && s.ReadyReplicas == pods {
-			return nil
 		}
 		if ctx.Err() != nil {
 			return fmt.Errorf("the Deployment %s has %d pods of which %d are ready, and not %d", c.Webhooks, stands.Status.Replicas, stands.Status.ReadyReplicas, pods)
@@ -175,7 +178,7 @@ func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 		cancel()
 		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 			if answered == 0 {
-				return nil, errors.New("none of the old servers lists its connections")
+				return nil, refusal(c.System, natsgrant.HoldCensusConnz, errors.New("none of the old servers lists its connections"))
 			}
 			return found, nil
 		}
@@ -195,7 +198,7 @@ func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 		}
 		answered++
 		for _, held := range answer.Data.Connections {
-			if held.User == c.System.Opts.User || strings.HasPrefix(held.User, sessionUser) || c.own(answer.Server.ID, held.ID) {
+			if strings.HasPrefix(held.User, sessionUser) || c.own(answer.Server.ID, held.ID) {
 				continue
 			}
 			found = append(found, listed{answer.Server.ID, held})
@@ -203,17 +206,21 @@ func (c *Cluster) connections(ctx context.Context) ([]listed, error) {
 	}
 }
 
-func (c *Cluster) end(ctx context.Context, held listed) bool {
+func (c *Cluster) end(ctx context.Context, held listed) (bool, error) {
 	asked, cancel := context.WithTimeout(ctx, listWait)
 	defer cancel()
-	answer, err := c.System.RequestWithContext(asked, fmt.Sprintf("$SYS.REQ.SERVER.%s.KICK", held.server), fmt.Appendf(nil, `{"cid":%d}`, held.ID))
+	subject := fmt.Sprintf("$SYS.REQ.SERVER.%s.KICK", held.server)
+	answer, err := c.System.RequestWithContext(asked, subject, fmt.Appendf(nil, `{"cid":%d}`, held.ID))
 	if err != nil {
-		return false
+		if err = refusal(c.System, subject, err); errors.Is(err, nats.ErrPermissionViolation) {
+			return false, err
+		}
+		return false, nil
 	}
 	var told struct {
 		Error *apiError `json:"error"`
 	}
-	return json.Unmarshal(answer.Data, &told) == nil && told.Error == nil
+	return json.Unmarshal(answer.Data, &told) == nil && told.Error == nil, nil
 }
 
 // Leave ends the connections of programs to the old servers for LeaveFor, and then names who came back.
@@ -225,7 +232,11 @@ func (c *Cluster) Leave(ctx context.Context) error {
 			return err
 		}
 		for _, held := range found {
-			if c.end(ctx, held) {
+			gone, err := c.end(ctx, held)
+			if err != nil {
+				return err
+			}
+			if gone {
 				ended++
 			}
 		}

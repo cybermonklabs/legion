@@ -560,6 +560,7 @@ func (m *Move) finish(ctx context.Context, pairs []*pair) error {
 	}
 	going := func(does string, err error) error {
 		if err != nil {
+			m.Say("not done: %s: %v", does, err)
 			return fmt.Errorf("the log is on the new servers, and the switch has to go on, so start it again with switch: %s: %w", does, err)
 		}
 		m.Say("done: %s", does)
@@ -571,11 +572,15 @@ func (m *Move) finish(ctx context.Context, pairs []*pair) error {
 	if err := going("turn the log's name", m.World.Name(ctx, true)); err != nil {
 		return err
 	}
-	group, both := errgroup.WithContext(ctx)
-	group.Go(func() error { return going("end the connections to the old servers", m.World.Leave(both)) })
-	group.Go(func() error { return going("start the webhook listener", m.World.Listener(both, true)) })
+	var group errgroup.Group
+	group.Go(func() error { return going("end the connections to the old servers", m.World.Leave(ctx)) })
 	group.Go(func() error {
-		return going("see that the new stores stay open", m.keepOpen(both, pairs, func(p *pair) (Asker, *streamInfo) { return p.To, p.new }))
+		starting, cancel := context.WithTimeout(ctx, healthWait)
+		defer cancel()
+		return going("start the webhook listener", m.World.Listener(starting, true))
+	})
+	group.Go(func() error {
+		return going("see that the new stores stay open", m.keepOpen(ctx, pairs, func(p *pair) (Asker, *streamInfo) { return p.To, p.new }))
 	})
 	if err := group.Wait(); err != nil {
 		return err
