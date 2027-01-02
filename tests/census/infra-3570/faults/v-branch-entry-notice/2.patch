@@ -1,5 +1,3 @@
-Fault: the told-once record is keyed by the approved version, so the unchanged scope is told again at the next approval
-Expect: outbox rows of LEGION-216 after both approvals = \[.*version 1 for LEGION-216.*version 2 for LEGION-216.*\], want only
 diff --git a/packages/daemon/internal/daemon/verification_branch_entries.go b/packages/daemon/internal/daemon/verification_branch_entries.go
 index 1472b166d70..b1daf546160 100644
 --- a/packages/daemon/internal/daemon/verification_branch_entries.go
