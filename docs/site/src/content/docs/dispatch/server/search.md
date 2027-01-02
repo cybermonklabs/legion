@@ -65,7 +65,8 @@ At `off`, the default, no file gets a row there; at `uploads` a file gets one wh
 Dispatch reads and stores the text of files at every value, so a later `all` brings in each file that was left out.
 After a change to a lower value the rows already there stay; at `off`, the next change of a file's text or name removes its row.
 A server at `off` leaves every file out of a search's hits and out of its total, also a file whose row is still there.
-Such a row still counts in the average length of a row and in how common a word is, so it can move the order of the other hits a little.
+Such a row still counts in the average length of a row and in how common a word is, so it moves the order of the other hits.
+On a copy of production, filled with the rows of 202,324 files, 59% of the searches with no file among their first ten hits listed those ten differently than without the rows, and 7% had another first hit.
 Deleting the row ends that, but not at once ("Deleting the rows of uploaded files", below).
 The stored counts of words hold the files too, so at `off` a search does not use them for its total and reads the keyword index to the total's end: on a copy of production with 1.4 million rows, the keyword list of a search with a common word took 95 ms without the stored counts and 72 ms with them, at the median.
 No window of a file is embedded, so a search by meaning finds none, and a search at a past time covers no file.
@@ -96,7 +97,7 @@ end $$;
 ```
 
 It takes ten files at a time under the lock of the queue worker, so that a write waits for one batch at most, and it commits each batch: after a stop, run it again.
-On a copy of production, filled with the rows of 202,324 files for the measurement, the statement took 75 s for 10,000 files.
+On that copy the statement took 75 s for 10,000 files.
 A batch took 72 ms at the median and 207 ms at most.
 A search finds a deleted row no more, but the keyword index goes on counting it, also after a vacuum of `search_items`.
 That ends when a worker joins the segment that holds the row ([the store's rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases), "Joins of the bm25 indexes' segments"), or when the index is built anew.

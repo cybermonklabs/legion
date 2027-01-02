@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// deleteFileItemsSQL is the statement that docs/site/src/content/docs/dispatch/server/search.md
-// gives an operator for the rows that files keep in the search table at DISPATCH_FILE_SEARCH=off.
 const deleteFileItemsSQL = `
 do $$
 declare
@@ -58,7 +56,7 @@ func TestASearchWithFileSearchOffLeavesOutTheFilesOfTheSearchTable(t *testing.T)
 	apitest.CreateInteractionIssue(t, first, "SIDE", "Host thread", "")
 	var rows []keywordRow
 	for at := range 2 * len(keywordListKinds) {
-		rows = append(rows, keywordRow{kind: keywordListKinds[at%len(keywordListKinds)], project: "HOME", at: keywordRowsEpoch, text: fmt.Sprintf("the garnet tidewater ledger 4711 r%d of a longer text about other things", at)})
+		rows = append(rows, keywordRow{kind: keywordListKinds[at%len(keywordListKinds)], project: "HOME", at: keywordRowsEpoch, text: fmt.Sprintf("the garnet tidewater ledger 471147114711 r%d of a longer text about other things", at)})
 	}
 	seedKeywordRows(t, database, rows)
 	apitest.SeedExec(t, database, "a document with a file's name", `update artifacts set name = 'upload-notes.md' where slug = 'doc-1' and project_key = 'HOME'`)
@@ -67,7 +65,7 @@ func TestASearchWithFileSearchOffLeavesOutTheFilesOfTheSearchTable(t *testing.T)
 		select 'HOME', 'upload-' || n, 'upload-' || n || '.log', 'file', '{"kind":"user","id":"alice"}' from generate_series(1, $1) n returning id)
 		insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
 		select id, 1, '\x', 'text/plain', 0, '', '[]' from made`, files)
-	apitest.SeedExec(t, database, "the files' text", `update file_text set state = 'text', text = 'garnet tidewater garnet tidewater 4711'`)
+	apitest.SeedExec(t, database, "the files' text", `update file_text set state = 'text', text = 'garnet tidewater garnet tidewater 471147114711'`)
 	apitest.DrainSearchItems(t, t.Context(), database)
 	spillSearchIndexes(t, database)
 
@@ -87,7 +85,7 @@ func TestASearchWithFileSearchOffLeavesOutTheFilesOfTheSearchTable(t *testing.T)
 		"a word in two projects":             "q=garnet&keywords_only=true&project=HOME&project=SIDE",
 		"quotes":                             "q=%22garnet+tidewater%22&keywords_only=true",
 		"a word and quotes":                  "q=garnet+%22tidewater+garnet%22+OR+%22garnet+tidewater%22&keywords_only=true",
-		"a number":                           "q=4711&keywords_only=true",
+		"a number":                           "q=471147114711&keywords_only=true",
 		"the name of a file":                 "q=upload&keywords_only=true",
 		"documents alone":                    "q=garnet&keywords_only=true&kind=document",
 		"documents and comments":             "q=garnet&keywords_only=true&kind=document&kind=comment",
