@@ -268,7 +268,7 @@ The `t` chords of the [Issue](#issue) keys and the `g` chords of the [Global](#g
 | `z` | Unfold every row you folded |
 | `.` / `,` | Zoom into the row / zoom back out one level |
 | `n` / `q` | Next proposal that waits for you / next open question |
-| `f` | Go to the next link in the row's words; after the last, the first again |
+| `f` | Go to the next link in the row: in its words, then a check's **Serves** link and the decisions under a statement; after the last, the first again. `Enter` opens the focused link |
 | `Shift+↓` / `Shift+↑` | Take in the row below / the row above as well. After `Shift+↓`, `Shift+↑` gives back the last row taken in. Each row taken in has the ground of the selected row, and the focus stays on the first |
 | `Enter` | Answer the open question; on a post, write a new row beside it; on any other row, write a new row under it |
 | `Tab` / `Shift+Tab` | Put the row, the rows taken in, or the row being written, one level in / one level out |

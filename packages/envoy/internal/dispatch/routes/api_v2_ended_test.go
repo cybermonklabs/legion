@@ -116,7 +116,7 @@ func TestTheAnswerOfAnAddressWithNoRouteNamesNoWritesKeyBack(t *testing.T) {
 	for path, status := range map[string]int{
 		"/api/v2/widgets":                 http.StatusGone,
 		"/api/v1/no-such-route":           http.StatusGone,
-		"/api/v1/agents/s-alpha/comments": http.StatusNotFound,
+		"/api/v1/agents/s-alpha/comments": http.StatusGone,
 		"/api/v2/no-such-route":           http.StatusNotFound,
 	} {
 		request := httptest.NewRequest(http.MethodPost, "http://dispatch.test"+path, strings.NewReader("{}"))

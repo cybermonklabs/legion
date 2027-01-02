@@ -1,6 +1,6 @@
 import { moveKeys } from "@legion/proof-editor/outliner-keys";
 
-import { keyTokens } from "../shell/keymap";
+import { keyTokens } from "../../hooks/keymap";
 import type { BulletItem } from "./TreeBulletMenu";
 import type { MoveWay } from "./tree-move-places";
 import { TREE_WORDS } from "./tree-words";

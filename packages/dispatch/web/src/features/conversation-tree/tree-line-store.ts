@@ -36,11 +36,14 @@ import {
   inPlace,
   isAtRest,
   isLineKey,
+  isNameless,
   keptText,
+  keptTextWithoutName,
   type Line,
   type LineKind,
   type LineWords,
   linesOfKept,
+  namelessTab,
   needsFailsWhen,
   onlyAKind,
   onlyClashes,
@@ -231,7 +234,7 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (line.typed?.by === by && isLeftElsewhere(line, undefined)) startPause(line.key, 0);
     }
   });
-  const { awaitGone, heldBy, isWatched, leftMark, tab, watchMs } = life;
+  const { awaitGone, heldBy, holdNameless, isWatched, leftMark, tab, watchMs } = life;
   const listeners = new Set<() => void>();
   const pages = new Set<{ readonly current: LinesPage }>();
   const flying = new Set<string>();
@@ -368,12 +371,20 @@ function createStore(login: string, issueKey: string): HeldStore {
     line.stored.revision === undefined &&
     !waits.has(line.key);
 
+  const awaitHolder = (line: Line) => {
+    const { key, stored, typed } = line;
+    const holder = heldBy(line);
+    if (typed === undefined || holder === undefined) return;
+    const waitMs = isNameless(line) ? typed.at + NEW_POST_PAUSE_MS - Date.now() : 0;
+    if (waitMs <= 0) awaitGone(holder);
+    else if (stored !== undefined) startPause(key, waitMs);
+  };
+
   const tookFromOthers = (kept: readonly Line[]) => {
     for (const line of kept) {
       const own = lineOf(line.key);
       if (own === line) continue;
-      const holder = heldBy(line);
-      if (holder !== undefined) awaitGone(holder);
+      awaitHolder(line);
       if (isLeftElsewhere(line, own)) startPause(line.key, 0);
       if (isUnreadSave(line, own)) {
         waits.set(line.key, { again: false, readAt: page()?.readAt ?? 0 });
@@ -396,8 +407,9 @@ function createStore(login: string, issueKey: string): HeldStore {
       if (isAsKnown(line) && own !== undefined) return own;
       const before = known.get(line.key);
       if (before === undefined || sameWords(line, before) || !unsaved(line)) return line;
+      const at = Date.now();
       return isSameMark(line.typed, before.typed)
-        ? { ...line, typed: { at: Date.now(), by: "" } }
+        ? { ...line, typed: { at, by: namelessTab(line.key, at) } }
         : line;
     });
     tookFromOthers(kept);
@@ -427,12 +439,19 @@ function createStore(login: string, issueKey: string): HeldStore {
     const kept = withoutRested(next.filter(({ key }) => !putAway.has(key)));
     const raw = kept.length === 0 ? null : keptText(kept);
     if (raw === written) return;
-    for (const makeRoom of [undefined, dropRowRecords]) {
+    const withRoomMade = () => {
+      dropRowRecords(login);
+      return raw;
+    };
+    const withoutName = () => (raw === null ? null : keptTextWithoutName(kept, tab));
+    for (const textToKeep of [() => raw, withRoomMade, withoutName]) {
       try {
-        makeRoom?.(login);
-        if (raw === null) window.localStorage.removeItem(entry);
-        else window.localStorage.setItem(entry, raw);
-        written = raw;
+        const text = textToKeep();
+        if (text === null) window.localStorage.removeItem(entry);
+        else window.localStorage.setItem(entry, text);
+        written = text;
+        const own = text === raw ? [] : kept.filter(({ typed }) => typed?.by === tab);
+        holdNameless(new Set(own.map(({ key, typed }) => namelessTab(key, typed?.at ?? 0))));
         return;
       } catch {}
     }
@@ -773,7 +792,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     const frozen = line.stored === undefined ? line.create : line.edit;
     if ((holder !== undefined || waitMs > 0) && (frozen === undefined || !resumed)) {
       if (holder === undefined) startPause(key, waitMs);
-      else awaitGone(holder);
+      else awaitHolder(line);
       return;
     }
     if (line.text.trim() === "") {
