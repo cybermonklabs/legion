@@ -43,6 +43,7 @@ const nobodysSession = "ses_nobody"
 
 type nativeRecipient struct {
 	path   recipientPath
+	asked  bool
 	logged bool
 	last   *loggedEntry
 	entry  session.SessionEntry
@@ -89,11 +90,13 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 	}
 	ctx, cancel := clock.WithShownTimeout(n.clock, ctx, sendRequestBound(sendSessionReadTimeout))
 	defer cancel()
-	if cameBack := side.Moved && side.Side == sessionpath.Old; cameBack || side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead {
+	cameBack := side.Moved && side.Side == sessionpath.Old
+	asked := cameBack || side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead
+	if asked {
 		side = n.delivery.askSide(ctx, sessionID, nil)
 	}
 	if side.Moved && side.Side == sessionpath.Old {
-		return nativeRecipient{}
+		return nativeRecipient{asked: asked}
 	}
 	last, err := n.lastEntry(ctx, sessionID)
 	switch {
@@ -101,14 +104,14 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 		return n.pathUnread(sessionID, err)
 	case side.Moved:
 	case last != nil && last.Kind() == listentry.MoveEnd:
-		return nativeRecipient{logged: true}
+		return nativeRecipient{asked: asked, logged: true}
 	case last != nil, side.Side == sessionpath.NotOld && !side.Word, side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksSide:
 	case side.Side == sessionpath.NotKnown:
 		return n.pathUnread(sessionID, &sideNotKnownError{lack: side.Lack})
 	default:
-		return nativeRecipient{logged: true}
+		return nativeRecipient{asked: asked, logged: true}
 	}
-	found := nativeRecipient{path: onNewPath, logged: true, last: last}
+	found := nativeRecipient{path: onNewPath, asked: asked, logged: true, last: last}
 	if last != nil {
 		if found.entry, err = last.registration(sessionID, n.clock.Now()); err != nil {
 			return n.pathUnread(sessionID, err)
@@ -123,7 +126,10 @@ func (n *nativeRecipients) asUnknown(ctx context.Context, sessionID string, away
 	}
 	ctx, cancel := clock.WithShownTimeout(n.clock, ctx, sendRequestBound(sendSessionReadTimeout))
 	defer cancel()
-	side := n.delivery.lastSide(nobodysSession, nil)
+	side := sessionpath.Answer{Side: sessionpath.Old}
+	if !away.asked {
+		side = n.delivery.lastSide(nobodysSession, nil)
+	}
 	if side.Side == sessionpath.NotKnown && side.Lack == sessionpath.LacksRead {
 		side = n.delivery.askSide(ctx, nobodysSession, nil)
 	}
@@ -135,7 +141,7 @@ func (n *nativeRecipients) asUnknown(ctx context.Context, sessionID string, away
 	if side.Side == sessionpath.NotKnown {
 		return n.pathUnread(sessionID, &sideNotKnownError{lack: side.Lack})
 	}
-	return nativeRecipient{path: away.path, logged: true}
+	return nativeRecipient{path: away.path, asked: true, logged: true}
 }
 
 func (r nativeRecipient) woken(sessionID string, read legionEntryRead) (string, legionEntryRead) {
