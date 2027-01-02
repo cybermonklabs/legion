@@ -45,6 +45,9 @@ type KeyedRoute struct {
 	authorizeStoredSuccess func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool)
 	withholdsStoredSuccess func(*http.Request, []byte) (bool, error)
 	ReplayBeforeClaim      func(http.ResponseWriter, *http.Request, string, string, string) bool `json:"-" dispatch:"private"`
+
+	// Fault is why the rule that a request selected cannot hold: the request is refused with it and runs nothing.
+	Fault error `json:"-" dispatch:"private"`
 }
 
 func (row RouteRow) Keyed() KeyedRoute {

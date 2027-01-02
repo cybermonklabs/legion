@@ -36,13 +36,7 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 		}
 	}
 	if check := route.Hooks.AuthorizeStoredSuccess; check != nil {
-		route.AuthorizeStoredSuccess = func(w http.ResponseWriter, r *http.Request, stored []byte) (answer []byte, allowed bool) {
-			allowed = humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
-				answer, err = check(ctx, request, stored)
-				return err
-			}, s.answersBrokerLookup)
-			return answer, allowed
-		}
+		route.AuthorizeStoredSuccess = s.judgedBy(check)
 	}
 	if withholds := route.Hooks.WithholdsStoredSuccess; withholds != nil {
 		route.WithholdsStoredSuccess = func(r *http.Request, stored []byte) (bool, error) {
@@ -50,39 +44,70 @@ func (s *server) withKeyedHooks(route core.ApiRoute) core.ApiRoute {
 		}
 	}
 	if recovery := route.Hooks.Recovery; recovery != nil {
-		route.Recovery.Keyed.NeedsPoint = recovery.Replays == routing.ReplaysEach
-		route.Recovery.Keyed.Resumes, route.Recovery.Keyed.Refuse = recovery.Resumes, recovery.Refuse
-		route.Recovery.Keyed.Replay = s.ReplayFromPoint(recovery.Replays == routing.ReplaysLost, func(w http.ResponseWriter, r *http.Request, point json.RawMessage, stored []byte) {
-			var answer routing.Recovered
-			var refusal error
-			if !humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
-				answer, err = recovery.Answer(ctx, request, point)
-				if recovery.Refuse != nil {
-					refusal, err = err, nil
-				}
-				return err
-			}, s.answersBrokerLookup) {
-				return
-			}
-			if refusal != nil {
-				recovery.Refuse(w, r, refusal, point)
-				return
-			}
-			status := cmp.Or(answer.Status, route.Shape.Status)
-			if recovery.Replays == routing.ReplaysMerged {
-				s.WriteRefreshed(w, r, status, stored, answer.Body)
-				return
-			}
-			routing.WriteJSON(w, status, answer.Body)
-		})
+		route.Recovery.Keyed = s.recoveredBy(recovery, route.Shape.Status)
 	}
 	if selects := route.Hooks.KeyedFor; selects != nil {
 		route.KeyedFor = func(r *http.Request) (core.KeyedRoute, bool) {
 			rule, selected := selects(r.Context(), s.requestValue(r))
-			return core.KeyedRoute{Unkeyed: rule.Unkeyed, NeverKeyed: !rule.KeyedInInvocation}, selected
+			return s.keyedBy(rule, route.Shape.Status), selected
 		}
 	}
 	return route
+}
+
+func (s *server) keyedBy(rule routing.KeyedRule, status int) core.KeyedRoute {
+	var keyed core.KeyedRoute
+	if rule.Recovery != nil {
+		keyed = s.recoveredBy(rule.Recovery, status)
+	}
+	keyed.Unkeyed, keyed.NeverKeyed, keyed.Fault = rule.Unkeyed, !rule.KeyedInInvocation, rule.Fault()
+	if reads := rule.ReadsRow; reads != nil {
+		keyed.ReadsRow = func(w http.ResponseWriter, r *http.Request) bool {
+			return humaserve.Authorize(s.Server, &core.ReplayedRefusal{ResponseWriter: w}, r, reads, s.answersBrokerLookup)
+		}
+	}
+	if check := rule.AuthorizeStoredSuccess; check != nil {
+		keyed = keyed.JudgingKeptSuccess(s.judgedBy(check))
+	}
+	return keyed
+}
+
+func (s *server) judgedBy(check func(context.Context, *routing.Request, []byte) ([]byte, error)) func(http.ResponseWriter, *http.Request, []byte) ([]byte, bool) {
+	return func(w http.ResponseWriter, r *http.Request, stored []byte) (answer []byte, allowed bool) {
+		allowed = humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
+			answer, err = check(ctx, request, stored)
+			return err
+		}, s.answersBrokerLookup)
+		return answer, allowed
+	}
+}
+
+func (s *server) recoveredBy(recovery *routing.Recovery, declared int) core.KeyedRoute {
+	keyed := core.KeyedRoute{NeedsPoint: recovery.Replays == routing.ReplaysEach, Resumes: recovery.Resumes, Refuse: recovery.Refuse}
+	keyed.Replay = s.ReplayFromPoint(recovery.Replays == routing.ReplaysLost, func(w http.ResponseWriter, r *http.Request, point json.RawMessage, stored []byte) {
+		var answer routing.Recovered
+		var refusal error
+		if !humaserve.Authorize(s.Server, w, r, func(ctx context.Context, request *routing.Request) (err error) {
+			answer, err = recovery.Answer(ctx, request, point)
+			if recovery.Refuse != nil {
+				refusal, err = err, nil
+			}
+			return err
+		}, s.answersBrokerLookup) {
+			return
+		}
+		if refusal != nil {
+			recovery.Refuse(w, r, refusal, point)
+			return
+		}
+		status := cmp.Or(answer.Status, declared)
+		if recovery.Replays == routing.ReplaysMerged {
+			s.WriteRefreshed(w, r, status, stored, answer.Body)
+			return
+		}
+		routing.WriteJSON(w, status, answer.Body)
+	})
+	return keyed
 }
 
 // OperationNeeds is the hooks that the layers of an operation read, by its policy. facts are as the

@@ -72,6 +72,10 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 			if selected, ok := mounted.KeyedFor(r); ok {
 				route = selected
 			}
+			if route.Fault != nil {
+				s.WriteHandlerError(w, r, route.Fault)
+				return
+			}
 		}
 		if prepared == nil {
 			invocation, invocationErr := requestkit.ParseInvocation(r)
@@ -218,7 +222,7 @@ func (s *Server) KeyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		}
 		requestkit.Of(s.Server).SettleRequestKey(detached, r, claim, answer, core.KeySettlement{
 			KeepsAnswer:             keepsAnswer && !dropsAnswer.Load() && (!releasesRefusals || answer.FinalStatus()/100 != 4),
-			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() || hidesPathTarget(r),
+			AnsweredBeforeReadCheck: route.ReadsRow != nil && !readChecked.Load() && answer.FinalStatus()/100 != 2 || hidesPathTarget(r),
 			OutsideMayStand:         outsideMayStand.Load(),
 			NoPoint:                 noPoint.Load(),
 			NeedsPoint:              route.NeedsPoint,

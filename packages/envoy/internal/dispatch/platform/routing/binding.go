@@ -177,13 +177,41 @@ type Hooks struct {
 }
 
 // KeyedRule is the rule for a repeat that KeyedFor selects for one request, in the place of the binding's own hooks.
+// An empty one gives a repeat its kept answer.
 //
 // Unkeyed is a request that takes no Idempotency-Key: one that it brings is not looked up and keeps nothing, so the
 // write runs each time it is sent. That holds for a step of an invocation too, unless KeyedInInvocation is set: such
 // a step takes its key, and the binding's own hooks are its rule.
+//
+// ReadsRow is whether the caller may still read what the write is on. It runs before a repeat is told anything of
+// the write: its kept success, its kept refusal or an answer of Recovery. Its error refuses the repeat. Only a
+// refusal that the handler wrote before it called core.MarkReadCheckPassed goes back with no such check, since
+// it tells nothing of the row.
+//
+// AuthorizeStoredSuccess and Recovery are as in Hooks, and stand together under ReplaysEach alone. The Recovery
+// may answer another type than the operation's output, so whoever returns the rule answers a form that the
+// operation's document states.
 type KeyedRule struct {
-	Unkeyed           bool
-	KeyedInInvocation bool
+	Unkeyed                bool
+	KeyedInInvocation      bool
+	ReadsRow               func(ctx context.Context, request *Request) error
+	AuthorizeStoredSuccess func(ctx context.Context, request *Request, stored []byte) (answer []byte, err error)
+	Recovery               *Recovery
+}
+
+// Fault is why the rule cannot hold, for the server, which then refuses the request before its handler runs.
+func (rule KeyedRule) Fault() error {
+	if rule.Recovery == nil {
+		return nil
+	}
+	body, has := rule.Recovery.output.FieldByName("Body")
+	switch {
+	case rule.AuthorizeStoredSuccess != nil && rule.Recovery.Replays != ReplaysEach:
+		return errors.New("the rule that KeyedFor selected gives a Recovery and AuthorizeStoredSuccess, and both stand together under ReplaysEach alone")
+	case !has || body.Type.Kind() == reflect.Func:
+		return fmt.Errorf("the rule that KeyedFor selected gives a Recovery that answers the Body of a %s, which has no JSON there", rule.Recovery.output)
+	}
+	return nil
 }
 
 // PathValues is the values of a route pattern's wildcards, as an *http.Request holds them.
