@@ -234,12 +234,12 @@ func (s *Server) changeThreadFollowerV1(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	sessionID, actor, ok := apiasks.Of(s.Server).AskRoutes().Follower(w, r, follow)
-	if ok && s.ChangeThreadFollower(w, r, sessionID, actor, follow, nil) {
-		w.WriteHeader(http.StatusNoContent)
+	if ok {
+		s.ChangeThreadFollower(w, r, sessionID, actor, follow, nil)
 	}
 }
 
-type ThreadFollowRead func(ctx context.Context, tx pgx.Tx, root, sessionID, stamped string) error
+type ThreadFollowRead func(ctx context.Context, tx pgx.Tx, root, sessionID, stamped string) (any, error)
 
 func titleStoredAtCommit(actor model.Actor, sessionID string) string {
 	if actor.Kind != "session" || actor.ID != sessionID || actor.Origin == nil {
@@ -248,7 +248,7 @@ func titleStoredAtCommit(actor model.Actor, sessionID string) string {
 	return actor.Origin.SessionTitle
 }
 
-func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, sessionID string, actor model.Actor, follow bool, read ThreadFollowRead) bool {
+func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, sessionID string, actor model.Actor, follow bool, read ThreadFollowRead) {
 	ctx := r.Context()
 	var comment model.Comment
 	var own core.Owner
@@ -261,33 +261,37 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return
 	}
 	defer tx.Rollback(ctx)
 	root, err := FollowableThread(ctx, tx, core.RequestAPIVersion(r), comment.ID, sessionID, follow)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return
 	}
 	if follow {
 		if err := apiasks.RefuseUnreachedFollower(r, tx, sessionID, s.ProjectOfComment); err != nil {
 			s.WriteHandlerError(w, r, err)
-			return false
+			return
 		}
 	}
 	changed, err := SetThreadFollow(ctx, tx, root, sessionID, follow)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return
 	}
 	if !changed {
-		if read != nil {
-			if err := read(ctx, tx, root, sessionID, ""); err != nil {
-				s.WriteHandlerError(w, r, err)
-				return false
-			}
+		if read == nil {
+			w.WriteHeader(http.StatusNoContent)
+			return
 		}
-		return true
+		answer, err := read(ctx, tx, root, sessionID, "")
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		routing.WriteJSON(w, http.StatusOK, answer)
+		return
 	}
 	kind := model.ThreadFollowerRemoved
 	if follow {
@@ -299,19 +303,17 @@ func (s *Server) ChangeThreadFollower(w http.ResponseWriter, r *http.Request, se
 	if err == nil {
 		err = linkThreadFollow(ctx, tx, root, sessionID)
 	}
+	status := http.StatusNoContent
+	var answer any
 	if err == nil && read != nil {
-		err = read(ctx, tx, root, sessionID, titleStoredAtCommit(actor, sessionID))
+		status = http.StatusOK
+		answer, err = read(ctx, tx, root, sessionID, titleStoredAtCommit(actor, sessionID))
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
-		return false
+		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return false
-	}
-	s.Publish(ctx, event)
-	return true
+	s.CommitAnswer(w, r, tx, status, answer, event)
 }
 
 func FollowableThread(ctx context.Context, q core.Queryer, version core.ApiVersion, commentID, sessionID string, follow bool) (string, error) {

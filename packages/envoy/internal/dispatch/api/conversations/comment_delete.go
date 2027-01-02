@@ -45,7 +45,7 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	if !ok {
 		return
 	}
-	answer, err := s.deleteCommentAttempt(r, actor)
+	answer, err := s.deleteCommentAttempt(w, r, actor)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -53,7 +53,7 @@ func (s *Server) deleteCommentAs(w http.ResponseWriter, r *http.Request, actor m
 	conversationkit.AnswerPost(w, r, http.StatusOK, answer)
 }
 
-func (s *Server) deleteCommentAttempt(r *http.Request, actor model.Actor) (model.Comment, error) {
+func (s *Server) deleteCommentAttempt(w http.ResponseWriter, r *http.Request, actor model.Actor) (model.Comment, error) {
 	tx, comment, err := s.beginCommentCorrection(r.Context(), r.PathValue("id"), actor, "delete")
 	if err != nil {
 		return model.Comment{}, err
@@ -216,7 +216,9 @@ func (s *Server) deleteCommentAttempt(r *http.Request, actor model.Actor) (model
 		events = append(events, versionEvent)
 	}
 	s.PublishFirst(r.Context(), ledger, events...)
-	if err := ledger.Commit(r.Context()); err != nil {
+	if err := ledger.CommitReading(r.Context(), core.HandingOver(w, r, ledger, nil, func() core.WriteAnswer {
+		return core.WriteAnswer{Status: http.StatusOK, Body: conversationkit.PostAnswer(r, answer), Events: core.AppendedEvents(events...)}
+	})); err != nil {
 		return model.Comment{}, err
 	}
 	return answer, nil
