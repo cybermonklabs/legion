@@ -2033,7 +2033,9 @@ test("a table's row is grey under the mouse to its pinned edge, a button on it s
         const pressed = await themeGround(page, "--color-surface-muted-strong");
         for (const triangle of await triangles.all()) {
           await triangle.hover();
-          expect(await rowGround(triangle), `${colorScheme}: a pointed button`).toBe(pressed);
+          await expect
+            .poll(() => rowGround(triangle), { message: `${colorScheme}: a pointed button` })
+            .toBe(pressed);
         }
       }
     }
