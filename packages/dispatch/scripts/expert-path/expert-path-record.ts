@@ -1,5 +1,5 @@
 import { PRESS_LIMIT_MS } from "../../web/src/lib/timing-contract";
-import { ROUTES, stamp, TimingError, timestamp, type Window } from "./expert-path-inputs";
+import { stamp, TimingError, timestamp, type Window } from "./expert-path-inputs";
 import {
   BOUND,
   BUILD_UNKNOWN,
@@ -216,6 +216,13 @@ const CURRENT: RecordFormat = {
   deliverySplit: true,
 };
 
+const ASK_READ = "/api/v1/asks/{id}";
+
+const V2_COMMENT_READS = {
+  agent: "/api/v2/agents/{session_id}/comments",
+  comment: "/api/v2/comments/{id}",
+} as const;
+
 const V1_COMMENT_READS = {
   comment: "/api/v1/comments/{id}",
   issueComments: "/api/v1/issues/{key}/comments",
@@ -240,7 +247,7 @@ function inboxOpenReading(reads: readonly string[]) {
 function messageSteps(...threadReads: readonly string[]) {
   return {
     ...inboxOpenReading([
-      ROUTES.ask,
+      ASK_READ,
       V1_COMMENT_READS.issueComments,
       MESSAGE_ROUTES.issue,
       V1_COMMENT_READS.artifactComments,
@@ -273,7 +280,7 @@ const BEFORE_V2_COMMENT_READ: RecordFormat = {
   ...CURRENT,
   steps: {
     ...CURRENT.steps,
-    ...inboxOpenReading([ROUTES.ask, ...Object.values(V1_COMMENT_READS), ROUTES.live]),
+    ...inboxOpenReading([ASK_READ, ...Object.values(V1_COMMENT_READS), V2_COMMENT_READS.agent]),
   },
 };
 const BEFORE_V2_COMMENT_LISTS: RecordFormat = {
@@ -281,11 +288,11 @@ const BEFORE_V2_COMMENT_LISTS: RecordFormat = {
   steps: {
     ...CURRENT.steps,
     ...inboxOpenReading([
-      ROUTES.ask,
-      ROUTES.comment,
+      ASK_READ,
+      V2_COMMENT_READS.comment,
       V1_COMMENT_READS.issueComments,
       V1_COMMENT_READS.artifactComments,
-      ROUTES.live,
+      V2_COMMENT_READS.agent,
     ]),
   },
 };

@@ -509,7 +509,7 @@ export function isNotOfferedYet(error: unknown): boolean {
   );
 }
 
-type ThreadPageQuery<P extends PathsOf<"get">> = Omit<Query<P, "get">, "order">;
+type AskThreadQuery = Omit<Query<"/api/v1/issues/{key}/asks", "get">, "order">;
 
 type AskThreadPageWithThreads = Omit<AskThreadPage, "threads"> & {
   threads: (AskThreadRow & IssueAskThreadRow)[] | null;
@@ -2120,16 +2120,10 @@ export class DispatchApiClient {
 
   listAskThreads(
     key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/asks"> & { thread: "1" }
+    query: AskThreadQuery & { thread: "1" }
   ): Promise<AskThreadPageWithThreads>;
-  listAskThreads(
-    key: string,
-    query?: ThreadPageQuery<"/api/v1/issues/{key}/asks">
-  ): Promise<AskThreadPage>;
-  async listAskThreads(
-    key: string,
-    query: ThreadPageQuery<"/api/v1/issues/{key}/asks"> = {}
-  ): Promise<AskThreadPage> {
+  listAskThreads(key: string, query?: AskThreadQuery): Promise<AskThreadPage>;
+  async listAskThreads(key: string, query: AskThreadQuery = {}): Promise<AskThreadPage> {
     const answer = await this.read(
       "/api/v1/issues/{key}/asks",
       { key },
@@ -2211,7 +2205,7 @@ export class DispatchApiClient {
 
   async listCommentThreads(
     key: string,
-    query: QueryParams<Op<"/api/v2/issues/{key}/comment-threads", "get">> = {},
+    query: Omit<QueryParams<Op<"/api/v2/issues/{key}/comment-threads", "get">>, "offset"> = {},
     signal?: AbortSignal
   ): Promise<CommentThreadPage> {
     return commentThreadPage(

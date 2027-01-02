@@ -8,6 +8,7 @@ import { defineNetwork, InterceptorSource } from "msw/experimental";
 import { ApiError, api, type MyInboxRead } from "../api/client";
 import { rowLabelsOf } from "../api/inbox-one-read";
 import type { ReadMember } from "../features/refs/reference-reads-together";
+import { commentAnswer } from "./comment-fixture";
 import { prioritiesAnswer } from "./priorities-answer";
 import { TEST_ORIGIN } from "./register-dom";
 
@@ -152,10 +153,8 @@ async function answerSingleRead(read: string): Promise<ReadMember> {
     switch (route) {
       case "v1/asks/*":
         return api.getAsk(id);
-      case "v2/comments/*": {
-        const { comment, replies } = await api.getComment(id);
-        return { ...comment, replies };
-      }
+      case "v2/comments/*":
+        return commentAnswer(await api.getComment(id));
       case "v1/issues/*/summary":
         return api.getIssueSummary(id);
       case "v1/projects/*/artifacts/*/summary":
