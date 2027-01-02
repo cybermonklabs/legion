@@ -3,7 +3,8 @@
 #   The first process of a container. It runs as root of a user namespace of its own, with mount and
 #   process namespaces, and becomes the container's command as user 1000.
 #   CONTAINER_DIR/mounts has one line for each mount: source, path, ro or rw, with tabs between.
-#   A line with "gone" in the place of ro or rw takes the path of the image away.
+#   A line with "gone" in the place of ro or rw hides the path of the image: the upper directory
+#   of its overlay gets a whiteout, since the container may not delete files of the image.
 #   Each directory of the image is an overlay of its own, since no overlay may stand on a directory
 #   with mounts below it, such as /. What the container writes outside its volumes is in memory.
 set -eu
@@ -27,11 +28,14 @@ for one in /*; do
   fi
 done
 while IFS=$tab read -r source path how; do
-  [ "$how" != gone ] || continue
   path=$(realpath -m "$path")
   rest=${path#/}
   name=${rest%%/*}
   if [ -d "$root/.layers/$name" ]; then path=$root/.layers/$name/upper${path#"/$name"}; else path=$root$path; fi
+  if [ "$how" = gone ]; then
+    mkdir -p "${path%/*}" && mknod "$path" c 0 0
+    continue
+  fi
   if [ -d "$source" ]; then mkdir -p "$path"; else mkdir -p "${path%/*}" && : >"$path"; fi
 done <"$dir/mounts"
 for one in "$root"/.layers/*; do
@@ -45,10 +49,7 @@ mount --rbind /.node/dev /dev
 mount --rbind /.node/sys /sys
 mount -t proc proc /proc
 while IFS=$tab read -r source path how; do
-  if [ "$how" = gone ]; then
-    rm -rf "$path"
-    continue
-  fi
+  [ "$how" != gone ] || continue
   if [ -d "/.node$source" ]; then mkdir -p "$path"; elif [ ! -e "$path" ]; then mkdir -p "${path%/*}" && : >"$path"; fi
   mount --bind "/.node$source" "$path"
   [ "$how" = rw ] || mount -o remount,bind,ro "$path"
