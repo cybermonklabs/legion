@@ -342,9 +342,7 @@ func TestFreezeWarmWaitsForBlockIndexAndWindowDebt(t *testing.T) {
 		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 			t.Fatalf("make every project's meaning-vector partition: %v", err)
 		}
-		if _, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
-			t.Fatalf("build every partition's graph: %v", err)
-		}
+		storetest.BuildMeaningGraphs(t, database)
 		var partition string
 		if err := database.Pool.QueryRow(ctx, `select c.relname from pg_inherits h
 			join pg_class c on c.oid = h.inhrelid join public.projects p on c.relname = public.meaning_vectors_partition_name(p.key)
