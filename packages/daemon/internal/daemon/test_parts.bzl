@@ -158,6 +158,15 @@ _STOPPED_WAITS = {
     "daemon_wait_time_stopped_test": "TestAWaitWhoseTimeComesReachesAStoppedWorkerOnceItIsRetried",
 }
 
+# Each of these tests runs a daemon, a scratch Dispatch and the legion binary through the life of one issue's
+# standing waits, some of them through a retry and a daemon restart, so each has a part of its own.
+_STANDING_WAITS = {
+    "daemon_standing_wait_claims_test": "TestEachStandingWaitKeepsItsOwnClaim",
+    "daemon_standing_wait_ended_retained_test": "TestAnEndedRetainedWaitStaysHiddenWhileItsImportReceiptStands",
+    "daemon_standing_wait_retry_restart_test": "TestAKeptWaitStaysOnItsAttemptAcrossARetryAndARestart",
+    "daemon_standing_waits_live_sequence_test": "TestStandingWaitsLiveSequence",
+}
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -183,6 +192,7 @@ PART_TESTS = (
     + _MARK_LAUNCH
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
+    + sorted(_STANDING_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
 )
 
@@ -644,6 +654,33 @@ def daemon_test_parts(daemon_test_env):
         )
 
     for name, test in _STOPPED_WAITS.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in _STANDING_WAITS.items():
         go_test_part(
             name = name,
             size = "small",
