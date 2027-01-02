@@ -126,3 +126,12 @@ finds the cancelled slot and Dispatch answers 409 RUN_REPORT_CONFLICT, the launc
 packages/envoy/internal/dispatch/api/tests/asks/plan_work_disposition_test.go:219-220; the 409 of a
 stopped launch is the one of packages/envoy/internal/dispatch/api/tests/workflow/workflow_task_closed_round_test.go:81-82.
 No other test on the base branch reads a cancelled task's launch.
+
+## The independence scenario for cases 2 and 3
+TestTwoChecksThatFailOneInputReturnItOnceAndItsAuthorDoesNotReviewWorkThatHoldsIt (target
+//packages/daemon/internal/daemon:daemon_attest_findings_test) needs the daemon repair whose check
+conflict search goes through the checks that the reviewed work needs. That repair is open as its
+own pull request; this branch carries its two commits, picked with their origin. Without them the
+test fails because the daemon gives the final review of C to the agent that wrote A. With them the
+test passes.
+- 14.2 (case 3): takes that repair back, so the final review of C goes to A's author again.

@@ -1,0 +1,34 @@
+Fault: The daemon keeps A's author as the checker of work that holds A's change: its search for a review's conflicting author stops at the checks that the reviewed work needs.
+Expect: A's author reviews work that holds A's change: the daemon launched the final review of C, which holds A's work \(attempt [0-9a-f-]+\) as [^ ]+-alpha, a claim that wrote A
+diff --git a/packages/daemon/internal/daemon/task_launch.go b/packages/daemon/internal/daemon/task_launch.go
+index 674f53643e7f..a25cbc76257e 100644
+--- a/packages/daemon/internal/daemon/task_launch.go
++++ b/packages/daemon/internal/daemon/task_launch.go
+@@ -632,25 +632,15 @@ func taskAgentIdentity(key string) string {
+ // names a slot of the pod's own.
+ func taskAgentWroteCheckedWork(snapshot dispatch.WorkflowSnapshot, check dispatch.WorkflowAttempt, agent string) bool {
+ 	contributors := make(map[string]bool)
+-	visited := make(map[string]bool)
+ 	var collect func(string, bool)
+ 	collect = func(id string, directlyAttested bool) {
+ 		input, found := taskAttemptOf(snapshot, id)
+-		if !found || visited[id] || contributors[input.TaskKey] {
++		if !found || contributors[input.TaskKey] {
+ 			return
+ 		}
+-		visited[id] = true
+ 		d := input.Definition
+ 		_, produced := taskCheckedWorkLaunch(input)
+-		if !directlyAttested && (input.Delivered || d.Merges != nil && *d.Merges) {
+-			return
+-		}
+-		if !directlyAttested && !produced {
+-			for _, edge := range input.Inputs {
+-				if edge.Attests {
+-					collect(edge.Attempt, false)
+-				}
+-			}
++		if !directlyAttested && (input.Delivered || d.Merges != nil && *d.Merges || !produced) {
+ 			return
+ 		}
+ 		contributors[input.TaskKey] = true
