@@ -57,6 +57,10 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 		t.Helper()
 		return rig.daemonWrite(t, http.MethodPost, "/api/v2/issues/"+key+"/tasks/"+url.PathEscape(taskKey)+operation, 2, body)
 	}
+	internalRelease := func(t *testing.T, taskKey string, body map[string]any) *http.Request {
+		t.Helper()
+		return rig.daemonWrite(t, http.MethodPost, core.InternalPrefix+"/issues/"+issue+"/tasks/"+url.PathEscape(taskKey)+"/release", 2, body)
+	}
 	putPlan := func(t *testing.T, fields map[string]any) *http.Request {
 		t.Helper()
 		return rig.daemonWrite(t, http.MethodPut, "/api/v2/issues/"+issue+"/plans/"+planID, 2, apitest.WithFields(map[string]any{
@@ -99,6 +103,12 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 					t.Fatalf("the admitted plan take left no matching custody: %s", response.Body.String())
 				}
 			}},
+		{route: "PUT /api/internal/issues/{key}/plan", request: func(t *testing.T) *http.Request {
+			return rig.daemonWrite(t, http.MethodPut, core.InternalPrefix+"/issues/"+issue+"/plan", 2, map[string]any{
+				"id": planID, "generation": 1, "source": "default", "plan_group": "owner", "tasks": []any{implementer, tester},
+				"plan_attempt": workflow(t, issue).PlanCustody.Attempt, "architect_session": architect,
+			})
+		}},
 		{route: "PUT /api/v2/issues/{key}/plans/{id}", request: func(t *testing.T) *http.Request {
 			return putPlan(t, map[string]any{"source": "default", "tasks": []any{implementer, tester}})
 		}, admitted: func(t *testing.T, response *httptest.ResponseRecorder) {
@@ -115,6 +125,15 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 				t.Fatalf("the admitted take left no matching attempt: %s", response.Body.String())
 			}
 		}},
+		{route: "POST /api/internal/issues/{key}/tasks/{task}/hand-back", request: func(t *testing.T) *http.Request {
+			held := slot(t, issue)
+			return rig.daemonWrite(t, http.MethodPost, core.InternalPrefix+"/issues/"+issue+"/tasks/"+url.PathEscape(held.Key)+"/hand-back", 2,
+				report.TaskHandBackInput{TeamRun: team, Attempt: held.Attempt, Launch: 1, BindingID: uuid.NewString(), ReleaseID: uuid.NewString()})
+		}},
+		{route: "POST /api/internal/issues/{key}/tasks/{task}/release", also: "the close", request: func(t *testing.T) *http.Request {
+			held := slot(t, issue)
+			return internalRelease(t, held.Key, map[string]any{"state": report.TaskClosed, "team_run": team, "attempt": held.Attempt})
+		}},
 		{route: "POST /api/v2/issues/{key}/tasks/{task}/release/close", request: func(t *testing.T) *http.Request {
 			held := slot(t, issue)
 			return taskWrite(t, issue, held.Key, "/release/close", map[string]any{"team_run": team, "attempt": held.Attempt})
@@ -123,6 +142,10 @@ func fenceTaskRows(t *testing.T) (*fenceRig, *filestest.Memory, []fenceRouteWrit
 			if held := slot(t, issue); held.ClosedAt == nil || release.ReleaseID == "" || held.ReleaseID != release.ReleaseID {
 				t.Fatalf("the admitted close left no matching release: %s", response.Body.String())
 			}
+		}},
+		{route: "POST /api/internal/issues/{key}/tasks/{task}/release", also: "the open", request: func(t *testing.T) *http.Request {
+			closed := slot(t, issue)
+			return internalRelease(t, closed.Key, map[string]any{"state": report.TaskOpened, "team_run": team, "release_id": closed.ReleaseID, "ended": []any{}})
 		}},
 		{route: "POST /api/v2/issues/{key}/tasks/{task}/release/open", request: func(t *testing.T) *http.Request {
 			closed := slot(t, issue)

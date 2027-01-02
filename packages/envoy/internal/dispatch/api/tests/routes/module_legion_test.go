@@ -36,11 +36,16 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 		}},
 		daemon: true,
 	},
-	"POST /api/v2/issues/{key}/tasks/{task}/release/close":   {postCall: noObject},
-	"POST /api/v2/issues/{key}/tasks/{task}/release/open":    {postCall: noObject},
-	"POST /api/v2/issues/{key}/tasks/{task}/take":            {postCall: noObject},
-	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": {postCall: noObject},
-	"POST /api/v2/issues/{key}/handoffs":                     {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/close":                {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open":                 {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/take":                         {postCall: noObject},
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check":              {postCall: noObject},
+	"POST /api/v2/issues/{key}/handoffs":                                  {postCall: noObject},
+	"POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end":    {postCall: noObject},
+	"POST /api/internal/issues/{key}/runs/{run}/reports/{receipt}/settle": {postCall: noObject},
+	"POST /api/internal/issues/{key}/tasks/{task}/hand-back":              {postCall: noObject},
+	"POST /api/internal/issues/{key}/tasks/{task}/release":                {postCall: noObject},
+	"POST /api/internal/issues/{key}/waits/{id}/end":                      {postCall: noObject},
 })
 
 var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
@@ -106,8 +111,11 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 	"GET /api/internal/agents/{session_id}/task",
 	"PUT /api/v2/agents/{session_id}/unsubscribe-requests/{event_id}/report",
 	"GET /api/v2/issues/{key}/runs/{run}/launches/{number}",
+	"GET /api/internal/issues/{key}/runs/{run}/launches/{number}",
+	"PUT /api/internal/issues/{key}/plan",
 	"PUT /api/v2/issues/{key}/runs/{run}/reports",
 	"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement",
+	"POST /api/internal/issues/{key}/waits/{id}/end",
 })
 
 var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]func(project string) []settingsWrite{

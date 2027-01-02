@@ -358,7 +358,13 @@ var callerRuleTable = map[routing.CallerKind]func(w *callerfixture.CallerWorld, 
 		}
 		return callerExpect(session == call.path["session_id"], true)
 	},
-	routing.CallerIssuePlan: callerDaemonRule,
+	routing.CallerIssuePlan: func(w *callerfixture.CallerWorld, mount callerfixture.CallerMount, call callerCall) callerAdmission {
+		if mount.Name() != internalPlanWrite || call.Holds(model.ScopePerson) {
+			return callerDaemonRule(w, mount, call)
+		}
+		project, _, _ := strings.Cut(call.path["key"], "-")
+		return callerExpect(call.provesProjectDaemon(project), true)
+	},
 	routing.CallerTaskExecutionDaemon: func(_ *callerfixture.CallerWorld, _ callerfixture.CallerMount, call callerCall) callerAdmission {
 		return callerExpect(call.provesProjectDaemon(call.Project()), true)
 	},

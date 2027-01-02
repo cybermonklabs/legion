@@ -1,0 +1,19 @@
+{
+  "properties": {
+    "reason": {
+      "description": "Why the report is returned, which its worker reads. A return needs it.",
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "applied",
+        "returned"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "state"
+  ],
+  "type": "object"
+}
