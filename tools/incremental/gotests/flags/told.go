@@ -65,8 +65,9 @@ func legionStarts(name string, attr *ProcAttr) {
 	legionHears("H", name)
 }
 
-// legionNowhere is a name that fits into no line, for where nobody can say what a process asks for.
-const legionNowhere = "\n"
+// legionNowhere is a name that fits into no line, for where nobody can say what a process asks for. A line's end in a name stands as this byte
+// in the file, and a name that holds the byte itself is written as one that fits into no line (legionSay).
+const legionNowhere = "\xff"
 
 // legionWhere is the directory in which the process is.
 func legionWhere() string {
@@ -576,7 +577,8 @@ func hear(dir string) (*heard, error) {
 	// stands says of which children the directory in which they began is known.
 	stands := map[int]bool{}
 	for line := range strings.Lines(string(text)) {
-		kind, rest := line[0], strings.TrimSuffix(line[1:], "\n")
+		// A line's end in a name stands as a byte that no text of UTF-8 has (legionSay).
+		kind, rest := line[0], strings.ReplaceAll(strings.TrimSuffix(line[1:], "\n"), "\xff", "\n")
 		switch verb := verbs[kind]; {
 		case strings.ContainsRune(line, 0) || rest == "" && kind != 'X':
 			// It was killed while it wrote, and what stands before the line can belong to another one.
@@ -585,7 +587,7 @@ func hear(dir string) (*heard, error) {
 		case kind == 'P':
 			h.started = rest
 		case kind == 'X' || !utf8.ValidString(rest) || kind == 'M' && strings.Count(rest, between) != 1:
-			// What the engine is asked goes by a text that holds only such names.
+			// What the engine is asked goes by a text that holds only such names. X is a name that held the byte for a line's end.
 			h.lost = fmt.Sprintf("it asked for a name that does not fit into a line: %q", rest)
 		case kind == 'E':
 			h.asked = append(h.asked, Ask{Verb: "getenv", Name: rest})

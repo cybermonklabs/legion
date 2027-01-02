@@ -21,7 +21,8 @@ import (
 // directory in which the process began, C for one that it went to, H for a program that it started in silence, M for a link that it made, with
 // where that leads, E for a variable, P for a program that it started, and T for the times or for all the numbers of files. Behind B, O, S, D,
 // C, H and M stands the number of the process, because a process and its children can share the file, and a name can mean another file in
-// each. A question mark is a place that nobody here could read, and X a name that does not fit into a line.
+// each. A question mark is a place that nobody here could read. A line's end in a name stands as the byte 0xFF, which no text of UTF-8 has, and X
+// for a name that holds that byte itself.
 
 // The file has holes, and takes up only what is written.
 const legionSize = 1 << 26
@@ -67,18 +68,11 @@ func legionHears(kind, name string) {
 	if legionAt == 0 || name == "" {
 		return
 	}
-	odd := false
 	for i := 0; i < len(name); i++ {
-		switch name[i] {
-		case 0:
+		if name[i] == 0 {
 			// No file and no variable can have this name.
 			return
-		case '\n':
-			odd = true
 		}
-	}
-	if odd {
-		kind, name = "X", ""
 	}
 	if kind == "V" {
 		legionAloud = true
@@ -102,6 +96,12 @@ func legionSay(kind, file string, line int) {
 	at := atomic.Loaduintptr(&legionAt)
 	if at == 0 {
 		return
+	}
+	for i := 0; i < len(file); i++ {
+		if file[i] == 0xff {
+			kind, file, line = "X", "", -1
+			break
+		}
 	}
 	var digits [20]byte
 	first := len(digits)
@@ -130,7 +130,11 @@ func legionSay(kind, file string, line int) {
 		put(kind[i])
 	}
 	for i := 0; i < len(file); i++ {
-		put(file[i])
+		if c := file[i]; c != '\n' {
+			put(c)
+		} else {
+			put(0xff)
+		}
 	}
 	for ; first < len(digits); first++ {
 		put(digits[first])
