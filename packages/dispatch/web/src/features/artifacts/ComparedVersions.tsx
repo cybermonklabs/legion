@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { comparedTexts, useVersionText } from "../../api/artifact-version";
 import { type PageRead, usePageRead } from "../../api/page-error";
 import { PageError } from "../../components/PageError";
-import { RefreshFailed } from "../../components/RefreshFailed";
+import { PartRefreshFailed } from "../../hooks/row-reads";
 import {
   borderDefault,
   surfaceMutedBg,
@@ -118,7 +118,7 @@ export function ComparedVersions({
     <p className={`text-sm ${textMutedOnSurface}`}>Loading versions to compare…</p>
   ) : (
     <>
-      <RefreshFailed reads={reads} what="this comparison" />
+      <PartRefreshFailed reads={reads} what="this comparison" />
       <ChangeView after={texts.after} before={texts.before} />
     </>
   );

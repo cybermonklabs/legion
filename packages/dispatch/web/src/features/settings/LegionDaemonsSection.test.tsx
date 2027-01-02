@@ -601,6 +601,31 @@ test("a refusal the server made is shown as the server wrote it, and the row goe
   expect(section.getByText("No project names a Legion daemon yet.")).toBeDefined();
 });
 
+test("a refused save for a project whose daemon could not be read adds no row", async () => {
+  const user = userEvent.setup();
+  const server = legionServer([setting]);
+  const words = "this credential cannot write a deployment setting";
+  const putLegionDaemon = spyOn(api, "putLegionDaemon").mockRejectedValue(
+    new ApiError(403, { code: "SCOPE_FORBIDDEN", error: words })
+  );
+  spies.push(putLegionDaemon);
+  const section = await renderSection({
+    ...server,
+    get: (project) => (project === "CORE" ? Promise.reject(noAnswer()) : server.get(project)),
+  });
+  await section.findByText("Couldn't load the Legion daemons.");
+
+  await pickFromLabelled(user, "Legion project", "CORE · CORE");
+  await user.click(section.getByLabelText("Legion daemon state URL"));
+  await user.paste("http://127.0.0.1:9732");
+  await user.click(section.getByRole("button", { name: "Save Legion daemon" }));
+
+  await section.findByText(words, { exact: false });
+  await afterFrameAndTasks();
+  expect(section.getByRole("cell", { name: "ACME" })).toBeInTheDocument();
+  expect(section.queryByRole("cell", { name: "CORE" })).toBeNull();
+});
+
 test("a URL with a path is refused by the field, in the words the route uses", async () => {
   const user = userEvent.setup();
   const server = legionServer([]);

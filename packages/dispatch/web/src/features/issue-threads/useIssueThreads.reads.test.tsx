@@ -3690,7 +3690,7 @@ function handoffRead(words: string): Handoff {
   return { ...OPEN_HANDOFF, body: JSON.stringify({ summary: words }), field_trees: {} };
 }
 
-function drawOpenHandoff(client: QueryClient, width: number): () => void {
+function drawOpenThread(client: QueryClient, width: number, address: string): () => void {
   const real = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
   Object.defineProperty(HTMLElement.prototype, "clientWidth", {
     configurable: true,
@@ -3698,20 +3698,15 @@ function drawOpenHandoff(client: QueryClient, width: number): () => void {
       return this.hasAttribute("data-issue-threads") ? width : (real?.get?.call(this) ?? 0);
     },
   });
-  const absent = () => HttpResponse.json({ error: "not found" }, { status: 404 });
-  answerRequests(http.get("/api/v1/asks/:id", absent), http.get("/api/v1/comments/:id", absent));
   readSeeds(client);
-  client.setQueryData(handoffQuery(OPEN_HANDOFF.id).queryKey, handoffRead("Written before"));
   render(
-    <MemoryRouter
-      initialEntries={[`/issues/${ISSUE.key}/threads/${OPEN_HANDOFF.id}?threads=1&section=agents`]}
-    >
+    <MemoryRouter initialEntries={[`/issues/${ISSUE.key}/threads/${address}`]}>
       <QueryClientProvider client={client}>
         <main>
           <ThreadsTab
             issueKey={ISSUE.key}
             priorities={ISSUE}
-            record={OPEN_HANDOFF.id}
+            record={address.split("?")[0]}
             title={ISSUE.title}
           />
         </main>
@@ -3721,6 +3716,13 @@ function drawOpenHandoff(client: QueryClient, width: number): () => void {
   return () => {
     if (real !== undefined) Object.defineProperty(HTMLElement.prototype, "clientWidth", real);
   };
+}
+
+function drawOpenHandoff(client: QueryClient, width: number): () => void {
+  const absent = () => HttpResponse.json({ error: "not found" }, { status: 404 });
+  answerRequests(http.get("/api/v1/asks/:id", absent), http.get("/api/v1/comments/:id", absent));
+  client.setQueryData(handoffQuery(OPEN_HANDOFF.id).queryKey, handoffRead("Written before"));
+  return drawOpenThread(client, width, `${OPEN_HANDOFF.id}?threads=1&section=agents`);
 }
 
 function paneHead(): HTMLElement | null {
@@ -3928,6 +3930,45 @@ test.each([401, 403, 404])(
       restore();
       detailReads.mockRestore();
       listReads.mockRestore();
+    }
+  }
+);
+
+test.each([
+  [403, "That thread is not on this issue."],
+  [404, "That thread is not on this issue."],
+  [401, "Could not load this thread."],
+] as const)(
+  "a thread that no list holds and that is open by its address shows no word of it once its read is refused with %i",
+  async (status, says) => {
+    const opened = rootOf("c-old");
+    const words = "Keep the lantern lit.";
+    const answer = { ...opened, comment: { ...opened.comment, body: words, body_tree: undefined } };
+    const ownRead = spyOn(api, "getComment").mockResolvedValue(answer);
+    const otherReads = [
+      spyOn(api, "getAsk").mockRejectedValue(absent()),
+      spyOn(api, "getHandoff").mockRejectedValue(absent()),
+    ];
+    answerRequests(
+      http.get("/api/v1/issues/:key", () =>
+        HttpResponse.json({ error: "not found" }, { status: 404 })
+      )
+    );
+    const client = seededClient({});
+    const { queryKey } = commentQuery("c-old");
+    client.setQueryData(queryKey, answer);
+    const restore = drawOpenThread(client, 1_440, "c-old?threads=1");
+    const page = screen.getByRole("main");
+    try {
+      await waitFor(() => expect(page).toHaveTextContent(words));
+      ownRead.mockRejectedValue(new ApiError(status, { error: "refused" }));
+      act(() => refreshQueries(client, [{ queryKey }]));
+      await screen.findByText(says);
+      expect(page).not.toHaveTextContent(words);
+    } finally {
+      restore();
+      ownRead.mockRestore();
+      for (const read of otherReads) read.mockRestore();
     }
   }
 );

@@ -346,12 +346,14 @@ Each concern goes through one module (paths under `web/src/`):
   A refusal of the reader's unread replies, or of their Inbox, takes only the rows of "Waiting on me", whose count stays.
 
 - The line of an issue page answers for the issue's own read and for each read that the shown view draws its rows from: a view names its reads (`useRowReads` in `hooks/row-reads.tsx`), so a part that only adds to the page is not among them.
-  Such a part keeps its old answer at a refusal: the sidebar, the pinned items, the priorities, the marks in a document's text and the cards of the margin's questions and decisions.
+  A saved version and a comparison count in the line of the page that shows them, an issue's or a document's, and so does an artifact at its issue's address (`PartRefreshFailed` there).
+  Where no page collects reads, as in the Inbox's pane, such a part draws a line of its own, and in a panel that is not shown it counts nothing.
+  A part that only adds to the page keeps its old answer at a refusal: the sidebar, the pinned items, the priorities, the marks in a document's text and the cards of the margin's questions and decisions.
   The margin's comments go, with the thread of them that a phone has open.
   In the body of a view of the new issue page, `RefusedReadLine` (`features/issue-page/slots/failed-read-line.tsx`) draws the error of a read that fills the view, so that after a save its Retry takes the focus of a row that the refusal took away.
   The Decisions view of the new page keeps the decisions and the questions out of that line, since it says itself that they are old.
   On the Dashboard, an error takes the place of "Waiting on you" while one of its reads has no answer.
-  The counts under Progress go while one of theirs has none, since they would count to zero; where only the checks' results have none, an error says so in their place, as one in Phase does for the handoffs.
+  A count under Progress goes while one of its own reads has none, since it would count to zero; where only the checks' results have none, an error says so beside the other counts, as one in Phase does for the handoffs.
   Activity in Details has a line of its own for each of its reads beside the page's line.
 
 - The conversation tree and its views (`features/conversation-tree/`) are drawn from one read, which counts among the issue page's reads while one of them is shown (`IssueRefreshFailed`), so an outage of the issue and its tree draws one line with one Retry; a refusal gives the tree's place alone to its error.

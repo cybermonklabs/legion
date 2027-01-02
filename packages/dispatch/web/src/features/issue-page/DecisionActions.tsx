@@ -193,7 +193,7 @@ function DecisionControls({
   const keptWords = kept === undefined ? undefined : changeWordsOf(kept.body);
   const { reading, sendChange } = useChangeSend({ decision, documentId, queryClient, quote, send });
   const pending = reading || send.isPending || send.keptPending;
-  const [sentFrom, setSentFrom] = useState<"form" | "line">();
+  const [sentFrom, setSentFrom] = useState<"form" | number>();
   const change = (open: boolean) => {
     setChanging(open);
     setRestored(false);
@@ -264,19 +264,19 @@ function DecisionControls({
             <button
               className={lineButton}
               {...heldPress(pending, () => {
-                setSentFrom("line");
+                setSentFrom(kept.id);
                 kept.retry?.();
               })}
               type="button"
               {...pageChrome}
             >
-              {pending && sentFrom !== "form" ? RETRYING : CONTROL_LABELS.retry}
+              {pending && sentFrom === kept.id ? RETRYING : CONTROL_LABELS.retry}
             </button>
           ) : keptWords === undefined || sendChange === undefined ? null : (
             <button
               className={lineButton}
               {...heldPress(pending, () => {
-                setSentFrom("line");
+                setSentFrom(kept.id);
                 const takeBack = changing ? writeKeptWords(field, keptWords) : undefined;
                 if (takeBack !== undefined) drafts?.delete(decision.ref);
                 sendChange(
@@ -295,7 +295,7 @@ function DecisionControls({
               type="button"
               {...pageChrome}
             >
-              {pending && sentFrom !== "form"
+              {pending && sentFrom === kept.id
                 ? DECISION_ACT_WORDS.sending_change
                 : CONTROL_LABELS.send_change}
             </button>

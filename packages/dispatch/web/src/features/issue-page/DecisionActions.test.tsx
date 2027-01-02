@@ -41,6 +41,7 @@ import { ReferenceNamesProvider } from "../refs/reference-names";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
+import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { DISCARD_LABEL } from "../writes/write-words";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { ChangeDraftsProvider, DecisionActions } from "./DecisionActions";
@@ -1396,6 +1397,17 @@ test("unknown outcome: the form's Send reading its anchor holds a kept Change's 
       await act(async () => reread.resolve(artifactTextOf(DOCUMENT_TEXT)));
       await waitFor(() => expect(posted).toHaveBeenCalledTimes(2));
       expect(posted.mock.calls[1]?.[1]).toEqual({ ...CHANGE_INPUT, body: "Say where." });
+
+      second.unmount();
+      const again = render(changePage(client));
+      try {
+        const keptLine = (await screen.findByText(CHANGE_NOT_CONFIRMED)).parentElement;
+        const [send] = within(keptLine as HTMLElement).getAllByRole("button");
+        expect(send).toHaveAttribute("aria-disabled", "true");
+        expectWords(send as HTMLElement, { words: "Send change" });
+      } finally {
+        again.unmount();
+      }
     } finally {
       second.unmount();
       writes.clear();
@@ -1575,6 +1587,47 @@ async function keptChangeOf({ held = false }: { held?: boolean } = {}): Promise<
     beforeWrites.clear();
   }
 }
+
+test.each([
+  { held: true, line: ANSWER_LINES.change_interrupted, words: "Retry" },
+  { held: false, line: CHANGE_NOT_CONFIRMED, words: "Send change" },
+])(
+  "$words of one kept Change leaves the words of another kept Change's $words alone while it is out",
+  async ({ held, line, words }) => {
+    const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+    const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+    const documentText = spyDocumentText(DOCUMENT_TEXT);
+    try {
+      const first = await keptChangeOf({ held });
+      const second = await keptChangeOf({ held });
+      posted.mockClear();
+      const pressedAt = Date.now() - 2 * KEPT_SEND_RESUME_MS;
+      window.sessionStorage.setItem(
+        `dispatch.write:${second.key}`,
+        JSON.stringify({ ...second.kept, pressedAt })
+      );
+      const { client, writes } = reloadWith(first.key, first.kept);
+      client.setQueryData(["decisions", KEY], read);
+      const page = render(changePage(client));
+      const keptLine = async () => (await screen.findByText(line)).parentElement as HTMLElement;
+      const press = async () => within(await keptLine()).getAllByRole("button")[0] as HTMLElement;
+      try {
+        await userEvent.setup().click(await press());
+        await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+        await act(afterFrameAndTasks);
+        const other = await press();
+        expect(other).toHaveAttribute("aria-disabled", "true");
+        expectWords(other, { words });
+      } finally {
+        page.unmount();
+        writes.clear();
+      }
+    } finally {
+      decisions.mockRestore();
+      documentText.mockRestore();
+    }
+  }
+);
 
 const MARGIN_ITEM: DecisionMarginItem = {
   blockId: "p-plan",

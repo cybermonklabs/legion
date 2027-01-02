@@ -19,6 +19,7 @@ import { Tiles } from "./ProgressTiles";
 const ISSUE: IssueDetails = issueBody as unknown as IssueDetails;
 const ASKS: readonly IssueAskRow[] = asksOpenBody as unknown as IssueAskRow[];
 const READER = "alice";
+const NONE_LOST = { asks: false, coverage: false, results: false };
 
 const COUNTED = ASKS.filter(
   (ask) => ask.waiting_on !== "human" || ask.waiting_on_person !== READER
@@ -39,7 +40,14 @@ async function questionsList(
     <MemoryRouter>
       <AppProviders client={client}>
         <Publisher published={published} />
-        <Tiles asks={ASKS} coverage={undefined} issue={ISSUE} results={undefined} viewer={READER} />
+        <Tiles
+          asks={ASKS}
+          coverage={undefined}
+          issue={ISSUE}
+          lost={NONE_LOST}
+          results={undefined}
+          viewer={READER}
+        />
       </AppProviders>
     </MemoryRouter>
   );
@@ -85,7 +93,14 @@ test("an Enter held down on a tile opens its list once", async () => {
   const view = render(
     <MemoryRouter>
       <AppProviders client={new QueryClient()}>
-        <Tiles asks={ASKS} coverage={undefined} issue={ISSUE} results={undefined} viewer={READER} />
+        <Tiles
+          asks={ASKS}
+          coverage={undefined}
+          issue={ISSUE}
+          lost={NONE_LOST}
+          results={undefined}
+          viewer={READER}
+        />
       </AppProviders>
     </MemoryRouter>
   );
@@ -116,6 +131,7 @@ function childrenDrawn(client: QueryClient, count: number, from = 0): ReactNode 
             asks={[]}
             coverage={undefined}
             issue={{ ...ISSUE, children: children.slice(from) }}
+            lost={NONE_LOST}
             results={undefined}
             viewer={READER}
           />

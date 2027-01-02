@@ -234,12 +234,25 @@ function Tile({ tile }: { tile: TileView }): ReactNode {
   );
 }
 
-export function Tiles(reads: Parameters<typeof tileViews>[0]): ReactNode {
+const TILE_READS: Readonly<Record<TileKey, readonly ("asks" | "coverage" | "results")[]>> = {
+  children: [],
+  met: ["coverage", "results"],
+  passed: ["results"],
+  questions: ["asks"],
+};
+
+export function Tiles({
+  lost,
+  ...reads
+}: Parameters<typeof tileViews>[0] & {
+  readonly lost: Readonly<Record<"asks" | "coverage" | "results", boolean>>;
+}): ReactNode {
   const { asks, coverage, issue, results, viewer } = reads;
-  const tiles = useMemo(
+  const views = useMemo(
     () => tileViews({ asks, coverage, issue, results, viewer }),
     [asks, coverage, issue, results, viewer]
   );
+  const tiles = views.filter(({ key }) => !TILE_READS[key].some((read) => lost[read]));
   return (
     <section aria-label={DASHBOARD_WORDS.parts.progress} className="@container/tiles space-y-2">
       <PartHeading>{DASHBOARD_WORDS.parts.progress}</PartHeading>

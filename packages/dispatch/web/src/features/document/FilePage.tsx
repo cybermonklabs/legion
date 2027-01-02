@@ -2,8 +2,9 @@ import type { Artifact } from "@legion/contracts";
 import type { QueryKey } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import type { PageRead } from "../../api/page-error";
+import { RefreshFailed } from "../../components/RefreshFailed";
+import { RowReadsProvider, ShownRowReads, useShownRowReads } from "../../hooks/row-reads";
 import { ArtifactBlobView, ArtifactHeader } from "../artifacts/ArtifactHeader";
-import { FilePageReads } from "../artifacts/FileView";
 import { type Comparison, VersionComparison } from "../artifacts/VersionComparison";
 import type { DocumentToolbar } from "../doc/ProofDocument";
 import { ReferencedBy } from "../refs/ReferencedBy";
@@ -28,12 +29,24 @@ export function FileContent({
         <VersionComparison artifact={artifact} pair={pair} pick={pick} versions={versions} />
       ) : null}
       {children !== undefined ? (
-        <div hidden={comparing}>{children}</div>
+        <ShownRowReads shown={!comparing}>
+          <div hidden={comparing}>{children}</div>
+        </ShownRowReads>
       ) : comparing ? null : (
         <ArtifactBlobView artifact={artifact} factsInHeader version={version} />
       )}
     </>
   );
+}
+
+function FileRefreshFailed({
+  reads,
+  what,
+}: {
+  readonly reads: readonly PageRead[];
+  readonly what: string;
+}): ReactNode {
+  return <RefreshFailed reads={[...reads, ...useShownRowReads()]} what={what} />;
 }
 
 export function FilePage({
@@ -54,7 +67,8 @@ export function FilePage({
 }): ReactNode {
   return (
     <section className="space-y-6">
-      <FilePageReads reads={reads} what={what}>
+      <RowReadsProvider>
+        <FileRefreshFailed reads={reads} what={what} />
         <ArtifactHeader
           artifact={artifact}
           comparison={comparison}
@@ -67,7 +81,7 @@ export function FilePage({
           {children}
         </ArtifactHeader>
         <ReferencedBy reference={buildDispatchReference(documentRoute(artifact))} />
-      </FilePageReads>
+      </RowReadsProvider>
     </section>
   );
 }

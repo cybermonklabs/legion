@@ -15,7 +15,7 @@ import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { disarm } from "../../__tests__/armed-press";
 import { agentRow as agentCommentRow } from "../../__tests__/comment-fixture";
@@ -25,6 +25,7 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressWithoutConnection } from "../../__tests__/held-press";
 import { noAnswer, refusal } from "../../__tests__/kept-page";
+import { issueCheckInQuery, threadRemindersQuery } from "../../api/check-ins";
 import { ApiError, api } from "../../api/client";
 import { agentCommentsQuery, askThreadQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
@@ -1024,5 +1025,83 @@ test("a decision's thread keeps its one level-two heading while its document is 
     view.unmount();
     getAsk.mockRestore();
     for (const read of documentReads) read.mockRestore();
+  }
+});
+
+const CHECKED_THREADS = [
+  { issue: "CORE-1", thread: "comment-1" },
+  { issue: "CORE-2", thread: "comment-9" },
+] as const;
+
+function CheckedThreads(): ReactNode {
+  const [at, setAt] = useState<0 | 1>(0);
+  const { issue, thread } = CHECKED_THREADS[at];
+  const row = threadNamingNoBlock(false);
+  return (
+    <>
+      <button onClick={() => setAt(1)} type="button">
+        Next thread
+      </button>
+      <ThreadPane
+        thread={{
+          ...row,
+          anchor: undefined,
+          issue: { key: issue, title: issue },
+          ref: `/issues/${issue}/comments/${thread}`,
+          thread_id: thread,
+        }}
+      />
+    </>
+  );
+}
+
+test("a save of one thread's check-in neither holds nor renames the check-in of the next thread", async () => {
+  const user = userEvent.setup();
+  const putIssueCheckIn = spyOn(api, "putIssueCheckIn").mockReturnValue(new Promise(() => {}));
+  const base = rootRead(false);
+  getComment.mockImplementation(async (id) => {
+    const at = CHECKED_THREADS.find(({ thread }) => thread === id);
+    return { comment: { ...base.comment, id, issue_key: at?.issue ?? null }, replies: [] };
+  });
+  const { client, view } = renderThread(<CheckedThreads />);
+  act(() => {
+    for (const { issue, thread } of CHECKED_THREADS) {
+      client.setQueryData(issueCheckInQuery(issue).queryKey, {
+        check_in: {
+          id: `check-in-${issue}`,
+          interval_hours: 4,
+          mark: { kind: "", since: null },
+          next_due_at: "2026-10-12T16:00:00Z",
+          now: "2026-10-12T12:00:00Z",
+          owner: "alice",
+          prompt: "What is ready to ship?",
+          session_id: "planner",
+          session_title: "Planner",
+          state: "active",
+          thread_id: thread,
+        },
+      });
+      client.setQueryData(threadRemindersQuery(issue, thread).queryKey, { reminders: [] });
+    }
+  });
+  const foot = () => {
+    const line = document.querySelector<HTMLElement>("[data-check-in-foot-line]");
+    if (line === null) throw new Error("the thread draws no check-in");
+    return line;
+  };
+  const menu = () => within(foot()).getByRole("button");
+  try {
+    await user.click(await waitFor(menu));
+    await user.click(await screen.findByRole("menuitem", { name: "Pause" }));
+    await waitFor(() => expect(foot()).toHaveTextContent("Saving…"));
+    expect(putIssueCheckIn.mock.calls.map(([issue]) => issue)).toEqual(["CORE-1"]);
+
+    await user.click(screen.getByRole("button", { name: "Next thread" }));
+    await act(afterFrameAndTasks);
+    expect(await waitFor(menu)).not.toHaveAttribute("aria-disabled", "true");
+    expect(foot()).not.toHaveTextContent("Saving…");
+  } finally {
+    view.unmount();
+    putIssueCheckIn.mockRestore();
   }
 });

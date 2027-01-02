@@ -9,6 +9,8 @@ import {
 } from "react";
 
 import { type PageRead, useCachedReads } from "../api/page-error";
+import { PanelShown } from "../components/KeptPanel";
+import { RefreshFailed } from "../components/RefreshFailed";
 
 interface RowReads {
   readonly add: (hashes: readonly string[]) => () => void;
@@ -41,17 +43,50 @@ function createRowReads(): RowReads {
   };
 }
 
-const RowReadsContext = createContext(createRowReads());
+const noPage = createRowReads();
+const RowReadsContext = createContext(noPage);
 
 export function RowReadsProvider({ children }: { readonly children: ReactNode }): ReactNode {
   const [reads] = useState(createRowReads);
   return <RowReadsContext.Provider value={reads}>{children}</RowReadsContext.Provider>;
 }
 
-export function useRowReads(queryKeys: readonly QueryKey[]): void {
+export function ShownRowReads({
+  children,
+  shown,
+}: {
+  readonly children: ReactNode;
+  readonly shown: boolean;
+}): ReactNode {
+  const page = useContext(RowReadsContext);
+  const [hidden] = useState(createRowReads);
+  return (
+    <RowReadsContext.Provider value={shown ? page : hidden}>{children}</RowReadsContext.Provider>
+  );
+}
+
+function useCountedReads(hashes: readonly string[]): void {
   const { add } = useContext(RowReadsContext);
-  const named = JSON.stringify(queryKeys.map((key) => hashKey(key)));
+  const named = JSON.stringify(hashes);
   useLayoutEffect(() => add(JSON.parse(named)), [add, named]);
+}
+
+export function useRowReads(queryKeys: readonly QueryKey[]): void {
+  useCountedReads(queryKeys.map((key) => hashKey(key)));
+}
+
+export function PartRefreshFailed({
+  reads,
+  what,
+}: {
+  readonly reads: readonly PageRead[];
+  readonly what: string;
+}): ReactNode {
+  const shown = useContext(PanelShown);
+  useCountedReads(shown ? reads.map(({ hash }) => hash) : []);
+  return useContext(RowReadsContext) === noPage ? (
+    <RefreshFailed reads={reads} what={what} />
+  ) : null;
 }
 
 export function useShownRowReads(): readonly PageRead[] {

@@ -1266,6 +1266,58 @@ test("a project's document compares a version with its current text, and the edi
   }
 });
 
+test("a version and a comparison say that they are old in the document page's one line, each while it is shown", async () => {
+  const user = userEvent.setup();
+  const mocks = documentReads();
+  const { queryClient, view } = renderDocumentPage(
+    null,
+    "/projects/CORE/documents/design-notes?version=2"
+  );
+  const getProjectArtifact = spyOn(api, "getProjectArtifact");
+  const getArtifactVersion = spyOn(api, "getArtifactVersion");
+  const old = "Could not refresh this document. Showing what was last loaded.";
+  const lines = () => screen.queryAllByText(/^Could not refresh /).map((line) => line.textContent);
+  const readAgain = (queryKey: readonly unknown[]) =>
+    act(() => queryClient.refetchQueries({ exact: true, queryKey }));
+  const versionKey = (number: number) => ["artifact", "artifact-1", "version", number];
+  try {
+    await screen.findByTestId("version-view");
+    getArtifactVersion.mockRejectedValue(noAnswer());
+    await readAgain(versionKey(2));
+    expect(lines()).toEqual([old]);
+    getProjectArtifact.mockRejectedValue(noAnswer());
+    await readAgain(["artifact-ref", "CORE/design-notes"]);
+    expect(lines()).toEqual([old]);
+
+    getProjectArtifact.mockResolvedValue(fourVersions);
+    getArtifactVersion.mockImplementation(async (_id, number) => ({
+      ...savedVersion(Number(number)),
+      markdown: "Use MySQL\n",
+    }));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(lines()).toEqual([]));
+
+    await user.click(inHeader().getByRole("button", { name: "Compare" }));
+    const from = await openList(user, "Compare Design notes from");
+    await user.click(within(from).getByRole("option", { name: "All versions (4)" }));
+    await user.click(within(from).getByRole("option", { name: /^Version 1,/u }));
+    await screen.findByTestId("change-view");
+    getArtifactVersion.mockRejectedValue(noAnswer());
+    await readAgain(versionKey(2));
+    expect(lines(), "the version under the comparison counts while it is hidden").toEqual([]);
+    await readAgain(versionKey(1));
+    expect(lines()).toEqual([old]);
+
+    await user.click(inHeader().getByRole("button", { name: "Close comparison" }));
+    await screen.findByTestId("version-view");
+    expect(lines()).toEqual([old]);
+  } finally {
+    view.unmount();
+    queryClient.clear();
+    for (const mock of mocks) mock.mockRestore();
+  }
+});
+
 test("a comparison with an older version reviews nothing until the reader opens the current version", async () => {
   const user = userEvent.setup();
   const review = answerVersionReviews();

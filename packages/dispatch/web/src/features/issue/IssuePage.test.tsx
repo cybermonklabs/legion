@@ -4174,8 +4174,13 @@ function openDesignDocument({ listed = true } = {}) {
   });
   const queryKey = listed ? ["artifact", designDocument.id] : ["artifacts", "CORE-1", "design"];
   return {
-    draw: () =>
-      renderIssuePage("/issues/CORE-1/artifacts/design", undefined, undefined, queryClient),
+    draw: (search = "") =>
+      renderIssuePage(
+        `/issues/CORE-1/artifacts/design${search}`,
+        undefined,
+        undefined,
+        queryClient
+      ),
     drawn: () => screen.queryByRole("heading", { name: "design.md" }) !== null,
     end() {
       cleanup();
@@ -4208,7 +4213,7 @@ test.each([
       const version = await screen.findByRole("button", { name: pickNamed("Version") });
       act(() => version.focus());
       await page.readAgain(noAnswer());
-      expectKept("this artifact", version, "Version");
+      expectKept("this issue", version, "Version");
 
       await page.readAgain(new ApiError(status, { error: "not yours" }));
       expect(await screen.findByText(words)).toBeInTheDocument();
@@ -4224,6 +4229,54 @@ test.each([
     }
   }
 );
+
+test("a version and a comparison of a document at its issue's address say that they are old in the issue's one line, and only while they are shown", async () => {
+  const user = userEvent.setup();
+  const page = openDesignDocument();
+  const versions = [1, 2].map((number) => documentVersion(number, `Saved ${number}`));
+  const [first] = versions;
+  if (first === undefined) throw new Error("no version");
+  page.read.mockResolvedValue({ ...designDocument, versions });
+  const answer = async (_id: string, number: number | string) => ({
+    ...first,
+    markdown: `Words of version ${number}.`,
+    number: Number(number),
+  });
+  const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(answer);
+  const old = "Could not refresh this issue. Showing what was last loaded.";
+  const lines = () => screen.queryAllByText(/^Could not refresh /).map((line) => line.textContent);
+  const textFails = async (number: number) => {
+    getArtifactVersion.mockRejectedValue(noAnswer());
+    const queryKey = ["artifact", designDocument.id, "version", number];
+    await act(() => page.queryClient.refetchQueries({ exact: true, queryKey }));
+    await afterFrameAndTasks();
+  };
+  const readAgain = async () => {
+    getArtifactVersion.mockImplementation(answer);
+    await user.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(lines()).toEqual([]));
+  };
+  try {
+    page.draw("?v=1");
+    await screen.findByTestId("version-view");
+    await textFails(1);
+    expect(lines()).toEqual([old]);
+    await page.readAgain(noAnswer());
+    expect(lines()).toEqual([old]);
+    page.read.mockResolvedValue({ ...designDocument, versions });
+    await readAgain();
+
+    await user.click(screen.getByRole("button", { name: "Show comparison" }));
+    await screen.findByTestId("change-view");
+    await textFails(2);
+    expect(lines()).toEqual([old]);
+    await user.click(screen.getByRole("tab", { name: /^Activity/ }));
+    await waitFor(() => expect(lines()).toEqual([]));
+  } finally {
+    page.end();
+    getArtifactVersion.mockRestore();
+  }
+});
 
 test("a document that its issue does not list goes when Dispatch refuses the read of it by its id, and its own read gets no answer", async () => {
   const page = openDesignDocument({ listed: false });
