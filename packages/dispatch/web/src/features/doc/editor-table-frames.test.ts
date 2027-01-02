@@ -735,6 +735,31 @@ test("a press on a header cell outside its words reaches the editor, and a press
   }
 });
 
+test("the chip line names itself and hands the focus to the chip before a filter chip that goes", async () => {
+  const { cleanUp, frames } = await mountTables(TABLE);
+  const reader = userEvent.setup();
+  try {
+    const [frame] = frames;
+    const controls = within(frame);
+    await reader.click(controls.getByRole("button", { name: "Sort by Item" }));
+    await reader.click(controls.getByRole("button", { name: "Search and filter" }));
+    await reader.click(controls.getByRole("button", { name: "Filter Status" }));
+    await reader.click(await within(document.body).findByRole("option", { name: /^Hold/ }));
+    await reader.keyboard("{Escape}");
+    const sorted = await controls.findByRole("button", { name: "Sorted by Item, A to Z" });
+    const chip = await controls.findByRole("button", { name: /^Remove Status: Hold/ });
+    const line = chip.closest("fieldset");
+    expect(line?.getAttribute("aria-label")).toBe("Sort and filters in use");
+    expect(line?.contains(sorted)).toBe(true);
+    act(() => chip.focus());
+    await reader.keyboard("{Enter}");
+    await waitFor(() => expect(controls.queryByRole("button", { name: /^Remove / })).toBeNull());
+    expect(document.activeElement).toBe(sorted);
+  } finally {
+    await cleanUp();
+  }
+});
+
 test("after Read by page, a writer who comes back to the editor types at the caret, not over the rows the page hid", async () => {
   const { cleanUp, editor, frames } = await mountTables(`${LONG_TABLE}\n\nWords after the table.`);
   try {

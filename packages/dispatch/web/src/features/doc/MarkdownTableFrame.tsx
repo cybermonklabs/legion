@@ -89,7 +89,7 @@ function MarkdownTableFrame({
 }): ReactNode {
   const node = frame.node;
   const search = useRef<HTMLInputElement>(null);
-  const chipsLine = useRef<HTMLDivElement>(null);
+  const chipsLine = useRef<HTMLFieldSetElement>(null);
   const [filter, setFilter] = useState<string | null>(null);
   const focusChip = useFocusPlace(
     () => chipsLine.current,
@@ -233,8 +233,8 @@ function MarkdownTableFrame({
                   Close
                 </Button>
               </div>
-              {/* biome-ignore lint/a11y/noStaticElementInteractions: focus is observed to hand it back when a chip leaves. */}
-              <div
+              <fieldset
+                aria-label="Sort and filters in use"
                 className="flex min-w-0 flex-wrap items-center gap-2"
                 {...ARM_ON_PRESS}
                 onFocus={focusChip}
@@ -242,7 +242,7 @@ function MarkdownTableFrame({
               >
                 {sortChip}
                 {filterChips(columnFilterChips(model.table.getAllLeafColumns()), "compact")}
-              </div>
+              </fieldset>
             </div>,
             frame.bar,
             "search"
