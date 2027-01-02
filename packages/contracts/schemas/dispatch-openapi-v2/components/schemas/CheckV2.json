@@ -133,7 +133,11 @@
     "surface",
     "run",
     "negative_control",
-    "results"
+    "version",
+    "sha256",
+    "results",
+    "compared_with",
+    "pass_stands"
   ],
   "type": "object"
 }

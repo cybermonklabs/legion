@@ -48,13 +48,19 @@ func TestTheReferencesReadTestsItsOwnNodesOffTheHiddenNodes(t *testing.T) {
 	insertReference(t, tx, "comment", createReferenceComment(t, tx, "CITE-1"), "issue", "HIDE-1")
 	var message string
 	if err := tx.QueryRow(ctx, `
-		insert into comments (issue_key, author, body, moved) values ('HIDE-1', '{"kind":"user","id":"alice"}', 'a message', true)
+		insert into messages (issue_key, author, body) values ('HIDE-1', '{"kind":"user","id":"alice"}', 'a message')
 		returning id::text
 	`).Scan(&message); err != nil {
 		t.Fatalf("create the message: %v", err)
 	}
 	for block := range 2 {
-		insertHiddenFixtureCommentBlock(t, tx, message, "b"+strconv.Itoa(block), block)
+		id := "b" + strconv.Itoa(block)
+		if _, err := tx.Exec(ctx, `
+			insert into message_blocks (message_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at)
+			values ($1::uuid, $2, 'message/' || $1 || '#' || $2, $3, 'paragraph', 'sha', 'excerpt', now(), now())
+		`, message, id, block); err != nil {
+			t.Fatalf("index block %s of the message: %v", id, err)
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the fixture: %v", err)

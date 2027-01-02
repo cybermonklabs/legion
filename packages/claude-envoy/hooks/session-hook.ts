@@ -401,7 +401,7 @@ async function nativeAskDispatch({
     try {
       await dispatch.credential.headers(
         "GET",
-        `${dispatch.url}/api/v2/me`,
+        `${dispatch.url}/api/v1/whoami`,
         session_id,
         AbortSignal.timeout(15_000),
       )

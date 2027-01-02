@@ -1,14 +1,8 @@
-import {
-  ChipSize,
-  ChipText,
-  Tab,
-  TabList,
-  type TabProps,
-  Tabs as TabRoot,
-} from "@legion/design/ui";
+import { Tab, TabList, type TabProps, Tabs as TabRoot } from "@legion/design/ui";
 import { type ReactNode, useRef } from "react";
 
 import { useKeptWords } from "./kept-room";
+import { Pill } from "./Pill";
 
 export interface TabDefinition<Id extends string> {
   id: Id;
@@ -28,26 +22,6 @@ interface TabRowProps<Id extends string> {
   subject?: string;
   tabProps?: (id: Id) => Omit<TabProps, "value">;
   tabs: readonly TabDefinition<Id>[];
-}
-
-function TabCount({
-  count,
-  kept,
-}: {
-  count: number | undefined;
-  kept: string | undefined;
-}): ReactNode {
-  if (count !== undefined) {
-    return (
-      <>
-        {" "}
-        <ChipText label={String(count)} tone="label" />
-      </>
-    );
-  }
-  // A count shown on this visit keeps its room when it goes, so no tab after it moves
-  // and the row keeps its lines. Its words are drawn by CSS, so no one reads them.
-  return kept === undefined ? null : <ChipSize label={kept} size="line" tone="label" />;
 }
 
 export function TabRow<Id extends string>({
@@ -77,7 +51,22 @@ export function TabRow<Id extends string>({
           {...tabProps?.(tab.id)}
         >
           {tab.label}
-          <TabCount count={tab.count} kept={counts[tab.id]} />
+          {tab.count !== undefined ? (
+            <>
+              {" "}
+              <Pill>{tab.count}</Pill>
+            </>
+          ) : counts[tab.id] === undefined ? null : (
+            // A count shown on this visit keeps its room when it goes, so no tab after it moves
+            // and the row keeps its lines. Its words are drawn by CSS, so no one reads them.
+            <Pill
+              aria-hidden="true"
+              className="invisible before:content-[attr(data-kept)]"
+              data-kept={counts[tab.id]}
+            >
+              {null}
+            </Pill>
+          )}
         </Tab>
       ))}
     </TabList>

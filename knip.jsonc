@@ -202,7 +202,6 @@
         "delimiter-corpus.ts",
         "exhaustive-corpus.ts",
         "indented-code-corpus.ts",
-        "judge.ts",
         "leaf-marks-corpus.ts",
         "linked-image-corpus.ts",
         "reference-corpus.ts",

@@ -37,10 +37,6 @@ const (
 	issueDocumentRooms  = `select a.id::text ` + liveIssueDocuments + ` order by a.id`
 	owingIssueDocuments = `select a.id::text ` + liveIssueDocuments + notRetired + namedOrOwing + ` order by a.id`
 	owingIssueRooms     = `select a.id::text ` + liveIssueDocuments + namedOrOwing + ` order by a.id`
-
-	// DocumentsOwingSettlement is the query for the ids, as text, of the documents of issue $1 that owe a
-	// settlement: what a close leaves owing, and what the repair of the issue's asks settles later.
-	DocumentsOwingSettlement = `select a.id::text ` + liveIssueDocuments + ` and ` + owesSettlement + ` order by a.id`
 )
 
 var issueDocumentsToShow = `select a.id::text ` + liveIssueDocuments + notRetired + `
@@ -48,10 +44,15 @@ var issueDocumentsToShow = `select a.id::text ` + liveIssueDocuments + notRetire
 			or (select 1 from doc_settlements_pending p where p.artifact_id = a.id) is not null
 			or (select 1 from document_blocks b
 				where b.artifact_id = a.id and (b.block_id in (select unnest($3::text[]))) is true limit 1) is not null
-			or ` + refs.BlockIndexOwedSQL("a", `(`+versions.NewestDocument("v.number", "a.id")+`)`) + `
+			or ` + refs.BlockIndexOwedSQL("a", newestDocumentVersion("v.number")) + `
 			or (select 1 from document_blocks b where b.artifact_id = a.id limit 1) is null
-				and coalesce((` + versions.NewestDocument(versions.DocumentSizeOf("v"), "a.id") + `), 1) > 0)
+				and coalesce(` + newestDocumentVersion(versions.DocumentSizeOf("v")) + `, 1) > 0)
 		order by a.id`
+
+func newestDocumentVersion(column string) string {
+	return `(select ` + column + ` from artifact_versions v
+		where v.artifact_id = a.id and ` + versions.IsDocument("v") + ` order by v.number desc limit 1)`
+}
 
 // ClaimIssueDocuments claims each document that WriteIssueAskStates can change for one of the issues,
 // in the opening of the write (store.ClaimDocument).
@@ -286,12 +287,7 @@ func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey strin
 	if len(documents) == 0 {
 		return nil
 	}
-	if err := markSettlementPending(ctx, tx, documents, nil, false, true, nil, false); err != nil {
-		return err
-	}
-	ledger := ledgerFrom(ctx)
-	ledger.owedSettlements = append(ledger.owedSettlements, documents...)
-	return nil
+	return markSettlementPending(ctx, tx, documents, nil, false, true, nil, false)
 }
 
 type ClosedIssueVersion struct {
@@ -401,15 +397,11 @@ const followedDocuments = `
 			and not exists (select from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null)
 			and (review.state = 'approved' and review.version < latest.number or a.id::text = any($2::text[]))`
 
-var documentsNamedForApproval = `
-		select named->>'artifact_id' from asks request, jsonb_array_elements(request.approval->'documents') named
-		where request.issue_key = $1 and request.kind = 'approval' and ` + askrows.RowOpenOf(`request`)
-
 var versionsAReopenFollows = `
 	with moved as (
 		select id from (` + followedDocuments + `) followed
 		union
-		select a.id ` + liveIssueDocuments + ` and a.id::text in (` + documentsNamedForApproval + `)
+		select a.id ` + liveIssueDocuments + ` and a.id::text in (` + asks.DocumentsOfOpenRequests + `)
 	)
 	select moved.id::text, kept.last_actor
 	from moved left join doc_closed_edit_sources kept on kept.artifact_id = moved.id
@@ -535,18 +527,18 @@ func (s *Service) SettleIssueDocuments(ctx context.Context, issueKey string) err
 	if err != nil {
 		return err
 	}
-	wait := s.settlementWaitUnder(ctx)
+	deadline := s.clock.Now().Add(s.issueSettleBudget)
 	var failures []error
 	for room := s.nextOwingRoom(ctx, issueKey, rooms, ""); room != ""; room = s.nextOwingRoom(ctx, issueKey, rooms, room) {
 		var err error
-		for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(wait.triesUntil)); attempt++ {
+		for attempt := 1; attempt <= issueSettleAttempts && (attempt == 1 || s.clock.Now().Before(deadline)); attempt++ {
 			if attempt > 1 && (ctx.Err() != nil || s.stopping.Load()) {
 				break
 			}
-			if err = s.settleOwedNow(ctx, room, wait); err == nil || attempt == issueSettleAttempts || errors.Is(err, store.ErrFenceRefused) {
+			if err = s.settleOwedNow(ctx, room, deadline); err == nil || attempt == issueSettleAttempts || errors.Is(err, store.ErrFenceRefused) {
 				break
 			}
-			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, wait.triesUntil.Sub(s.clock.Now())))
+			_ = s.clock.Sleep(ctx, min(issueSettleRetryPause, deadline.Sub(s.clock.Now())))
 		}
 		if err != nil {
 			s.log().Warn("dispatch: settle a document of an issue", "issue", issueKey, "room", room, "error", LoggedError(err))
@@ -566,7 +558,7 @@ func (s *Service) SettleDocument(ctx context.Context, artifactID string) error {
 	if ledgerFrom(ctx).inTransaction() {
 		return errSettleJoined
 	}
-	err := s.settleOwedNow(ctx, artifactID, s.settlementWaitUnder(ctx))
+	err := s.settleOwedNow(ctx, artifactID, s.clock.Now().Add(s.issueSettleBudget))
 	if err == nil {
 		return nil
 	}
@@ -593,12 +585,11 @@ func (s *Service) appendingRooms(rooms []string) []string {
 	return slices.DeleteFunc(slices.Clone(rooms), func(room string) bool { return !s.hasDurableAppend(room) })
 }
 
-func (s *Service) settleOwedNow(ctx context.Context, room string, wait *settlementWait) error {
-	waiting, waited := s.limitWait(ctx, wait)
-	err := s.waitForDurableAppends(waiting, room)
-	waited()
+func (s *Service) settleOwedNow(ctx context.Context, room string, deadline time.Time) error {
+	waitCtx, cancel := s.clock.WithDeadline(ctx, deadline)
+	err := s.waitForDurableAppends(waitCtx, room)
+	cancel()
 	if err != nil {
-		s.scheduleSettle(room)
 		return fmt.Errorf("wait for the room's appends to become durable: %w", err)
 	}
 	owes, err := settlementPending(ctx, s.store.Pool, room)
@@ -613,9 +604,9 @@ func (s *Service) settleOwedNow(ctx context.Context, room string, wait *settleme
 	generation := state.roomGeneration
 	state.settling++
 	s.unlockState(room, state)
-	outcome := s.settleRoomWithin(withSettlementWait(ctx, wait), room, generation, false)
-	if outcome.next == settleStopped || outcome.next == settleLater {
-		s.scheduleSettle(room)
+	outcome := s.settleRoomWithin(withSettlementNow(ctx), room, generation, false)
+	if outcome.next == settleStopped {
+		s.followUpSettlement(room, outcome)
 	}
 	state.mu.Lock()
 	state.settling--

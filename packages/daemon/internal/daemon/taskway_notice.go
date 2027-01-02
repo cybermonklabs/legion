@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
@@ -55,16 +53,9 @@ type taskNoticeState struct {
 	// registered says that the session registered while the last try was out.
 	registered bool
 	read       bool
-
-	launcherTold bool
-	launcherAt   time.Time
 }
 
 func (s *taskNoticeState) due(now time.Time) bool { return !s.sent && !s.read && !now.Before(s.nextAt) }
-
-type taskWaitsLauncher interface {
-	AgentTaskWaits(ctx context.Context, token claim.Token, podUID string, generation uint64, session string, launch shimwire.LauncherTaskLaunch) error
-}
 
 type taskwayNotices struct {
 	registry  *taskway.Registry
@@ -73,7 +64,6 @@ type taskwayNotices struct {
 	hold      func(context.Context, string) (taskWorkHold, error)
 	waits     func(context.Context, []store.SavedTaskLaunch) (bool, error)
 	send      func(context.Context, notify.Message) error
-	launcher  func(ctx context.Context, token claim.Token, run taskway.Run, session string, launch shimwire.LauncherTaskLaunch) error
 	project   string
 	now       func() time.Time
 	log       *slog.Logger
@@ -134,11 +124,7 @@ func (n *taskwayNotices) resumed() {
 // That notice goes out again under its own key, and does not wait for taskNoticeRetry.
 func (n *taskwayNotices) registered(token claim.Token) {
 	n.again(causeRegistered, func(of claim.Token, held *taskNoticeState) bool {
-		if of != token || held.triedAt.IsZero() {
-			return false
-		}
-		if held.taken {
-			held.launcherTold, held.launcherAt = false, time.Time{}
+		if of != token || held.triedAt.IsZero() || held.taken {
 			return false
 		}
 		if held.sent {
@@ -224,10 +210,7 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 			open = append(open, row)
 		}
 	}
-	due, untold := n.dueOf(token, open)
-	for _, row := range untold {
-		n.tellLauncher(ctx, token, run, row)
-	}
+	due := n.dueOf(token, open)
 	if len(due) == 0 {
 		return nil
 	}
@@ -273,35 +256,11 @@ func (n *taskwayNotices) tell(ctx context.Context, token claim.Token, run taskwa
 	for _, row := range ready {
 		if waits || err != nil {
 			n.askLater(token, row.TaskLaunch)
-		} else if sendErr := n.sendOne(ctx, token, row); sendErr != nil {
-			sendErrors = errors.Join(sendErrors, sendErr)
 		} else {
-			n.tellLauncher(ctx, token, run, row)
+			sendErrors = errors.Join(sendErrors, n.sendOne(ctx, token, row))
 		}
 	}
 	return sendErrors
-}
-
-func (n *taskwayNotices) tellLauncher(ctx context.Context, token claim.Token, run taskway.Run, row store.SavedTaskLaunch) {
-	if n.launcher == nil {
-		return
-	}
-	err := n.launcher(ctx, token, run, row.Session, shimwire.LauncherTaskLaunch{TaskLaunch: row.TaskLaunch, BindingID: row.BindingID})
-	n.mu.Lock()
-	defer n.mu.Unlock()
-	state, ok := n.told[token][row.TaskLaunch]
-	if !ok || state.session != row.Session {
-		return
-	}
-	if err == nil || errors.Is(err, runtime.ErrOrderNotTaken) || errors.Is(err, runtime.ErrOrderStale) {
-		state.launcherTold = true
-		return
-	}
-	state.launcherAt = n.now().Add(taskNoticeRetry)
-	if n.log != nil {
-		n.log.Warn("taskway: the launcher did not hear that the notice of a task went out; it is told again later", "claim", token,
-			"session", row.Session, "issue", row.Issue, "attempt", row.Attempt, "launch", row.Launch, "error", err)
-	}
 }
 
 func (n *taskwayNotices) leftTree(ctx context.Context, token claim.Token) (bool, error) {
@@ -314,16 +273,17 @@ func (n *taskwayNotices) leftTree(ctx context.Context, token claim.Token) (bool,
 }
 
 // dueOf keeps one state for each open launch of the claim, drops what no longer stands open, and
-// answers the launches whose notice is due now, and those whose taken notice the launcher has not heard of.
-func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) (due, untold []store.SavedTaskLaunch) {
+// answers the launches whose notice is due now.
+func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) []store.SavedTaskLaunch {
 	now := n.now()
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if len(open) == 0 {
 		delete(n.told, token)
-		return nil, nil
+		return nil
 	}
 	held, kept := n.told[token], map[claim.TaskLaunch]*taskNoticeState{}
+	var due []store.SavedTaskLaunch
 	for _, row := range open {
 		if n.refusals.isOver(row.TaskLaunch) {
 			continue
@@ -333,15 +293,12 @@ func (n *taskwayNotices) dueOf(token claim.Token, open []store.SavedTaskLaunch) 
 			state = &taskNoticeState{session: row.Session}
 		}
 		kept[row.TaskLaunch] = state
-		switch {
-		case state.due(now):
+		if state.due(now) {
 			due = append(due, row)
-		case state.sent && state.taken && !state.read && !state.launcherTold && !now.Before(state.launcherAt):
-			untold = append(untold, row)
 		}
 	}
 	n.told[token] = kept
-	return due, untold
+	return due
 }
 
 func (n *taskwayNotices) finished(token claim.Token, launch claim.TaskLaunch) {

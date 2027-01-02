@@ -49,7 +49,10 @@ export function placeOfAnEnd(
   return at === null ? place : Y.createRelativePositionFromTypeIndex(at.type, at.index, -1);
 }
 
-interface SavedSelection extends ReturnType<typeof getRelativeSelection> {
+interface SavedSelection {
+  anchor: Y.RelativePosition;
+  head: Y.RelativePosition;
+  type: string;
   unheld?: SavedSelection;
 }
 

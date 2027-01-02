@@ -65,13 +65,17 @@ function refreshRecipients(client: QueryClient, sessions: readonly string[]): vo
   void client.invalidateQueries({ queryKey: ["broadcast"] });
 }
 
-export function broadcastKindParts<D extends { readonly input: BroadcastRequest }>(): Pick<
-  WriteKind<D>,
-  "adopts" | "draft" | "landed" | "resume"
-> {
-  return {
+export function defineBroadcastKind<D extends { readonly input: BroadcastRequest }>({
+  keepsMade,
+  kept,
+  name,
+  recoverInIndicator,
+}: Pick<WriteKind<D>, "keepsMade" | "kept" | "name" | "recoverInIndicator">): WriteKind<D> {
+  return defineWriteKind<D>({
     adopts: movedToV2("POST", /^\/api\/v1\/broadcasts$/u),
     draft: (write) => write.detail.input.body,
+    keepsMade,
+    kept,
     landed: (client, write, answer) =>
       refreshRecipients(
         client,
@@ -79,15 +83,16 @@ export function broadcastKindParts<D extends { readonly input: BroadcastRequest 
           ? write.detail.input.session_ids
           : ((answer as BroadcastCreated).recipients ?? []).map((recipient) => recipient.session_id)
       ),
+    name,
+    recoverInIndicator,
     resume:
       ({ input }, wire) =>
       (bounds) =>
         wire === null ? api.createBroadcast(input, bounds) : api.send(wire, bounds),
-  };
+  });
 }
 
-export const broadcastSend = defineWriteKind<Broadcast>({
-  ...broadcastKindParts<Broadcast>(),
+const broadcastSend = defineBroadcastKind<Broadcast>({
   keepsMade: true,
   kept: keptBroadcast,
   name: "broadcast",

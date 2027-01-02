@@ -13,7 +13,7 @@ import { searchResultKind, searchResultProse, searchResultTitle } from "../searc
 import { useTieredSearch } from "../search/useTieredSearch";
 import { useCachedAgentText } from "./AgentName";
 import { useAgentRows } from "./agent-registry";
-import { blockExcerpt, withBlock } from "./block-reference";
+import { withBlock } from "./block-reference";
 import { headRefs } from "./head-refs";
 import { partyOfAddress } from "./party-mention";
 import { type MentionOption, mentionOptions, stoppedRoleOptions } from "./party-options";
@@ -243,14 +243,15 @@ function blockRows(
     if (edge.kind !== "part_of" || edge.node.kind !== "block" || blockId === undefined) return [];
     const blockRoute = withBlock(route, blockId);
     if (blockRoute === undefined) return [];
-    const { markdown, tree, words } = blockExcerpt(edge.excerpt);
+    const markdown = edge.excerpt?.text ?? "";
+    const tree = edge.excerpt?.text_tree;
     const source = excerptSource(edge.node);
     return [
       {
         detail: blockDetail(holder, blockRoute),
         id: `ref-picker-block-${blockId}`,
         kind: blockKindOf(holder.kind),
-        label: oneLine(words) || blockId,
+        label: oneLine(markdown),
         reference: buildDispatchReference(blockRoute),
         ...(tree === undefined
           ? {}

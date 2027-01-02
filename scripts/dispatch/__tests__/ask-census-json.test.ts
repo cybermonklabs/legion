@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
@@ -15,12 +15,16 @@ import {
   opened,
   recordedAt,
 } from "./approval-events.ts";
-import { censusServers, runCensus } from "./census-program.ts";
+import { censusChildEnvironment } from "./census-child-environment.ts";
 
 const script = join(import.meta.dir, "..", "ask-census.ts");
 const makeDirectory = temporaryDirectories("ask-census-json");
 const childHome = temporaryDirectory("ask-census-json-home");
-const serve = censusServers();
+const servers: Array<{ stop: (force?: boolean) => void }> = [];
+
+afterEach(() => {
+  for (const server of servers.splice(0)) server.stop(true);
+});
 
 const from = recordedAt(0);
 const to = recordedAt(60);
@@ -57,18 +61,41 @@ const issueTwoAsks: CensusAsk[] = [
 ];
 
 function stubDispatch(): string {
-  return serve((request) => {
-    const url = new URL(request.url);
-    if (url.pathname === "/api/v1/issues") {
-      return Response.json([{ key: "TEST-1" }, { key: "TEST-2" }]);
-    }
-    if (url.pathname === "/api/v1/issues/TEST-1/asks") return Response.json(issueOneAsks);
-    if (url.pathname === "/api/v1/issues/TEST-2/asks") return Response.json(issueTwoAsks);
-    if (url.pathname === "/api/v1/issues/TEST-1/events") {
-      return Response.json(url.searchParams.get("after") === "0" ? issueOneEvents : []);
-    }
-    return new Response("not found", { status: 404 });
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      if (url.pathname === "/api/v1/issues") {
+        return Response.json([{ key: "TEST-1" }, { key: "TEST-2" }]);
+      }
+      if (url.pathname === "/api/v1/issues/TEST-1/asks") return Response.json(issueOneAsks);
+      if (url.pathname === "/api/v1/issues/TEST-2/asks") return Response.json(issueTwoAsks);
+      if (url.pathname === "/api/v1/issues/TEST-1/events") {
+        return Response.json(url.searchParams.get("after") === "0" ? issueOneEvents : []);
+      }
+      return new Response("not found", { status: 404 });
+    },
   });
+  servers.push(server);
+  return `http://127.0.0.1:${server.port}`;
+}
+
+async function spawnCensus(
+  args: readonly string[],
+  environment: Record<string, string> = {}
+): Promise<{ stdout: string; stderr: string; exitCode: number }> {
+  const census = Bun.spawn([process.execPath, script, ...args], {
+    env: censusChildEnvironment(childHome, environment),
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(census.stdout).text(),
+    new Response(census.stderr).text(),
+    census.exited,
+  ]);
+  return { stdout, stderr, exitCode };
 }
 
 async function census(flags: readonly string[]): Promise<{
@@ -79,9 +106,7 @@ async function census(flags: readonly string[]): Promise<{
   const url = stubDispatch();
   const codesPath = join(makeDirectory(), "codes.csv");
   await writeFile(codesPath, CODES_CSV);
-  return runCensus(
-    childHome,
-    script,
+  return spawnCensus(
     [
       "--from",
       from,
@@ -233,10 +258,7 @@ describe("ask census output", () => {
     ];
 
     const answered = await Promise.all(
-      refusals.map(async ([args, refusal]) => ({
-        refusal,
-        refused: await runCensus(childHome, script, args),
-      }))
+      refusals.map(async ([args, refusal]) => ({ refusal, refused: await spawnCensus(args) }))
     );
     for (const { refusal, refused } of answered) {
       expect(refused.stderr).toContain(refusal);

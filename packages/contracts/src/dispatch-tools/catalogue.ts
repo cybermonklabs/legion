@@ -12,7 +12,6 @@ import { dispatch_artifact_rename } from "./dispatch_artifact_rename";
 import { dispatch_artifact_restore } from "./dispatch_artifact_restore";
 import { dispatch_ask } from "./dispatch_ask";
 import { dispatch_check } from "./dispatch_check";
-import { dispatch_check_in } from "./dispatch_check_in";
 import { dispatch_comment } from "./dispatch_comment";
 import { dispatch_config } from "./dispatch_config";
 import { dispatch_delete_comment } from "./dispatch_delete_comment";
@@ -104,7 +103,6 @@ export const dispatchToolSpecs = /* @__PURE__ */ lazyToolSpecs(
       ...askFollowerWrites({ FOLLOW_TARGET_RULE, followTargetArguments, followTargetValidation }),
       dispatch_followers(),
       dispatch_comment(),
-      dispatch_check_in(),
       dispatch_suggest(),
       dispatch_accept_suggestion(),
       dispatch_reject_suggestion(),

@@ -23,7 +23,7 @@ func (w *window) mayTakeOnceStacked(i int) bool {
 
 func (w *window) takeMayMatter(i int) bool {
 	r := w.unreadLayer[i]
-	return w.readiness[i].Ready || r.Unread != "" && r.Fact != UnreadQueue && !w.refusedOnceUnqueued(i)
+	return w.readiness[i].Ready || r.Unread != "" && r.Fact != UnreadQueue && !w.refusedOnceUnqueued(i) || w.running[i].ok
 }
 
 func (w *window) refusedOnceUnqueued(i int) bool {

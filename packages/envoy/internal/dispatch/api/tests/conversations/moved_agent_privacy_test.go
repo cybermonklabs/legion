@@ -15,10 +15,13 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
 func (rig *privacyRig) usedBy(t *testing.T, agent, person, project string) {
@@ -231,6 +234,41 @@ func TestAnAgentThatOnlyALimitedMembersTokenNamedReadsAsOneThatDoesNotRun(t *tes
 		}
 		if !slices.Equal(got, want) {
 			t.Errorf("of the agent %s, which only their token named, the limited member reads the threads %q, want %q", agent, got, want)
+		}
+	}
+}
+
+func TestALimitedMemberDoesNotLearnWhetherAnAgentThatTheirTokenNamedRunsWhileNoAbsenceIsKnown(t *testing.T) {
+	t.Parallel()
+	const named, other = "01a0e090-4848-7473-acc5-0000000000f4", "01a0e090-4848-7473-acc5-0000000000f5"
+	sessions := &apitest.NativeSessions{}
+	listener := httptest.NewServer(http.NotFoundHandler())
+	testcleanup.Add(t, listener.Close)
+	rig := newPublicRigWith(t, nil, false, testserver.TestServerOptions{EnvoyURL: listener.URL, EnvoyDirectory: testserver.NativeDirectory(sessions)})
+	*core.RosterCacheTtlForTest(api.ServerRostersForTest(rig.Served)) = 0
+	rig.changeAccess(t, func(t *testing.T, rig *privacyRig) { rig.setMemberKind(t, dave, model.MemberRestricted) })
+	token := apitest.MintListingToken(t, rig.Handler, dave, "dave's", []string{"OPEN"})
+	for name, stored := range map[string]map[string]time.Time{
+		"live":                {named: time.Now()},
+		"ended":               nil,
+		"silent for too long": {named: time.Now().Add(-30 * time.Minute)},
+	} {
+		sessions.Stand(apitest.ReadServiceAway(), stored)
+		issue := apitest.CreatedIssue(t, "file an issue", apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues",
+			map[string]any{"project": "OPEN", "title": "Issue", "force": true}, bob)).Key
+		claim := func(agent string) *httptest.ResponseRecorder {
+			return apitest.AgentRequest(t, rig.Handler, http.MethodPost, "/api/v1/issues/"+issue+"/claim", map[string]any{"actor": apitest.NamedSession(agent)}, token)
+		}
+		apitest.WantStatus(t, "the limited member's token claims the issue as the agent", claim(named), http.StatusOK)
+		read := apitest.WantStatus(t, "the limited member reads the issue", apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v1/issues/"+issue, nil, dave), http.StatusOK)
+		holder := apitest.DecodeBody[struct {
+			State      string     `json:"holder_state"`
+			TakeableAt *time.Time `json:"takeable_at"`
+		}](t, read)
+		taken := claim(other)
+		if holder.State != model.ClaimHolderUnknown || holder.TakeableAt != nil || taken.Code != http.StatusConflict {
+			t.Errorf("of an agent that is %s, the limited member reads the holder %q, takeable at %v, and their other agent's claim gets %d %s; want unknown, no time and 409 in each case",
+				name, holder.State, holder.TakeableAt, taken.Code, taken.Body)
 		}
 	}
 }

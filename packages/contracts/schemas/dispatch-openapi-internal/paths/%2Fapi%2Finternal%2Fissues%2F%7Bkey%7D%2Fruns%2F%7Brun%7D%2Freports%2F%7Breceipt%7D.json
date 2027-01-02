@@ -119,7 +119,8 @@
       "no_command": "program-only:run-report"
     },
     "x-programs": [
-      "the Legion daemon"
+      "the Legion daemon",
+      "the worker of the launch"
     ],
     "x-refusal-codes": {
       "ACTOR_KIND": 400,

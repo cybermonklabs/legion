@@ -1,7 +1,6 @@
-import type { Ask, DispatchEvent } from "@legion/contracts";
+import type { Artifact, Ask, DispatchEvent } from "@legion/contracts";
 import { Button, Tab, TabList, Tabs } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useCallback, useLayoutEffect, useRef } from "react";
-import type { ShownArtifact } from "../../api/read-shapes";
 import { armHeldClick } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -93,7 +92,7 @@ export interface MarginSheetModel {
     foldedAskCount: number;
     threads: Thread[];
     viewerLogin: string;
-    visibleArtifact: ShownArtifact | undefined;
+    visibleArtifact: Artifact | undefined;
   };
   placement: {
     blockPlacements: ReadonlyMap<string, MarkPlacement>;

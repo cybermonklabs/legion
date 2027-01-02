@@ -65,7 +65,7 @@ func TestTheListenerClientKeepsMoreThanTwoIdleConnections(t *testing.T) {
 		answered := make(chan error, atOnce)
 		for range atOnce {
 			go func() {
-				_, err := client.Sessions(context.Background())
+				_, _, err := client.Sessions(context.Background())
 				answered <- err
 			}()
 		}
@@ -96,7 +96,7 @@ func TestTheListenerClientClosesAnUnusedConnectionBeforeTheListenerDoes(t *testi
 	listenerconntest.RequireUnusedConnectionClosed(t, func(baseURL string) (*http.Client, func(context.Context) error) {
 		client := New(baseURL)
 		return client.httpClient, func(ctx context.Context) error {
-			_, err := client.Sessions(ctx)
+			_, _, err := client.Sessions(ctx)
 			return err
 		}
 	})
@@ -134,7 +134,7 @@ func TestAReadItsWindowEndsNamesTheWindowInItsLogFields(t *testing.T) {
 			client := New(listener.URL, WithTimeout(window))
 			t.Cleanup(client.httpClient.CloseIdleConnections)
 			for read := range reads {
-				_, err := client.Sessions(context.Background())
+				_, _, err := client.Sessions(context.Background())
 				if named, ok := namedWindow(err); !errors.Is(err, ErrUnavailable) || !ok || named != window.String() {
 					t.Fatalf("read %d, which its %v window ended, = %v, whose log fields name the window %q, %v; want %q, true", read+1, window, err, named, ok, window)
 				}

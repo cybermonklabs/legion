@@ -348,7 +348,7 @@ async function expectLabelsGroup(scope: Locator, side: Side): Promise<void> {
 async function expectStatusPill(scope: Locator, words: string): Promise<void> {
   const pill = listForm(scope, "status", "pill");
   await expectExposed(pill, [`- text: ${words}`]);
-  await expectDecorative(pill.locator("span:has(> svg)"));
+  await expectDecorative(pill.locator("> span").first());
 }
 
 async function expectAskCard(scope: Locator, seeded: Seeded, side: Side): Promise<Locator> {

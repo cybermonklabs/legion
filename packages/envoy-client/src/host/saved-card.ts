@@ -10,18 +10,16 @@ export interface SavedCard {
   readonly subject: string;
   readonly project: string;
   readonly from: string | undefined;
-  readonly wasNamed: boolean;
   readonly envelope: Envelope;
 }
 
 export function savedCardOf({ debt, identity }: OwedPayload): SavedCard | undefined {
   if (debt.kind !== "card" || debt.handledElsewhere === undefined) return undefined;
-  const { from, messageId: id, project, storedAt, wasNamed = false } = debt.handledElsewhere;
+  const { from, messageId: id, project, storedAt } = debt.handledElsewhere;
   const digest = identity.publicationDigest;
   if (digest === undefined) throw new Error(`the record of message ${id} has no digest`);
   const envelope = decodeEnvelope(debt.raw);
-  const { subject } = debt;
-  return { identity, id, storedAt, digest, subject, project, from, wasNamed, envelope };
+  return { identity, id, storedAt, digest, subject: debt.subject, project, from, envelope };
 }
 
 export const inConversation = (effect: DurableEffect): ConfirmedOutcome => ({

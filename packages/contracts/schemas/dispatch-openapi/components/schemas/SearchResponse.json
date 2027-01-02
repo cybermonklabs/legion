@@ -3,9 +3,6 @@
     "degraded": {
       "type": "string"
     },
-    "file_bytes_searched": {
-      "type": "integer"
-    },
     "filters": {
       "$ref": "#/components/schemas/SearchFilters"
     },

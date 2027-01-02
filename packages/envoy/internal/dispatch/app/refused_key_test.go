@@ -56,13 +56,6 @@ type remarks struct {
 
 func newRemarks(t *testing.T) *remarks {
 	t.Helper()
-	served := openRemarks(t)
-	served.server = served.serving(t, remarkOperation(http.MethodPost, "/projects/{key}/scratch-remarks", routing.Policy{Versions: routing.OnlyV2}))
-	return served
-}
-
-func openRemarks(t *testing.T) *remarks {
-	t.Helper()
 	served := &remarks{database: storetest.Open(t)}
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee, visibility) values ('ACME', 'Acme', 'bob', 'public')`,
@@ -72,26 +65,16 @@ func openRemarks(t *testing.T) *remarks {
 			t.Fatal(err)
 		}
 	}
-	return served
-}
-
-func remarkOperation(method, path string, stated routing.Policy) routing.Operation[remarkInput, remarkOutput] {
-	return routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[remarkInput, remarkOutput]{
-		Huma: huma.Operation{Method: method, Path: path, Description: "Add a remark to a project.", DefaultStatus: http.StatusCreated},
-		Policy: stated.WithDefaults(routing.Policy{
+	operation := routing.Declare(routing.NewSet("scratch", routing.Policy{}), routing.Operation[remarkInput, remarkOutput]{
+		Huma: huma.Operation{Method: http.MethodPost, Path: "/projects/{key}/scratch-remarks", Description: "Add a remark to a project.", DefaultStatus: http.StatusCreated},
+		Policy: routing.Policy{
 			Caller: routing.Caller{Kind: routing.CallerSignedIn}, Sight: routing.SightPath, Kind: routing.KindCollection,
-			Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject,
-		}),
+			Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathProject, Versions: routing.OnlyV2,
+		},
 	})
-}
-
-func (served *remarks) serving(t *testing.T, operations ...routing.Operation[remarkInput, remarkOutput]) apptest.Server {
-	t.Helper()
-	bindings := make([]routing.Binding, len(operations))
-	for index, operation := range operations {
-		bindings[index] = routing.Bind(operation, served.add, scratchHooks)
-	}
-	return apptest.New(t, apptest.WithDatabase(served.database), apptest.WithModule(apptest.Serving("scratch", bindings...)))
+	served.server = apptest.New(t, apptest.WithDatabase(served.database),
+		apptest.WithModule(apptest.Serving("scratch", routing.Bind(operation, served.add, scratchHooks))))
+	return served
 }
 
 func (served *remarks) add(ctx context.Context, in *remarkInput) (*remarkOutput, error) {
@@ -114,16 +97,12 @@ func (served *remarks) add(ctx context.Context, in *remarkInput) (*remarkOutput,
 }
 
 func (served *remarks) send(ctx context.Context, text, key string) *httptest.ResponseRecorder {
-	return sendRemark(ctx, served.server, http.MethodPost, "/api/v2/projects/ACME/scratch-remarks", text, key)
-}
-
-func sendRemark(ctx context.Context, server apptest.Server, method, target, text, key string) *httptest.ResponseRecorder {
-	request := httptest.NewRequestWithContext(ctx, method, target, strings.NewReader(`{"text":"`+text+`"}`))
+	request := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v2/projects/ACME/scratch-remarks", strings.NewReader(`{"text":"`+text+`"}`))
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set(identity.UserHeader, "alice")
 	request.Header.Set(contracts.IdempotencyKeyHeader, key)
 	response := httptest.NewRecorder()
-	server.Mux.ServeHTTP(response, request)
+	served.server.Mux.ServeHTTP(response, request)
 	return response
 }
 

@@ -12,9 +12,6 @@ apart in listener_docs_test, the one target with that document as data, so an
 edit of the document reruns only them. ORDER_TESTS, the exhaustive answer-order
 walks, each check their orders on every CPU, so each runs alone in a part of its
 own, where it neither starves nor is starved by the timed cases beside it.
-ROLE_TEXT_TESTS compares what two programs show of each event. It looks for no
-race, and under the race detector it outlasts the minute of a small test, so its
-part runs without it.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test_part")
@@ -108,10 +105,6 @@ RESTART_WALKS = [
     "TestTheRestartCountInEveryShortOrderWithFreshNames",
     "TestTheWalksStatesWithFixedNamesGoOnAlike",
     "TestTheWalksStatesWithFreshNamesGoOnAlike",
-]
-
-ROLE_TEXT_TESTS = [
-    "TestAHolderReadsTheSameTextFromTheListenerAndTheRoleService",
 ]
 
 ORDER_NORACE_TESTS = [

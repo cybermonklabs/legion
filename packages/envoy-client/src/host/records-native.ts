@@ -1,8 +1,7 @@
 import { normalizeSubscriptionTopic } from "@legion/contracts";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
-import { hadByName } from "../project-record";
-import type { Debt, DurableEffect, HostRecord, OwedPayload, RecordView } from "./records";
+import type { HostRecord, OwedPayload, RecordView } from "./records";
 
 export type TopicChange = {
   readonly id: string;
@@ -38,8 +37,6 @@ export type ReplacedSession = MissingMailFacts & {
   readonly session: string;
   readonly path: SessionPath;
   readonly answer?: Omit<ReplacedAnswer, "session"> | undefined;
-  readonly leftId?: string | undefined;
-  readonly hasReturned?: true | undefined;
 };
 export type ReplacedAnswer = {
   readonly session: string;
@@ -53,7 +50,6 @@ export type Notice = {
   readonly replaces?: string | undefined;
   readonly gapId?: string | undefined;
 };
-type FirstStart = "open" | "over";
 export type NativeSessionPayload = {
   readonly changes?: readonly TopicChange[] | undefined;
   readonly libraryChanges?: readonly TopicChange[] | undefined;
@@ -68,10 +64,6 @@ export type NativeSessionPayload = {
   readonly repeats?: readonly string[] | undefined;
   readonly replaces?: readonly ReplacedSession[] | undefined;
   readonly replaced?: readonly ReplacedAnswer[] | undefined;
-  readonly starts?: true | undefined;
-  readonly firstStart?: FirstStart | undefined;
-  readonly leftId?: string | undefined;
-  readonly returned?: readonly string[] | undefined;
   readonly projectRecord?: string | undefined;
   readonly notices?: readonly Notice[] | undefined;
   readonly gaps?: readonly string[] | undefined;
@@ -85,25 +77,12 @@ export type NativeSession = MissingMailFacts & {
   readonly recordLostAt?: number | undefined;
   readonly messageIds: ReadonlySet<string>;
   readonly replaced: readonly ReplacedSession[];
-  readonly returned: readonly ReplacedSession[];
-  readonly firstStart?: FirstStart | undefined;
-  readonly leftId?: string | undefined;
-  readonly pastLeftIds: ReadonlySet<string>;
   readonly projectRecord?: string | undefined;
   readonly notices: ReadonlyMap<string, Notice>;
   readonly noticeIds: ReadonlySet<string>;
   readonly gapIds: ReadonlySet<string>;
-  readonly shownGap?: { readonly detail: string; readonly effect: DurableEffect } | undefined;
   readonly replays: ReadonlyMap<string, ReadonlySet<number>>;
 };
-
-/** @internal The debt as the session that replaces `left` owes it. */
-export function movedDebt(debt: Debt, left: string, { projectRecord }: NativeSession): Debt {
-  if (debt.kind !== "card" || debt.handledElsewhere === undefined) return debt;
-  const { from = left, ...card } = debt.handledElsewhere;
-  const wasNamed = card.wasNamed === true || hadByName(projectRecord, card.project);
-  return { ...debt, handledElsewhere: { ...card, from, wasNamed } };
-}
 
 export function wasNative({ native }: { readonly native: NativeSession }): boolean {
   return typeof native.connectedAt === "number" || native.list !== undefined;
@@ -174,17 +153,11 @@ export const NativeSessionPayloadSchema = /* @__PURE__ */ lazySchema(
                 oldestOpenStoredAt: time.optional(),
                 listConfirmedAt: time.optional(),
                 answer: z.object(answerFields).passthrough().optional(),
-                leftId: text.optional(),
-                hasReturned: z.literal(true).optional(),
               })
               .passthrough()
           )
           .optional(),
         replaced: z.array(z.object({ session: text, ...answerFields }).passthrough()).optional(),
-        starts: z.literal(true).optional(),
-        firstStart: z.enum(["open", "over"]).optional(),
-        leftId: text.optional(),
-        returned: z.array(text).optional(),
         projectRecord: z.string().optional(),
         notices: z
           .array(
@@ -215,23 +188,15 @@ export function createNativeProjection(): NativeProjection {
   const noticeIds = new Set<string>();
   const gapIds = new Set<string>();
   const replays = new Map<string, Set<number>>();
-  const leftIds = new Set<string>();
-  const pastLeftIds = new Set<string>();
   const native: { -readonly [Field in keyof NativeSession]: NativeSession[Field] } = {
     changes,
     messageIds,
     wholeListAsked: false,
     replaced: [],
-    returned: [],
-    pastLeftIds,
     notices,
     noticeIds,
     gapIds,
     replays,
-  };
-  const keepReplaced = (all: readonly ReplacedSession[]): void => {
-    native.replaced = all.filter(({ hasReturned }) => hasReturned === undefined);
-    native.returned = all.filter(({ hasReturned }) => hasReturned !== undefined);
   };
   const applyNews = (news: NativeSessionPayload): void => {
     const { libraryChanges = [], changes: own = [] } = news;
@@ -257,45 +222,19 @@ export function createNativeProjection(): NativeProjection {
     }
     for (const id of news.repeats ?? []) messageIds.add(id);
     if (news.replaces !== undefined) {
-      const before = [...native.replaced, ...native.returned];
-      const known = new Map(before.map((earlier) => [earlier.session, earlier]));
-      const named = new Map<string, ReplacedSession>();
+      const known = new Set(native.replaced.map(({ session }) => session));
+      const added: ReplacedSession[] = [];
       for (const earlier of news.replaces) {
-        const { session } = earlier;
-        if (named.has(session)) continue;
-        const saved = known.get(session);
-        const isLeftAgain = saved !== undefined && saved.leftId !== earlier.leftId;
-        named.set(
-          session,
-          isLeftAgain
-            ? { ...saved, leftId: earlier.leftId, hasReturned: undefined }
-            : (saved ?? earlier)
-        );
+        if (known.has(earlier.session)) continue;
+        known.add(earlier.session);
+        added.push(earlier);
       }
-      keepReplaced([...named.values(), ...before.filter(({ session }) => !named.has(session))]);
+      native.replaced = [...added, ...native.replaced];
     }
     for (const { session, ...answer } of news.replaced ?? [])
       native.replaced = native.replaced.map((earlier) =>
         earlier.session === session ? { ...earlier, answer } : earlier
       );
-    if (news.starts !== undefined) {
-      for (const leftId of leftIds) pastLeftIds.add(leftId);
-      leftIds.clear();
-      native.leftId = undefined;
-    }
-    if (news.leftId !== undefined) {
-      leftIds.add(news.leftId);
-      native.leftId = news.leftId;
-    }
-    if (news.firstStart !== undefined && native.firstStart !== "over")
-      native.firstStart = news.firstStart;
-    if (news.returned !== undefined) {
-      const returned = new Set(news.returned);
-      const marked = native.replaced.map((earlier) =>
-        returned.has(earlier.session) ? { ...earlier, hasReturned: true as const } : earlier
-      );
-      keepReplaced([...marked, ...native.returned]);
-    }
     if (news.projectRecord !== undefined) native.projectRecord = news.projectRecord;
     for (const id of news.gaps ?? []) gapIds.add(id);
     for (const notice of news.notices ?? []) {
@@ -337,16 +276,9 @@ export function createNativeProjection(): NativeProjection {
             if (ended.has(normalizeSubscriptionTopic(topic))) changes.delete(id);
           break;
         }
-        case "notice-shown": {
-          const { effect, noticeId } = record.payload;
-          const notice = notices.get(noticeId);
-          if (notice?.gapId !== undefined) native.shownGap = { detail: notice.text, effect };
-          noticeIds.add(noticeId);
-          notices.delete(noticeId);
-          break;
-        }
-        case "gap":
-          native.shownGap = record.payload;
+        case "notice-shown":
+          noticeIds.add(record.payload.noticeId);
+          notices.delete(record.payload.noticeId);
           break;
         case "operator-replay": {
           const { messageId, givenAt } = record.payload;
@@ -401,8 +333,7 @@ export function replacedChain(
       lastHandledStoredAt: native.lastHandledStoredAt,
       oldestOpenStoredAt: native.oldestOpenStoredAt,
       listConfirmedAt: native.listConfirmedAt,
-      leftId: native.leftId,
     },
-    ...[...native.replaced, ...native.returned].slice(0, REPLACED_SESSIONS_KEPT - 1),
+    ...native.replaced.slice(0, REPLACED_SESSIONS_KEPT - 1),
   ];
 }

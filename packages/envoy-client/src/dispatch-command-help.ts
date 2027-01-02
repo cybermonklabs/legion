@@ -54,10 +54,6 @@ export function renderCommandHelp(
   ].join("\n");
 }
 
-export function firstSentence(description: string): string {
-  return /^.*?[.!?](?=\s|$)/s.exec(description)?.[0] ?? description;
-}
-
 export function renderCommandsHelp(
   outside: readonly { readonly name: string; readonly sentence: string }[],
   commandName: (tool: string) => string,
@@ -69,7 +65,7 @@ export function renderCommandsHelp(
   const rows = [
     ...dispatchToolSpecs.map((spec) => ({
       name: commandName(spec.name),
-      sentence: firstSentence(spec.description),
+      sentence: /^.*?[.!?](?=\s|$)/s.exec(spec.description)?.[0] ?? spec.description,
     })),
     ...outside,
   ];

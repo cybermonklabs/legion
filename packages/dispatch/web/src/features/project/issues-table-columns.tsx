@@ -145,7 +145,7 @@ const renderings = (
             {key}
           </Link>
           {issueIsUnread(row.original.issue, userState?.[key]?.last_read_seq ?? 0) ? (
-            <UnreadDot title="Unread" />
+            <UnreadDot />
           ) : null}
         </span>
       );
@@ -201,7 +201,7 @@ const renderings = (
       const status = getValue<IssueStatus>();
       const label = statusLabel(status);
       return (
-        <span className="flex min-w-0">
+        <span className="flex min-w-0 [&>span]:min-w-0 [&>span]:max-w-full">
           <StatusPill status={status}>
             <TruncatedText className="min-w-0" title={label}>
               {label}

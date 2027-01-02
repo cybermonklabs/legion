@@ -8,10 +8,7 @@ go_library(
         "records.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/prclose",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/dispatch/asof",

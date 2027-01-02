@@ -111,13 +111,12 @@ describe.skipIf(!stackEnabled)("release 1 Claude sessions on a local stack", () 
       expect((await attemptsOf(post.id))[0]?.accepted_at).not.toBeNull();
       const cardMark = stand().turns.length;
       const cardBody = `The canary alert moved ${randomUUID()}`;
-      const card = await mentionOf(`session:${s2.sid}`, cardBody);
+      await mentionOf(`session:${s2.sid}`, cardBody);
       await until("S2's card of the issue post", () =>
         turnsOf("S2", cardMark).some((turn) =>
           JSON.stringify(turn.request.body["messages"] ?? null).includes(cardBody)
         )
       );
-      await until("S2's saved end of the card", () => s2.hasSavedCard(card.id));
 
       await s2.end();
       const listening = running(sessionStack, "the session stack");

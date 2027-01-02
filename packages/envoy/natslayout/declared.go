@@ -76,9 +76,7 @@ func stores() []store {
 		{bus.Stream, JetStreamAccount, todaysCalls},
 		{natsgrant.HoldBarrierStream, JetStreamAccount, noCalls},
 		{native.MailboxStream, MailboxesAccount, noCalls},
-	}
-	for n := range topology.RoleMailStreams {
-		rows = append(rows, store{n.Name(), MailboxesAccount, noCalls})
+		{native.RoleMailboxStream, MailboxesAccount, noCalls},
 	}
 	bucket := func(name, account string, clients clientCalls) {
 		rows = append(rows, store{kvStream + name, account, clients})
@@ -227,6 +225,11 @@ func declare(step Step, in Inputs) (Layout, error) {
 	for _, st := range table {
 		holders[st.stream] = st.holderAt(step)
 	}
+	// A listener's grant names the streams that role mail is to lie in, and the table still has the one before
+	// them. Its account has to answer that they do not exist: no answer would leave the listener in doubt.
+	for n := range topology.RoleMailStreams {
+		holders[n.Name()] = holders[native.RoleMailboxStream]
+	}
 	holder := func(stream string) string { return holders[stream] }
 	storeAccounts := storeAccountsOf(step)
 
@@ -278,7 +281,6 @@ func declare(step Step, in Inputs) (Layout, error) {
 			b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, read, Response{})
 		}
 		b.service(holder(kvStream+native.PresenceBucket), ClientsAccount, jsAPI+"DIRECT.GET."+kvStream+native.PresenceBucket, streamedResponse)
-		b.service(holder(kvStream+bus.RoleClaimBucket), ClientsAccount, natsgrant.RolesTogether, streamedResponse)
 		for _, read := range natsgrant.TransferReads() {
 			b.service(holder(kvStream+native.TransfersBucket), ClientsAccount, read, Response{})
 		}
@@ -539,21 +541,17 @@ func clientsFamilies() []string {
 type writerFamily struct{ account, stream, subject string }
 
 func writerFamilies() []writerFamily {
-	families := []writerFamily{
+	return []writerFamily{
 		{BrokerWakeAccount, bus.Stream, native.BrokerWakePrefix + "*"},
 		{FanoutAccount, native.MailboxStream, native.SessionMailboxPrefix + ">"},
 		{FanoutAccount, native.MailboxStream, native.MailboxFencePrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.FanoutTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, bus.AuthorityTopicPrefix + ">"},
 		{FanoutAccount, bus.Stream, native.RetirePrefix + ">"},
+		{RoleAccount, native.RoleMailboxStream, native.RoleMailboxPrefix + "*.*.*"},
+		{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
+		{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
 	}
-	for n := range topology.RoleMailStreams {
-		families = append(families, writerFamily{RoleAccount, n.Name(), n.Prefix() + "*.*.*"})
-	}
-	return append(families,
-		writerFamily{RoleAccount, bus.Stream, bus.KeptDaemonPrefix + ">"},
-		writerFamily{RoleAccount, bus.Stream, bus.KeptExpiredSubjectPrefix + ">"},
-	)
 }
 
 func clientsKeyWrites() []string {

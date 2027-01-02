@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import type { MeV2 } from "@legion/contracts/dispatch-api-v2";
 import { LauncherSavedWaitSchema } from "@legion/contracts/launcher";
 import {
   AGENT_IDENTITY,
@@ -49,22 +48,19 @@ describe("spawned dispatch command integration", () => {
     const httpServer = createServer((req, res) => {
       receivedUrls.push(req.url ?? "");
       const url = req.url ?? "";
-      if (url === "/api/v2/me") {
+      if (url.includes("/whoami")) {
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(
           JSON.stringify({
             kind: "agent",
-            person: null,
-            session: null,
-            service: null,
-            project: null,
-            project_scope: null,
-            scopes: [],
             cut: null,
-            member_kind: null,
+            owner: null,
+            project: null,
+            scopes: null,
+            service: null,
+            session: null,
             sign_in_required: false,
-            admin: false,
-          } satisfies MeV2)
+          })
         );
       } else {
         res.writeHead(200, { "Content-Type": "application/json" });

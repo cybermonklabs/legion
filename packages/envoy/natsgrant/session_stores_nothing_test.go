@@ -16,7 +16,8 @@ import (
 
 var (
 	subjectsOutsideTheTable = map[string][]string{
-		bus.Stream: bus.StreamCarriedSubjects(),
+		bus.Stream:               bus.StreamCarriedSubjects(),
+		native.RoleMailboxStream: {native.RoleMailboxPrefix + ">"},
 	}
 	streamsNoCodeGivesSubjects = []string{natsgrant.HoldBarrierStream}
 )
@@ -29,9 +30,6 @@ func storedByStream(t *testing.T) map[string][]string {
 	}
 	layout, err := natslayout.Declared(natslayout.StepContainment, natslayout.Inputs{})
 	require.NoError(t, err)
-	for n := range topology.RoleMailStreams {
-		stored[n.Name()] = []string{n.Prefix() + ">"}
-	}
 	for _, account := range layout.StoreAccounts() {
 		for _, stream := range account.JetStream.Streams {
 			if stored[stream] != nil || slices.Contains(streamsNoCodeGivesSubjects, stream) {

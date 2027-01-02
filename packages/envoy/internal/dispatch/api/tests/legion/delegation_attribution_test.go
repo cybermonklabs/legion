@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/cipherfake"
-	"github.com/sjawhar/envoy/frameprojects"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
+	"github.com/sjawhar/envoy/internal/frameprojects"
 )
 
 func requireDelegationGraphAuthor(t *testing.T, rig *testserver.DelegationAPIRig, comment string) {

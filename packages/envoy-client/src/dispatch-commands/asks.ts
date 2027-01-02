@@ -19,7 +19,6 @@ import { issueTopic, type Owner, parseDispatchRef } from "../dispatch-owner";
 import { DECISION_SUPPORT_LINE, declinedAskLines, relatedCheckLines } from "../related-check";
 import { askStateLines } from "../search-answer";
 import { ToolInputError } from "../tool-input-errors";
-import { normalizeUUID } from "../uuid";
 import {
   handBackApprovalCommand,
   legionRunsPostedIssue,
@@ -53,7 +52,7 @@ import {
 import { anchor, resolveArtifact } from "./document-targets";
 import { comparedByMeaning } from "./meaning-check";
 import { refuseUnplacedAsk } from "./older-server";
-import { askId, refuseItemOffRef, resolveIdPrefix } from "./refs";
+import { askId, normalizeUUID, refuseItemOffRef, resolveIdPrefix } from "./refs";
 import { formatOpenAsksSummary, waitsOnPerson } from "./render-item";
 import {
   askOwnerDetails,

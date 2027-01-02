@@ -313,30 +313,30 @@
       "answer": "state",
       "keyPath": "issues.*.claims.*.claim.failure.cause",
       "values": [
-        "assigned_head_moved",
-        "cyber_policy",
         "died",
         "launch_refused",
         "never_registered",
         "prompt_retires_exhausted",
         "provider_error",
         "stale_plugin",
-        "unrecorded"
+        "unrecorded",
+        "cyber_policy",
+        "assigned_head_moved"
       ]
     },
     {
       "answer": "state",
       "keyPath": "issues.*.claims.*.claim.pendingCause",
       "values": [
-        "assigned_head_moved",
-        "cyber_policy",
         "died",
         "launch_refused",
         "never_registered",
         "prompt_retires_exhausted",
         "provider_error",
         "stale_plugin",
-        "unrecorded"
+        "unrecorded",
+        "cyber_policy",
+        "assigned_head_moved"
       ]
     },
     {
@@ -345,7 +345,6 @@
       "values": [
         "accepting",
         "admitted",
-        "awaiting_children",
         "awaiting_person",
         "done",
         "held",
@@ -355,9 +354,10 @@
         "planning",
         "retro",
         "reviewing",
-        "step",
         "testing",
-        "verifying"
+        "awaiting_children",
+        "verifying",
+        "step"
       ]
     },
     {
@@ -391,30 +391,30 @@
       "answer": "issue-record",
       "keyPath": "claims.*.claim.failure.cause",
       "values": [
-        "assigned_head_moved",
-        "cyber_policy",
         "died",
         "launch_refused",
         "never_registered",
         "prompt_retires_exhausted",
         "provider_error",
         "stale_plugin",
-        "unrecorded"
+        "unrecorded",
+        "cyber_policy",
+        "assigned_head_moved"
       ]
     },
     {
       "answer": "issue-record",
       "keyPath": "claims.*.claim.pendingCause",
       "values": [
-        "assigned_head_moved",
-        "cyber_policy",
         "died",
         "launch_refused",
         "never_registered",
         "prompt_retires_exhausted",
         "provider_error",
         "stale_plugin",
-        "unrecorded"
+        "unrecorded",
+        "cyber_policy",
+        "assigned_head_moved"
       ]
     },
     {
@@ -423,7 +423,6 @@
       "values": [
         "accepting",
         "admitted",
-        "awaiting_children",
         "awaiting_person",
         "done",
         "held",
@@ -433,9 +432,10 @@
         "planning",
         "retro",
         "reviewing",
-        "step",
         "testing",
-        "verifying"
+        "awaiting_children",
+        "verifying",
+        "step"
       ]
     }
   ]

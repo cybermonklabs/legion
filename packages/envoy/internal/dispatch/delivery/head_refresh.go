@@ -39,13 +39,12 @@ func headRow(repoFull, readVia string, payload pullRequestPayload, attributed he
 		MergedAt: payload.MergedAt, commitKeys: readCommitKeys(payloadCommitHead(payload), attributed.messages),
 		readInputs: readInputsOf(attributed, checkedAt, true),
 		keptForID:  attributed.keptForID, creditableByID: attributed.creditableByID,
-		itemWordsRefused: attributed.wordsRefused,
 	}
 }
 
 func payloadCommitHead(payload pullRequestPayload) commitHead {
 	return commitHead{
-		sha: payload.Head.SHA, base: payload.Base.Ref, commits: payload.Commits,
+		sha: payload.Head.SHA, base: payload.Base.Ref,
 		merged: payload.Merged || payload.MergedAt != nil, baseRead: true,
 	}
 }
@@ -75,9 +74,9 @@ func mergeCommitOf(payload pullRequestPayload) string {
 	return *payload.MergeCommitSHA
 }
 
-func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, q store.Queryer, client *githubapp.Client, messages *CommitMessageReads, token, heldTo, pullRepo, commitsRepo string, payload pullRequestPayload) (headAttributionResult, error) {
+func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, token, heldTo, pullRepo, commitsRepo string, payload pullRequestPayload) (headAttributionResult, error) {
 	headRepo := heldHeadRepository(payload, heldTo, pullRepo)
-	attributed, err := a.attributeHead(ctx, waits, slog.Default(), q, client, func(context.Context) (string, error) { return token, nil },
+	attributed, err := a.attributeHead(ctx, waits, slog.Default(), pool, client, func(context.Context) (string, error) { return token, nil },
 		messages, headCommitRead{at: payloadCommitHead(payload)}, heldFacts(heldTo, pullRepo, payload), headRepo, commitsRepo, payload.Number)
 	if err == nil && payload.headRepositoryDeleted {
 		attributed.complete = true
@@ -238,22 +237,7 @@ func (a *Attributor) freshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	messages *CommitMessageReads, repoFull string, number int, now time.Time, mode headReadMode,
 ) (headRefresh, error) {
-	var read headRead
-	var stamp bool
-	err := store.AsOwnerIn(ctx, pool, store.OwnerStoresPullRequestHeads, func(q store.Queryer) error {
-		var err error
-		read, stamp, err = a.readPullRequestHead(ctx, waits, q, client, messages, repoFull, number, now, mode.forClose, mode.forClose || mode.ownPullRequest, mode.taskBase)
-		return err
-	})
-	refusal := read.refusal
-	if refusal == nil {
-		refusal = err
-	}
-	if refusal != nil && observedItemReadRefused(refusal) {
-		if refuseErr := refuseObservedItemRead(ctx, pool, PullRequestKey{Repo: refs.RepoKey(repoFull), Number: number}, now); refuseErr != nil {
-			return headRefresh{refusal: read.refusal}, errors.Join(err, refuseErr)
-		}
-	}
+	read, stamp, err := a.readPullRequestHead(ctx, waits, pool, client, messages, repoFull, number, now, mode.forClose, mode.forClose || mode.ownPullRequest, mode.taskBase)
 	if stamp {
 		if mode.taskBase != nil {
 			return headRefresh{refusal: read.refusal}, errors.Join(err, read.refusal)
@@ -314,10 +298,10 @@ type headRead struct {
 }
 
 func (a *Attributor) readPullRequestHead(
-	ctx context.Context, waits pageClock, q store.Queryer, client *githubapp.Client,
+	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client,
 	messages *CommitMessageReads, repoFull string, number int, now time.Time, forClose, ownPullRequest bool, taskBase *taskPullBaseRead,
 ) (headRead, bool, error) {
-	marks, err := unreadMarksMade(ctx, q)
+	marks, err := unreadMarksMade(ctx, pool)
 	if err != nil {
 		return headRead{}, false, err
 	}
@@ -326,7 +310,7 @@ func (a *Attributor) readPullRequestHead(
 	if err != nil {
 		return refused, true, err
 	}
-	readVia, ownRepo, err := pullRequestReadVia(ctx, q, repoFull, number)
+	readVia, ownRepo, err := pullRequestReadVia(ctx, pool, repoFull, number)
 	if err != nil {
 		return headRead{}, false, err
 	}
@@ -382,7 +366,7 @@ func (a *Attributor) readPullRequestHead(
 		head.unreadMarks = marks
 		return headRead{head: head, refusal: refusal}, false, nil
 	}
-	attributed, err := a.attributePayload(ctx, waits, q, client, messages, commitsToken, heldTo, repoFull, commitsRepo, payload)
+	attributed, err := a.attributePayload(ctx, waits, pool, client, messages, commitsToken, heldTo, repoFull, commitsRepo, payload)
 	if err != nil {
 		return headRead{}, false, err
 	}
@@ -410,7 +394,6 @@ func (a *Attributor) readPullRequestHead(
 	head.attributionCheck = &headAttributionCheck{
 		attributor: a, facts: facts, headRepo: headRepo, readVia: readVia, commitReadRefused: attributed.commitReadRefused,
 	}
-	head.itemEvidence = itemEvidenceOf(facts, payloadFacts(repoFull, payload), headRepo, a, attributed.whole)
 	if head.State == "open" && a.readsMergeBotClaims(repoFull) {
 		head.windowClaimRead = true
 		if payload.Head.Repo != nil {
@@ -462,13 +445,7 @@ func (a *Attributor) ReadPullRequestHead(
 	ctx context.Context, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads,
 	repoFull string, number int, now time.Time, answers HeadAnswers,
 ) (CommitPulls, error) {
-	var read headRead
-	var stamp bool
-	err := store.AsOwnerIn(ctx, pool, store.OwnerAttributesPullRequests, func(q store.Queryer) error {
-		var err error
-		read, stamp, err = a.readPullRequestHead(ctx, a.waits, q, client, messages, repoFull, number, now, false, false, nil)
-		return err
-	})
+	read, stamp, err := a.readPullRequestHead(ctx, a.waits, pool, client, messages, repoFull, number, now, false, false, nil)
 	if !stamp {
 		if err != nil {
 			return CommitPulls{}, err

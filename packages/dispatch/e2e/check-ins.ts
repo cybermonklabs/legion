@@ -1,5 +1,3 @@
-import type { CheckInInput } from "@legion/contracts/dispatch-api-v2";
-
 import type { IssueCheckInPart } from "../web/src/api/client";
 import { type Result, routeUrl } from "../web/src/api/paths";
 import { baseUrl, e2eAgentToken, userHeaders } from "./api";
@@ -33,15 +31,16 @@ export async function issueCheckIn(
   return { check_in: answer.check_in };
 }
 
-export async function writeCheckIn(
+export async function turnOnCheckIn(
   login: string,
   key: string,
-  change: CheckInInput,
+  threadId: string,
+  sessionId: string,
   process?: DispatchProcess
 ): Promise<void> {
   const path = routeUrl("/api/v2/issues/{key}", { key });
   const response = await fetch(new URL(path, baseUrl), {
-    body: JSON.stringify({ check_in: change }),
+    body: JSON.stringify({ check_in: { session_id: sessionId, thread_id: threadId } }),
     headers: {
       "Content-Type": "application/json",
       ...(await userHeaders(login, process)),
@@ -50,18 +49,8 @@ export async function writeCheckIn(
     method: "PATCH",
   });
   if (!response.ok) {
-    throw new Error(`Write a check-in: ${response.status} ${await response.text()}`);
+    throw new Error(`Turn on a check-in: ${response.status} ${await response.text()}`);
   }
-}
-
-export async function turnOnCheckIn(
-  login: string,
-  key: string,
-  threadId: string,
-  sessionId: string,
-  process?: DispatchProcess
-): Promise<void> {
-  await writeCheckIn(login, key, { session_id: sessionId, thread_id: threadId }, process);
 }
 
 export async function recordReminder(

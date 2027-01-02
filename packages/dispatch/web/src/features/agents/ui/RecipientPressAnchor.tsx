@@ -1,68 +1,83 @@
-import { type ReactNode, useCallback, useLayoutEffect, useRef } from "react";
+import { Component, type ReactNode } from "react";
 
-import { holdWhereItStands } from "../../../lib/readers-place";
+import { moveTheBox } from "../../../lib/readers-place";
 import { AGENT_ROW_SELECTOR } from "../keyboard";
 
-interface RecipientPress {
-  readonly end: () => void;
-  readonly keep: () => void;
-}
+export class RecipientPressAnchor extends Component<
+  { children: ReactNode },
+  object,
+  number | null
+> {
+  private press: { checkbox: Element; row: Element; listeners: AbortController } | null = null;
 
-function pressOf(
-  checkbox: Element,
-  row: HTMLElement,
-  { pointerId, pointerType }: PointerEvent
-): RecipientPress {
-  const press = new AbortController();
-  const { signal } = press;
-  const end = () => press.abort();
-  const { keep, standHere } = holdWhereItStands(row, press, {
-    box: null,
-    stays: () => row.contains(checkbox) && checkbox.getClientRects().length > 0,
-  });
-  const pointerEnded = (release: PointerEvent) => {
-    if (release.pointerId === pointerId) end();
+  private readonly clearPress = (): void => {
+    this.press?.listeners.abort();
+    this.press = null;
   };
-  window.addEventListener("scroll", standHere, { passive: true, signal });
-  window.addEventListener("pointerup", pointerEnded, { capture: true, signal });
-  window.addEventListener("pointercancel", pointerEnded, { capture: true, signal });
-  window.addEventListener("blur", end, { signal });
-  if (pointerType === "mouse") {
-    // Pointerup waits for the last mouse button to lift.
-    window.addEventListener(
-      "mouseup",
-      (release) => {
-        if (release.button === 0) end();
-      },
-      { capture: true, signal }
-    );
-  }
-  return { end, keep };
-}
 
-export function RecipientPressAnchor({ children }: { children: ReactNode }): ReactNode {
-  const press = useRef<RecipientPress | null>(null);
-  useLayoutEffect(() => press.current?.keep());
-  const listRef = useCallback((list: HTMLDivElement) => {
-    const pointerDown = (event: PointerEvent) => {
-      if (!event.isPrimary || event.button !== 0) return;
-      press.current?.end();
-      press.current = null;
-      if (!(event.target instanceof Element)) return;
-      const checkbox = event.target.closest("[data-agent-select]");
-      const row = checkbox?.closest<HTMLElement>(AGENT_ROW_SELECTOR);
-      if (checkbox && row) press.current = pressOf(checkbox, row, event);
+  private pointerDown(root: HTMLDivElement, event: PointerEvent): void {
+    if (!event.isPrimary || event.button !== 0) return;
+    this.clearPress();
+    if (!(event.target instanceof Element)) return;
+    const checkbox = event.target.closest("[data-agent-select]");
+    const row = checkbox?.closest(AGENT_ROW_SELECTOR);
+    if (!checkbox || !row || !root.contains(row)) return;
+
+    const listeners = new AbortController();
+    this.press = { checkbox, row, listeners };
+    const { pointerId } = event;
+    const options = { capture: true, signal: listeners.signal };
+    const pointerEnded = (release: PointerEvent): void => {
+      if (release.pointerId === pointerId) this.clearPress();
     };
-    list.addEventListener("pointerdown", pointerDown, true);
+    window.addEventListener("pointerup", pointerEnded, options);
+    window.addEventListener("pointercancel", pointerEnded, options);
+    window.addEventListener("blur", this.clearPress, { signal: listeners.signal });
+    if (event.pointerType === "mouse") {
+      // Pointerup waits for the last mouse button to lift.
+      window.addEventListener(
+        "mouseup",
+        (release) => {
+          if (release.button === 0) this.clearPress();
+        },
+        options
+      );
+    }
+  }
+
+  private pressedRow(): Element | null {
+    if (this.press === null) return null;
+    const { checkbox, row } = this.press;
+    if (row.contains(checkbox) && checkbox.getClientRects().length > 0) return row;
+    this.clearPress();
+    return null;
+  }
+
+  getSnapshotBeforeUpdate(): number | null {
+    return this.pressedRow()?.getBoundingClientRect().top ?? null;
+  }
+
+  componentDidUpdate(
+    _props: Readonly<{ children: ReactNode }>,
+    _state: Readonly<object>,
+    top: number | null
+  ): void {
+    if (top === null) return;
+    const row = this.pressedRow();
+    if (row !== null) moveTheBox(null, row.getBoundingClientRect().top - top);
+  }
+
+  private readonly setRoot = (node: HTMLDivElement | null): (() => void) | undefined => {
+    if (node === null) return;
+    const pointerDown = (event: PointerEvent): void => this.pointerDown(node, event);
+    node.addEventListener("pointerdown", pointerDown, true);
     return () => {
-      list.removeEventListener("pointerdown", pointerDown, true);
-      press.current?.end();
-      press.current = null;
+      node.removeEventListener("pointerdown", pointerDown, true);
+      this.clearPress();
     };
-  }, []);
-  return (
-    <div data-agents-list="" ref={listRef}>
-      {children}
-    </div>
-  );
+  };
+
+  render(): ReactNode {
+    return <div ref={this.setRoot}>{this.props.children}</div>;
+  }
 }

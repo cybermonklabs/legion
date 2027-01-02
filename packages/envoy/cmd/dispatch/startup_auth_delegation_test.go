@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/sjawhar/envoy/cipherfake"
@@ -16,7 +17,9 @@ import (
 
 func TestDispatchStartupVerifierServesDelegation(t *testing.T) {
 	t.Parallel()
-	broker := newBrokerRig(t)
+	broker := cipherfake.New()
+	server := httptest.NewServer(broker)
+	t.Cleanup(server.Close)
 	caller := ciphertokentest.NewCaller(t)
 	daemon := broker.MintToken(cipherfake.Token{
 		Session: cipheroauth.LegionDaemonSessionPrefix + "ACME", Person: "daemon@example.com",
@@ -27,8 +30,8 @@ func TestDispatchStartupVerifierServesDelegation(t *testing.T) {
 	delegated := broker.MintDelegatedToken(daemon, subject)
 	const origin = "https://dispatch.example"
 	boot := bootConfig{
-		AgentSecretsURL:       broker.URL,
-		AgentSecretsTokenFile: writeFile(t, "dispatch-account-token", brokerAccountToken),
+		AgentSecretsURL:       server.URL,
+		AgentSecretsTokenFile: writeFile(t, "dispatch-account-token", "the-account-token-of-dispatch"),
 	}
 	giveUpBrokerTokenAt(&boot, clock.DeadlineAt(testwait.GiveUpAt(t)))
 	verifier, err := brokerTokenVerifier(boot, storetest.Open(t), origin)

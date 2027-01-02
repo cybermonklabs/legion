@@ -28,11 +28,11 @@ func (e *Engine) claim(ctx context.Context, by rolelease.Caller, ask native.Role
 	}
 	defer end()
 	for range writeTries {
-		f, revision, err := e.read(ctx, group, role)
+		f, err := e.read(ctx, group, role, true)
 		if err != nil {
 			return native.RoleClaimAnswer{}, err
 		}
-		decision := rolelease.Claim(rolelease.ClaimInput{Facts: f, By: by, Ask: ask, Public: e.public(ctx)})
+		decision := rolelease.Claim(rolelease.ClaimInput{Facts: f.Facts, By: by, Ask: ask, Public: e.public(ctx)})
 		if decision.Link != nil {
 			landed, err := e.writeLink(ctx, *decision.Link)
 			if err != nil {
@@ -43,7 +43,7 @@ func (e *Engine) claim(ctx context.Context, by rolelease.Caller, ask native.Role
 			}
 		}
 		if next := decision.Next; next != nil {
-			landed, err := e.writeLease(ctx, *next, revision)
+			landed, err := e.writeLease(ctx, *next, f.lease)
 			if err != nil {
 				return native.RoleClaimAnswer{}, err
 			}
@@ -51,6 +51,11 @@ func (e *Engine) claim(ctx context.Context, by rolelease.Caller, ask native.Role
 				continue
 			}
 			e.changed(ctx, f.Lease, *next)
+		}
+		if decision.DropKey {
+			if _, err := e.stores.Links.Delete(ctx, rolelease.SuspendedKey(role), f.key); err != nil {
+				e.logger.WarnContext(ctx, "the key of a suspended role stays until the next pass", "role", role.Key(), "error", err)
+			}
 		}
 		return decision.Answer, nil
 	}
@@ -91,15 +96,24 @@ func (e *Engine) release(ctx context.Context, by rolelease.Caller, ask native.Ro
 	}
 	defer end()
 	for range writeTries {
-		f, revision, err := e.read(ctx, group, role)
+		f, err := e.read(ctx, group, role, true)
 		if err != nil {
 			return native.RoleEndAnswer{}, err
 		}
-		decision := rolelease.Release(f, by, ask.HolderEpoch, ask.Mode)
+		decision := rolelease.Release(f.Facts, by, ask.HolderEpoch, ask.Mode)
 		if decision.Next == nil {
 			return decision.Answer, nil
 		}
-		landed, err := e.writeLease(ctx, *decision.Next, revision)
+		if decision.DropKey {
+			landed, err := e.stores.Links.Delete(ctx, rolelease.SuspendedKey(role), f.key)
+			if err != nil {
+				return native.RoleEndAnswer{}, err
+			}
+			if !landed {
+				continue
+			}
+		}
+		landed, err := e.writeLease(ctx, *decision.Next, f.lease)
 		if err != nil {
 			return native.RoleEndAnswer{}, err
 		}
@@ -133,9 +147,9 @@ func (e *Engine) readHolder(ctx context.Context, by rolelease.Caller, ask native
 		return native.RoleLeaseRead{}, err
 	}
 	defer end()
-	f, _, err := e.read(ctx, group, role)
+	f, err := e.read(ctx, group, role, false)
 	if err != nil {
 		return native.RoleLeaseRead{}, err
 	}
-	return rolelease.ReadHolder(f, by, e.public(ctx)), nil
+	return rolelease.ReadHolder(f.Facts, by, e.public(ctx)), nil
 }

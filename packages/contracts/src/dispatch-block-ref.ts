@@ -595,7 +595,7 @@ const NAMED_ATTRIBUTE_REFERENCES: Readonly<Record<string, string>> = {
   quot: '"',
 };
 
-export function directiveAttributeValue(raw: string): string {
+function attributeValue(raw: string): string {
   return raw.replace(
     /&(?:#([xX][0-9a-fA-F]+|[0-9]+)|(amp|apos|gt|lt|quot));/g,
     (whole: string, number: string | undefined, name: string | undefined) => {
@@ -627,7 +627,7 @@ export function askOpenerBlockId(line: string): string | undefined {
   } else if (attributes.startsWith('id="')) {
     end = attributes.indexOf('"', 'id="'.length) + 1;
     if (end === 0) return undefined;
-    id = directiveAttributeValue(attributes.slice('id="'.length, end - 1));
+    id = attributeValue(attributes.slice('id="'.length, end - 1));
   } else {
     return undefined;
   }
@@ -644,7 +644,7 @@ export function askOpenerAttributes(line: string): TextAsk | undefined {
   const attributes = line.slice(start + "ask{".length, end);
   const values = new Map<string, string>();
   for (const [, name = "", raw = ""] of attributes.matchAll(/([\w-]+)="([^"]*)"/g)) {
-    values.set(name, directiveAttributeValue(raw));
+    values.set(name, attributeValue(raw));
   }
   const id = askOpenerBlockId(line);
   if (id === undefined) return undefined;

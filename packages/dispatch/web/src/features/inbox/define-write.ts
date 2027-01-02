@@ -30,7 +30,7 @@ export class DefineFailedError extends Error {
   }
 }
 
-export const defineWrite = defineWriteKind<null>({
+const defineWrite = defineWriteKind<null>({
   kept: (value): value is null => value === null,
   name: "define",
   resume: () => undefined,

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -77,6 +78,7 @@ type IntakeDeps struct {
 	Attributor   *Attributor
 	WindowRepos  []string
 	WindowCI     CIRecords
+	Cancels      []cancel.Entry
 	Projections  *ProjectionTimer
 	Outcomes     *EventOutcomes
 }
@@ -127,6 +129,7 @@ func startIntakes(ctx context.Context, tuning *intakeTuning, deps IntakeDeps) (s
 	intake.pushes = deps.Pushes
 	intake.windowRepos = deps.WindowRepos
 	intake.windowCI = deps.WindowCI
+	intake.cancels = deps.Cancels
 	intake.projections = deps.Projections
 	intake.outcomes = deps.Outcomes
 	var running sync.WaitGroup

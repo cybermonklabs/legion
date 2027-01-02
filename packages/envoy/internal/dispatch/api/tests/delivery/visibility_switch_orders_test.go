@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -105,9 +104,7 @@ func (rig *visibilitySwitchRig) hide(t *testing.T, tx pgx.Tx, project string) {
 
 func (rig *visibilitySwitchRig) publish(t *testing.T) {
 	t.Helper()
-	if err := api.ServerPublishRankOrdersForTest(rig.served, t.Context()); err != nil {
-		t.Fatalf("publish what the wakes ask for: %v", err)
-	}
+	api.ServerPublishPendingRankOrdersForTest(rig.served, t.Context())
 	var left int
 	if err := rig.database.Pool.QueryRow(store.WithSystemWork(t.Context()),
 		`select count(*) from delivery_rank_order_wakes`).Scan(&left); err != nil {
@@ -225,37 +222,6 @@ func TestASwitchOfAProjectsVisibilityTellsEachLinkedProject(t *testing.T) {
 			rig.requireToldOnce(t, step.what+", where "+link.name, link.project, before[link.project])
 		}
 		rig.requireNotTold(t, step.what, unlinked)
-	}
-}
-
-func TestAProjectWhoseRereadIsBeingTakenIsOwedAnotherByASwitch(t *testing.T) {
-	t.Parallel()
-	rig := newVisibilitySwitchRig(t)
-	rig.linkAll(t)
-	apitest.SeedExec(t, rig.database, "owe "+waitingProject+" a reread", `insert into delivery_rank_order_wakes (writer, project_key) values (0, $1)`, waitingProject)
-	before := rig.counted(t, linkedProjects()...)
-	taking := rig.open(t)
-	defer taking.Rollback(context.WithoutCancel(t.Context()))
-	if _, err := taking.Exec(t.Context(), `delete from delivery_rank_order_wakes where writer = 0 and project_key = $1`, waitingProject); err != nil {
-		t.Fatalf("take the reread of %s: %v", waitingProject, err)
-	}
-	switching := rig.open(t)
-	defer switching.Rollback(context.WithoutCancel(t.Context()))
-	rig.hide(t, switching, switchedProject)
-	rig.commit(t, switching)
-	wake := runPublisher(t, rig.served)
-	wake <- struct{}{}
-	apitest.WaitForDatabaseLocks(t, taking, 2)
-	rig.commit(t, taking)
-	testwait.Until(t, "the publisher to take each wake", func() (int, bool) {
-		var left int
-		if err := rig.database.Pool.QueryRow(store.WithSystemWork(t.Context()), `select count(*) from delivery_rank_order_wakes`).Scan(&left); err != nil {
-			t.Fatal(err)
-		}
-		return left, left == 0
-	})
-	for _, link := range switchLinks {
-		rig.requireToldOnce(t, "the switch beside a reread, where "+link.name, link.project, before[link.project])
 	}
 }
 

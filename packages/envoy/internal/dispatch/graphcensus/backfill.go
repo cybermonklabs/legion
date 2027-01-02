@@ -42,7 +42,6 @@ func Backfill(ctx context.Context, database *store.Store, out io.Writer) (Backfi
 }
 
 func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule int) (BackfillReport, error) {
-	ctx = store.WithBackgroundPass(ctx)
 	report := BackfillReport{}
 	if err := requireBackfillIndexes(ctx, database); err != nil {
 		return report, err
@@ -386,27 +385,29 @@ var endedPreventionDocumentsRead = `
 		limit $2`
 
 func writeEndedPreventions(ctx context.Context, database *store.Store, documents []string) (int64, error) {
-	var retracted int64
-	err := writeUnderOwners(ctx, database, "prevented_by tuples at checks nobody runs", documents,
-		func(ctx context.Context, tx pgx.Tx, documents []string) error {
-			return lockDocumentOwners(ctx, tx, `ref_key = any($1)`, documents)
-		},
-		func(ctx context.Context, tx pgx.Tx, documents []string) error {
-			ended, err := refs.PreventionRetractions(ctx, tx, endedChecks(`split_part(p.to_id, '#', 1) = any($1)`),
-				[]any{documents}, time.Now().UTC(), backfillActor)
-			if err != nil {
-				return fmt.Errorf("read the prevented_by tuples at checks nobody runs: %w", err)
-			}
-			if len(ended) == 0 {
-				return nil
-			}
-			if err := graphstore.Write(ctx, tx, nil, ended); err != nil {
-				return fmt.Errorf("retract the prevented_by tuples at checks nobody runs: %w", err)
-			}
-			retracted += int64(len(ended))
-			return nil
-		})
-	return retracted, err
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return 0, fmt.Errorf("begin the retraction of the prevented_by tuples at checks nobody runs: %w", err)
+	}
+	defer tx.Rollback(ctx)
+	if err := lockDocumentOwners(ctx, tx, `ref_key = any($1)`, documents); err != nil {
+		return 0, err
+	}
+	retracted, err := refs.PreventionRetractions(ctx, tx, endedChecks(`split_part(p.to_id, '#', 1) = any($1)`),
+		[]any{documents}, time.Now().UTC(), backfillActor)
+	if err != nil {
+		return 0, fmt.Errorf("read the prevented_by tuples at checks nobody runs: %w", err)
+	}
+	if len(retracted) == 0 {
+		return 0, nil
+	}
+	if err := graphstore.Write(ctx, tx, nil, retracted); err != nil {
+		return 0, fmt.Errorf("retract the prevented_by tuples at checks nobody runs: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, fmt.Errorf("commit the retraction of the prevented_by tuples at checks nobody runs: %w", err)
+	}
+	return int64(len(retracted)), nil
 }
 
 const walkedColumnsAnalysis = `analyze document_blocks (node_kind), block_refs (node_kind), comments (node_kind)`

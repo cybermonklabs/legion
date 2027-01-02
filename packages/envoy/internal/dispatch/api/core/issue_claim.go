@@ -36,7 +36,7 @@ func ClaimHolder(actor model.Actor, liveTitle string) string {
 // ClaimHolderFor is ClaimHolder in an answer to viewer, without the title of a session of which they are told nothing
 // (ListenerVisibleSessions).
 func (s *Server) ClaimHolderFor(ctx context.Context, q Queryer, viewer model.Viewer, holder model.Actor, liveTitle string) string {
-	if holder.Kind == "session" && !s.toldOfHolder(ctx, q, viewer, holder.ID) {
+	if holder.Kind == "session" && !s.ToldOfHolder(ctx, q, viewer, holder.ID) {
 		holder, liveTitle = hiddenHolder(viewer, holder), ""
 	}
 	return ClaimHolder(holder, liveTitle)
@@ -65,13 +65,14 @@ func (s *Server) holderInAnswer(r *http.Request, holder model.Actor) (told model
 		s.logUnjudgedHolder(r.Context(), err)
 		return hiddenHolder(viewer, holder), true
 	}
-	if !resolved || s.toldOfHolder(r.Context(), s.Database(), viewer, holder.ID) {
+	if !resolved || s.ToldOfHolder(r.Context(), s.Database(), viewer, holder.ID) {
 		return holder, false
 	}
 	return hiddenHolder(viewer, holder), true
 }
 
-func (s *Server) toldOfHolder(ctx context.Context, q Queryer, viewer model.Viewer, session string) bool {
+// ToldOfHolder is whether viewer is told what the listener says of session. Where that cannot be read, they are not.
+func (s *Server) ToldOfHolder(ctx context.Context, q Queryer, viewer model.Viewer, session string) bool {
 	if namesHiddenDaemon(viewer, session) {
 		return false
 	}

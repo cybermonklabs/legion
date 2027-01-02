@@ -22,6 +22,7 @@ type runsClient struct {
 	out     *rolemailruns.Outside
 	session *nativeclient.Session
 	rights  map[string]nativeclient.Rights
+	hears   func(verb string, body, raw []byte)
 
 	mu     sync.Mutex
 	down   bool
@@ -29,13 +30,17 @@ type runsClient struct {
 }
 
 func startRunsClient(t testing.TB) rolemailruns.Start {
+	return startHearingClient(t, func(string, []byte, []byte) {})
+}
+
+func startHearingClient(t testing.TB, hears func(verb string, body, raw []byte)) rolemailruns.Start {
 	return func(out *rolemailruns.Outside, env rolemailruns.Env) rolemailruns.Client {
-		return newRunsClient(t, out, env)
+		return newRunsClient(t, out, env, hears)
 	}
 }
 
-func newRunsClient(t testing.TB, out *rolemailruns.Outside, env rolemailruns.Env) *runsClient {
-	l := &runsClient{out: out, rights: runsRights(env.Session)}
+func newRunsClient(t testing.TB, out *rolemailruns.Outside, env rolemailruns.Env, hears func(verb string, body, raw []byte)) *runsClient {
+	l := &runsClient{out: out, rights: runsRights(env.Session), hears: hears}
 	roles := make([]nativeclient.Role, len(env.Roles))
 	for i, r := range env.Roles {
 		roles[i] = nativeclient.Role(r)
@@ -124,6 +129,7 @@ func (c *runsConnection) Send(subject string, header nats.Header, body []byte, _
 		if !c.closed {
 			select {
 			case p <- raw:
+				c.l.hears(verb, body, raw)
 			default:
 			}
 		}

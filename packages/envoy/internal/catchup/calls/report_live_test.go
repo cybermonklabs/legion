@@ -503,14 +503,13 @@ func (s *reported) reportsWhile(silent func() int, p *replica, session string) R
 		got, err := p.calls.Report(ctx, p.conn, session, "")
 		answers <- answer{got, err}
 	}()
-	for timedOut := 0; ; {
-		asked, without, quiet := uint64(0), 0, 0
-		testwait.Until(s.t, "the report, or a new read without an answer", func() (int, bool) {
-			now := p.conn.Native.Stats()
-			without = silent()
+	for {
+		asked, quiet := uint64(0), 0
+		testwait.Until(s.t, "the report, or only reads without an answer", func() (int, bool) {
+			now, without := p.conn.Native.Stats(), silent()
 			waits := (now.OutMsgs - before.OutMsgs) - (now.InMsgs - before.InMsgs)
 			quiet++
-			if now.OutMsgs != asked || without == timedOut || waits != uint64(without) {
+			if now.OutMsgs != asked || without == 0 || waits != uint64(without) {
 				asked, quiet = now.OutMsgs, 0
 			}
 			return quiet, len(answers) != 0 || quiet == 5
@@ -521,7 +520,6 @@ func (s *reported) reportsWhile(silent func() int, p *replica, session string) R
 			s.advance(s.clock.Now().Sub(began))
 			return got.got
 		}
-		timedOut = without
 		s.clock.Set(slices.MinFunc(s.clock.Armed(), time.Time.Compare))
 	}
 }

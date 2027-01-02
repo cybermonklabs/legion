@@ -6,7 +6,6 @@ import type { WhoamiOriginsFn } from "../dispatch-commands/context";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
 import { ToolInputError } from "../tool-input-errors";
-import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const CANONICAL = "https://a.example.test";
 const SERVED = "https://b.example.test";
@@ -140,12 +139,14 @@ describe("dispatch read over HTTP with served and former address links (R10)", (
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         requested.push(`${target.origin}${target.pathname}`);
-        if (target.pathname === "/api/v2/me") {
+        if (target.pathname === "/api/v1/whoami") {
           return jsonResponse({
-            ...WHOAMI_NO_CUT,
-            person: null,
-            session: null,
+            kind: "agent",
+            owner: null,
+            project: null,
             scopes: [],
+            service: null,
+            session: null,
             origins: SERVER_ORIGINS,
           });
         }
@@ -182,7 +183,7 @@ describe("dispatch read over HTTP with served and former address links (R10)", (
         });
         expect(result.text).toBe("Key: CORE-42\nEvents:\n- none");
         expect(requested).toEqual([
-          `${configured}/api/v2/me`,
+          `${configured}/api/v1/whoami`,
           `${configured}/api/v2/issues/CORE-42`,
           `${configured}/api/v1/issues/CORE-42/events`,
         ]);
@@ -201,7 +202,7 @@ describe("dispatch read over HTTP with served and former address links (R10)", (
           fetchImpl: fetchImpl as typeof fetch,
         })
       ).rejects.toBeInstanceOf(ToolInputError);
-      expect(requested).toEqual([`${configured}/api/v2/me`]);
+      expect(requested).toEqual([`${configured}/api/v1/whoami`]);
     });
   }
 });

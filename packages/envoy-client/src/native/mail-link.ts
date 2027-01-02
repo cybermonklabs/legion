@@ -19,8 +19,6 @@ import {
   ROLE_AUTHORITY_HEADER,
   roleCallSubject,
   roleServiceReplyPrefix,
-  type SessionSend,
-  type SessionSendReply,
   sessionLiveSubject,
   sessionServiceReplyPrefix,
   tokenAnswerContextId,
@@ -36,7 +34,6 @@ import { natsFailureReason } from "../errors";
 import type { HeartbeatAnswer } from "./heartbeat";
 import { MailCalls, sessionCallAnswer, sessionCallBody } from "./mail-calls";
 import { liveEvent } from "./mail-live";
-import type { SendLink, SendWay } from "./own-sends";
 import type { FittedPresence } from "./presence";
 import { Listener, ReplyInbox, randomToken } from "./reply-inbox";
 import type { RoleAnswer, RoleRequest } from "./role";
@@ -48,7 +45,6 @@ export interface MailLinkEvents {
   readonly push: (role: string, epoch: bigint) => void;
   readonly warn: (text: string) => void;
   readonly live?: (event: Extract<SessionEvent, { kind: "live" | "live-unreadable" }>) => void;
-  readonly refused?: (subject: string) => void;
 }
 
 export interface MailLinkOptions extends MailLinkEvents {
@@ -61,9 +57,9 @@ export interface MailLinkOptions extends MailLinkEvents {
   readonly pathChange?: (() => bigint | undefined) | undefined;
 }
 
-export class MailLink implements SendLink {
+export class MailLink {
   readonly #options: MailLinkOptions;
-  readonly context: string;
+  readonly #context: string;
   readonly #authority: MsgHdrs;
   readonly #roles: ReplyInbox;
   readonly #catchup: ReplyInbox;
@@ -76,16 +72,16 @@ export class MailLink implements SendLink {
   constructor(options: MailLinkOptions) {
     const { connection, rights, session } = options;
     this.#options = options;
-    this.context = tokenAnswerContextId(rights, session);
+    this.#context = tokenAnswerContextId(rights, session);
     this.#authority = headers();
     this.#authority.set(ROLE_AUTHORITY_HEADER, encodeRoleRequestAuthority({ scope: rights }));
     this.#roles = new ReplyInbox(
       connection,
-      `${roleServiceReplyPrefix("session", session, this.context)}.${randomToken()}`
+      `${roleServiceReplyPrefix("session", session, this.#context)}.${randomToken()}`
     );
-    this.#catchup = new ReplyInbox(connection, sessionServiceReplyPrefix(session, this.context));
-    this.#calls = new MailCalls(connection, this.#catchup, session, this.context, options.warn);
-    this.listen(sessionLiveSubject(session, this.context), (message) => this.#takePush(message));
+    this.#catchup = new ReplyInbox(connection, sessionServiceReplyPrefix(session, this.#context));
+    this.#calls = new MailCalls(connection, this.#catchup, session, this.#context, options.warn);
+    this.listen(sessionLiveSubject(session, this.#context), (message) => this.#takePush(message));
     void this.#watch();
   }
 
@@ -100,7 +96,7 @@ export class MailLink implements SendLink {
         return true;
       },
       (reply) =>
-        connection.publish(roleCallSubject(call.verb, session, this.context), bodyOf(call), {
+        connection.publish(roleCallSubject(call.verb, session, this.#context), bodyOf(call), {
           reply,
           headers: this.#authority,
         })
@@ -178,38 +174,6 @@ export class MailLink implements SendLink {
     this.#listeners.push(new Listener(this.#options.connection, subject, take));
   }
 
-  endMail(): void {
-    for (const listener of this.#listeners.splice(0)) listener.close();
-  }
-
-  get rights(): CanonicalScope {
-    return this.#options.rights;
-  }
-
-  post(
-    way: SendWay,
-    word: string,
-    send: SessionSend,
-    answer: (reply: SessionSendReply) => void
-  ): () => void {
-    const inbox = way === "role" ? this.#roles : this.#catchup;
-    const fields = headers();
-    for (const [name, value] of send.headers) fields.append(name, value);
-    return inbox.request(
-      word,
-      (_body, message) => {
-        answer(replyOf(message));
-        return false;
-      },
-      (reply) =>
-        this.#options.connection.publish(send.subject, send.body, {
-          reply,
-          ...(send.headers.length === 0 ? {} : { headers: fields }),
-        }),
-      true
-    );
-  }
-
   publish(subject: string, data: Uint8Array): boolean {
     if (!this.#isUp || this.#isOver) return false;
     try {
@@ -239,7 +203,7 @@ export class MailLink implements SendLink {
 
   #takePush(message: Msg): void {
     if (message.headers?.has("Nats-Stream")) {
-      this.#options.live?.(liveEvent(this.#options.session, this.context, message));
+      this.#options.live?.(liveEvent(this.#options.session, this.#context, message));
       return;
     }
     const push = this.#read("a push", () => decodeRolePush(message.data));
@@ -262,32 +226,12 @@ export class MailLink implements SendLink {
 
   #warnOf(error: Error): void {
     if (error instanceof PermissionViolationError) {
-      if (error.operation === "publish") this.#options.refused?.(unquoted(error.subject));
       const refused = `${error.operation} ${error.subject}`;
       if (this.#refused.has(refused)) return;
       this.#refused.add(refused);
     }
     this.#options.warn(`the connection has an error: ${natsFailureReason(error)}`);
   }
-}
-
-const QUOTED = /\\(?:u([0-9a-f]{4})|U([0-9a-f]{8})|(.))/g;
-
-function unquoted(subject: string): string {
-  return subject.replace(
-    QUOTED,
-    (_all, four, eight, letter) =>
-      letter ?? String.fromCodePoint(Number.parseInt(four ?? eight, 16))
-  );
-}
-
-function replyOf({ headers: fields, data }: Msg): SessionSendReply {
-  const error_code = fields?.get("Nats-Service-Error-Code");
-  return {
-    ...(fields?.code ? { status: String(fields.code) } : {}),
-    ...(error_code ? { error_code } : {}),
-    body: new TextDecoder().decode(data),
-  };
 }
 
 function bodyOf({ verb, request }: RoleRequest): string {

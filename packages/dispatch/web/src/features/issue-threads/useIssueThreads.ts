@@ -41,7 +41,7 @@ import {
   issueThreadRow,
   mergeIssueThreads,
   threadPosition,
-  withIssue,
+  withIssuePriority,
 } from "./issue-thread-rows";
 import { threadEventsQuery } from "./thread-events";
 import type { ThreadsSection } from "./threads-view";
@@ -173,7 +173,7 @@ export function waitingEntries(
     ...waitingRows(replies, issue.key)
       .filter((thread) => !askIds.has(thread.thread_id))
       .map((reply): IssueThreadEntry => {
-        const thread = withIssue(issue, reply);
+        const thread = withIssuePriority(issue, reply);
         const ask = askRoots.get(thread.thread_id);
         return {
           ...(ask === undefined ? {} : { facts: { ask, kind: "ask" } }),
@@ -644,14 +644,12 @@ function useSteadyEntries(
       kept.set(id, same);
       return same;
     });
-    const listed = new Set(rows.map(entryRecord));
     const was = drawn.current.view === view ? drawn.current.entries : NO_ENTRIES;
     for (const [index, entry] of was.entries()) {
       const id = steadyId(entry);
-      const record = entryRecord(entry);
-      if (listed.has(record) || (!holding && record !== open)) continue;
+      if (kept.has(id) || (!holding && entryRecord(entry) !== open)) continue;
       if (handoffsUnread && isHandoffEntry(entry)) continue;
-      const shown = listsEveryUnread && record === open ? readEntry(entry) : entry;
+      const shown = listsEveryUnread && entryRecord(entry) === open ? readEntry(entry) : entry;
       kept.set(id, shown);
       const ids = steady.map(steadyId);
       let at = -1;

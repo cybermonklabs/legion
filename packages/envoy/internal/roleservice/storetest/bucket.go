@@ -60,7 +60,7 @@ func (b *Bucket) Read(_ context.Context, key string) (roleservice.Record, error)
 	return record, nil
 }
 
-// Keys matches "*" and ">" as a subject of NATS does.
+// Keys matches one trailing ".*" or ">", as the filters of the role service have it.
 func (b *Bucket) Keys(_ context.Context, filter string) ([]string, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -75,18 +75,12 @@ func (b *Bucket) Keys(_ context.Context, filter string) ([]string, error) {
 }
 
 func matches(filter, key string) bool {
-	wanted, tokens := strings.Split(filter, "."), strings.Split(key, ".")
-	for i, want := range wanted {
-		switch {
-		case i >= len(tokens):
-			return false
-		case want == ">":
-			return true
-		case want != "*" && want != tokens[i]:
-			return false
-		}
+	if prefix, ok := strings.CutSuffix(filter, ">"); ok {
+		return strings.HasPrefix(key, prefix) && key != prefix
 	}
-	return len(tokens) == len(wanted)
+	prefix, wild := strings.CutSuffix(filter, "*")
+	rest, ok := strings.CutPrefix(key, prefix)
+	return ok && (wild && rest != "" && !strings.Contains(rest, ".") || !wild && rest == "")
 }
 
 // All makes the bucket a roleservice.HeldLeases that never lags.
@@ -118,7 +112,7 @@ func (b *Bucket) Delete(_ context.Context, key string, read uint64) (bool, error
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.age()
-	if record, there := b.records[key]; !there || record.Revision > read {
+	if b.records[key].Revision > read {
 		return false, nil
 	}
 	delete(b.records, key)

@@ -11,7 +11,5 @@ go_library(
     deps = [
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/listenerwire/native",
-        "//packages/envoy/topology",
     ],
 )

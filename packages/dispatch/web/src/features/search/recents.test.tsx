@@ -1,10 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import type { IssueDetails } from "@legion/contracts";
+import type { Artifact, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { documentRow } from "../../__tests__/document-rows";
 import { api } from "../../api/client";
 import { issueQuery } from "../../api/queries";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
@@ -99,11 +98,11 @@ test("a new answer of the issue read draws the shell again only when it brings a
 
 // If this test fails because it is brittle, delete it.
 test("a new answer of a project document's read draws the shell again only when it brings a new name", async () => {
-  const notes = documentRow({
+  const notes: Artifact = {
     ...artifact("artifact-notes", "notes"),
     issue_key: null,
     name: "Notes",
-  });
+  };
   const route = { kind: "document" as const, project: "CORE", slug: "notes" };
   const key = projectArtifactQuery(route).queryKey;
   const page = renderShell(buildProjectPath(route), (queryClient) =>
@@ -114,7 +113,7 @@ test("a new answer of a project document's read draws the shell again only when 
     const drawn = shell.draws;
 
     act(() => {
-      page.queryClient.setQueryData(key, { ...notes, version_count: 1 });
+      page.queryClient.setQueryData(key, { ...notes, versions: [version(1)] });
     });
     expect(shell.draws, "an answer with the same name draws no shell").toBe(drawn);
 
@@ -122,7 +121,7 @@ test("a new answer of a project document's read draws the shell again only when 
       page.queryClient.setQueryData(key, {
         ...notes,
         name: "Meeting notes",
-        version_count: 1,
+        versions: [version(1)],
       });
     });
     expect(shell.draws).toBeGreaterThan(drawn);

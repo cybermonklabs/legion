@@ -41,7 +41,6 @@ function createHost(overrides: Partial<UnwrittenFramesHost> = {}): UnwrittenFram
     tellUnreadStopped: async () => {},
     takesCardsBack: () => false,
     cardTag: () => undefined,
-    keepWholeCard: () => undefined,
     withdraw: () => "gone",
     linesUnder: () => [],
     turnWithdrawn: () => {},

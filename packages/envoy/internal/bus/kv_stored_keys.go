@@ -267,26 +267,10 @@ func (kv KeyValue) StoredKeys(ctx context.Context, keys string, through uint64) 
 	listed, err := storedKeys(subjectsPrefix(kv.Bucket()), through, func(offset int) (subjectsPage, error) {
 		ctx, cancel := kv.boundedRead(ctx)
 		defer cancel()
-		return kv.subjectsPageAt(ctx, keys, offset, anyPage)
+		return kv.subjectsPageAt(ctx, keys, offset)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("list the keys %s of KV bucket %s from its stream: %w", keys, kv.Bucket(), err)
-	}
-	return listed, nil
-}
-
-// AllStoredKeys lists every key of the bucket, as StoredKeys does. It takes no page that counts fewer subjects than the
-// stream holds by the same answer (ErrOtherAnswer), and asks once more for such a page.
-func (kv KeyValue) AllStoredKeys(ctx context.Context) ([]string, error) {
-	ctx, cancel := kv.boundedRead(ctx)
-	defer cancel()
-	listed, err := storedKeys(subjectsPrefix(kv.Bucket()), 0, func(offset int) (subjectsPage, error) {
-		return kv.subjectsPageAt(ctx, ">", offset, func(page subjectsPage) error {
-			return RefusePartOf(uint64(page.Total), page.State.NumSubjects)
-		})
-	})
-	if err != nil {
-		return nil, fmt.Errorf("list the keys of KV bucket %s from its stream: %w", kv.Bucket(), err)
 	}
 	return listed, nil
 }
@@ -306,9 +290,7 @@ func subjectsRequest(bucket, keys string, offset int) (string, []byte, error) {
 	return jsAPI("STREAM.INFO", "KV_"+bucket), body, nil
 }
 
-func anyPage(subjectsPage) error { return nil }
-
-func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int, judge func(subjectsPage) error) (subjectsPage, error) {
+func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) (subjectsPage, error) {
 	subject, request, err := subjectsRequest(kv.Bucket(), keys, offset)
 	if err != nil {
 		return subjectsPage{}, err
@@ -316,21 +298,13 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int, 
 	return askLeader(ctx, kv.owner, func(page subjectsPage, err error) bool {
 		return err == nil && answeredByLeader(page.Cluster, page.Config.Replicas) == nil || err != nil && !notTheLeaders(err)
 	}, func(ctx context.Context) (subjectsPage, error) {
-		return AskTwice(func() (subjectsPage, error) {
-			answer, err := kv.requestStream(ctx, subject, request)
-			if err != nil {
-				return subjectsPage{}, err
-			}
-			page, err := decodeSubjectsPage(answer.Data, "KV_"+kv.Bucket())
-			eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
-			if err != nil || answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
-				return page, err
-			}
-			if err := RefuseCrossed(subjectsPrefix(kv.Bucket())+keys, slices.Collect(maps.Keys(page.State.Subjects))...); err != nil {
-				return page, err
-			}
-			return page, judge(page)
-		})
+		answer, err := kv.requestStream(ctx, subject, request)
+		if err != nil {
+			return subjectsPage{}, err
+		}
+		page, err := decodeSubjectsPage(answer.Data, "KV_"+kv.Bucket())
+		eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
+		return page, err
 	})
 }
 

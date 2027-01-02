@@ -26,7 +26,6 @@ type IssueCloseInput struct {
 	RequestID        string  `json:"request_id" required:"true" format:"uuid"`
 	ExpectedRevision *int64  `json:"expected_revision" required:"true" minimum:"0"`
 	Reason           *string `json:"reason,omitempty"`
-	Comment          *string `json:"comment,omitempty" description:"What the closer says about the verified close. Dispatch posts it as the closer's comment on the issue in the transaction that closes it. A close with a reason takes no comment."`
 }
 
 type issueCloseActor struct {
@@ -184,7 +183,6 @@ type IssueCloseRequest struct {
 	Expected   int64           `json:"-" dispatch:"private"`
 	Actor      issueCloseActor `json:"-" dispatch:"private"`
 	Reason     string          `json:"-" dispatch:"private"`
-	Comment    string          `json:"-" dispatch:"private"`
 	parentOnly bool
 	Cancelled  bool                                  `json:"-" dispatch:"private"`
 	Inclusions map[workflowstore.MergeInclusion]bool `json:"-" dispatch:"private"`
@@ -235,13 +233,10 @@ func (c *IssueCloseRequest) AlreadyClosed(before model.Issue) bool {
 }
 
 func (c *IssueCloseRequest) Authorize(ctx context.Context, q Queryer, writer IssueWriter, key, project string, parent *string, held IssueCloseRecord, found bool) error {
-	if !c.parentOnly || found && held.Actor == c.Actor && !held.RecheckableRefusal() && provesManagingCloseSession(writer, project) {
+	if !c.parentOnly || found && held.Actor == c.Actor && provesManagingCloseSession(writer, project) {
 		return nil
 	}
-	if c.Reason == "" {
-		return authorizeVerifiedClose(ctx, q, writer, key, project)
-	}
-	return authorizeManagingParentClose(ctx, q, writer, key, project, parent)
+	return authorizeManagingParentClose(ctx, q, writer, key, project, parent, c.Reason != "")
 }
 
 func (c *IssueCloseRequest) Mark(actor model.Actor) *model.IssueCloseMark {

@@ -1,6 +1,7 @@
 import type {
   Actor,
   Anchor,
+  Artifact,
   Ask,
   Comment,
   CommentWithTrees,
@@ -18,7 +19,6 @@ import { issueAsksQuery, issueCommentsKey, userStateQuery } from "../../api/quer
 import { useFailedRead } from "../../api/query-client";
 import { useReadAfterGap } from "../../api/read-after-gap";
 import { sameRead } from "../../api/read-purpose";
-import type { ShownArtifact } from "../../api/read-shapes";
 import { commentWritten } from "../../api/write-events";
 import { compareTimestamps } from "../../lib/timestamps";
 import { shownEvents } from "../activity/activity-model";
@@ -388,7 +388,7 @@ async function readIssueMarginComments(
 export function useMarginItems(
   owner: MarginOwner | undefined,
   tab: MarginTab,
-  visibleArtifact: ShownArtifact | undefined,
+  visibleArtifact: Artifact | undefined,
   markPlacements: ReadonlyMap<string, MarkPlacement>,
   blockPlacements: ReadonlyMap<string, MarkPlacement>,
   blockFilterId: string | undefined,

@@ -1,5 +1,4 @@
-import type { CreateAskInput } from "@legion/contracts";
-import type { MeV2 } from "@legion/contracts/dispatch-api-v2";
+import type { CreateAskInput, WhoamiAgent } from "@legion/contracts";
 import { type DispatchToolName, dispatchCommands } from "../dispatch-commands/table";
 import {
   type DispatchToolResult,
@@ -9,20 +8,17 @@ import {
 
 export const WHOAMI_NO_CUT = {
   kind: "agent",
-  person: "person@example.com",
+  owner: "person@example.com",
   service: null,
   session: "ses-1",
   project: null,
-  project_scope: null,
   scopes: ["person"],
   cut: null,
-  member_kind: "full",
   sign_in_required: false,
-  admin: false,
-} satisfies MeV2;
+} satisfies WhoamiAgent;
 
 export function asksWhoami(pathname: string): boolean {
-  return pathname.endsWith("/api/v2/me");
+  return pathname.endsWith("/api/v1/whoami");
 }
 
 function answeringWhoami(fetchImpl: typeof fetch): typeof fetch {

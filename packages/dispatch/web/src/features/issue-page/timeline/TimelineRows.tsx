@@ -38,7 +38,6 @@ import type { GanttPart } from "../plan-filter/GanttChart";
 import { iso, spanStyle } from "../plan-filter/GanttTimeMarks";
 import type { GanttAxis } from "../plan-filter/gantt-time";
 import { MINUTE } from "../plan-filter/gantt-time";
-import { RINGS } from "./milestone-sign";
 import type { TaskName } from "./task-names";
 import {
   type AgentsAtOnce,
@@ -77,7 +76,6 @@ import {
   inStatusSince,
   startedAt,
 } from "./timeline-children";
-import { OUTSIDE_WORDS } from "./timeline-outside";
 import { TIMELINE_WORDS } from "./timeline-words";
 
 export interface Frame {
@@ -110,8 +108,6 @@ export const ROLE_LOOK: Readonly<Record<TimelineRole, string>> = {
   test: `bg-page-statement ${pageTimelineRun}`,
 };
 
-export const OUTSIDE_LOOK = `bg-page-muted ${pageTimelineRun}`;
-
 export const STOPPED_LOOK: Readonly<Record<TimelineRole, string>> = {
   accept: "border-[1.5px] border-page-passed",
   implement: "border-[1.5px] border-page-question",
@@ -137,13 +133,19 @@ export const DOCUMENT_LOOK = pageTimelineDocument;
 
 export const CLOSED_LOOK = pageTimelineClosed;
 
+export const RINGS: Readonly<Record<TaskState, readonly [string, string]>> = {
+  done: ["done", "text-issue-ring-done"],
+  not_started: ["backlog", "text-issue-ring-idle"],
+  under_way: ["testing", "text-issue-ring-active"],
+};
+
 const CHILD_STATES: Readonly<Record<ChildGroup, TaskState>> = {
   finished: "done",
   moving: "under_way",
   waiting: "not_started",
 };
 
-export const FACTS = "block text-xs text-page-muted";
+const FACTS = "block text-xs text-page-muted";
 const QUIET_FACTS = "block text-xs text-page-quiet";
 const LINE = "flex min-w-0 text-xs text-page-muted";
 const QUIET_LINE = "flex min-w-0 text-xs text-page-quiet";
@@ -182,7 +184,7 @@ const MARK_LINE = {
   second: "top-[38px] max-[761px]:top-[22px]",
 } as const;
 
-export function outputName(output: TimelineOutput, frame: Frame): string {
+function outputName(output: TimelineOutput, frame: Frame): string {
   if (output.kind === "document") {
     const at = instant(output.at);
     return TIMELINE_WORDS.document(output.name, at === undefined ? undefined : frame.day(at));
@@ -447,7 +449,7 @@ function undatedWords(undated: Undated, names: ReadonlyMap<string, TaskName>): s
   }
 }
 
-export function RunMark({
+function RunMark({
   id,
   lane,
   look,
@@ -532,7 +534,7 @@ function runWords(run: TimelineRun, span: Span, frame: Frame): string {
   );
 }
 
-export function Folded<T>({
+function Folded<T>({
   children: line,
   items,
   more,
@@ -1066,22 +1068,18 @@ export type AgentsKnown = "all" | "at_least" | "none";
 export function agentsStrip(
   agents: AgentsAtOnce,
   frame: Frame,
-  known: AgentsKnown,
-  outside = false
+  known: AgentsKnown
 ): Pick<RowParts, "label" | "track"> {
   const most = Math.max(agents.most, 1);
   const atLeast = known === "at_least";
-  const name = outside ? OUTSIDE_WORDS.agents : TIMELINE_WORDS.agents;
-  // An outside agent's writes do not say whether it works now, so the strip then counts no one now.
-  const unknownNow = frame.closed || (outside && agents.open === 0);
   return {
     label: (
       <span data-timeline-agents="" {...pageChrome}>
-        <span className="block font-semibold">{name}</span>
+        <span className="block font-semibold">{TIMELINE_WORDS.agents}</span>
         <span className={FACTS}>
           {known === "none"
             ? TIMELINE_WORDS.agents_not_known
-            : unknownNow
+            : frame.closed
               ? TIMELINE_WORDS.agents_most(agents.most, atLeast)
               : TIMELINE_WORDS.agents_now(agents.open, agents.most, atLeast)}
         </span>
@@ -1092,19 +1090,12 @@ export function agentsStrip(
         aria-label={
           known === "none"
             ? TIMELINE_WORDS.agents_strip_not_known
-            : outside
-              ? OUTSIDE_WORDS.strip(
-                  agents.most,
-                  unknownNow ? undefined : agents.open,
-                  agents.hours > 0 ? hoursWords(agents.hours, atLeast) : undefined,
-                  atLeast
-                )
-              : TIMELINE_WORDS.agents_strip(
-                  agents.most,
-                  unknownNow ? undefined : agents.open,
-                  hoursWords(agents.hours, atLeast),
-                  atLeast
-                )
+            : TIMELINE_WORDS.agents_strip(
+                agents.most,
+                frame.closed ? undefined : agents.open,
+                hoursWords(agents.hours, atLeast),
+                atLeast
+              )
         }
         className="absolute inset-0 block [--strip:46px] max-[761px]:[--strip:34px]"
         role="img"
@@ -1113,14 +1104,14 @@ export function agentsStrip(
           const style = spanStyle(frame.axis, slice);
           if (style === undefined) return [];
           let below = 0;
-          return [...ROLES, "outside" as const].flatMap((role) => {
+          return ROLES.flatMap((role) => {
             const amount = slice.roles.get(role);
             if (amount === undefined) return [];
             const bottom = below;
             below += amount;
             return [
               <i
-                className={`absolute block ${role === "outside" ? OUTSIDE_LOOK : ROLE_LOOK[role]}`}
+                className={`absolute block ${ROLE_LOOK[role]}`}
                 key={`${slice.from} ${role}`}
                 style={{
                   ...style,

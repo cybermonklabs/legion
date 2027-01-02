@@ -15,8 +15,7 @@ const (
 	stateExpired = "expired"
 	stateRevoked = "revoked"
 
-	kindAgentSecret        = "agent_secret"
-	kindLauncherCredential = "launcher_credential"
+	kindAgentSecret = "agent_secret"
 )
 
 // PendingRow is a request in an approver's Inbox.

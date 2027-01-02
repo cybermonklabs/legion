@@ -4,8 +4,7 @@
 // It exits 2 for arguments or settings that it refuses, 1 where it cannot go on, and 0 at SIGTERM or an interrupt.
 //
 // It never waits for whoever reads its output. A parent that does not read it would else hold up the messages and the
-// end at SIGTERM. So a line is left out where a thousand lines wait, and the last ones have a second. A reader that has
-// gone away does not end the command either, as SIGPIPE would.
+// end at SIGTERM. So a line is left out where a thousand lines wait, and the last ones have a second.
 package main
 
 import (
@@ -17,9 +16,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/cmd/envoy-follow/follow"
@@ -48,7 +45,6 @@ Settings, from the environment:
 )
 
 func main() {
-	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := serviceboot.SignalContext(context.Background())
 	stdout, stderr := newLines(os.Stdout, clock.Real()), newLines(os.Stderr, clock.Real())
 	code := run(ctx, os.Args[1:], os.LookupEnv, stdout, stderr)
@@ -96,7 +92,7 @@ func settings(args []string, lookup func(string) (string, bool)) (s follow.Setti
 	if s.To == "" {
 		return s, nil, errors.New("--to is missing: it is the address at which the program takes its messages")
 	}
-	if err := errors.Join(follow.CheckTopics(s.Topics), follow.CheckAddress(s.To)); err != nil {
+	if err := follow.CheckAddress(s.To); err != nil {
 		return s, nil, err
 	}
 	urls, _ := lookup(serversSetting)

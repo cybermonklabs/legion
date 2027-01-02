@@ -7,10 +7,7 @@ go_library(
         "work.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/prioritystore/prioritytest",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/model",

@@ -669,15 +669,9 @@ func TestARefusalHandledAfterTheConfirmationEndsTheHandOvers(t *testing.T) {
 				return nil
 			})
 			release()
-			for refused := false; !refused; {
-				refused = errors.Is(testwait.Receive(t, "the client to handle the refusal", handled), natsgo.ErrPermissionViolation)
-			}
-			if !pass.running.wait(testwait.Context(t)) {
-				t.Fatal("the pass still asks NATS about its subscription after the refusal")
-			}
-			if said := logLines(logs.String(), `"msg":"role pass refused`); pass.stands.Load() || len(said) != 1 {
-				t.Fatalf("the pass has no work left, it stands: %t, and it logged the refusals %q; want the listener to say that it takes no hand-over", pass.stands.Load(), said)
-			}
+			testwait.Eventually(t, "the listener to say that it takes no hand-over", func() bool {
+				return !pass.stands.Load() && len(logLines(logs.String(), `"msg":"role pass refused`)) == 1
+			})
 		})
 	}
 }

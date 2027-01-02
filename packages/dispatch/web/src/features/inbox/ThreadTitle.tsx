@@ -1,14 +1,12 @@
 import type { MyReplyRow } from "@legion/contracts";
 import type { MouseEvent, ReactNode } from "react";
-import { UnreadDot } from "../../components/list/UnreadDot";
 import { isPlainClick } from "../../lib/plain-click";
-import { textMutedOnCanvas } from "../../theme/classes";
+import { textMutedOnCanvas, unreadDotBg } from "../../theme/classes";
 import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
-import { plainHeadlineText } from "../refs/markdown-engine";
 import { EditedMark } from "../refs/PostMarks";
-import { type PlainHeadlineReads, usePlainHeadline } from "../refs/plain-text";
+import { PlainText } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT } from "../refs/task-comments";
@@ -24,24 +22,6 @@ export function threadSubjectSource(thread: MyReplyRow): TextSource | undefined 
   );
 }
 
-export function useThreadLine(thread: MyReplyRow | undefined): {
-  line: string | undefined;
-  reads: PlainHeadlineReads;
-} {
-  const agent = useAgentText(thread?.deleted_at, thread?.deleted_by);
-  const deleted = thread === undefined ? null : postDeletion(thread);
-  const shown = deleted === null ? thread : undefined;
-  const { reads, text } = usePlainHeadline(shown?.subject_tree, shown?.subject, {
-    source: shown === undefined ? undefined : threadSubjectSource(shown),
-    surface: "inbox-thread-title",
-    taskComments: EMPTY_CUT,
-  });
-  return {
-    line: deleted === null ? plainHeadlineText(text) : deletedLineText(deleted, agent),
-    reads,
-  };
-}
-
 export function ThreadLine({
   children,
   thread,
@@ -49,12 +29,30 @@ export function ThreadLine({
   children: (line: string | undefined) => ReactNode;
   thread: MyReplyRow;
 }): ReactNode {
-  const { line, reads } = useThreadLine(thread);
+  const text = useAgentText(thread.deleted_at, thread.deleted_by);
+  const deleted = postDeletion(thread);
+  return deleted === null ? (
+    <PlainText
+      taskComments={EMPTY_CUT}
+      markdown={thread.subject}
+      source={threadSubjectSource(thread)}
+      surface="inbox-thread-title"
+      tree={thread.subject_tree}
+    >
+      {(_, label) => children(label)}
+    </PlainText>
+  ) : (
+    children(deletedLineText(deleted, text))
+  );
+}
+
+export function UnreadDot(): ReactNode {
   return (
-    <>
-      {reads}
-      {children(line)}
-    </>
+    <span
+      aria-label="Unread"
+      className={`size-2 shrink-0 rounded-full ${unreadDotBg}`}
+      role="img"
+    />
   );
 }
 

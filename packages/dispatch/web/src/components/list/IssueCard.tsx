@@ -82,7 +82,7 @@ export function IssueCard({
         </span>
       </Link>
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        {unread ? <UnreadDot title="Unread" /> : null}
+        {unread ? <UnreadDot /> : null}
         <PriorityControl
           disabled={issue.status === "done"}
           issueKey={issue.key}

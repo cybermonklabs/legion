@@ -189,7 +189,7 @@ func TestAQuestionThatEndsWithItsSecondIsNoAnswer(t *testing.T) {
 			if asked++; asked == 1 {
 				return "first", unavailable
 			}
-			later.Store(int64(LeaderAskLimit))
+			later.Store(int64(leaderAskLimit))
 			if err := ctx.Err(); err != nil {
 				t.Errorf("control: the context of the question ended: %v", err)
 			}

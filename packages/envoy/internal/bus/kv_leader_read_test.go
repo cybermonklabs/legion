@@ -19,11 +19,6 @@ import (
 func leaderReadBucket(t *testing.T, bucket string) (string, KeyValue) {
 	t.Helper()
 	uri := testnats.URL(t)
-	return uri, leaderReadBucketAt(t, uri, bucket)
-}
-
-func leaderReadBucketAt(t *testing.T, uri, bucket string) KeyValue {
-	t.Helper()
 	client, err := Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -38,7 +33,7 @@ func leaderReadBucketAt(t *testing.T, uri, bucket string) KeyValue {
 		t.Fatalf("create bucket %s: %v", bucket, err)
 	}
 	t.Cleanup(func() { _ = js.DeleteKeyValue(bucket) })
-	return kv
+	return uri, kv
 }
 
 func requestFor(t *testing.T, sub *nats.Subscription, stream string, wait time.Duration) *nats.Msg {

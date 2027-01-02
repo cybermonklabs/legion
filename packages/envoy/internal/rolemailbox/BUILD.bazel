@@ -17,6 +17,5 @@ go_test(
         ":rolemailbox",
         "//packages/envoy/internal/rolemailbox/rolemailboxtest",
         "//packages/envoy/internal/testwait",
-        "//packages/envoy/topology",
     ],
 )

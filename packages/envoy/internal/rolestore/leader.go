@@ -15,9 +15,8 @@ import (
 )
 
 const (
-	storeLimit       = 5 * time.Second
-	unavailableAfter = 500 * time.Millisecond
-	leaderTry        = unavailableAfter + bus.LeaderAskLimit + 250*time.Millisecond
+	storeLimit = 5 * time.Second
+	leaderTry  = storeLimit / 4
 )
 
 func atLeader[T any](ctx context.Context, ask func(context.Context) (T, error)) (T, error) {
@@ -61,34 +60,38 @@ func (c onConn) RequestWithContext(ctx context.Context, subject string, data []b
 	return bus.RequestConfirmedOnConn(ctx, c.conn, subject, data)
 }
 
-func streamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstream.StreamInfo, error) {
-	info, err := askStreamInfo(ctx, conn, stream)
+func streamInfo(ctx context.Context, conn *nats.Conn, stream, subjects string) (jetstream.StreamInfo, error) {
+	info, err := askStreamInfo(ctx, conn, stream, subjects)
 	eventline.APIError("streamInfo", "STREAM.INFO", err)
 	return info, err
 }
 
-func askStreamInfo(ctx context.Context, conn *nats.Conn, stream string) (jetstream.StreamInfo, error) {
+func askStreamInfo(ctx context.Context, conn *nats.Conn, stream, subjects string) (jetstream.StreamInfo, error) {
+	request, err := json.Marshal(struct {
+		Subjects string `json:"subjects_filter,omitempty"`
+	}{subjects})
+	if err != nil {
+		return jetstream.StreamInfo{}, err
+	}
 	info, err := atLeader(ctx, func(ctx context.Context) (jetstream.StreamInfo, error) {
-		return bus.AskTwice(func() (jetstream.StreamInfo, error) {
-			reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, nil)
-			if err != nil {
-				return jetstream.StreamInfo{}, err
-			}
-			var answer struct {
-				jetstream.StreamInfo
-				Error *jetstream.APIError `json:"error"`
-			}
-			if err := json.Unmarshal(reply.Data, &answer); err != nil {
-				return jetstream.StreamInfo{}, err
-			}
-			if answer.Error != nil {
-				return jetstream.StreamInfo{}, answer.Error
-			}
-			if err := bus.RefuseOtherStream(stream, answer.Config.Name); err != nil {
-				return jetstream.StreamInfo{}, err
-			}
-			return answer.StreamInfo, bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas)
-		})
+		reply, err := onConn{conn}.RequestWithContext(ctx, "$JS.API.STREAM.INFO."+stream, request)
+		if err != nil {
+			return jetstream.StreamInfo{}, err
+		}
+		var answer struct {
+			jetstream.StreamInfo
+			Error *jetstream.APIError `json:"error"`
+		}
+		if err := json.Unmarshal(reply.Data, &answer); err != nil {
+			return jetstream.StreamInfo{}, err
+		}
+		if answer.Error != nil {
+			return jetstream.StreamInfo{}, answer.Error
+		}
+		if err := bus.RefuseOtherStream(stream, answer.Config.Name); err != nil {
+			return jetstream.StreamInfo{}, err
+		}
+		return answer.StreamInfo, bus.AnsweredByLeader(answer.Cluster, answer.Config.Replicas)
 	})
 	if err != nil {
 		return jetstream.StreamInfo{}, fmt.Errorf("read stream %s: %w", stream, err)

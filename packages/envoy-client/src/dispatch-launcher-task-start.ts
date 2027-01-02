@@ -10,7 +10,6 @@ import {
 import { parseV2Error } from "./dispatch-launcher-send";
 
 const TASK_START_BASE_DELAY_MS = 1_000;
-const TASK_START_MAX_DELAY_MS = 10_000;
 const TASK_START_TIMEOUT_MS = 90_000;
 
 export interface PendingLaunch {
@@ -138,10 +137,7 @@ export async function authenticatedTaskStart(
       if (ac.signal.aborted) return timedOut();
 
       if (attempt_i > 0) {
-        const delay = Math.min(
-          TASK_START_BASE_DELAY_MS * 2 ** (attempt_i - 1),
-          TASK_START_MAX_DELAY_MS
-        );
+        const delay = TASK_START_BASE_DELAY_MS * 2 ** (attempt_i - 1);
         try {
           await raceAbort(sleepFn(delay), ac.signal);
         } catch (e) {

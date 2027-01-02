@@ -1,7 +1,6 @@
-import { Icon } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
-import { dsGhostControl } from "../../components/design-controls";
+import { dsGhostControl, OrderIcon } from "../../components/design-controls";
 import { pageQuietText } from "../../theme/shell-classes";
 import { THREAD_ORDER_LABELS, type ThreadOrder } from "./thread-order";
 
@@ -29,7 +28,7 @@ export function RepliesHead({
           onClick={() => onOrderChange(order === "oldest" ? "newest" : "oldest")}
           type="button"
         >
-          <Icon name="order" />
+          <OrderIcon />
           {THREAD_ORDER_LABELS[order]}
         </button>
       )}

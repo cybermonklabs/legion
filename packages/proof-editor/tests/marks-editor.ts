@@ -78,10 +78,6 @@ export function typeText(
   if (!handled) view.dispatch(deflt());
 }
 
-export function words(handle: ProofEditorHandle): string {
-  return handle.getMarkdown().replace(/<\/?span[^>]*>/g, "");
-}
-
 export interface MarksEditor {
   readonly handle: ProofEditorHandle;
   readonly view: EditorView;

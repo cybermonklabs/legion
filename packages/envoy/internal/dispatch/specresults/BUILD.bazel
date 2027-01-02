@@ -7,10 +7,7 @@ go_library(
         "specresults.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/specresults",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheroauth",
         "//packages/envoy/dispatchbody/lineending",

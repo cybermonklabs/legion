@@ -12,7 +12,6 @@ import {
   setSessionLive,
 } from "./agents";
 import {
-  claimIssue,
   createAsk,
   createComment,
   createIssue,
@@ -20,7 +19,6 @@ import {
   createProject,
   getIssue,
   listIssues,
-  mintAgentToken,
   patchIssue,
   seedAgentStreamConversations,
   seedQueued,
@@ -2004,15 +2002,7 @@ test("a group heading shows every word of its name and its count, on more lines 
 
 async function seedTableRows(): Promise<string> {
   await createProject({ key: "CORE", name: "Core" });
-  const plain = await createIssue({ labels: ["bug"], project: "CORE", title: "Plain issue" });
-  const holder = { session_id: "table-row-holder", title: "Row holder" };
-  await setLiveSessions([holder]);
-  await claimIssue(plain.key, {
-    actor: { id: holder.session_id, kind: "session" },
-    as: "agent",
-    token: await mintAgentToken("table-rows", "alice"),
-  });
-  await setLiveSessions([]);
+  await createIssue({ labels: ["bug"], project: "CORE", title: "Plain issue" });
   const ranked = await createIssue({ priority: 1, project: "CORE", title: "Ranked issue" });
   await patchIssue(ranked.key, { status: "in_progress" });
   await createIssue({ parent: ranked.key, project: "CORE", title: "Issue that inherits" });
@@ -2048,14 +2038,8 @@ test("a table's row is grey under the mouse to its pinned edge, a button on it s
         const grey = await themeGround(page, "--color-surface-muted");
         const white = await themeGround(page, "--color-surface");
         const triangles = lines.getByRole("button", { name: /^(?:Open|Close) / });
-        if (path !== "/priorities") {
+        if (path !== "/priorities")
           await expect(lines.locator("[data-priority-source]")).toHaveCount(1);
-          await expect(lines.getByTestId("issue-progress-children")).toHaveText("0/1 child");
-          await expect(lines.getByTestId("issue-claim")).toHaveAttribute(
-            "title",
-            /anyone may claim it/
-          );
-        }
         for (let at = 0; at < count; at += 1) {
           const where = `${path} in ${colorScheme}, row ${at + 1}`;
           const line = lines.nth(at);

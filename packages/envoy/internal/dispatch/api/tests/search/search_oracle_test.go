@@ -204,7 +204,7 @@ func searchResultsEmbedder() *apitest.FakeEmbedder {
 
 func searchResultsFilled(t testing.TB) storetest.Filled {
 	t.Helper()
-	testserver.RequireEagerUser(t, searchResultsUsers)
+	requireEagerUser(t, searchResultsUsers)
 	return storetest.Filled{Key: "R3's corpus (writeSearchResultsCorpus)", Fill: func(_ context.Context, database *store.Store) error {
 		writeSearchResultsCorpus(t, database, searchResultsEmbedder())
 		return nil

@@ -23,8 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-const methodInStoredReportDigests = http.MethodPut
-
 func reportSubmissionDigest(r *http.Request) ([]byte, error) {
 	raw := core.V2BodyBytes(r)
 	contentType := strings.TrimSpace(r.Header.Get("Content-Type"))
@@ -33,7 +31,7 @@ func reportSubmissionDigest(r *http.Request) ([]byte, error) {
 		contentType = mime.FormatMediaType(mediaType, parameters)
 	}
 	fields, err := json.Marshal([]any{
-		methodInStoredReportDigests, r.PathValue("key"), r.PathValue("run"), r.URL.Query().Encode(), contentType, r.Header.Values(contracts.GoingRunHeader),
+		r.Method, r.PathValue("key"), r.PathValue("run"), r.URL.Query().Encode(), contentType, r.Header.Values(contracts.GoingRunHeader),
 	})
 	if err != nil {
 		return nil, err

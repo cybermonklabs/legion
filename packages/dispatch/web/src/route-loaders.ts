@@ -23,10 +23,6 @@ export const ROUTE_LOADERS = {
     import("./features/priorities/PrioritiesPage").then((module) => module.PrioritiesPage),
   priority: () =>
     import("./features/priorities/PriorityPage").then((module) => module.PriorityPage),
-  "priority-issues": () =>
-    import("./features/priority-issues/PriorityIssuesPage").then(
-      (module) => module.PriorityIssuesPage
-    ),
   project: () => import("./features/project/ProjectPage").then((module) => module.ProjectPage),
   "project-document": () =>
     import("./features/document/DocumentPage").then((module) => module.DocumentPage),
@@ -44,7 +40,6 @@ export function preloadableLazy(load: () => Promise<RouteComponent>): Preloadabl
   let loaded: RouteComponent | undefined;
   const preload = (): Promise<RouteComponent> => {
     if (loading === undefined) {
-      // arch: sends id=web-shell in="Dispatch web page" to="Dispatch server" via="HTTP or HTTPS" crosses="Application HTML and front-end assets" direction="two-way"
       loading = load();
       loading.then(
         (page) => {

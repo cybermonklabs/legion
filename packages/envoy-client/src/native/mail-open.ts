@@ -11,14 +11,6 @@ export type * from "./host";
 export type { TakeOrder } from "./mail-agent-stream";
 export type { PathNeed, SignedIn, SignIn } from "./mail-connection";
 export type { Ended, RoleHolder, SessionMail } from "./mail-options";
-export type {
-  GivenUpSend,
-  SendAnswer,
-  SendEnd,
-  SendRequest,
-  SendTarget,
-  SessionSends,
-} from "./own-sends";
 
 export interface SessionMailOpening {
   readonly session: string;
@@ -57,7 +49,6 @@ export function openSessionMail({ start, ...options }: SessionMailOpening): Sess
   links.start(mail);
   return {
     ready: mail.ready,
-    sends: links.sends,
     change: (changes) => mail.change(changes),
     status: () => mail.status(),
     close: (withinMs) => mail.close(withinMs),

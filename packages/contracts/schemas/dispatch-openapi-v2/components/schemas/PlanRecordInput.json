@@ -74,9 +74,6 @@
         "null"
       ]
     },
-    "tasks_from_document": {
-      "type": "boolean"
-    },
     "transfers": {
       "items": {
         "$ref": "#/components/schemas/PlanTaskTransfer"

@@ -97,7 +97,6 @@ const KEPT_HOLD: Shape<KeptHold> = shape.record({
               anchorBlock: shape.nullable(shape.string),
               head: YJS_POSITION,
               headBlock: shape.nullable(shape.string),
-              leaf: shape.optional(shape.string),
               type: shape.string,
             }),
           })

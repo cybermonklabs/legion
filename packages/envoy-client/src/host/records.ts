@@ -196,7 +196,6 @@ export interface FollowLists {
   readonly asked?: readonly string[] | undefined;
   readonly unfollowed?: readonly string[] | undefined;
   readonly unreleasedShortKeys?: readonly string[] | undefined;
-  readonly unnamed?: readonly string[] | undefined;
 }
 export type FollowPayload = { readonly native?: NativeSessionPayload | undefined } & (
   | (FollowLists & {
@@ -226,7 +225,6 @@ export type Debt =
             readonly messageId: string;
             readonly project: string;
             readonly storedAt: number;
-            readonly wasNamed?: boolean | undefined;
           }
         | undefined;
     }
@@ -728,7 +726,6 @@ const FollowListsSchema = /* @__PURE__ */ lazySchema("FollowListsSchema", () =>
       asked: z.array(text).optional(),
       unfollowed: z.array(text).optional(),
       unreleasedShortKeys: z.array(text).optional(),
-      unnamed: z.array(text).optional(),
     })
     .passthrough()
 );
@@ -778,13 +775,7 @@ const DebtSchema = /* @__PURE__ */ lazySchema("DebtSchema", () =>
         subject: text,
         raw: text,
         handledElsewhere: z
-          .object({
-            from: text.optional(),
-            messageId: text,
-            project: z.string(),
-            storedAt: time,
-            wasNamed: z.boolean().optional(),
-          })
+          .object({ from: text.optional(), messageId: text, project: z.string(), storedAt: time })
           .optional(),
       })
       .passthrough(),

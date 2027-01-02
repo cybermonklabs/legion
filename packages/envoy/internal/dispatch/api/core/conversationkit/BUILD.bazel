@@ -10,7 +10,6 @@ go_library(
         "ask_rewrite_stream.go",
         "ask_uses.go",
         "asks.go",
-        "bridge_access_testhooks.go",
         "bridge_checks_testhooks.go",
         "bridge_conversations_testhooks.go",
         "bridge_delivery_testhooks.go",
@@ -65,10 +64,7 @@ go_library(
         "write_recipients.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/agentloop",
         "//packages/envoy/dispatchbody/lineending",

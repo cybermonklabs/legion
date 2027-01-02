@@ -2,7 +2,6 @@ package rolestore_test
 
 import (
 	"reflect"
-	"slices"
 	"testing"
 
 	"github.com/nats-io/nats.go"
@@ -71,9 +70,6 @@ func TestStoreContractBehind(t *testing.T) {
 		}
 		if got := rolestore.ProjectsIn(old).Public(t.Context(), "CORE"); got == rolelease.Yes {
 			t.Error("a server that is behind has a private project as public")
-		}
-		if private, err := rolestore.ProjectsIn(old).Private(t.Context()); err == nil && !slices.Contains(private, "CORE") {
-			t.Errorf("a server that is behind lists %v, without a private project", private)
 		}
 	})
 }

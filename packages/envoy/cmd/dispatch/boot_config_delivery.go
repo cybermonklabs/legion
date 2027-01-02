@@ -3,36 +3,42 @@ package main
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchsettings"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/brokertokens"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotbuild"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	mergecancel "github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 )
 
 type deliveryBootConfig struct {
-	ClosePullRequests           bool
-	MergeWindowRepos            []string
-	MergeWindowWorkerURL        string
-	MergeWindowContentsTokens   githubapp.RepositoryTokenSource
-	MergeWindowQueueCaps        mergewindow.QueueCaps
-	MergeWindowCIGate           []string
-	MergeBotModes               mergebot.Modes
-	MergeBotMainFailureDocument string
-	MergeBotGroupSizes          mergebot.GroupSizes
-	MergeBotStacks              mergebot.Stacks
-	MergeBotProfiles            brokertokens.MergeBotProfiles
-	MergeBotBroker              brokertokens.Config
-	MergeBotNewStagingTester    string
-	MergeBotBuildTester         *mergebotbuild.Loaded
-	DeliveryReconcileInterval   time.Duration
-	ParentPullRequestReadEvery  time.Duration
+	ClosePullRequests              bool
+	MergeWindowRepos               []string
+	MergeWindowWorkerURL           string
+	MergeWindowContentsTokens      githubapp.RepositoryTokenSource
+	MergeWindowQueueCaps           mergewindow.QueueCaps
+	MergeWindowRunningHolderLimits mergewindow.RunningHolderLimits
+	MergeWindowCIGate              []string
+	MergeBotModes                  mergebot.Modes
+	MergeBotMainFailureDocument    string
+	MergeBotGroupSizes             mergebot.GroupSizes
+	MergeBotStacks                 mergebot.Stacks
+	MergeBotProfiles               brokertokens.MergeBotProfiles
+	MergeBotBroker                 brokertokens.Config
+	MergeGroupCancels              []mergecancel.Entry
+	CancelApp                      *auth.AppConfig
+	MergeBotNewStagingTester       string
+	MergeBotBuildTester            *mergebotbuild.Loaded
+	DeliveryReconcileInterval      time.Duration
+	ParentPullRequestReadEvery     time.Duration
 }
 
 func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
@@ -48,6 +54,12 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 		err = mergeWindowQueueCapsWithoutRepos(env)
 	}
 	problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
+	if mergeWindowReposValid {
+		boot.MergeWindowRunningHolderLimits, err = mergeWindowRunningHolderLimits(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeWindowRunningHolderLimitsWithoutRepos(env)
+	}
+	problems.invalid("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS", err)
 	if mergeWindowReposValid {
 		boot.MergeBotModes, err = mergeBotModes(env, boot.MergeWindowRepos)
 	} else {
@@ -101,6 +113,9 @@ func collectBootDeliveryFeatures(env settingValues, boot bootConfig, problems *s
 	}
 	problems.invalid("DISPATCH_MERGE_WINDOW_CI_GATE", err)
 	boot.MergeBotBroker = mergeBotBroker(env, problems)
+	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
+	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
+	boot.CancelApp = cancelApp(env, boot.MergeGroupCancels, problems)
 	if !mergeWindowReposValid && boot.NATSDisabled && !problems.stop() {
 		collectMergeWindowMembership(env, nil, problems)
 	}
@@ -149,6 +164,21 @@ func mergeWindowQueueCaps(env settingValues, repos []string) (mergewindow.QueueC
 func mergeWindowQueueCapsWithoutRepos(env settingValues) error {
 	if err := mergewindow.CheckQueueCaps(env.get("DISPATCH_MERGE_WINDOW_QUEUE_CAPS")); err != nil {
 		return fmt.Errorf("DISPATCH_MERGE_WINDOW_QUEUE_CAPS: %w", err)
+	}
+	return nil
+}
+
+func mergeWindowRunningHolderLimits(env settingValues, repos []string) (mergewindow.RunningHolderLimits, error) {
+	limits, err := mergewindow.ParseRunningHolderLimits(env.get("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS"), repos)
+	if err != nil {
+		return nil, fmt.Errorf("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: %w", err)
+	}
+	return limits, nil
+}
+
+func mergeWindowRunningHolderLimitsWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckRunningHolderLimits(env.get("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS: %w", err)
 	}
 	return nil
 }
@@ -222,4 +252,74 @@ func mergeWindowWorkerURL(env settingValues, repos []string) (string, error) {
 		return "", nil
 	}
 	return httpURLSetting("DISPATCH_MERGE_WINDOW_WORKER_URL", "the merge window's conflict worker", raw)
+}
+
+var workflowFile = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.-]{0,250}\.ya?ml$`)
+
+func mergeGroupCancels(env settingValues, natsDisabled bool) ([]mergecancel.Entry, error) {
+	raw := strings.TrimSpace(env.get("DISPATCH_MERGE_GROUP_CANCELS"))
+	if raw == "" {
+		return nil, nil
+	}
+	if natsDisabled {
+		return nil, errors.New("DISPATCH_MERGE_GROUP_CANCELS requires NATS; unset DISPATCH_NATS_DISABLED")
+	}
+	var cancels []mergecancel.Entry
+	seen := map[mergecancel.Entry]bool{}
+	for _, value := range strings.Split(raw, ",") {
+		entry := strings.TrimSpace(value)
+		owner, rest, _ := strings.Cut(entry, "/")
+		name, workflow, ok := strings.Cut(rest, "/")
+		if !ok {
+			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: entry %q: must be owner/name/workflow file, such as acme/widgets/ci.yaml", entry)
+		}
+		repo := strings.ToLower(owner + "/" + name)
+		if err := dispatchsettings.CheckRepo(repo); err != nil {
+			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: repository %q: %w", owner+"/"+name, err)
+		}
+		if !workflowFile.MatchString(workflow) {
+			return nil, fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS: workflow %q of entry %q: must be a workflow's file name ending .yaml or .yml, with no directory", workflow, entry)
+		}
+		parsed := mergecancel.Entry{Repo: repo, Workflow: workflow}
+		if !seen[parsed] {
+			cancels = append(cancels, parsed)
+			seen[parsed] = true
+		}
+	}
+	return cancels, nil
+}
+
+var cancelAppSettings = []string{"DISPATCH_CANCEL_APP_CLIENT_ID", "DISPATCH_CANCEL_APP_ID", "DISPATCH_CANCEL_APP_PEM_B64"}
+
+func cancelApp(env settingValues, cancels []mergecancel.Entry, problems *settingProblems) *auth.AppConfig {
+	var unset []string
+	for _, name := range cancelAppSettings {
+		if strings.TrimSpace(env.get(name)) == "" {
+			unset = append(unset, name)
+		}
+	}
+	switch {
+	case len(unset) == len(cancelAppSettings) && len(cancels) == 0:
+		return nil
+	case len(unset) == len(cancelAppSettings):
+		problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", fmt.Errorf("DISPATCH_MERGE_GROUP_CANCELS needs the merge-group cancel's own App: set %s", strings.Join(cancelAppSettings, ", ")))
+		return nil
+	case len(unset) > 0:
+		err := fmt.Errorf("the merge-group cancel's App is set only in part: set %s too, or unset every DISPATCH_CANCEL_APP_* setting", strings.Join(unset, " and "))
+		for _, name := range unset {
+			problems.invalid(name, err)
+		}
+	}
+	id, _, idErr := integerSetting(env, "DISPATCH_CANCEL_APP_ID")
+	problems.invalid("DISPATCH_CANCEL_APP_ID", idErr)
+	var pem string
+	var pemErr error
+	if raw := env.get("DISPATCH_CANCEL_APP_PEM_B64"); strings.TrimSpace(raw) != "" {
+		pem, pemErr = auth.AppKey("DISPATCH_CANCEL_APP_PEM_B64", raw)
+		problems.invalid("DISPATCH_CANCEL_APP_PEM_B64", pemErr)
+	}
+	if len(unset) > 0 || idErr != nil || pemErr != nil {
+		return nil
+	}
+	return &auth.AppConfig{ID: id, ClientID: strings.TrimSpace(env.get("DISPATCH_CANCEL_APP_CLIENT_ID")), PEM: pem}
 }

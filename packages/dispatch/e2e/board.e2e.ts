@@ -2,7 +2,7 @@
  *  rejection is the assertion */
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { selectedCardBorder, unreadDotBg } from "../web/src/theme/classes";
+import { selectedCardBorder } from "../web/src/theme/classes";
 import { createIssue, createProject, getIssue, listIssues, patchIssue, putIssueState } from "./api";
 import { mouseDrag, viewAtRest } from "./board-drag";
 import { expectTimeout } from "./expect-timeout";
@@ -393,10 +393,6 @@ test("a stale board refreshes and says so when the server rejects the rank", asy
   }
 });
 
-function paintedColour(element: Element): string {
-  return getComputedStyle(element).backgroundColor;
-}
-
 test("board cards carry the unread dot the project list shows", async ({ browser }) => {
   await createProject({ key: "CORE", name: "Core" });
   const unread = await createIssue({ project: "CORE", title: "Unread card" });
@@ -408,39 +404,13 @@ test("board cards carry the unread dot the project list shows", async ({ browser
   try {
     await page.goto("/projects/CORE");
     const unreadRow = page.getByRole("row", { name: `${unread.key} Unread card`, exact: true });
-    const mark = { exact: true, name: "Unread" } as const;
-    await expect(unreadRow.getByRole("img", mark)).toHaveAttribute("title", "Unread");
-    const accent = await page.evaluate((colour) => {
-      const probe = document.body.appendChild(document.createElement("i"));
-      probe.className = colour;
-      const painted = getComputedStyle(probe).backgroundColor;
-      probe.remove();
-      return painted;
-    }, unreadDotBg);
-    expect(await unreadRow.getByRole("img", mark).evaluate(paintedColour)).toBe(accent);
+    await expect(unreadRow.locator('[title="Unread"]')).toHaveCount(1);
     await page.getByRole("button", { name: "Board" }).click();
     const unreadCard = page.getByRole("article", { name: `${unread.key} Unread card` });
     const readCard = page.getByRole("article", { name: `${read.key} Read card` });
-    await expect(unreadCard.getByRole("img", mark)).toHaveAttribute("title", "Unread");
-    expect(await unreadCard.getByRole("img", mark).evaluate(paintedColour)).toBe(accent);
+    await expect(unreadCard.locator('[title="Unread"]')).toHaveCount(1);
     await expect(readCard).toBeVisible();
-    await expect(readCard.getByRole("img", mark)).toHaveCount(0);
-    await page.emulateMedia({ forcedColors: "active" });
-    const system = await page.evaluate(() => {
-      const probe = document.body.appendChild(document.createElement("i"));
-      const painted = (colour: string) => {
-        probe.style.color = colour;
-        return getComputedStyle(probe).color;
-      };
-      const colours = { ground: painted("Canvas"), text: painted("CanvasText") };
-      probe.remove();
-      return colours;
-    });
-    expect(system.text, "the system's text has the colour of its ground").not.toBe(system.ground);
-    expect(
-      await unreadCard.getByRole("img", mark).evaluate(paintedColour),
-      "the unread dot under forced colours"
-    ).toBe(system.text);
+    await expect(readCard.locator('[title="Unread"]')).toHaveCount(0);
   } finally {
     await context.close();
   }

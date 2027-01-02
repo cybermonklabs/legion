@@ -75,7 +75,7 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 	t.Parallel()
 	dispatch := recordedListener(t, "roles-and-sessions.json")
 
-	if rows, err := dispatch.Sessions(t.Context()); err != nil || rows == nil || len(rows) != 0 {
+	if rows, _, err := dispatch.Sessions(t.Context()); err != nil || rows == nil || len(rows) != 0 {
 		t.Fatalf("Dispatch's sessions of a listener that holds none = %+v, %v, want an empty list", rows, err)
 	}
 
@@ -99,7 +99,7 @@ func TestTheListenersClientsReadItsRoleAndSessionAnswers(t *testing.T) {
 
 	t.Run("one live and one unresponsive session", func(t *testing.T) {
 		want := []string{"ses_live live", "ses_stalled unresponsive"}
-		rows, err := dispatch.Sessions(t.Context())
+		rows, _, err := dispatch.Sessions(t.Context())
 		if got := sessionStates(rows); err != nil || !slices.Equal(got, want) {
 			t.Errorf("Dispatch: %q, %v, want %q", got, err, want)
 		}
@@ -121,7 +121,7 @@ func sessionStates(rows []Session) []string {
 
 func TestTheListenersClientsReadItsRefillingLists(t *testing.T) {
 	t.Parallel()
-	_, err := recordedListener(t, "refilling-lists.json").Sessions(t.Context())
+	_, _, err := recordedListener(t, "refilling-lists.json").Sessions(t.Context())
 	var refilling *RefillingError
 	if !errors.As(err, &refilling) || refilling.RetryAfter != "5" {
 		t.Errorf("Dispatch's Sessions = %v, want a *RefillingError with Retry-After 5", err)

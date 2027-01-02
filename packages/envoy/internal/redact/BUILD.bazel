@@ -8,10 +8,7 @@ go_library(
         "url.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/redact",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/tlsalert",

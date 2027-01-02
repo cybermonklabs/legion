@@ -160,6 +160,7 @@ type startupState struct {
 	countStops         []stopStep
 	waitPush           func()
 	waitKeepWarm       func()
+	waitCancel         func()
 	waitMergeReads     func()
 	waitMergeBot       func()
 	upkeepStopped      <-chan struct{}
@@ -186,6 +187,7 @@ type startupWakes struct {
 	schema                                            <-chan struct{}
 	windowRefresh                                     <-chan struct{}
 	mergeWindow                                       []<-chan struct{}
+	mergeGroupCancel                                  <-chan struct{}
 	deployFanOut                                      <-chan struct{}
 	textVersionsEvents, textVersionsReleased          <-chan struct{}
 	pushEvents, pushReleased                          <-chan struct{}
@@ -196,5 +198,4 @@ type startupWakes struct {
 	announcerMembership, announcerAnnounced           <-chan struct{}
 	privateProjects, eventStore                       <-chan struct{}
 	keptCounts                                        <-chan struct{}
-	itemClaimMarks                                    <-chan struct{}
 }

@@ -257,7 +257,8 @@ type Options struct {
 	DPoPKey *ecdsa.PrivateKey
 }
 
-// Server is the broker's HTTP CONNECT proxy port, authenticated by a live grant's password.
+// Server is the broker's proxy port: one HTTP CONNECT proxy whose password is a placeholder of a
+// live grant.
 type Server struct {
 	grants GrantSource
 	hold   *hold.Gate
@@ -546,8 +547,6 @@ func (s *Server) Serve(ln net.Listener) error {
 			_ = s.inner.Serve(s.innerLn)
 		}()
 	})
-	// arch: receives id=agent-broker-access at="Secrets broker"
-	// arch: receives id=dispatch-broker-github at="Secrets broker"
 	return s.outer.Serve(ln)
 }
 

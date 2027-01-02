@@ -5,6 +5,8 @@ import { act, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { colorRoles, rolesReadIn } from "../../checks";
 import {
+  AlertDialog,
+  AlertDialogTrigger,
   Button,
   ButtonLink,
   Checkbox,
@@ -39,6 +41,8 @@ import {
   MenuRadioGroup,
   MenuRadioItem,
   MenuSeparator,
+  MenuSub,
+  MenuSubTrigger,
   MenuTrigger,
   PaletteScope,
   PickerTrigger,
@@ -198,6 +202,9 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
             <MenuRadioItem value="new">Newest</MenuRadioItem>
           </MenuRadioGroup>
         </MenuGroup>
+        <MenuSub>
+          <MenuSubTrigger>Move to</MenuSubTrigger>
+        </MenuSub>
       </MenuPopup>
     </Menu>,
   ],
@@ -220,6 +227,12 @@ const CONTROLS: readonly (readonly [name: string, controls: ReactNode])[] = [
         <DialogClose>Close</DialogClose>
       </DialogPopup>
     </Dialog>,
+  ],
+  [
+    "AlertDialog",
+    <AlertDialog key="alert">
+      <AlertDialogTrigger>Remove</AlertDialogTrigger>
+    </AlertDialog>,
   ],
   [
     "EarlyDialogPopup",
@@ -281,6 +294,9 @@ test("a trigger the caller draws carries no mark of its own", () => {
       <Dialog>
         <DialogTrigger render={<button type="button">Rename</button>} />
       </Dialog>
+      <AlertDialog>
+        <AlertDialogTrigger render={<button type="button">Remove</button>} />
+      </AlertDialog>
       <Dialog defaultOpen>
         <DialogPopup aria-label="New name">
           <DialogClose render={<button type="button">Close</button>} />
@@ -288,7 +304,7 @@ test("a trigger the caller draws carries no mark of its own", () => {
       </Dialog>
     </PaletteScope>
   );
-  for (const name of ["Actions", "Edit", "Order", "Rename", "Close"]) {
+  for (const name of ["Actions", "Edit", "Order", "Rename", "Remove", "Close"]) {
     const trigger =
       document.querySelector(`button[aria-label="${name}"]`) ?? screen.getByText(name);
     expect(trigger.hasAttribute("data-palette")).toBe(false);

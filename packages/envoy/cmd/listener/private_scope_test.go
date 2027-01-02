@@ -28,12 +28,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// listedCopy is a list that never grows old: nothing reads it again, and a row that waits for a parallel
-// slot can start later than privateProjectsStale after its table was built.
 func listedCopy(projects ...string) *privateProjects {
-	at := time.Now()
 	copied := newPrivateProjects(nil, logging.New("test"))
-	copied.now = func() time.Time { return at }
 	copied.recordRead(projects, "", copied.now())
 	return copied
 }
@@ -1126,7 +1122,7 @@ func TestARecordIsJudgedByTheListOfPrivateProjectsAtEachLook(t *testing.T) {
 	record := session.KnownSession{SessionID: "ses_judged_at_each_look", Principal: principal, PrincipalRecorded: true,
 		Scope: session.NewKnownScope(principal, session.TokenProjects{Named: []string{"INFRA"}}).WithCredential(true)}
 	private := listedCopy()
-	restored := (&listenerDeps{privateProjects: private}).restoredTopics([]string{infra, priv}, session.KnownSession{})
+	restored := (&listenerDeps{privateProjects: private}).restoredTopics(record.SessionID, []string{infra, priv}, session.KnownSession{}, nil, nil)
 	for _, look := range []struct {
 		private, want []string
 	}{

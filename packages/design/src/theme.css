@@ -11,7 +11,6 @@
   --layer-rail-overlap: 1;
   --layer-document-line: 14;
   --layer-page-bar: 15;
-  --layer-over-page: 50;
   --layer-notice-under-list: 290;
   --layer-popup: 400;
   --layer-modal: 500;
@@ -55,7 +54,6 @@
   --container-card-head-snooze-word: 40rem;
   --container-card-head-snooze-date: 36rem;
   --container-card-head-tight: 37rem;
-  --container-card-head-mute: 32.25rem;
 }
 
 @theme {

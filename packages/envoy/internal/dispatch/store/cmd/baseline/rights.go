@@ -35,12 +35,6 @@ func (r right) String() string {
 	return text
 }
 
-func (held rights) hold(r right) bool {
-	withOption := r
-	withOption.grantable = true
-	return held[r] || held[withOption]
-}
-
 func rolesMadeBy(baseline pgmigrate.Migration, declared []guard) []string {
 	var roles []string
 	for _, g := range declared {
@@ -118,14 +112,14 @@ func compareRights(ctx context.Context, log io.Writer, files, made string, basel
 	type holder struct{ grantee, relation string }
 	tooMany, tooFew := map[holder][]string{}, map[holder][]string{}
 	for r := range ofBaseline {
-		if !ofFiles.hold(r) {
+		if !ofFiles[r] {
 			of := holder{r.grantee, r.relation}
 			tooMany[of] = append(tooMany[of], r.String())
 		}
 	}
 	for r := range ofFiles {
 		byDefault := r.column == "" && !r.grantable && slices.Contains(opened, r.grantee)
-		if !ofBaseline.hold(r) && !byDefault {
+		if !ofBaseline[r] && !byDefault {
 			of := holder{r.grantee, r.relation}
 			tooFew[of] = append(tooFew[of], r.String())
 		}

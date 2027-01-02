@@ -189,8 +189,8 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 		return core.IssueWriteRead{}, core.Errorf(apicode.InvalidIssue, "refuse_open_foreign_children goes only with status retro or done")
 	}
 	if input.Route != nil && *input.Route != "" {
-		if _, err := core.WrittenRoute(*input.Route, apicode.RouteInvalid, "invalid route"); err != nil {
-			return core.IssueWriteRead{}, err
+		if _, err := model.ParseRoute(*input.Route); err != nil {
+			return core.IssueWriteRead{}, core.Errorf(apicode.RouteInvalid, "invalid route")
 		}
 	}
 	if input.Labels != nil && input.LabelsAdd != nil {
@@ -217,10 +217,7 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 	if read.Priority, read.PriorityProvided, err = parseIssuePriority(input.Priority); err != nil {
 		return core.IssueWriteRead{}, err
 	}
-	if read.Assignee, read.AssigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee, func() (string, error) {
-		project, _, err := core.IssueProject(ctx, q, call.Key)
-		return project, err
-	}); err != nil {
+	if read.Assignee, read.AssigneeProvided, err = parseIssueAssignee(ctx, q, input.Assignee, call.Key); err != nil {
 		return core.IssueWriteRead{}, err
 	}
 	if read.Parent, read.ParentNamed, err = parseIssueParent(input.Parent); err != nil {
@@ -236,7 +233,10 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 		return core.IssueWriteRead{}, err
 	}
 	if input.ExternalLinks != nil {
-		*input.ExternalLinks = storedLinks(*input.ExternalLinks)
+		for i := range *input.ExternalLinks {
+			link := &(*input.ExternalLinks)[i]
+			link.Kind = lineending.ToLF(link.Kind)
+		}
 	}
 	if read.Parent != nil {
 		read.ParentKey = *read.Parent
@@ -377,15 +377,12 @@ func (s *Server) writeIssueTransaction(
 		if err != nil {
 			return err
 		}
-		if err := w.open(ctx); err != nil {
-			return err
-		}
-		return w.lockAlone(ctx)
+		return w.open(ctx)
 	}
 	var tx pgx.Tx
 	var err error
 	if verifiedRead.readsExactBranches() {
-		tx, err = s.openWhileBranchesAreFresh(ctx, branchesConfirmed, open)
+		tx, err = s.OpenWhileBranchesAreFresh(ctx, branchesConfirmed, open)
 	} else {
 		tx, err = s.BeginInTurnAt(ctx, pgx.ReadCommitted, open)
 	}
@@ -479,7 +476,6 @@ type issueWriteColumns struct {
 	args       []any
 	rankPlaced boardrank.Placed
 	linksMoved bool
-	rankMoved  bool
 }
 
 type issueWritePrepared struct {
@@ -488,7 +484,7 @@ type issueWritePrepared struct {
 	above          reopenAbove
 	advice         *displaymodel.WriteAdvice
 	comment        *conversationkit.PreparedIssueComment
-	movedOrders    []string
+	rankOrders     rankOrders
 }
 
 type issueWriteRows struct {
@@ -532,15 +528,13 @@ func (s *Server) PrepareIssueWrite(
 	return w.prepare(ctx, prepared)
 }
 
-func (w *issueWrite) open(ctx context.Context) (err error) {
-	if err := w.planLocks(ctx); err != nil {
-		return err
+func (w *issueWrite) open(ctx context.Context) error {
+	for _, step := range []func(context.Context) error{w.planLocks, w.lockOwners, w.lockRest} {
+		if err := step(ctx); err != nil {
+			return err
+		}
 	}
-	if err := w.lockOwners(ctx); err != nil {
-		return err
-	}
-	w.found.before, err = w.server.LoadIssue(ctx, w.opened.Tx, w.call.Key)
-	return err
+	return nil
 }
 
 func (w *issueWrite) prepare(ctx context.Context, prepared func(PreparedIssueWrite) (IssueWriteResult, error)) (IssueWriteResult, error) {

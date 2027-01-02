@@ -11,10 +11,7 @@ go_library(
         "reverse_testhooks.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/rerank",
-    visibility = [
-        "//dispatch:__subpackages__",
-        "//packages/envoy:__subpackages__",
-    ],
+    visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/azurefoundry",
     ],

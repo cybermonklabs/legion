@@ -33,7 +33,6 @@ import {
   heldAs,
   isHeldElsewhere,
   isSameAttempt,
-  isSameMessage,
   joins,
   mayRepeat,
   type PersonIdentity,
@@ -75,7 +74,6 @@ import {
   type RowReference,
   type Unavailable,
 } from "@legion/envoy-client/host/records"
-import { movedDebt } from "@legion/envoy-client/host/records-native"
 import { createSessionInbox } from "@legion/envoy-client/host/session-inbox"
 import { readInboundCard } from "@legion/envoy-client/inbound-card"
 import { settledWithin } from "@legion/envoy-client/registration-lane"
@@ -159,7 +157,6 @@ export interface DeliveryRecords extends ConfirmedHostRecords {
   findChangedRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
   findNamedRow?(identity: HandledIdentity, uuid: string): Promise<HostRead<RowReference>>
   findHeldRow?(identity: HandledIdentity): Promise<HostRead<RowReference>>
-  isUnread?(line: RowReference): Promise<HostRead<boolean>>
   isFirstStart?(): Promise<HostRead<boolean>>
   carried?(identity: HandledIdentity): void
 }
@@ -206,7 +203,6 @@ export interface ClaudeRecordRuntime {
   findRepeat(identity: HandledIdentity): Promise<RowReference | undefined>
   find(identity: HandledIdentity): Promise<DurableEffect | undefined>
   takenLines(): Promise<TakenLines | undefined>
-  isUnread(line: DurableEffect): Promise<boolean>
   isFirstStart(): Promise<boolean>
   row(
     identity: HandledIdentity,
@@ -606,12 +602,6 @@ export function createClaudeRecordRuntime(
       const lines = await ask(() => during(calls, takenLines()))
       return lines.kind === "found" ? lines.value : undefined
     },
-    async isUnread({ row }) {
-      const { isUnread } = store
-      if (isUnread === undefined) return false
-      const line = await ask(() => during(calls, isUnread(row)))
-      return line.kind === "found" && line.value
-    },
     async isFirstStart() {
       const { isFirstStart } = store
       if (isFirstStart === undefined) return false
@@ -921,8 +911,9 @@ export function createClaudeRecordRuntime(
     },
     async close() {
       lifetime.abort()
-      options.held?.end()
+      const ended = options.held?.end()
       while (calls.size > 0) await Promise.allSettled(calls)
+      await ended
     },
   }
   return runtime
@@ -1377,11 +1368,7 @@ export function createClaudeRecordDelivery(
       }
 
       const saveCard = async (): Promise<void> => {
-        const { owed } = await runtime.read()
-        const isSaved = owed.some(
-          ({ identity: other, debt }) => debt.kind === "card" && isSameMessage(other, identity),
-        )
-        if (!isSaved) await runtime.owe(identity, { kind: "card", subject, raw })
+        await runtime.owe(identity, { kind: "card", subject, raw })
         isAnswered = true
         saved.resolve(true)
       }
@@ -1921,6 +1908,12 @@ function preparedTurnKind(
   return prepared?.kind === "turn" ? prepared.turn.kind : undefined
 }
 
+function movedDebt(debt: Debt, left: string): Debt {
+  if (debt.kind !== "card" || debt.handledElsewhere === undefined) return debt
+  const { from = left, ...card } = debt.handledElsewhere
+  return { ...debt, handledElsewhere: { ...card, from } }
+}
+
 export async function moveOwedCards(
   from: ClaudeRecordRuntime,
   to: ClaudeRecordRuntime,
@@ -1928,18 +1921,14 @@ export async function moveOwedCards(
   const { sessionId } = to.binding
   const left = from.binding.sessionId
   if (sessionId === left) return
-  const { native, owed } = await from.read()
-  const cards = owed.filter(
+  const cards = (await from.read()).owed.filter(
     ({ identity, debt }) =>
       debt.kind === "card" && !from.wasCarried(identity) && !from.wasStopped(identity),
   )
   if (cards.length === 0) return
   await to.append(
     cards.map(({ identity, debt }) =>
-      to.record("owed", {
-        identity: { ...identity, sessionId },
-        debt: movedDebt(debt, left, native),
-      }),
+      to.record("owed", { identity: { ...identity, sessionId }, debt: movedDebt(debt, left) }),
     ),
   )
   await from.append(

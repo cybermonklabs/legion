@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { Ajv2020 } from "ajv/dist/2020";
 
-type Schema = { readonly [member: string]: unknown };
+export type Schema = { readonly [member: string]: unknown };
 
 interface OpenApiDocument {
   readonly components: { readonly schemas: Readonly<Record<string, Schema>> };
@@ -388,17 +388,9 @@ function branchFor(raw: Schema, value: unknown, held: OpenApiDocument): Schema |
   return branches[declared.indexOf(Math.max(...declared))];
 }
 
-function itemsIn(parts: readonly Schema[]): Schema | undefined {
-  return parts.find((part) => part["items"] !== undefined)?.["items"] as Schema | undefined;
-}
-
 function laidOver(raw: Schema, members: unknown, held: OpenApiDocument): unknown {
-  if (typeof members !== "object" || members === null) return members;
+  if (typeof members !== "object" || members === null || Array.isArray(members)) return members;
   const parts = objectParts(branchFor(raw, members, held), held);
-  if (Array.isArray(members)) {
-    const items = itemsIn(parts);
-    return items === undefined ? members : members.map((member) => laidOver(items, member, held));
-  }
   const out: Record<string, unknown> = Object.assign(
     {},
     ...parts.map((part) => instance({ ...part, type: "object" }, "least", 0, held) as object)
@@ -427,7 +419,9 @@ function undeclaredIn(
 ): string | undefined {
   const parts = objectParts(branch, held);
   if (Array.isArray(value)) {
-    const items = itemsIn(parts);
+    const items = parts.find((part) => part["items"] !== undefined)?.["items"] as
+      | Schema
+      | undefined;
     if (items === undefined) return undefined;
     for (const [index, item] of value.entries()) {
       const found = undeclaredMember(items, item, `${at}.${index}`, held);

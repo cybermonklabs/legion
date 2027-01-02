@@ -1,4 +1,3 @@
-import type { MyReplyRow } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -14,10 +13,9 @@ import { ReviewsDialog } from "../doc/ApprovalChip";
 import { buildDispatchReference, type DispatchReferenceRoute } from "../refs/routes";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { type AssignFacts, useAssignRow } from "./AssignToMe";
-import { useMuteRow } from "./DismissControl";
 import { HeadMenuSectionContext, useHeadPin } from "./head-acts";
 
-const GIVES_WAY = ["assign", "mute", "pin"] as const;
+const GIVES_WAY = ["assign", "pin"] as const;
 
 type GivenWay = (typeof GIVES_WAY)[number];
 
@@ -55,7 +53,6 @@ export function AskMoreMenu({
   askId,
   assign,
   label,
-  mute,
   namesQuestion,
   onNextChange,
   onShowInDocument,
@@ -71,7 +68,6 @@ export function AskMoreMenu({
   askId?: string;
   assign?: AssignFacts | undefined;
   label: string;
-  mute?: MyReplyRow | undefined;
   namesQuestion: boolean;
   onNextChange?: () => void;
   onShowInDocument?: () => void;
@@ -100,7 +96,6 @@ export function AskMoreMenu({
   }, [open]);
   const section = sectionOf === undefined ? null : menuSection(sectionOf, close);
   const assignRow = useAssignRow(assign, open ? close : undefined);
-  const { reads: muteReads, row: muteRow } = useMuteRow(mute);
   const copyRow = (words: string, what: string, text: string): MoreRowProps => {
     const name = `Copy ${what} ${text}`;
     return {
@@ -124,7 +119,6 @@ export function AskMoreMenu({
     pin === null ? undefined : { label: pin.pinned ? "Unpin" : "Pin", onPress: pin.toggle };
   const rows: readonly (MoreRowProps | MenuSection)[] = [
     open && !away.includes("assign") ? undefined : assignRow,
-    open && !away.includes("mute") ? undefined : muteRow,
     open && !away.includes("pin") ? undefined : pinRow,
     section === null ? undefined : { children: section, id: "section", kind: "section" as const },
     onSkipToAnswer && {
@@ -168,7 +162,6 @@ export function AskMoreMenu({
       className="relative inline-flex [&>button]:h-7 [&>button]:w-8 pointer-coarse:[&>button]:h-9 ask-tight:[&>button]:w-7 @max-[14rem]/askhead:pointer-fine:[&>button]:w-6"
       ref={box}
     >
-      {muteReads}
       <MoreMenu
         actions={rows}
         name={name}

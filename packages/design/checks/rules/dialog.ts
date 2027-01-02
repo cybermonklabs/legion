@@ -10,7 +10,7 @@ const ROLES: Readonly<Record<string, string>> = {
   listbox: "Select or Listbox",
   option: "Select or Listbox",
   dialog: "Dialog",
-  alertdialog: "Dialog",
+  alertdialog: "AlertDialog",
   tooltip: "Tooltip",
   tab: "Tabs",
   tablist: "Tabs",
@@ -45,7 +45,8 @@ function checkCall(node: ts.CallExpression): Finding[] {
   ) {
     const receiver = bare(callee.expression);
     if (ts.isIdentifier(receiver) && receiver.text === "window") {
-      return [{ at: node, text: `window.${name}: use Dialog` }];
+      const control = name === "confirm" ? "AlertDialog" : "Dialog";
+      return [{ at: node, text: `window.${name}: use ${control}` }];
     }
   }
 

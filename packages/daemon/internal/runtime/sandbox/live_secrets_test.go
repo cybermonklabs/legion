@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -338,19 +339,21 @@ func (r *liveRig) checkSecretsOldUIDAndRevocation() error {
 	if err != nil {
 		return err
 	}
-	copied := namelessFiles{dir: r.t.TempDir()}
-	defer copied.close()
+	copied := filepath.Join(r.env.work, "worker-keydir-"+short(worker.loc.Incarnation))
+	if err := os.MkdirAll(copied, 0o700); err != nil {
+		return err
+	}
 	for _, name := range []string{"key.pem", "enrollment"} {
 		raw, err := r.exec(worker, "cat", AgentSecretsKeyDir+"/"+name)
 		if err != nil {
 			return err
 		}
-		if err := copied.add(name, raw+"\n"); err != nil {
+		if err := os.WriteFile(filepath.Join(copied, name), []byte(raw+"\n"), 0o600); err != nil {
 			return err
 		}
 	}
 	devbox := func() (string, int) {
-		out, code := runAgentSecretsOnDevbox(r, &copied, "self", "--json")
+		out, code := runAgentSecretsOnDevbox(r, copied, "self", "--json")
 		return out, code
 	}
 	if out, code := devbox(); code != 0 || !strings.Contains(out, current) {
@@ -416,12 +419,9 @@ func (r *liveRig) checkSecretsOldUIDAndRevocation() error {
 	return nil
 }
 
-func runAgentSecretsOnDevbox(r *liveRig, copied *namelessFiles, args ...string) (string, int) {
+func runAgentSecretsOnDevbox(r *liveRig, keyDir string, args ...string) (string, int) {
 	cmd := exec.CommandContext(testwait.Context(r.t), r.env.agentSecretsBin, args...)
-	cmd.Env = append(os.Environ(), "AGENT_SECRETS_URL="+r.env.agentSecretsURL, "AGENT_SECRETS_KEY_DIR="+copied.dir)
-	if err := copied.passTo(cmd); err != nil {
-		return err.Error(), -1
-	}
+	cmd.Env = append(os.Environ(), "AGENT_SECRETS_URL="+r.env.agentSecretsURL, "AGENT_SECRETS_KEY_DIR="+keyDir)
 	out, err := cmd.CombinedOutput()
 	code := 0
 	var exit *exec.ExitError

@@ -3,7 +3,6 @@ import { basename, extname, join, normalize } from "node:path";
 
 import { webDistOf } from "../harness-processes";
 import { stubListening } from "./origin";
-import { REPLAYED_ROOTS } from "./recording";
 
 const dist = webDistOf("a");
 
@@ -47,8 +46,6 @@ function takesTheDocument(path: string): boolean {
 
 const recordedRoutes = /^\/(api|auth)(\/|$)/;
 
-const replayedRoots = REPLAYED_ROOTS.map((root) => `\`${root}\``).join(", ");
-
 const server = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
@@ -57,8 +54,8 @@ const server = Bun.serve({
     if (recordedRoutes.test(path)) {
       return new Response(
         `${path} is the server's to answer and this one answers no API route. A row's own ` +
-          `recording answers each path that starts with one of ${replayedRoots}, ` +
-          "through the row's replay (e2e/stub/replay.ts), so a request for one " +
+          "recording answers `/api/v1/**`, `/api/v2/**`, `/api/github/**` and " +
+          "`/auth/whoami` through the row's replay (e2e/stub/replay.ts), so a request for one " +
           "of those that reaches here is one no fixture caught: the row's fixture was not " +
           "installed, or it was installed after the request was made. Every other path under " +
           "`/api` or `/auth` no recording answers at all, and " +

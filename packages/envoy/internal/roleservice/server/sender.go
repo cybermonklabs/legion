@@ -39,7 +39,7 @@ func (o Own) Send(ctx context.Context, caller Caller, request native.RoleSendReq
 	}
 	answer, err := engine.Send(ctx, callerOf(caller), roleservice.SendRequest{
 		Role: request.Role, Project: request.Project, ID: request.PublicationID, Origin: origin, Mode: request.DeliveryMode,
-		Envelope: request.Envelope,
+		Envelope: request.Envelope, KnowsStored: caller.Subject.Kind == native.RoleCallerDaemon,
 	})
 	switch {
 	case errors.Is(err, roleservice.ErrListenerServes) && caller.Subject.Kind == native.RoleCallerListener:
@@ -56,10 +56,7 @@ func (o Own) Send(ctx context.Context, caller Caller, request native.RoleSendReq
 		return native.RoleSendAnswer{}, err
 	}
 	reason := answer.Reason
-	switch {
-	case reason == native.RoleUnavailableMaybeStored:
-		reason = storesMaybeStored
-	case answer.Result == rolelease.SendUnavailable:
+	if answer.Result == rolelease.SendUnavailable {
 		reason = cmp.Or(reason, storesUnavailable)
 	}
 	o.record(ctx, caller, request, answer.Result, reason, nil)
@@ -80,7 +77,7 @@ func chargeOf(limit ratelimit.Limit) func(session string) time.Duration {
 	}
 }
 
-func sendAnswer(publicationID string, answer rolelease.SendAnswer) native.RoleSendAnswer {
+func sendAnswer(publicationID string, answer roleservice.SendAnswer) native.RoleSendAnswer {
 	sent := native.RoleSendAnswer{
 		PublicationID: publicationID, Outcome: answer.Result, EventID: answer.EventID, Reason: answer.Reason, RetryAfterMS: answer.RetryAfterMs,
 	}

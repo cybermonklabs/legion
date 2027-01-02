@@ -28,7 +28,7 @@ func (s *Service) placeBeforeFirstEdit(info websocket.PeerUpdateInfo, instance *
 	if instance.placed.Load() {
 		return
 	}
-	ctx := context.WithValue(withSettlementLoad(s.settling), peerReadLoopKey{}, true)
+	ctx := context.WithValue(withSettlementLoad(context.Background()), peerReadLoopKey{}, true)
 	owes, err := s.roomOwesPlaces(ctx, info.Room, info.Doc)
 	if err != nil {
 		s.log().Warn("dispatch: leave the places of a document's marks to its next settlement", "room", info.Room, "error", LoggedError(err))

@@ -1691,15 +1691,6 @@ func TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell(t *test
 	}
 }
 
-func ownerOfDocument(t *testing.T, service *Service, document string) (issueKey, artifactID *string) {
-	t.Helper()
-	if err := service.store.Pool.QueryRow(context.Background(),
-		`select issue_key, case when issue_key is null then id::text end from artifacts where id = $1`, document).Scan(&issueKey, &artifactID); err != nil {
-		t.Fatalf("read the owner of document %s: %v", document, err)
-	}
-	return issueKey, artifactID
-}
-
 func insertAnchorRow(t *testing.T, service *Service, artifactID, kind, id, markID, quote string) {
 	t.Helper()
 	ctx := context.Background()
@@ -1707,7 +1698,6 @@ func insertAnchorRow(t *testing.T, service *Service, artifactID, kind, id, markI
 	if err != nil {
 		t.Fatalf("encode %s anchor: %v", kind, err)
 	}
-	issueKey, owningDocument := ownerOfDocument(t, service, artifactID)
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin %s row: %v", kind, err)
@@ -1716,13 +1706,13 @@ func insertAnchorRow(t *testing.T, service *Service, artifactID, kind, id, markI
 	switch kind {
 	case "ask":
 		if _, err := tx.Exec(ctx, `
-			insert into asks (id, issue_key, artifact_id, author, question, anchor)
-			values ($1, $3, $4, '{"kind":"user","id":"alice"}', 'Anchored ask', $2)
-		`, id, anchor, issueKey, owningDocument); err != nil {
+			insert into asks (id, issue_key, author, question, anchor)
+			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored ask', $2)
+		`, id, anchor); err != nil {
 			t.Fatalf("insert anchored ask: %v", err)
 		}
 		if _, err := service.events.Append(ctx, tx, model.Event{
-			IssueKey: issueKey, ArtifactID: owningDocument, Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "alice"},
+			IssueKey: new("DOC-1"), Type: "ask.opened", Actor: model.Actor{Kind: "user", ID: "alice"},
 			Payload: model.NewAskEventPayload(model.Ask{ID: id}, model.ReferenceChanges{}, ""),
 		}); err != nil {
 			t.Fatalf("append opened ask event: %v", err)
@@ -1733,9 +1723,9 @@ func insertAnchorRow(t *testing.T, service *Service, artifactID, kind, id, markI
 			suggestion = new(`{"replace_with":"red","accepted":null}`)
 		}
 		if _, err := tx.Exec(ctx, `
-			insert into comments (id, issue_key, artifact_id, author, body, anchor, suggestion)
-			values ($1, $4, $5, '{"kind":"user","id":"alice"}', 'Anchored comment', $2, $3::jsonb)
-		`, id, anchor, suggestion, issueKey, owningDocument); err != nil {
+			insert into comments (id, issue_key, author, body, anchor, suggestion)
+			values ($1, 'DOC-1', '{"kind":"user","id":"alice"}', 'Anchored comment', $2, $3::jsonb)
+		`, id, anchor, suggestion); err != nil {
 			t.Fatalf("insert anchored %s: %v", kind, err)
 		}
 	default:

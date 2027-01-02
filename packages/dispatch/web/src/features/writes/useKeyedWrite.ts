@@ -158,7 +158,6 @@ export interface KeptSurfaceWrite extends KeptEnding {
   readonly about?: string | undefined;
   readonly alert: boolean;
   readonly id: number;
-  readonly path: string;
   readonly body: unknown;
   readonly retry: (() => void) | undefined;
   readonly discard: () => boolean;
@@ -875,7 +874,6 @@ export function useSubjectWrites<TData>({
       },
       id,
       method: keptRequest.method,
-      path: keptRequest.path,
       refusal,
       repeatActsAgain: keptRequest.repeatActsAgain,
       retry: retryCanHelp(refusal)

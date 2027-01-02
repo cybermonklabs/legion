@@ -34,6 +34,7 @@ func TestTheComponentRendersTheSessionDelivery(t *testing.T) {
 		args := dispatchRoleArgs()
 		args.MigrateStep = true
 		args.SessionDelivery = "envoy"
+		args.NativeFollowers = true
 		m := renderDispatchRoles(t, args)
 		for pod, env := range map[string]map[string]any{
 			roleDispatchName:   dispatchRoleEnv(t, m, roleDispatchName),
@@ -41,6 +42,30 @@ func TestTheComponentRendersTheSessionDelivery(t *testing.T) {
 			"the migrate Job":  containerEnv(t, podContainer(t, renderedPodTemplate(m.One(t, dispatchMigrateJobType)), "envoy-dispatch")),
 		} {
 			require.Equal(t, "envoy", env["DISPATCH_SESSION_DELIVERY"], pod)
+			require.Equal(t, "on", env["DISPATCH_NATIVE_FOLLOWERS"], pod)
+		}
+	})
+
+	t.Run("the native followers need envoy", func(t *testing.T) {
+		args := dispatchServiceIdentityArgs()
+		args.SessionDelivery = "envoy"
+		off, err := runDispatch(t, args, true)
+		require.NoError(t, err)
+		args = dispatchServiceIdentityArgs()
+		args.SessionDelivery = "envoy"
+		args.NativeFollowers = true
+		on, err := runDispatch(t, args, true)
+		require.NoError(t, err)
+		require.Equal(t, "on", appEnv(t, on)["DISPATCH_NATIVE_FOLLOWERS"])
+		requireOnlyTheAppEnvDiffers(t, off, on, "DISPATCH_NATIVE_FOLLOWERS")
+
+		for _, delivery := range []string{"", "listener"} {
+			args := dispatchArgs()
+			args.SessionDelivery = delivery
+			args.NativeFollowers = true
+			_, err := gcp.ResolveDispatch(args)
+			requireInputError(t, err, "nativeFollowers")
+			require.ErrorContains(t, err, "sessionDelivery")
 		}
 	})
 

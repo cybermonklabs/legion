@@ -1,6 +1,10 @@
 import { type BrokerEnvironment, usesTokenFile } from "@legion/cipher-client/environment";
 import { isOfTradeAfter, lastTradeBegun } from "@legion/cipher-client/token-client";
-import type { CanonicalScope } from "@legion/contracts/envoy-native";
+import {
+  type CanonicalScope,
+  decodeRoleRequestAuthority,
+  encodeRoleRequestAuthority,
+} from "@legion/contracts/envoy-native";
 import type { ConnectionOptions, NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import { type BrokerSessionName, sessionName } from "../broker-credential";
@@ -20,11 +24,9 @@ import {
   keepNatsCredential,
   type NatsToken,
   type NatsTokenFunctions,
-  rightsOf,
   type SessionNatsCredential,
   sessionNatsCredential,
   sharedTokenFunctions,
-  type TokenRights,
   TRADE_DEADLINE_MS,
   untilReplaced,
 } from "../nats-credential";
@@ -44,7 +46,10 @@ export interface BrokerSignInOptions {
   readonly clock?: NativeClock;
 }
 
-const OWN_SENDS = "own";
+interface Rights {
+  readonly scope: CanonicalScope;
+  readonly text: string;
+}
 
 export function brokerSignIn(
   options: BrokerSignInOptions
@@ -149,7 +154,6 @@ export function brokerSignIn(
       return {
         connection: watched(connection),
         rights: own.rights(),
-        ownSends: own.ownSends,
         pathChange: own.pathChange,
         otherPath: own.otherPath,
         current,
@@ -173,7 +177,6 @@ function tokensOfOneRights(
 ): {
   readonly tokens: NatsTokenFunctions;
   readonly rights: () => CanonicalScope | undefined;
-  readonly ownSends: () => boolean;
   readonly pathChange: () => bigint | undefined;
   readonly otherPath: () => OtherPath | undefined;
   readonly areStill: (token: NatsToken | undefined) => boolean;
@@ -181,7 +184,7 @@ function tokensOfOneRights(
   readonly onOtherPath: (tell: () => void) => void;
   readonly refresh: (signal: AbortSignal) => Promise<boolean>;
 } {
-  let first: { readonly rights: TokenRights | undefined } | undefined;
+  let first: { readonly rights: Rights | undefined } | undefined;
   let onOthers: (() => void) | undefined;
   let onOtherPath = () => {};
   let pending: Promise<NatsToken> | undefined;
@@ -257,7 +260,6 @@ function tokensOfOneRights(
       drop,
     },
     rights: () => first?.rights?.scope,
-    ownSends: () => present()?.token.sends === OWN_SENDS,
     pathChange: () => {
       const place = present()?.token.pathPlace ?? undefined;
       return place === undefined ? undefined : BigInt(place);
@@ -302,4 +304,17 @@ function dialClock(clock: NativeClock): NatsDialClock {
     },
     arm: (ms, expire) => clock.setTimer(ms, expire),
   };
+}
+
+function rightsOf(snapshot: NatsToken | undefined): Rights | undefined {
+  if (snapshot?.token.authority == null) return undefined;
+  try {
+    const authority = decodeRoleRequestAuthority(
+      JSON.stringify({ scope: snapshot.token.authority })
+    );
+    if (!("scope" in authority)) return undefined;
+    return { scope: authority.scope, text: encodeRoleRequestAuthority(authority) };
+  } catch {
+    return undefined;
+  }
 }

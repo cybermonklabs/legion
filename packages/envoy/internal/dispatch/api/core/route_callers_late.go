@@ -221,7 +221,7 @@ func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.Han
 		}
 		key := r.PathValue(keyPath)
 		input := V2Body[IssueCloseInput](r)
-		if !issueCloserAdmits(person, writer, LegionProjectOf(key)) {
+		if !issueCloserAdmits(person, writer, LegionProjectOf(key), input.Reason) {
 			s.RefuseCaller(w, r, rule)
 			return
 		}

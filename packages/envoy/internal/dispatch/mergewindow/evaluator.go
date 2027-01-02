@@ -79,8 +79,9 @@ type Evaluator struct {
 	Events         *events.Broker
 	// Rules reads the rules GitHub applies to each repository's default branch at each decision
 	// (ReadBranchRules). Where it is nil, the window judges under the rules that Load gives.
-	Rules   BranchRulesReader
-	leaseMu sync.Mutex
+	Rules               BranchRulesReader
+	leaseMu             sync.Mutex
+	RunningHolderLimits RunningHolderLimits
 
 	mu               sync.Mutex
 	fetchTokens      map[string]repositoryToken
@@ -292,6 +293,7 @@ func (e *Evaluator) snapshot(ctx context.Context, repo string, now time.Time) (S
 		return Snapshot{}, err
 	}
 	s = e.QueueCaps.Apply(e.ReadBranchRules(ctx, repo, s))
+	s = e.RunningHolderLimits.Apply(s, now)
 	if e.Bot != nil {
 		facts, err := e.Bot.Facts(ctx, s)
 		if err != nil {

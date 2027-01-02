@@ -352,11 +352,6 @@ func newAppClient(t *testing.T, spec githubtest.Spec, options ...githubapp.Optio
 	return client
 }
 
-func noGitHubRequests(t *testing.T) *githubapp.Client {
-	t.Helper()
-	return newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) { githubtest.Unexpected(t, w, r) }})
-}
-
 func mustEncode(t *testing.T, w http.ResponseWriter, v any) {
 	t.Helper()
 	if err := json.NewEncoder(w).Encode(v); err != nil {
@@ -593,9 +588,8 @@ func TestCommitMessageReadsAsksGitHubOnceForEachKey(t *testing.T) {
 		{number: 8, refused: true},
 	} {
 		read := func() ([]string, error) {
-			messages, _, err := memo.readAt(t.Context(), clock.Real(), client, token, "acme", "widgets", row.number,
+			return memo.readAt(t.Context(), clock.Real(), client, token, "acme", "widgets", row.number,
 				commitHead{sha: "head", base: "main", baseRead: true})
-			return messages, err
 		}
 		first, firstErr := read()
 		if !slices.Equal(first, row.want) || (firstErr != nil) != row.refused {

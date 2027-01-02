@@ -47,12 +47,6 @@ export function transferOf(tr: Transaction): Transfer | undefined {
   return transfers.get(tr);
 }
 
-export function arrivalOf(transactions: readonly Transaction[]): Arrival | undefined {
-  return transactions
-    .map(transferOf)
-    .find((transfer): transfer is Arrival => transfer !== undefined && transfer.kind !== "cut");
-}
-
 export function withTransfer(tr: Transaction, transfer: Transfer): Transaction {
   transfers.set(tr, transfer);
   return tr;
@@ -142,7 +136,7 @@ function wouldDeleteWhatItDidNotDrag(view: EditorView, event: DragEvent): boolea
   if (dragging === null || __draggedNode(view) !== undefined || !__dragMoves(view, event)) {
     return false;
   }
-  return !view.serializeForClipboard(view.state.selection.content()).slice.eq(dragging.slice);
+  return !view.state.selection.content().eq(dragging.slice);
 }
 
 interface Open {

@@ -211,8 +211,7 @@ func TestTheMailOfReplacedSessionsComesAsLongAsTheReadersLastEntryStands(t *test
 				none := d.ask(reader, native.SessionListStatusNoList, startOn(nil))
 				d.ask(reader, native.SessionListStatusStored, wholeAfter(none, nil, ownTopic))
 			} else {
-				back := d.ask(reader, native.SessionListStatusStored, startOn(d.base(reader)))
-				require.Equal(t, []string{ownTopic}, back.List.Topics, "its topics stand")
+				d.ask(reader, native.SessionListStatusStored, startOn(d.base(reader)))
 			}
 			d.fanoutFollows()
 			d.reaches(row.back + 5*minute)

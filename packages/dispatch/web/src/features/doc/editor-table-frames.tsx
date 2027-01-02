@@ -1,5 +1,4 @@
-import type { TableFrameOptions } from "@legion/proof-editor";
-import type { TableFrameHost } from "@legion/proof-editor/table-frame-dom";
+import type { EditorTableFrame, TableFrameOptions } from "@legion/proof-editor";
 import { lazy, type ReactNode, Suspense, useMemo, useSyncExternalStore } from "react";
 import {
   type MarkdownTableViews,
@@ -27,23 +26,23 @@ export function loadEditorTableFrames() {
 const Frames = lazy(loadEditorTableFrames);
 
 export interface DocumentTableFrame {
-  readonly frame: TableFrameHost;
+  readonly frame: EditorTableFrame;
   readonly stateKey: string;
 }
 
 interface FrameReports {
   build(): TableFrameOptions;
   read(): readonly DocumentTableFrame[];
-  takeSearchFocus(frame: TableFrameHost): boolean;
+  takeSearchFocus(frame: EditorTableFrame): boolean;
   subscribe(listener: () => void): () => void;
 }
 
 function reportTables(views: MarkdownTableViews, scope: string, stable: boolean): FrameReports {
   const listeners = new Set<() => void>();
-  const focusSearch = new WeakSet<TableFrameHost>();
+  const focusSearch = new WeakSet<EditorTableFrame>();
   let reports: readonly DocumentTableFrame[] = [];
   let current = 0;
-  const keyOf = (frame: TableFrameHost): string => {
+  const keyOf = (frame: EditorTableFrame): string => {
     const id: unknown = frame.node.attrs.blockId;
     return stable && typeof id === "string" && id !== ""
       ? `${scope}:id:${id}`
@@ -71,35 +70,30 @@ function reportTables(views: MarkdownTableViews, scope: string, stable: boolean)
         onPress(frame, press) {
           if (build !== current) return;
           const stateKey = keyOf(frame);
-          switch (press.kind) {
-            case "all-rows":
-              views.update(stateKey, (view) =>
-                view.allRows ? view : { ...view, allRows: true, page: null }
-              );
-              return;
-            case "search":
-              focusSearch.add(frame);
-              views.update(stateKey, (view) => ({ ...view, open: true }));
-              return;
-            case "sort": {
-              const cell = frame.node.firstChild?.maybeChild(press.column);
-              if (cell == null) return;
-              const column = tableColumnKey(cell, press.column, stable);
-              views.update(stateKey, (view) => {
-                const before = view.sort;
-                const sort =
-                  before?.column !== column
-                    ? { column, descending: false }
-                    : before.descending
-                      ? null
-                      : { column, descending: true };
-                return { ...view, sort };
-              });
-              return;
-            }
-            default:
-              return press satisfies never;
+          if (press.kind === "all-rows") {
+            views.update(stateKey, (view) =>
+              view.allRows ? view : { ...view, allRows: true, page: null }
+            );
+            return;
           }
+          if (press.kind === "search") {
+            focusSearch.add(frame);
+            views.update(stateKey, (view) => ({ ...view, open: true }));
+            return;
+          }
+          const cell = frame.node.firstChild?.maybeChild(press.column);
+          if (cell == null) return;
+          const column = tableColumnKey(cell, press.column, stable);
+          views.update(stateKey, (view) => {
+            const before = view.sort;
+            const sort =
+              before?.column !== column
+                ? { column, descending: false }
+                : before.descending
+                  ? null
+                  : { column, descending: true };
+            return { ...view, sort };
+          });
         },
       };
     },
@@ -123,8 +117,6 @@ export function EditorTableControls({ tables }: { readonly tables: EditorTables 
       view.open ||
       tableViewActive(view) ||
       view.page !== null ||
-      view.widths.size > 0 ||
-      view.columnsOpen ||
       frame.node.childCount > frame.pageSize + 1
     );
   });

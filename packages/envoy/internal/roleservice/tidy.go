@@ -10,12 +10,12 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-func (e *Engine) heldLeases(ctx context.Context) (leases []rolelease.Lease, unreadable []rolelease.Role, err error) {
+func (e *Engine) heldLeases(ctx context.Context) ([]rolelease.Lease, error) {
 	records, err := twice(func() (map[string][]byte, error) { return e.stores.Held.All(ctx) })
 	if err != nil {
-		return nil, nil, fmt.Errorf("the copy of the leases: %w", err)
+		return nil, fmt.Errorf("the copy of the leases: %w", err)
 	}
-	leases = make([]rolelease.Lease, 0, len(records))
+	leases := make([]rolelease.Lease, 0, len(records))
 	var undecodable []error
 	for _, key := range slices.Sorted(maps.Keys(records)) {
 		role, err := rolelease.ParseRole(key)
@@ -24,12 +24,12 @@ func (e *Engine) heldLeases(ctx context.Context) (leases []rolelease.Lease, unre
 		}
 		lease, err := rolelease.DecodeLease(role, records[key])
 		if err != nil {
-			unreadable, undecodable = append(unreadable, role), append(undecodable, e.decoded(err))
+			undecodable = append(undecodable, e.decoded(err))
 			continue
 		}
 		leases = append(leases, lease)
 	}
-	return leases, unreadable, errors.Join(undecodable...)
+	return leases, errors.Join(undecodable...)
 }
 
 func (e *Engine) tidy(ctx context.Context, held []rolelease.Lease) error {
@@ -46,36 +46,26 @@ func (e *Engine) tidy(ctx context.Context, held []rolelease.Lease) error {
 }
 
 func (e *Engine) tidyLease(ctx context.Context, group Group, role rolelease.Role) error {
-	f, revision, err := e.read(ctx, group, role)
+	f, err := e.read(ctx, group, role, false)
 	if err != nil {
 		return err
 	}
-	next, do := rolelease.TidyLease(f, false)
+	next, do := rolelease.TidyLease(f.Facts, false)
 	if do == rolelease.Delete {
-		var waits bool
-		waits, err = e.mailWaits(ctx, role)
-		next, do = rolelease.TidyLease(f, waits)
+		box, failed := e.mailboxOf(ctx, role)
+		next, do = rolelease.TidyLease(f.Facts, failed != nil || len(box.Copies)+box.Unreadable > 0)
+		err = failed
 	}
 	switch do {
 	case rolelease.Write:
-		_, err = e.writeLease(ctx, next, revision)
+		_, err = e.writeLease(ctx, next, f.lease)
 	case rolelease.Delete:
 		var landed bool
-		if landed, err = e.stores.Leases.Delete(ctx, role.Key(), revision); landed && f.Lease.Holder != nil {
+		if landed, err = e.stores.Leases.Delete(ctx, role.Key(), f.lease); landed && f.Lease.Holder != nil {
 			e.changed(ctx, f.Lease, rolelease.Lease{Role: role})
 		}
 	}
 	return err
-}
-
-func (e *Engine) mailWaits(ctx context.Context, role rolelease.Role) (bool, error) {
-	for range 2 {
-		box, err := e.mailboxOf(ctx, role)
-		if err != nil || len(box.Copies)+box.Unreadable > 0 {
-			return true, err
-		}
-	}
-	return false, nil
 }
 
 func (e *Engine) tidyLink(ctx context.Context, key string) error {

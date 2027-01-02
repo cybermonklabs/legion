@@ -1,9 +1,27 @@
 package plan
 
-import "github.com/sjawhar/envoy/dispatchwire/report"
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
 
-// TaskSlug is how the id of a task stands in its branch. Dispatch reads a task's branch with the
-// same function (report.TaskSlug).
+	"github.com/sjawhar/legion/daemon/internal/claim"
+)
+
+const (
+	hashedPrefix = "t-"
+	hashedBytes  = 6
+)
+
 func TaskSlug(id string) string {
-	return report.TaskSlug(id)
+	if claim.IsTaskSlug(id) && !hashShaped(id) {
+		return id
+	}
+	sum := sha256.Sum256([]byte(id))
+	return hashedPrefix + hex.EncodeToString(sum[:hashedBytes])
+}
+
+func hashShaped(slug string) bool {
+	digits, ok := strings.CutPrefix(slug, hashedPrefix)
+	return ok && len(digits) == 2*hashedBytes && strings.Trim(digits, "0123456789abcdef") == ""
 }

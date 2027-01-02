@@ -47,8 +47,7 @@ staged_dir="$staged_root/$role/$host/skills"
 staged_skills=()
 for entry in "$staged_dir"/*/; do
   [ -d "$entry" ] || continue
-  name=${entry%/}
-  name=${name##*/}
+  name=$(basename "$entry")
   [ -f "$entry/SKILL.md" ] || continue
   staged_skills+=("$name")
 done
@@ -73,7 +72,7 @@ if [ "$host" = "claude" ]; then
   agents_target="$(dirname "$target")/agents"
   for entry in "$agents_dir"/*.md; do
     [ -f "$entry" ] || continue
-    staged_agents+=("${entry##*/}")
+    staged_agents+=("$(basename "$entry")")
   done
   [ "${#staged_agents[@]}" -gt 0 ] || refuse "no task agents found in $agents_dir; was the image built with them for role=$role?"
 fi
@@ -117,20 +116,13 @@ kept=0
 
 # link_staged makes the links of into exactly the named entries of from, and leaves what is not ours.
 link_staged() {
-  local from=$1 into=$2 name entry resolved source dest existing_real i
+  local from=$1 into=$2 name entry resolved source dest existing_real
   shift 2
   mkdir -p "$into"
 
-  local -a names=("$@") sources=() resolved_sources=() missing=()
-  for name in "${names[@]}"; do
-    sources+=("$from/$name")
-  done
-  resolved=$(realpath -m -- "${sources[@]}")
-  mapfile -t resolved_sources <<< "$resolved"
-
   local -A expected_targets=()
-  for resolved in "${resolved_sources[@]}"; do
-    expected_targets["$resolved"]=1
+  for name in "$@"; do
+    expected_targets["$(realpath -m "$from/$name")"]=1
   done
 
   for entry in "$into"/*; do
@@ -145,12 +137,12 @@ link_staged() {
     esac
   done
 
-  for i in "${!names[@]}"; do
-    source=${sources[i]}
-    dest="$into/${names[i]}"
+  for name in "$@"; do
+    source="$from/$name"
+    dest="$into/$name"
     if [ -L "$dest" ]; then
       existing_real=$(resolved_link "$dest")
-      if [ "$existing_real" = "${resolved_sources[i]}" ]; then
+      if [ "$existing_real" = "$(realpath -m "$source")" ]; then
         kept=$((kept + 1))
         continue
       fi
@@ -159,12 +151,9 @@ link_staged() {
         *) refuse "unexpected unmanaged symlink at $dest -> $(readlink "$dest") (resolves to $existing_real) during link phase; aborting" ;;
       esac
     fi
-    missing+=("$source")
+    ln -s "$source" "$dest"
+    linked=$((linked + 1))
   done
-  if [ "${#missing[@]}" -gt 0 ]; then
-    ln -s -t "$into" -- "${missing[@]}"
-    linked=$((linked + ${#missing[@]}))
-  fi
 }
 
 check_links "$target" "${staged_skills[@]}"

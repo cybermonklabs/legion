@@ -6,7 +6,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/roleservice"
 	"github.com/sjawhar/envoy/rolelease"
-	"github.com/sjawhar/envoy/sessiontiming"
 )
 
 func TestStoreContract(t *testing.T) {
@@ -25,8 +24,7 @@ func TestStoreContract(t *testing.T) {
 	t.Run("presence", func(t *testing.T) {
 		TestPresence(t, func(*testing.T) PresenceRig {
 			w := world()
-			return PresenceRig{Store: w.Stores().Presence, Seen: w.Seen, Takes: w.SeenTaking, Gone: w.Gone, Lose: w.LosePresence,
-				Back: func(ago time.Duration) { w.WriterAway(ago < sessiontiming.LiveWindow) }}
+			return PresenceRig{Store: w.Stores().Presence, Seen: w.Seen, Takes: w.SeenTaking, Gone: w.Gone, Lose: w.LosePresence}
 		})
 	})
 	t.Run("projects", func(t *testing.T) {

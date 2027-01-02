@@ -175,11 +175,7 @@ func mintPlaceholders(ctx context.Context, db oauthstore.Querier, grantID string
 			if _, minted := held[name][slot]; minted {
 				continue
 			}
-			prefix := cmp.Or(prefixes[name], placeholder.Prefix)
-			if slot == proxyPasswordSlot {
-				prefix = placeholder.ProxyPasswordPrefix
-			}
-			text, err := placeholder.Mint(prefix)
+			text, err := placeholder.Mint(cmp.Or(prefixes[name], placeholder.Prefix))
 			if err != nil {
 				return nil, err
 			}
@@ -315,6 +311,7 @@ type airlockSplit struct {
 	installations map[string]secrets.Installation
 }
 
+// slots are the name's slots, sorted so the release can choose its proxy password.
 func (s airlockSplit) slots() []string { return slices.Sorted(maps.Keys(s.values)) }
 
 // identify sets the installation of a value-token release's one slot, which the bare token does
@@ -555,9 +552,6 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 			prefixes[name] = kind.PlaceholderPrefix
 		}
 	}
-	names := slices.Sorted(maps.Keys(want))
-	passwordName := names[0]
-	want[passwordName] = append(want[passwordName], proxyPasswordSlot)
 	minted, err := mintPlaceholders(ctx, m.Store.Pool, grantID, expires, want, prefixes)
 	if err != nil {
 		return nil, err
@@ -582,13 +576,25 @@ func (m *Machine) airlockRelease(ctx context.Context, grantID string, expires *t
 		}
 		released.Names[name] = entry
 	}
-	released.ProxyPassword = minted[passwordName][proxyPasswordSlot]
+	released.ProxyPassword = proxyPassword(released.Names)
 	if _, err := m.Store.Pool.Exec(ctx, `update request_secrets set delivery='proxy'
 		where request_id = (select request_id from grants where id=$1) and name = any($2)`,
-		grantID, names); err != nil {
+		grantID, slices.Sorted(maps.Keys(splits))); err != nil {
 		return nil, err
 	}
 	return released, nil
+}
+
+// Every placeholder of the grant can authenticate it; choosing the first
+// keeps repeated releases independent of map iteration.
+func proxyPassword(names map[string]AirlockName) string {
+	for _, name := range slices.Sorted(maps.Keys(names)) {
+		slots := names[name].Slots
+		for _, slot := range slices.Sorted(maps.Keys(slots)) {
+			return slots[slot]
+		}
+	}
+	return ""
 }
 
 // AirlockConnection is what one proxy connection's password proves: the live grant behind it and
@@ -1184,28 +1190,18 @@ func (RequesterGroupUnread) Is(target error) bool { return target == podperson.E
 //   - A secret's release placeholder is read from airlock_placeholders, by the table's primary
 //     key: it names its grant live or ended, until the sweep has deleted an ended grant's rows
 //     (deleteSpentPlaceholders).
-//   - A minted capability's application placeholder names its live grant under
-//     this broker's entry digest. This diagnostic can find a grant issued with
-//     either password; authenticating a connection still requires the exact
-//     password its issuer stored.
+//   - A minted capability's placeholder is read by mintedConnection, the read AirlockConnection
+//     makes of it, and never falls through to airlock_placeholders: it names its grant, by the
+//     kind's word and the grant's id, exactly when a connection of it would be opened - while the
+//     grant lives under this broker's entry digest - and none once it has ended, for a grant made
+//     under another digest, or for a kind this broker does not serve.
 func (m *Machine) ProxyPlaceholderGrant(ctx context.Context, presented string) (string, error) {
 	if kind, minted := m.mintedKindOfPlaceholder(presented); minted {
-		if kind == nil || kind.Grants == nil {
-			return "", nil
-		}
-		historical := placeholder.Hash(presented)
-		compact := ""
-		if password := placeholder.ProxyPasswordForMintedPlaceholder(presented); password != "" {
-			compact = placeholder.Hash(password)
-		}
-		grant, err := kind.liveMinted(kind.Grants.MintedByApplicationHashes(ctx, historical, compact))
+		conn, err := m.mintedConnection(ctx, kind, presented, "")
 		if errors.Is(err, ErrGrantNotLive) {
 			return "", nil
 		}
-		if err != nil {
-			return "", err
-		}
-		return kind.Word + ":" + grant.ID, nil
+		return conn.GrantID, err
 	}
 	var grantID string
 	err := m.Store.Pool.QueryRow(ctx, `select grant_id from airlock_placeholders where placeholder_sha256 = $1`, placeholder.Hash(presented)).Scan(&grantID)

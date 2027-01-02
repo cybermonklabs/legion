@@ -1,4 +1,3 @@
-import { defineDraftStore } from "../../contributions/draft";
 import type { UnsentChange } from "../shell/sign-in-channel";
 import { entryNames, readEntry, removeEntry } from "../writes/tab-storage";
 import type { Line, StoredNode } from "./tree-lines";
@@ -168,9 +167,3 @@ export function keptLinesSignedOut(login: string): void {
     return;
   }
 }
-
-export const keptLineStore = defineDraftStore({
-  id: "tree-lines",
-  names: [],
-  signedOut: (_client, login) => keptLinesSignedOut(login),
-});

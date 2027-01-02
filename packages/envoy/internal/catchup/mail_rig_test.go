@@ -70,7 +70,6 @@ type mailHub struct {
 	box     *mailboxes
 
 	fanoutDraws bool
-	lossMargin  time.Duration
 }
 
 func startMailHub(t *testing.T, sessions ...string) *mailHub {
@@ -123,7 +122,6 @@ func newMailHub(t *testing.T, log, mail *hub) *mailHub {
 func (h *mailHub) staysOn(i int) {
 	h.t.Helper()
 	if h.log == h.hub {
-		h.store.AwaitBucket(h.t, native.PresenceBucket)
 		h.hub = hubOf(h.t, h.store, h.members[i])
 		h.log = h.hub
 	} else {
@@ -588,13 +586,6 @@ func (h *mailHub) says(subject string) uint64 {
 	ack, err := h.log.stored.Publish(subject, []byte("{}"))
 	require.NoError(h.t, err)
 	return ack.Sequence
-}
-
-func requireHandledElsewhere(t *testing.T, want string, copies []native.SessionMailCopy) {
-	t.Helper()
-	for _, copied := range copies {
-		require.Equal(t, want, copied.HandledElsewhere, "message %d in the mailbox of %s", copied.LogSeq, copied.Session)
-	}
 }
 
 type logged struct {

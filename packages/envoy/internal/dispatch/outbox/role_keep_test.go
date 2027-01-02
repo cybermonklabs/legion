@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -29,6 +31,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/roleresolution"
 	"github.com/sjawhar/envoy/sessiontiming"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -492,6 +496,60 @@ func TestARoleRouteToAnUnresponsiveHolderErrsWithNothingKept(t *testing.T) {
 	}
 	if kept := publisher.keeps(); len(kept) != 0 {
 		t.Fatalf("the outbox kept %d copies for an unresponsive holder, want none: %+v", len(kept), kept)
+	}
+}
+
+// nativeHolder is a role's holder that no listener knows, whose presence was stored at stored, while the read
+// service is back for a minute only.
+type nativeHolder struct {
+	dispatchenvoy.SessionsClient
+	stored time.Time
+}
+
+func (h *nativeHolder) Present(_ context.Context, ids []string) (map[string]presence.SessionPresence, error) {
+	return map[string]presence.SessionPresence{ids[0]: {SessionID: ids[0], Entries: []presence.PresenceEntry{
+		{StoredAt: h.stored, Record: &native.Presence{SessionID: ids[0]}},
+	}}}, nil
+}
+
+func (*nativeHolder) Read(_ context.Context, asked listenerwire.SendsResolveReadRequest) (listenerwire.SendsResolveAnswer, error) {
+	return listenerwire.SendsResolveAnswer{Outcome: listenerwire.DispatchOutcomeSession, Session: &listenerwire.ResolvedSession{
+		SessionID: asked.SessionID, State: listenerwire.ResolvedUnknown,
+	}}, nil
+}
+
+func (*nativeHolder) ReadServiceRecord(context.Context) (presence.ServiceRecord, error) {
+	now := time.Now()
+	return presence.ServiceRecord{Since: now.Add(-time.Minute), StoredAt: now, Revision: 1}, nil
+}
+
+// The role service would keep the event for the role's next holder, although this one can still be at work.
+func TestAnEventWaitsForAHolderWhoseOldPresenceSaysNothing(t *testing.T) {
+	t.Parallel()
+	const role = "native-reviewer"
+	database, broker, event := keptRoleEvent(t, "T-1", role)
+	holder := &nativeHolder{stored: time.Now().Add(-30 * time.Minute)}
+	served := &toldRoles{rest: rolesend.Answer{Outcome: rolesend.Delivered}}
+	outbox := holding(t, Deps{
+		Store: database, Publisher: &keepRecorder{}, Broker: broker, RoleClaims: liveClaim("ses_native_holder"), RoleSender: served,
+		Sessions: dispatchenvoy.NewHolderSessions(holder, clock.Real(), slog.New(slog.DiscardHandler), dispatchenvoy.WithNativeFollowers(true)),
+	})
+
+	outbox.scan(t.Context(), unfenced{})
+
+	if asked := served.requests(); len(asked) != 0 || publishedAt(t, database, event.ID) != nil {
+		t.Fatalf("the role service got %+v while nothing says that the holder stopped, want the event to wait", asked)
+	}
+	if _, failure, _ := eventState(t, database, event.ID); failure == nil || !strings.Contains(*failure, dispatchenvoy.ErrAbsenceUnknown.Error()) {
+		t.Errorf("the event waits for %q, want it to say %q", publishFailure(failure), dispatchenvoy.ErrAbsenceUnknown)
+	}
+
+	holder.stored = time.Now()
+	dueNow(t, database, event.ID)
+	outbox.scan(t.Context(), unfenced{})
+
+	if asked := served.requests(); len(asked) != 1 || asked[0].Role != role || publishedAt(t, database, event.ID) == nil {
+		t.Fatalf("the role service got %+v once the holder's presence was new, want the event for %s once", asked, role)
 	}
 }
 

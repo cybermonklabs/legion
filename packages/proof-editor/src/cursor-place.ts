@@ -10,7 +10,6 @@ import { CellSelection, inSameTable } from "@milkdown/kit/prose/tables";
 import type { EditorView } from "@milkdown/kit/prose/view";
 import {
   absolutePositionToRelativePosition,
-  getRelativeSelection,
   relativePositionToAbsolutePosition,
   ySyncPluginKey,
 } from "y-prosemirror";
@@ -24,7 +23,6 @@ export interface CursorPlace {
   readonly anchorBlock: string | null;
   readonly head: unknown;
   readonly headBlock: string | null;
-  readonly leaf?: string | undefined;
   readonly type: string;
 }
 
@@ -52,9 +50,12 @@ function blockAt($pos: ResolvedPos, type: string): string | null {
   return null;
 }
 
-function leafOf(node: ProseMirrorNode | null): string | undefined {
-  if (node === null || blockIdOf(node) !== null) return undefined;
-  return JSON.stringify([node.type.name, node.attrs], (_, value) => (value === "" ? null : value));
+function namingTheNode(before: Y.RelativePosition, doc: Y.Doc): Y.RelativePosition {
+  let at: unknown = Y.createAbsolutePositionFromRelativePosition(before, doc)?.type;
+  while (at instanceof Y.XmlText) at = at.nextSibling;
+  if (before.item !== null || !(at instanceof Y.XmlElement)) return before;
+  const around = at.parent as Y.XmlFragment;
+  return Y.createRelativePositionFromTypeIndex(around, around.toArray().indexOf(at));
 }
 
 function endsOf(
@@ -82,10 +83,8 @@ export function cursorPlace(view: EditorView): CursorPlace | undefined {
   if (ends === undefined) return undefined;
   const { anchor, head, type } = ends;
   const relative = (pos: number, other: number): unknown => {
-    if (type === "node") {
-      return Y.relativePositionToJSON(getRelativeSelection(binding, view.state).anchor);
-    }
     const at = absolutePositionToRelativePosition(pos, binding.type, binding.mapping);
+    if (type === "node") return Y.relativePositionToJSON(namingTheNode(at, binding.doc));
     return Y.relativePositionToJSON(
       type === "text" ? placeOfAnEnd(at, pos, other, binding.doc) : at
     );
@@ -95,7 +94,6 @@ export function cursorPlace(view: EditorView): CursorPlace | undefined {
     anchorBlock: blockAt(doc.resolve(anchor), type),
     head: relative(head, anchor),
     headBlock: blockAt(doc.resolve(head), type),
-    leaf: selection instanceof NodeSelection ? leafOf(selection.node) : undefined,
     type,
   };
 }
@@ -178,7 +176,6 @@ function selectionNow(view: EditorView, place: CursorPlace): Selection | "gone" 
   const $anchor = endNow(state, binding, anchor, place.anchorBlock, type);
   const $head = endNow(state, binding, head, place.headBlock, type);
   if ($anchor === undefined || $head === undefined) return "gone";
-  if (place.leaf !== undefined && leafOf($anchor.nodeAfter) !== place.leaf) return "gone";
   return selectionBetween(state, type, $anchor, $head) ?? "gone";
 }
 

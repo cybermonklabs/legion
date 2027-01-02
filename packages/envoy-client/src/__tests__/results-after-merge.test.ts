@@ -1,8 +1,12 @@
 import { expect, test } from "bun:test";
-import type { CheckBasis, CheckPassStands, CheckResult } from "@legion/contracts";
-import type { CheckV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  CheckBasis,
+  CheckBlock,
+  CheckPassStands,
+  CheckResult,
+  IssueCheckResults,
+} from "@legion/contracts";
 import { formatCheckResults } from "../dispatch-commands/check-results";
-import type { IssueResults } from "../dispatch-http";
 
 const repo = "acme/widgets";
 const merge = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -34,7 +38,7 @@ const pass: CheckResult = {
 };
 const fail: CheckResult = { ...pass, id: "fail-1", role: "reviewer", verdict: "fail" };
 const deploy = { program: "worker", commit, deployed_at: "2026-11-20T01:00:00Z" };
-const check: CheckV2 = {
+const check: CheckBlock = {
   issue_key: "DSP-1",
   artifact_id: "verification",
   block_id: "live",
@@ -50,8 +54,8 @@ const check: CheckV2 = {
   pass_stands: { answer: "yes", roles: ["tester"], commit },
   results: [pass],
 };
-function render(changes: Partial<CheckV2>, brief = false): string {
-  const wire: IssueResults = {
+function render(changes: Partial<CheckBlock>, brief = false): string {
+  const wire: IssueCheckResults = {
     issue: "DSP-1",
     verification_artifact_id: "verification",
     checks: [{ ...check, ...changes }],

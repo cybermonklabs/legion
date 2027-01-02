@@ -4,8 +4,14 @@ import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
-import { pageOf } from "../../test/page-answer";
-import { answerErrors, problemAnswer, routeAnswer } from "../../test/route-answers";
+import {
+  answerErrors,
+  answersOf,
+  instance,
+  problemAnswer,
+  routeAnswer,
+  type Schema,
+} from "../../test/route-answers";
 import { runDispatchCli } from "../dispatch-cli";
 import { resetAdviceMemory } from "../dispatch-execute";
 
@@ -20,7 +26,7 @@ const makeDirectory = temporaryDirectories("dispatch-expected-sequence");
 const TOKEN = fixtureSecret("dsp");
 
 const ISSUE_ROUTE = "PATCH /api/v2/issues/{key}";
-const LIST_ROUTE = "GET /api/v2/issues";
+const LIST_ROUTE = "GET /api/v1/issues";
 
 const FENCE_RULE = "expected_sequence goes without reason and without status done";
 
@@ -111,12 +117,25 @@ async function declared(route: string, answer: Response): Promise<Response> {
   return answer;
 }
 
+function listed(row: {
+  readonly key: string;
+  readonly title: string;
+  readonly status: string;
+  readonly parent: string | null;
+}): Record<string, unknown> {
+  const unpaged = answersOf(LIST_ROUTE).find(({ schema }) => schema["type"] === "array");
+  if (unpaged === undefined) throw new Error(`${LIST_ROUTE} declares no unpaged listing`);
+  return {
+    ...(instance(unpaged.schema["items"] as Schema, "least", 0, unpaged.held) as object),
+    ...row,
+  };
+}
+
 const server = Bun.serve({
   port: 0,
   fetch: keyedLayer(
     async (request: Request) => {
-      const url = new URL(request.url);
-      const { pathname } = url;
+      const { pathname } = new URL(request.url);
       const text = await request.text();
       const body: unknown = text === "" ? undefined : JSON.parse(text);
       requests.push({ method: request.method, path: pathname, body });
@@ -139,10 +158,11 @@ const server = Bun.serve({
         else answer["last_seq"] = snapshotSequence;
         return Response.json(answer);
       }
-      if (pathname === "/api/v2/issues" && request.method === "GET") {
+      if (pathname === "/api/v1/issues" && request.method === "GET") {
         const { key, title, status, parent } = ISSUE;
-        return Response.json(
-          routeAnswer(LIST_ROUTE, pageOf([{ key, title, status, parent }, CHILD], url))
+        return declared(
+          LIST_ROUTE,
+          Response.json([listed({ key, title, status, parent }), listed(CHILD)])
         );
       }
       if (pathname === "/api/v2/issues/ACME-1" && request.method === "PATCH") {
@@ -168,9 +188,9 @@ const server = Bun.serve({
         storedIssue = { ...storedIssue, ...(Object.fromEntries(sent) as Partial<StoredIssue>) };
         return Response.json(routeAnswer(ISSUE_ROUTE, storedIssue));
       }
-      if (pathname === "/api/v2/issues/ACME-1/comments" && request.method === "POST") {
+      if (pathname === "/api/v1/issues/ACME-1/comments" && request.method === "POST") {
         return Response.json(
-          routeAnswer("POST /api/v2/issues/{key}/comments", {
+          routeAnswer("POST /api/v1/issues/{key}/comments", {
             id: "comment-1",
             issue_key: "ACME-1",
           }),
@@ -304,7 +324,7 @@ describe("issue-update --expected-sequence", () => {
     expect(fenced.code, fenced.stdout).toBe(0);
     expect(made()).toEqual([
       "GET /api/v2/issues/ACME-1",
-      "GET /api/v2/issues",
+      "GET /api/v1/issues",
       "PATCH /api/v2/issues/ACME-1",
     ]);
     const change = bodyOf("PATCH", "/api/v2/issues/ACME-1");
@@ -342,7 +362,7 @@ describe("issue-update --expected-sequence", () => {
     );
     expect(made()).toEqual([
       "GET /api/v2/issues/ACME-1",
-      "GET /api/v2/issues",
+      "GET /api/v1/issues",
       "PATCH /api/v2/issues/ACME-1",
     ]);
   });

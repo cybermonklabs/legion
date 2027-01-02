@@ -87,6 +87,12 @@ var natsSettings = declareSettingGroup(settingGroup{
 				" What such a process may not do yet stands in `missing` of `/readyz` as `session_endpoint_replies` or `session_presence`, and Dispatch logs `dispatch: NATS access is missing` at ERROR with that name." +
 				" There, a session reads live until 5 minutes after its last record and gone after 1 hour, whatever `ENVOY_SESSION_LIVE_WINDOW` and `ENVOY_SESSION_GONE_HORIZON` say." +
 				" Any other value refuses startup, `config check` and `migrate`."},
+		{Name: nativeFollowersSetting, Required: "no", Default: "off",
+			Description: "Set to `on` where sessions can be on Envoy's native path, which no listener knows. It needs `" + sessionDeliverySetting + "=" + sessionDeliveryEnvoy + "`." +
+				" Turn it on for a stack only once fan-out and the read service serve there: without the read service no stopped agent's claim gets free." +
+				" The read service writes the presence of native sessions. While it is away, and for 5 minutes after it is back, Dispatch takes no session for stopped because of an old or missing presence:" +
+				" another agent's claim of that session's issue answers 503, or the 409 of a running holder where that agent may not see the session, and the issue, the lists and the route read `unknown`." +
+				" At `off` or unset, an old presence frees a claim whatever the read service does. Any other value refuses startup, `config check` and `migrate`, and so does `on` without `" + sessionDeliverySetting + "=" + sessionDeliveryEnvoy + "`."},
 	},
 })
 
@@ -97,4 +103,5 @@ const (
 	roleDeliveryService    = roleresolution.RoleDeliveryService
 	sessionDeliverySetting = "DISPATCH_SESSION_DELIVERY"
 	sessionDeliveryEnvoy   = "envoy"
+	nativeFollowersSetting = "DISPATCH_NATIVE_FOLLOWERS"
 )

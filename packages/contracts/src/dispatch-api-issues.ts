@@ -93,7 +93,7 @@ export const IssueSchema = /* @__PURE__ */ lazySchema("IssueSchema", () =>
 
 export type IssueRouteStatus = (typeof ISSUE_ROUTE_STATUSES)[number];
 
-export type IssueRouteStatusReason = "refilling" | "unreachable";
+export type IssueRouteStatusReason = "refilling" | "unreachable" | "absence_unknown";
 
 export interface IssueRouteReach {
   readonly route_status: IssueRouteStatus | null;
@@ -124,9 +124,7 @@ export const issueEventChangesFields = /* @__PURE__ */ lazySchema(
       .optional(),
     p0_role: z.literal("controller").optional(),
     status_rights: z.boolean().optional(),
-    status_role: z
-      .enum(["controller", "managing_parent", "managing_architect", "person"])
-      .optional(),
+    status_role: z.enum(["controller", "managing_parent", "person"]).optional(),
     write_id: z.uuid().optional(),
     acceptance_previous_status: issueFields.status.optional(),
     closed_by_person: z.literal(true).optional(),

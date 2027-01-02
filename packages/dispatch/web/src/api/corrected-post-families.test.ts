@@ -389,11 +389,11 @@ const ROWS: readonly WriteRow[] = [
     kind: "comment",
   },
   {
-    answer: { pageParams: [0], pages: [{ items: DOCUMENT.versions, offset: 0, total: 2 }] },
+    answer: DOCUMENT,
     copies: () => [],
     deleted: ACCEPTED_DELETE,
-    family: "artifact",
-    key: ["artifact", "doc-1", "versions"],
+    family: "artifact-ref",
+    key: ["artifact-ref", "CORE/spec"],
     kind: "comment",
   },
   {
