@@ -75,6 +75,7 @@ var modules = []Module{
 	{Name: "speccheckresults", Build: specCheckResults, Served: []string{
 		"GET /projects/{key}/spec-check-results", "POST /projects/{key}/spec-check-results",
 	}},
+	{Name: "supersessions", Build: resultSupersessions, Served: []string{"PUT /results/{id}/supersession"}},
 }
 
 func rowsOf(bindings func(core.Deps) []core.Route) func(core.Deps) Built {

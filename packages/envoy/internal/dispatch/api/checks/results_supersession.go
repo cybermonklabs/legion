@@ -3,16 +3,15 @@ package checks
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"strings"
 	"unicode"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/supersessions"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -23,82 +22,31 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func (s *Server) putResultSupersessionV2(w http.ResponseWriter, r *http.Request) {
-	caller, human, ok := s.AdmittedCaller(w, r)
-	if !ok {
-		return
-	}
-	id := r.PathValue("id")
-	if !s.RequireResultV2(w, r, id) {
-		return
-	}
-	if !human && (!core.CredentialProvesSession(caller) || !caller.Proven) {
-		core.WriteError(w, r, apicode.ResultSupersessionForbidden, "a signed-in person or a credential that proves its session must record the explanation")
-		return
-	}
-	input := core.V2Body[core.CheckResultSupersessionInput](r)
-	if input.AttestLegacyBranches && !human {
-		core.WriteError(w, r, apicode.ResultSupersessionForbidden, "only a signed-in person can attest to missing historical run branches")
-		return
-	}
-	actor, err := s.RecordedActor(r, caller, human, input.Actor)
-	if err != nil {
-		s.WriteAuthenticationError(w, r, err)
-		return
-	}
+func supersessionOf(input supersessions.CheckResultSupersessionInput, actor model.Actor) (displaymodel.CheckResultSupersession, error) {
+	var none displaymodel.CheckResultSupersession
 	earlier, err := uuid.Parse(input.Supersedes)
 	reason := strings.TrimSpace(pmdoc.LineFeeds(input.Reason))
 	if err != nil {
-		core.WriteError(w, r, apicode.ResultSupersessionInput, "supersedes must name the earlier result by id")
-		return
+		return none, core.Errorf(apicode.ResultSupersessionInput, "supersedes must name the earlier result by id")
 	}
 	if !explainsSupersession(reason) {
-		core.WriteError(w, r, apicode.ResultSupersessionInput, "reason must explain the repeated measurement in at least three words and twelve letters or digits")
-		return
+		return none, core.Errorf(apicode.ResultSupersessionInput, "reason must explain the repeated measurement in at least three words and twelve letters or digits")
 	}
 	earlierContext, laterContext := measurementContext(input.EarlierContext), measurementContext(input.LaterContext)
 	if !checkkit.ValidResultRunBranch(earlierContext.Branch) || laterContext.Branch != earlierContext.Branch ||
 		earlierContext.Environment == "" || laterContext.Environment == "" {
-		core.WriteError(w, r, apicode.ResultSupersessionInput, "both measurements must name the same branch and describe their respective environments")
-		return
+		return none, core.Errorf(apicode.ResultSupersessionInput, "both measurements must name the same branch and describe their respective environments")
 	}
-	annotation := displaymodel.CheckResultSupersession{
+	return displaymodel.CheckResultSupersession{
 		Supersedes: earlier.String(), Reason: reason, Actor: actor,
 		EarlierContext: earlierContext, LaterContext: laterContext,
 		LegacyBranchesAttested: input.AttestLegacyBranches,
-	}
-	callerProject, err := s.CallerProject(r)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	annotation, err = s.recordResultSupersession(r.Context(), id, annotation, callerProject)
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, annotation)
-}
-
-func (s *Server) authorizeStoredSupersession(w http.ResponseWriter, r *http.Request, stored []byte) ([]byte, bool) {
-	var kept displaymodel.CheckResultSupersession
-	err := json.Unmarshal(stored, &kept)
-	if err == nil {
-		var seen bool
-		if seen, err = core.SeesResult(r.Context(), s.Deps.Store.Pool, kept.Supersedes); err == nil && !seen {
-			err = invalidSupersessionPair()
-		}
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-	}
-	return stored, err == nil
+	}, nil
 }
 
 func (s *Server) recordResultSupersession(ctx context.Context, id string, annotation displaymodel.CheckResultSupersession, callerProject core.ProjectTie) (displaymodel.CheckResultSupersession, error) {
