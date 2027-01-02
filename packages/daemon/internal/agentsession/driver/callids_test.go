@@ -47,9 +47,9 @@ func TestDraftsStreamUnderTheCommittedCallIDs(t *testing.T) {
 	drafts := &liveCallIDs{turn: 3, step: 2}
 	live := map[int]string{}
 	for _, i := range []int{0, 2, 3, 4} {
-		live[i] = drafts.id(blocks[i].ToolCallID)
+		live[i] = drafts.id(blocks[i].ToolCallID, blocks[i].Name)
 	}
-	if again := drafts.id("toolu.01"); again != live[0] {
+	if again := drafts.id("toolu.01", "bash"); again != live[0] {
 		t.Fatalf("a call's second draft streams under %q, its first under %q", again, live[0])
 	}
 	drafted, issued := drafts.take()
@@ -68,9 +68,9 @@ func TestDraftsStreamUnderTheCommittedCallIDs(t *testing.T) {
 		t.Fatalf("committed %d calls, want %d", len(got), len(blocks))
 	}
 	fallback := &liveCallIDs{turn: 1, step: 1}
-	failed := fallback.id("a.b")
+	failed := fallback.id("a.b", "bash")
 	fallback.take()
-	streamed := fallback.id("a_b")
+	streamed := fallback.id("a_b", "bash")
 	drafted, issued = fallback.take()
 	committed := sessionCallIDs([]agentloop.Block{call("a_b", `{"x":1}`), call("a.b", `{"x":2}`)}, 1, 1, drafted, issued)
 	if streamed == failed {
@@ -78,5 +78,27 @@ func TestDraftsStreamUnderTheCommittedCallIDs(t *testing.T) {
 	}
 	if len(committed) != 2 || committed[0].ToolCallID != streamed || committed[1].ToolCallID == failed || committed[1].ToolCallID == streamed {
 		t.Fatalf("the next attempt committed its calls as %+v, want its draft's %q and an id other than it and the failed draft's %q", committed, streamed, failed)
+	}
+}
+
+// A provider id that comes back with another tool is a new call: its drafts stream under an id of
+// their own, which the reply, holding the last call of a repeated id, commits. The first call's
+// drafts keep their id, which the reply does not commit, so a client closes them as failed rather
+// than showing one tool's arguments under the other's name. Control: an allocation keyed on the
+// provider id alone streams both tools' drafts under one id.
+func TestAProviderIDRepeatedWithAnotherToolDraftsAsANewCall(t *testing.T) {
+	drafts := &liveCallIDs{turn: 1, step: 1}
+	read := drafts.id("toolu_01", "read")
+	if again := drafts.id("toolu_01", "read"); again != read {
+		t.Fatalf("the read call's second draft streams under %q, its first under %q", again, read)
+	}
+	write := drafts.id("toolu_01", "write")
+	if write == read {
+		t.Fatalf("the write call's drafts stream under %q, the read call's id", write)
+	}
+	drafted, issued := drafts.take()
+	committed := sessionCallIDs([]agentloop.Block{{Kind: agentloop.ToolCallBlock, ToolCallID: "toolu_01", Name: "write", Input: json.RawMessage(`{"path":"b.txt"}`)}}, 1, 1, drafted, issued)
+	if len(committed) != 1 || committed[0].ToolCallID != write {
+		t.Fatalf("the reply committed %+v, want the write call under its drafts' id %q", committed, write)
 	}
 }

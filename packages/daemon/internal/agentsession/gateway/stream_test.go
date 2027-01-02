@@ -188,7 +188,7 @@ func TestToolInputStreamsLive(t *testing.T) {
 	if replayed := liveInputs(reader, sid); len(replayed) != 0 {
 		t.Errorf("session/load replayed %d snapshots %+v, want none", len(replayed), replayed)
 	}
-	var replayedStarts []string
+	var replayed []string
 	for _, n := range reader.notifications() {
 		wire, err := json.Marshal(n)
 		if err != nil {
@@ -197,12 +197,12 @@ func TestToolInputStreamsLive(t *testing.T) {
 		if holdsPartial(wire) {
 			t.Errorf("session/load replayed a snapshot: %s", wire)
 		}
-		if u := n.Update.ToolCall; u != nil {
-			replayedStarts = append(replayedStarts, string(u.ToolCallId)+" "+string(u.RawInput))
+		if form, ok := toolForm(n.Update); ok {
+			replayed = append(replayed, form)
 		}
 	}
-	if want := []string{"call-1 " + final}; !slices.Equal(replayedStarts, want) {
-		t.Errorf("session/load replayed the tool calls %q, want %q", replayedStarts, want)
+	if want := []string{"tool_call call-1 pending bash bash execute " + final, "tool_call_update call-1 in_progress ", "tool_call_update call-1 completed "}; !slices.Equal(replayed, want) {
+		t.Errorf("session/load replayed the tool notifications %q, want %q", replayed, want)
 	}
 	if refused := reader.rejections(); len(refused) != 0 {
 		t.Errorf("session/load sent tool_call_updates for %q, which it never sent as a tool_call", refused)
@@ -266,36 +266,155 @@ func TestDraftsThatNeverCommitEndFailed(t *testing.T) {
 	}
 }
 
-// A snapshot's rawInput is what the committed call's projection gives the same arguments, with a
-// secret in them: the harness masks secrets in tool output only, not in a call's input, and a
-// snapshot takes no path of its own. So it is for a call's first snapshot, a pending tool_call, for
-// a later one, a tool_call_update, and for the committed call's update. Control: snapshots with a
-// projection of their own, such as the arguments as a JSON string, differ.
+// A turn that ends with no reply, as a cancelled turn can, leaves no draft pending: a call shown
+// before the end is closed as failed, a draft still queued for a client the gateway cannot write
+// to when the turn ends is never shown, and a draft offered for the turn after its end is refused.
+// Control: a gateway that shows a queued draft after its turn ended leaves that call pending.
+func TestDraftsOfAnEndedTurnAreNotShown(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c, out := dialGated(r)
+	c.beStrict()
+	c.initialize()
+	sid := c.newSession()
+	p := c.prompt(sid, "start work", "d-1")
+	seq := r.waitInput(sid, "d-1")
+	s := streamOf(t, r.g, sid)
+	testwait.Eventually(t, "the stream to read the prompt's input", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.next > seq
+	})
+	r.startTurn(sid, 1, seq)
+	r.g.ToolInput(sid, 1, 1, "call-1", "bash", json.RawMessage(`{"command":"ls"}`))
+	c.waitUntil("call-1's draft", func() bool { return len(liveInputs(c, sid)) == 1 })
+	out.pause()
+	r.g.Delta(sid, 1, 1, false, "Let me look.")
+	testwait.Eventually(t, "the stream to take the reply's text to send", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return len(s.queued) == 0
+	})
+	r.g.ToolInput(sid, 1, 1, "call-2", "bash", json.RawMessage(`{"command":"pwd"}`))
+	r.endTurn(sid, 1, event.CodeCancelled, seq)
+	testwait.Eventually(t, "the stream to be told of the turn's end", func() bool { return len(s.kick) == 1 })
+	out.resume()
+	p.wait(t)
+	r.g.ToolInput(sid, 1, 1, "call-3", "bash", json.RawMessage(`{"command":"id"}`))
+	r.g.Delta(sid, 1, 1, false, " Done.")
+	c.waitUntil("the text sent after the last draft", func() bool {
+		return strings.Contains(strings.Join(c.texts(sid, "agent"), ""), "Done.")
+	})
+	var shown []string
+	for _, in := range liveInputs(c, sid) {
+		shown = append(shown, in.callID)
+	}
+	if !slices.Equal(shown, []string{"call-1"}) {
+		t.Errorf("the client was shown drafts of %q, want call-1's alone", shown)
+	}
+	if ended := endedDrafts(c, sid); len(ended) != 1 || len(ended["call-1"]) != 1 {
+		t.Errorf("the client was told of the failed calls %q, want call-1 once", ended)
+	}
+	if refused := c.rejections(); len(refused) != 0 {
+		t.Errorf("the client refused tool_call_updates for %q, which it never saw as a tool_call", refused)
+	}
+}
+
+// The stored events of a session whose calls streamed drafts project, through callUpdate, the
+// conversion that session/load and a viewer of the log share, as one full tool_call for each
+// committed call and nothing of a draft: no tool_call of a call that never committed, no update of
+// a draft's rawInput, and no failed close. Drafts and their ends go to the live connection alone.
+// Control: a conversion that gives a planned call the draft's update form projects no tool_call.
+func TestStoredEventsProjectNoDrafts(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	c := r.dialStdio()
+	c.initialize()
+	sid := c.newSession()
+	p := c.prompt(sid, "list files", "d-1")
+	seq := r.waitInput(sid, "d-1")
+	r.startTurn(sid, 1, seq)
+	final := `{"command":"ls -la"}`
+	r.g.ToolInput(sid, 1, 1, "call-1", "bash", json.RawMessage(`{"command":"ls"}`))
+	c.waitUntil("call-1's first draft", func() bool { return len(liveInputs(c, sid)) == 1 })
+	r.g.ToolInput(sid, 1, 1, "call-1", "bash", json.RawMessage(final))
+	r.g.ToolInput(sid, 1, 1, "call-2", "bash", json.RawMessage(`{"command":"rm"}`))
+	c.waitUntil("the drafts of both calls", func() bool { return len(liveInputs(c, sid)) == 3 })
+	r.write(sid, mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, Step: 1, Provider: "test", API: "test", Model: "test-model",
+		Items: []event.Item{{Type: event.ItemFunctionCall, CallID: "call-1", Name: "bash", Arguments: final}},
+	}), mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "call-1", Name: "bash", Args: json.RawMessage(final), Placement: event.PlacementExecutor}))
+	r.endTurn(sid, 1, event.CodeDone, seq)
+	p.wait(t)
+	c.waitUntil("call-2's draft to end failed", func() bool { return len(endedDrafts(c, sid)["call-2"]) != 0 })
+
+	evs, err := r.log.Range(r.ctx, sid, 1, 1<<40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projected []string
+	for _, ev := range evs {
+		if u, ok := callUpdate(ev); ok {
+			if form, ok := toolForm(u); ok {
+				projected = append(projected, form)
+			}
+		}
+	}
+	if want := []string{"tool_call call-1 pending bash bash execute " + final}; !slices.Equal(projected, want) {
+		t.Errorf("the stored events project as %q, want %q", projected, want)
+	}
+}
+
+// A snapshot's rawInput, as a client gets it, is what the committed call's projection gives the
+// same arguments, with a secret in them: the harness masks secrets in tool output only, not in a
+// call's input, and a snapshot takes no path of its own. So it is for a call's first snapshot, a
+// pending tool_call, for a later one, a tool_call_update, and for the committed call's update.
+// Control: snapshots with a projection of their own, such as the arguments as a JSON string, differ.
 func TestDraftsShareTheCommittedCallsProjection(t *testing.T) {
 	t.Parallel()
 	const secret = "test-only-secret-7f3a9c2e"
+	partial := json.RawMessage(`{"command":"curl -H 'Authorization: Bearer ` + secret + `'"}`)
 	args := json.RawMessage(`{"command":"curl -H 'Authorization: Bearer ` + secret + `' https://api.example.test/v1"}`)
-	committed, ok := callUpdate(mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "call-1", Name: "bash", Args: args, Placement: event.PlacementExecutor}))
-	if !ok || committed.ToolCall == nil || !strings.Contains(string(committed.ToolCall.RawInput), secret) {
-		t.Fatalf("the committed call projects as %+v, want a tool_call with the arguments as they are", committed)
+	projection := func(args json.RawMessage) string {
+		u, ok := callUpdate(mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "call-1", Name: "bash", Args: args, Placement: event.PlacementExecutor}))
+		if !ok || u.ToolCall == nil || !strings.Contains(string(u.ToolCall.RawInput), secret) {
+			t.Fatalf("the committed call projects as %+v, want a tool_call with the arguments as they are", u)
+		}
+		return string(u.ToolCall.RawInput)
 	}
-	want := string(committed.ToolCall.RawInput)
-	draft := &liveCall{id: "call-1", name: "bash", rawInput: args}
+	r := newRig(t)
+	c := r.dialStdio()
+	c.beStrict()
+	c.initialize()
+	sid := c.newSession()
+	p := c.prompt(sid, "call the api", "d-1")
+	seq := r.waitInput(sid, "d-1")
+	r.startTurn(sid, 1, seq)
+	r.g.ToolInput(sid, 1, 1, "call-1", "bash", partial)
+	c.waitUntil("the first snapshot", func() bool { return len(liveInputs(c, sid)) == 1 })
+	r.g.ToolInput(sid, 1, 1, "call-1", "bash", args)
+	c.waitUntil("the later snapshot", func() bool { return len(liveInputs(c, sid)) == 2 })
+	r.write(sid, mustEvent(t, event.KindModelReply, event.AuthorDriver, event.ModelReply{
+		Turn: 1, Step: 1, Provider: "test", API: "test", Model: "test-model",
+		Items: []event.Item{{Type: event.ItemFunctionCall, CallID: "call-1", Name: "bash", Arguments: string(args)}},
+	}), mustEvent(t, event.KindToolPlanned, event.AuthorDriver, event.ToolPlanned{Turn: 1, CallID: "call-1", Name: "bash", Args: args, Placement: event.PlacementExecutor}))
+	c.waitUntil("the committed update", func() bool {
+		_, commits := committedForms(c, sid, "call-1")
+		return len(commits) == 1
+	})
+	r.endTurn(sid, 1, event.CodeDone, seq)
+	p.wait(t)
 	got := map[string]string{}
-	if u := draftUpdate(draft, true).ToolCall; u != nil {
-		got["first snapshot"] = string(u.RawInput)
+	for i, in := range liveInputs(c, sid) {
+		got[[]string{"first snapshot", "later snapshot"}[min(i, 1)]] = in.rawInput
 	}
-	if u := draftUpdate(draft, false).ToolCallUpdate; u != nil {
-		raw, _ := u.RawInput.Value()
-		got["later snapshot"] = string(raw)
-	}
-	if u := committedUpdate(committed.ToolCall).ToolCallUpdate; u != nil {
-		raw, _ := u.RawInput.Value()
-		got["committed update"] = string(raw)
-	}
+	_, commits := committedForms(c, sid, "call-1")
+	raw, _ := commits[0].Update.ToolCallUpdate.RawInput.Value()
+	got["committed update"] = string(raw)
+	want := map[string]string{"first snapshot": projection(partial), "later snapshot": projection(args), "committed update": projection(args)}
 	for _, form := range []string{"first snapshot", "later snapshot", "committed update"} {
-		if got[form] != want {
-			t.Errorf("the %s's rawInput is %s, want the committed call's %s", form, got[form], want)
+		if got[form] != want[form] {
+			t.Errorf("the %s's rawInput is %s, want the committed call's projection %s", form, got[form], want[form])
 		}
 	}
 }
@@ -482,4 +601,20 @@ func streamOf(t *testing.T, g *Gateway, sid uuid.UUID) *stream {
 		}
 		return nil, false
 	})
+}
+
+func toolForm(u acp.SessionUpdate) (string, bool) {
+	if call := u.ToolCall; call != nil {
+		name := ""
+		if call.Name != nil {
+			name = *call.Name
+		}
+		return fmt.Sprintf("tool_call %s %s %s %s %s %s", call.ToolCallId, call.Status, call.Title, name, call.Kind, call.RawInput), true
+	}
+	if update := u.ToolCallUpdate; update != nil {
+		status, _ := update.Status.Value()
+		raw, _ := update.RawInput.Value()
+		return fmt.Sprintf("tool_call_update %s %s %s", update.ToolCallId, status, raw), true
+	}
+	return "", false
 }

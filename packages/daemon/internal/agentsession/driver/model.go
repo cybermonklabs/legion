@@ -83,7 +83,10 @@ func (s *session) callModel(e core.CallModel) error {
 	}
 	sid, turn, step := s.id, int(e.Turn), int(e.Step)
 	live := s.d.live
-	drafts := &liveCallIDs{turn: e.Turn, step: e.Step}
+	if s.liveIDs == nil || s.liveIDs.turn != e.Turn || s.liveIDs.step != e.Step {
+		s.liveIDs = &liveCallIDs{turn: e.Turn, step: e.Step}
+	}
+	drafts := s.liveIDs
 	workspaceChanges := s.window.WorkspaceChanges
 	configure := func(req modelcall.Request, route modelcall.Route) modelcall.Request {
 		req.Time, req.OutputTokens = s.d.cfg.ModelTime, s.d.cfg.OutputTokens
@@ -95,7 +98,7 @@ func (s *session) callModel(e core.CallModel) error {
 			return nil
 		}
 		req.OnToolInput = func(callID, name string, snapshot json.RawMessage) error {
-			live.ToolInput(sid, turn, step, drafts.id(callID), name, snapshot)
+			live.ToolInput(sid, turn, step, drafts.id(callID, name), name, snapshot)
 			return nil
 		}
 		req.OnWait = func(until time.Time) {

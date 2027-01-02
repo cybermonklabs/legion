@@ -80,7 +80,7 @@ func (c *caller) endToolInput(call aisdk.StreamToolCall) {
 	}
 	*d = argumentDraft{name: call.ToolName, sent: d.sent, closed: true}
 	if json.Valid(call.Input) && !bytes.Equal(call.Input, d.sent) {
-		c.sendToolInput(call.ToolCallID, d, bytes.Clone(call.Input))
+		c.sendToolInput(call.ToolCallID, d, call.Input)
 	}
 }
 
@@ -89,7 +89,8 @@ func (c *caller) sendToolInput(id string, d *argumentDraft, snapshot json.RawMes
 	if c.failure() != nil {
 		return
 	}
-	c.callback("OnToolInput", func() error { return c.onToolInput(id, d.name, snapshot) })
+	handed := bytes.Clone(snapshot)
+	c.callback("OnToolInput", func() error { return c.onToolInput(id, d.name, handed) })
 }
 
 func (d *argumentDraft) write(delta string) {

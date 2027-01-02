@@ -2038,6 +2038,62 @@ func TestToolInputReachesTheLiveSinkUnderTheSessionCallID(t *testing.T) {
 	}
 }
 
+// A step the context window cut is called again once the session compacts, and the retry's
+// drafts of a call with the cut attempt's provider id stream under a new id, which the retry's
+// reply commits. The cut attempt's draft keeps its own id, so a client closes it as failed rather
+// than taking the retry's call for it. Control: a driver that forgets the ids a step gave when it
+// calls the step again streams the retry's drafts under the cut attempt's id.
+func TestARetriedStepDraftsUnderNewCallIDs(t *testing.T) {
+	t.Parallel()
+	r := newRig(t, rigOptions{lease: 2 * time.Second})
+	r.agents["coder"] = []byte("---\nname: coder\nmodel: [fake/m1]\ncompaction: [shake, soft]\n---\nYou code.\n")
+	var cut atomic.Bool
+	r.model.script = func(_ context.Context, req request) (agentloop.CallResult, error) {
+		switch {
+		case len(req.results()) > 0:
+			return say("noted"), nil
+		case req.lastUser() != "list files" || req.onToolInput == nil:
+			return say("answered " + req.lastUser()), nil
+		}
+		args := `{"command":"pwd"}`
+		first := cut.CompareAndSwap(false, true)
+		if first {
+			args = `{"command":"ls"}`
+		}
+		if err := req.onToolInput("toolu.01", "bash", json.RawMessage(args)); err != nil {
+			return agentloop.CallResult{}, err
+		}
+		if first {
+			return agentloop.CallResult{Fault: agentloop.FaultLength, FinishRaw: "model_context_window_exceeded"}, nil
+		}
+		return calls(toolCall{"toolu.01", "bash", args}), nil
+	}
+	live := &liveRecord{}
+	r.start("driver", nil, WithLiveSink(live))
+	sid := r.session(sessionlog.SessionSpec{Agent: "coder", Tools: []string{"bash"}, Workspace: r.ws})
+	r.send(sid, "d1", "first")
+	r.await(sid, "turn 1 to end", turnEnded(1))
+	r.send(sid, "d2", "list files")
+	if b := decode[event.TurnEnded](t, r.await(sid, "turn 2 to end", turnEnded(2))); b.Code != event.CodeDone {
+		t.Fatalf("turn 2 ended %+v, want done after one retry", b)
+	}
+	var planned []string
+	for _, ev := range r.events(sid) {
+		if ev.Kind == event.KindToolPlanned {
+			planned = append(planned, decode[event.ToolPlanned](t, ev).CallID)
+		}
+	}
+	live.mu.Lock()
+	got := slices.Clone(live.toolInputs)
+	live.mu.Unlock()
+	if len(got) != 2 || len(planned) != 1 {
+		t.Fatalf("the live sink was handed %+v and the turn planned %q, want a draft from each attempt and one planned call", got, planned)
+	}
+	if got[0].callID != "t2s1_toolu_01" || got[1].callID == got[0].callID || got[1].callID != planned[0] {
+		t.Errorf("the cut attempt's draft streamed under %q and the retry's under %q, which committed as %q; want the retry's own id, committed", got[0].callID, got[1].callID, planned[0])
+	}
+}
+
 // A cancel request read while a model call runs stops the call: the driver records no reply, writes
 // cancel_applied and ends the turn cancelled. Control: a driver that does not read the log during a
 // model call waits for the model's late reply and ends the turn done.

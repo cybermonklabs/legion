@@ -304,23 +304,24 @@ type liveCallIDs struct {
 	mu         sync.Mutex
 	turn, step int64
 	ids        map[string]string
+	names      map[string]string
 	issued     map[string]bool
 }
 
-func (l *liveCallIDs) id(own string) string {
+func (l *liveCallIDs) id(own, name string) string {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if id, ok := l.ids[own]; ok {
+	if id, ok := l.ids[own]; ok && l.names[own] == name {
 		return id
 	}
 	if l.ids == nil {
-		l.ids = map[string]string{}
+		l.ids, l.names = map[string]string{}, map[string]string{}
 	}
 	if l.issued == nil {
 		l.issued = map[string]bool{}
 	}
 	id := nextSessionCallID(l.turn, l.step, own, l.issued)
-	l.ids[own], l.issued[id] = id, true
+	l.ids[own], l.names[own], l.issued[id] = id, name, true
 	return id
 }
 
@@ -328,7 +329,7 @@ func (l *liveCallIDs) take() (map[string]string, map[string]bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	ids := l.ids
-	l.ids = nil
+	l.ids, l.names = nil, nil
 	return ids, maps.Clone(l.issued)
 }
 

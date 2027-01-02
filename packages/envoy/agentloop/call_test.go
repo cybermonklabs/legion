@@ -252,9 +252,9 @@ func TestCallOnToolInput(t *testing.T) {
 // takes from the last such call. The streamed text of a repeated id is not drafted, since it
 // cannot be told apart from the earlier call's, and a call the provider ran gets no draft. Deep
 // arguments are drafted as they open. OnToolInput owns each draft it is given: changing one
-// leaves the Step's arguments as they were. Controls: a caller that ends a call's drafts with its
-// last read of the streamed text, that drafts the text of a repeated id or of a call the provider
-// ran, or that hands OnToolInput the Step's own bytes, fails a row.
+// changes neither the Step's arguments nor the drafts that follow. Controls: a caller that ends a
+// call's drafts with its last read of the streamed text, that drafts the text of a repeated id or
+// of a call the provider ran, or that hands OnToolInput bytes it keeps, fails a row.
 func TestToolInputDrafts(t *testing.T) {
 	t.Parallel()
 	type draft struct{ id, name, snapshot string }
@@ -326,16 +326,24 @@ func TestToolInputDrafts(t *testing.T) {
 	}
 	t.Run("a draft changed by OnToolInput", func(t *testing.T) {
 		t.Parallel()
+		var got []string
 		c := &caller{onToolInput: func(_, _ string, snapshot json.RawMessage) error {
+			got = append(got, string(snapshot))
 			for i := range snapshot {
 				snapshot[i] = ' '
 			}
 			return nil
 		}}
 		call := readCall(`{"path":"a.txt"}`)
+		c.startToolInput(read)
+		c.addToolInput("a", `{"path":"a`)
+		c.addToolInput("a", `.txt"}`)
 		c.endToolInput(call)
 		if string(call.Input) != `{"path":"a.txt"}` {
 			t.Errorf("OnToolInput changed the Step's arguments to %q", call.Input)
+		}
+		if want := []string{`{"path":"a"}`, `{"path":"a.txt"}`}; !slices.Equal(got, want) {
+			t.Errorf("OnToolInput, which blanks each draft it is given, was given %q, want %q", got, want)
 		}
 	})
 }

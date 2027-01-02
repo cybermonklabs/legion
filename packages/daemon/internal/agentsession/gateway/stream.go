@@ -82,6 +82,7 @@ type stream struct {
 	streamed     map[step]bool
 	dropped      map[step]bool
 	ended        bool
+	endedTurn    int
 }
 
 type step struct{ turn, step int }
@@ -175,7 +176,7 @@ func (s *stream) offerToolInput(l live) {
 	l.charge = int64(size) + 128
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.ended {
+	if s.ended || l.turn <= s.endedTurn {
 		return
 	}
 	n := len(s.queued)
@@ -348,6 +349,7 @@ func (s *stream) drainForPump(ctx context.Context) bool {
 	if err := s.drain(ctx, s.unreadableAt); err != nil && ctx.Err() == nil {
 		if errors.Is(err, event.ErrUnsupportedLayout) {
 			s.failure = actorRefusal(s.sid.String(), legionacp.ErrUnsupportedEvent, err.Error())
+			s.stop()
 			s.notify(ctx, acp.UpdateAgentMessageText("\n[Transcript stopped: "+err.Error()+"]\n"), updateMeta{})
 			close(s.failed)
 			return false
@@ -363,8 +365,9 @@ func (s *stream) drainForPump(ctx context.Context) bool {
 	return !ended
 }
 
-func (s *stream) retire() {
+func (s *stream) stop() {
 	s.mu.Lock()
+	s.ended = true
 	s.queued, s.held = nil, nil
 	s.c.releaseLive(s.liveCharge)
 	s.c.releaseDraft(s.draftCharge)
@@ -372,6 +375,10 @@ func (s *stream) retire() {
 	s.drafts, s.draftBytes, s.draftCharge = 0, 0, 0
 	clear(s.announced)
 	s.mu.Unlock()
+}
+
+func (s *stream) retire() {
+	s.stop()
 	s.detach(true)
 }
 
@@ -462,10 +469,8 @@ func (s *stream) sendLive(ctx context.Context, l live) {
 	announce, show := false, true
 	if l.call != nil {
 		_, known := s.announced[l.call.id]
-		announce, show = !known, known || len(s.announced) < liveBuffer
-		if announce && show {
-			s.announced[l.call.id] = key
-		}
+		announce = !known
+		show = l.turn > s.endedTurn && (known || len(s.announced) < liveBuffer)
 	}
 	meta := updateMeta{delta: &legionacp.Delta{After: s.next - 1, Turn: l.turn, Step: l.step, Failed: l.failed, WaitUntil: l.waitUntil}}
 	s.mu.Unlock()
@@ -480,11 +485,12 @@ func (s *stream) sendLive(ctx context.Context, l live) {
 	case l.thought:
 		update = acp.UpdateAgentThoughtText(l.text)
 	}
-	if show {
-		s.notify(ctx, update, meta)
-	}
+	sent := show && s.notify(ctx, update, meta)
 	s.mu.Lock()
 	if l.call != nil {
+		if announce && sent {
+			s.announced[l.call.id] = key
+		}
 		s.drafts--
 		s.draftBytes -= l.size()
 		s.draftCharge -= l.charge
@@ -582,6 +588,9 @@ func (s *stream) send(ctx context.Context, ev event.Event) {
 }
 
 func (s *stream) endTurn(ctx context.Context, seq int64, end event.TurnEnded) {
+	s.mu.Lock()
+	s.endedTurn = max(s.endedTurn, end.Turn)
+	s.mu.Unlock()
 	s.endDrafts(ctx, seq-1, nil, func(at step) bool { return at.turn <= end.Turn })
 	if s.c.optedIn() {
 		if err := s.c.client().NotifyExtension(ctx, legionacp.MethodTurnEnded, turnEndedNote(s.sid, seq, end)); err != nil && ctx.Err() == nil {
@@ -656,10 +665,12 @@ func (s *stream) endSession(seq int64) {
 	}
 }
 
-func (s *stream) notify(ctx context.Context, update acp.SessionUpdate, meta updateMeta) {
-	if err := s.c.sendUpdate(ctx, s.sid, update, meta); err != nil && ctx.Err() == nil {
+func (s *stream) notify(ctx context.Context, update acp.SessionUpdate, meta updateMeta) bool {
+	err := s.c.sendUpdate(ctx, s.sid, update, meta)
+	if err != nil && ctx.Err() == nil {
 		s.c.g.opts.Logger.Warn("gateway: send a session update", "session", s.sid, "error", err)
 	}
+	return err == nil
 }
 
 type turnEnd struct {
