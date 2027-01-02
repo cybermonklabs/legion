@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 )
@@ -65,7 +66,7 @@ func open(file string) (l *linked, err error) {
 	l = &linked{arm: f.Machine == elf.EM_AARCH64, names: map[string]stand{}, again: map[string][]stand{}, runtimes: map[uint64]bool{}}
 	for _, s := range f.Sections {
 		if s.Name == ".note.go.buildid" {
-			note, err := s.Data()
+			note, err := sectionData(s)
 			if err != nil {
 				return nil, err
 			}
@@ -76,7 +77,7 @@ func open(file string) (l *linked, err error) {
 		}
 		one := section{at: s.Addr, size: s.Size}
 		if s.Type != elf.SHT_NOBITS {
-			if one.data, err = s.Data(); err != nil {
+			if one.data, err = sectionData(s); err != nil {
 				return nil, err
 			}
 		}
@@ -131,6 +132,19 @@ func threadOf(f *elf.File, symbols []elf.Symbol) int64 {
 		return int64(s.Value) - int64((size+align-1)/align*align)
 	}
 	return 0
+}
+
+// sectionData reads a part of the program with one read into a buffer of its size. debug/elf reads it in pieces and copies all of it again each time its
+// buffer grows (internal/saferio), which takes longer than the read. It does that still where the part is compressed, or larger than any program.
+func sectionData(s *elf.Section) ([]byte, error) {
+	if s.Flags&elf.SHF_COMPRESSED != 0 || s.Size > 1<<34 {
+		return s.Data()
+	}
+	data := make([]byte, s.Size)
+	if n, err := s.ReadAt(data, 0); n < len(data) {
+		return nil, cmp.Or(err, io.ErrUnexpectedEOF)
+	}
+	return data, nil
 }
 
 // under gives what stands in the program under a symbol's name. There the linker writes another dot than the assembler, and tells by an ending the
