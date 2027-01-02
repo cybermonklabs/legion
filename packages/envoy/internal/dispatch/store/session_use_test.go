@@ -395,7 +395,7 @@ func TestCanonicalSessionMutationAnnouncesOnlyAfterCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	use := SessionUse{Session: "announced", Person: "carol"}
+	use := SessionUse{Session: "01a28a04-a90d-79d8-b84e-8db5dd2243f4", Person: "carol"}
 	named := fmt.Sprintf("%x", sha256.Sum256([]byte(use.Session)))
 	if _, err := RecordSessionUse(ctx, tx, use); err != nil {
 		t.Fatal(err)
@@ -417,7 +417,7 @@ func TestCanonicalSessionMutationAnnouncesOnlyAfterCommit(t *testing.T) {
 	if got := next(); got != "marker" {
 		t.Fatalf("unchanged session use announced %q, want no change before marker", got)
 	}
-	if _, err := database.Pool.Exec(ctx, `update agent_sessions set person = null where id = 'announced'`); err != nil {
+	if _, err := database.Pool.Exec(ctx, `update agent_sessions set person = null where id = $1`, use.Session); err != nil {
 		t.Fatal(err)
 	}
 	if got := next(); got != named {

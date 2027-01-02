@@ -16,9 +16,10 @@ To repair a project with no owner, use this command or set `DISPATCH_PROJECT_OWN
 
 A results token ties its session to nobody: its entry can take the runs of every ref that its `RefPattern` matches, so the person that it names need not be the one whose code the run executes.
 Each request under a broker-issued token ties its session to the token's person (`recordSessionToken` in `api/core`, `access.TieSessionIn`), and a session acts for the person of its newest row.
-A tie any process writes, and a change of an agent's row in `agent_sessions`, is announced on `dispatch_session_access_changed` with a hash of the session's id.
-Each process then forgets that session, so its next proof ties it again.
-It forgets every session it remembers when its notice connection reconnects, and at a message without a name, which a server of an earlier release sends.
+A tie any process writes is announced on `dispatch_session_access_changed`, and so is a change of an agent's row in `agent_sessions` that can change who may see the agent, such as its project or its person.
+The message is a hash of the session's id where that id is a UUID, and each process then forgets that session, so its next proof ties it again.
+For any other id the message is empty, since somebody chose that id and a listener could guess it.
+A process forgets every session it remembers at an empty message, which a server of an earlier release always sends, and when its notice connection reconnects.
 The broker can give a session's name to another person, so a session can be tied to two persons in turn, and a token can still name the first one.
 So before a request makes another person the newest, Dispatch asks the broker who holds the name now (`session_held_by_another`), and refuses the request when it gets no answer.
 A proof writes a row if its person is absent from the session's newest rows, or shares their time with another person: a new newest row, or, while another person holds the name of a session that has a row, one just before the newest, once for each person.

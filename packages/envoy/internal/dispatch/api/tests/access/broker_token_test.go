@@ -2128,13 +2128,13 @@ func TestTheSessionMemoryKeepsTheSessionsSeenLast(t *testing.T) {
 // that runs here. A message about another session says nothing of it.
 func TestASessionForgottenDuringItsWriteIsNotRemembered(t *testing.T) {
 	t.Parallel()
-	const written, other = "ses_written", "ses_other"
+	const written, other = "01a28a04-a90d-79d8-b84e-000000000001", "01a28a04-a90d-79d8-b84e-000000000002"
 	for _, during := range []struct {
 		name   string
 		forget func(*core.SessionRecordsForTest)
 		want   []string
 	}{
-		{"nothing", func(*core.SessionRecordsForTest) {}, []string{other, written}},
+		{"nothing", func(*core.SessionRecordsForTest) {}, []string{written, other}},
 		{"a message that names it", func(r *core.SessionRecordsForTest) { r.ForgetNamed(events.SessionAccessName(written)) }, []string{other}},
 		{"a message that names another", func(r *core.SessionRecordsForTest) { r.ForgetNamed(events.SessionAccessName(other)) }, []string{written}},
 		{"a message that names none", func(r *core.SessionRecordsForTest) { r.ForgetNamed("") }, nil},

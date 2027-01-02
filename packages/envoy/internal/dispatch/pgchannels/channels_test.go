@@ -99,8 +99,8 @@ var entries = map[string]entry{
 		why: "the number of a new legion_reads row, from one counter for all projects; nothing for a changed setting",
 	},
 	"dispatch_session_access_changed": {
-		sends: []string{"encode(sha256(convert_to(new.id, 'UTF8')), 'hex')", "encode(sha256(convert_to({$1}, 'UTF8')), 'hex')"}, form: `[0-9a-f]{64}`,
-		why: "a hash of an agent session's id: whoever knows the id learns that its access changed, and no other reader learns whose it is",
+		sends: []string{hashOfARandomID("new.id"), hashOfARandomID("{$1}")}, form: `(?:[0-9a-f]{64})?`,
+		why: "a hash of an agent session's id where that is a UUID, which nobody guesses; nothing for an id that somebody chose, which can hold a project's key",
 	},
 	"dispatch_workflow_runs": {
 		sends: []string{"{strconv.FormatInt(written.newest, 10)}"}, form: rowNumber,
@@ -116,6 +116,10 @@ var entries = map[string]entry{
 	"dispatch_server_deregistered": {sends: []string{"{r.ID}"}, form: randomID, why: "only a test build sends it"},
 	"dispatch_test_hook_acks":      {sends: []string{"{string(payload)}"}, form: anything, why: "only a test build sends it"},
 	"dispatch_test_hooks":          {sends: []string{"{part}"}, form: anything, why: "only a test build sends it"},
+}
+
+func hashOfARandomID(id string) string {
+	return "case when " + id + " ~ '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' then encode(sha256(convert_to(" + id + ", 'UTF8')), 'hex') else '' end"
 }
 
 // unsent holds the channels that a constant names and nothing in the server notifies, with the reason.

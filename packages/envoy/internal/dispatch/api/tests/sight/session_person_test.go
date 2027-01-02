@@ -11,10 +11,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+	"unsafe"
 
 	gws "github.com/gorilla/websocket"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -26,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
@@ -428,7 +432,7 @@ func TestAnotherSessionsFirstUseLeavesThisOneRemembered(t *testing.T) {
 		slices.Sort(tables)
 		return slices.Compact(tables)
 	}
-	anotherProcessRecords := func(session string) {
+	anotherProcessRecords := func(session string, ties bool) {
 		t.Helper()
 		core.SessionRecordsMuForTest(records).Lock()
 		core.SessionRecordsRememberForTest(records, session)
@@ -441,8 +445,10 @@ func TestAnotherSessionsFirstUseLeavesThisOneRemembered(t *testing.T) {
 		if _, err := store.RecordSessionUse(t.Context(), tx, store.SessionUse{Session: session, Person: apitest.SessionPersonOther}); err != nil {
 			t.Fatalf("another process records the first use of %s: %v", session, err)
 		}
-		if _, err := access.TieSessionIn(t.Context(), tx, session, apitest.SessionPersonOther, access.ProofHeld); err != nil {
-			t.Fatalf("another process ties %s: %v", session, err)
+		if ties {
+			if _, err := access.TieSessionIn(t.Context(), tx, session, apitest.SessionPersonOther, access.ProofHeld); err != nil {
+				t.Fatalf("another process ties %s: %v", session, err)
+			}
 		}
 		if err := tx.Commit(t.Context()); err != nil {
 			t.Fatalf("commit what the other process wrote of %s: %v", session, err)
@@ -454,17 +460,19 @@ func TestAnotherSessionsFirstUseLeavesThisOneRemembered(t *testing.T) {
 	if got, want := writes(), []string{"agent_sessions", "session_owners"}; !slices.Equal(got, want) {
 		t.Fatalf("a request of a session this process does not remember writes %q, want %q", got, want)
 	}
-	anotherProcessRecords("ses-heard-after-every-notice-of-alices")
+	anotherProcessRecords("01a28a04-a90d-79d8-b84e-000000000001", true)
 	writes()
 	if got := writes(); got != nil {
 		t.Fatalf("a request of a session this process remembers writes %q, want nothing", got)
 	}
-	anotherProcessRecords("ses-used-for-the-first-time")
-	if got := writes(); got != nil {
-		t.Errorf("after another session's first use the next request of alice's session writes %q, want nothing", got)
-	}
-	if !remembered(apitest.BrokerTestSession) {
-		t.Error("another session's first use made this process forget alice's session")
+	for session, ties := range map[string]bool{"01a28a04-a90d-79d8-b84e-000000000002": false, "01a28a04-a90d-79d8-b84e-000000000003": true} {
+		anotherProcessRecords(session, ties)
+		if !remembered(apitest.BrokerTestSession) {
+			t.Errorf("the first use of another session, tied to its person %t, made this process forget alice's session", ties)
+		}
+		if got := writes(); got != nil {
+			t.Errorf("after the first use of another session, tied to its person %t, the next request of alice's session writes %q, want nothing", ties, got)
+		}
 	}
 
 	if _, err := p.rig.Database.Pool.Exec(t.Context(), `select pg_notify($1, '')`, events.SessionAccessChannel); err != nil {
@@ -533,6 +541,89 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 	if !remembered() {
 		t.Fatal("this process does not remember the tie of a proof no forget crossed")
 	}
+}
+
+type forgetsDuringAUse struct{ forget atomic.Pointer[func()] }
+
+func (f *forgetsDuringAUse) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if into := sessionWrite.FindStringSubmatch(data.SQL); into != nil && into[1] == "agent_sessions" {
+		if forget := f.forget.Load(); forget != nil {
+			(*forget)()
+		}
+	}
+	return ctx
+}
+
+func (f *forgetsDuringAUse) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestAUseWrittenAcrossAForgetIsNotRemembered is TestATieWrittenAcrossAForgetIsNotRemembered for the record of a session's use.
+func TestAUseWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
+	t.Parallel()
+	const session = "01a28a04-a90d-79d8-b84e-000000000004"
+	during := &forgetsDuringAUse{}
+	p := newSessionPersonRigOn(t, testserver.TestServerOptions{Tracer: during})
+	records := &p.rig.Served.SessionRecords
+	remembers := func(what string) bool {
+		t.Helper()
+		if err := core.ServerRecordNamedSessionForTest(p.rig.Served.Server, t.Context(), personNamingASession(), session); err != nil {
+			t.Fatalf("record a use, with %s during its write: %v", what, err)
+		}
+		core.SessionRecordsMuForTest(records).Lock()
+		defer core.SessionRecordsMuForTest(records).Unlock()
+		element, held := core.SessionRecordsItemsForTest(records)[session]
+		return held && element.Value.(*core.SessionRecordForTest).Use.Session == session
+	}
+	for what, forget := range map[string]func(){
+		"a message that names it":      func() { records.ForgetNamed(events.SessionAccessName(session)) },
+		"a message that names nothing": func() { records.ForgetNamed("") },
+	} {
+		records.Forget()
+		during.forget.Store(&forget)
+		if remembers(what) {
+			t.Errorf("with %s during the write of a use this process remembers that use; want the next request to record it again", what)
+		}
+		during.forget.Store(nil)
+		if !remembers("nothing") {
+			t.Errorf("after %s this process does not remember the next use, which no forget crossed", what)
+		}
+	}
+}
+
+// TestASessionThatARequestNamesKeepsNothingElseOfItsText: a name with spaces around it is cut out of the text that was sent, and
+// a name kept as it was cut keeps that whole text in memory.
+func TestASessionThatARequestNamesKeepsNothingElseOfItsText(t *testing.T) {
+	t.Parallel()
+	const session = "01a28a04-a90d-79d8-b84e-000000000005"
+	p := newSessionPersonRig(t)
+	records := &p.rig.Served.SessionRecords
+	sent := strings.Repeat(" ", 1<<20) + session
+	if err := core.ServerRecordNamedSessionForTest(p.rig.Served.Server, t.Context(), personNamingASession(),
+		apiform.NamedSession(&model.Actor{Kind: "session", ID: sent})); err != nil {
+		t.Fatalf("record a use of the session that the text names: %v", err)
+	}
+	start := uintptr(unsafe.Pointer(unsafe.StringData(sent)))
+	kept := 0
+	core.SessionRecordsMuForTest(records).Lock()
+	defer core.SessionRecordsMuForTest(records).Unlock()
+	for name, element := range core.SessionRecordsItemsForTest(records) {
+		if name != session {
+			continue
+		}
+		for _, held := range []string{name, element.Value.(*core.SessionRecordForTest).Use.Session} {
+			kept++
+			if at := uintptr(unsafe.Pointer(unsafe.StringData(held))); at >= start && at < start+uintptr(len(sent)) {
+				t.Errorf("the memory of sessions points into the %d-byte text that named the session, and keeps it alive", len(sent))
+			}
+		}
+	}
+	if kept != 2 {
+		t.Fatalf("the memory of sessions holds %d names of the session, want its key and its use", kept)
+	}
+}
+
+func personNamingASession() model.Actor {
+	person := apitest.BrokerTestPerson
+	return model.Actor{Kind: "user", ID: person, Owner: &person}
 }
 
 // TestATokensTieIsTheServersOwnWork: a request's token is proved before its reader is known, so a server whose store serves

@@ -259,13 +259,7 @@ type SessionRecords struct {
 	Order  list.List                `json:"-" dispatch:"private"`
 	Items  map[string]*list.Element `json:"-" dispatch:"private"`
 	named  map[string]*list.Element
-	writes map[*sessionWrite]struct{}
 	missed map[missedRecord]int
-}
-
-type sessionWrite struct {
-	name      string
-	overtaken bool
 }
 
 func (records *SessionRecords) Remember(session string) *SessionRecord {
@@ -278,7 +272,10 @@ func (records *SessionRecords) Remember(session string) *SessionRecord {
 	}
 	record := &SessionRecord{session: session, name: events.SessionAccessName(session)}
 	element := records.Order.PushFront(record)
-	records.Items[session], records.named[record.name] = element, element
+	records.Items[session] = element
+	if record.name != "" {
+		records.named[record.name] = element
+	}
 	if records.Order.Len() > sessionRecordsLimit {
 		records.drop(records.Order.Back())
 	}
@@ -294,25 +291,19 @@ func (records *SessionRecords) drop(element *list.Element) {
 // Write runs write, which settles in the database what this process may then remember of session, and lets remember keep it.
 // A process that forgets the session while write runs does not remember it: what another process wrote can stand in front of it.
 func (records *SessionRecords) Write(session string, write func() (settled bool, err error), remember func(*SessionRecord)) error {
-	running := &sessionWrite{name: events.SessionAccessName(session)}
 	records.Mu.Lock()
-	if records.writes == nil {
-		records.writes = make(map[*sessionWrite]struct{})
-	}
-	records.writes[running] = struct{}{}
+	record := records.Remember(session)
 	records.Mu.Unlock()
-	settled := false
-	defer func() {
-		records.Mu.Lock()
-		defer records.Mu.Unlock()
-		delete(records.writes, running)
-		if settled && !running.overtaken {
-			remember(records.Remember(session))
-		}
-	}()
-	written, err := write()
-	settled = written && err == nil
-	return err
+	settled, err := write()
+	if err != nil || !settled {
+		return err
+	}
+	records.Mu.Lock()
+	defer records.Mu.Unlock()
+	if element, held := records.Items[session]; held && element.Value.(*SessionRecord) == record {
+		remember(record)
+	}
+	return nil
 }
 
 // Forget forgets every session.
@@ -322,13 +313,10 @@ func (records *SessionRecords) Forget() {
 	records.Order.Init()
 	clear(records.Items)
 	clear(records.named)
-	for running := range records.writes {
-		running.overtaken = true
-	}
 }
 
-// ForgetNamed forgets the session that a message on events.SessionAccessChannel names. A message of a build from before the
-// messages had a name is empty, and then it forgets every session.
+// ForgetNamed forgets the session that a message on events.SessionAccessChannel names, and every session where the message names
+// none.
 func (records *SessionRecords) ForgetNamed(name string) {
 	if name == "" {
 		records.Forget()
@@ -338,9 +326,6 @@ func (records *SessionRecords) ForgetNamed(name string) {
 	defer records.Mu.Unlock()
 	if element, held := records.named[name]; held {
 		records.drop(element)
-	}
-	for running := range records.writes {
-		running.overtaken = running.overtaken || running.name == name
 	}
 }
 

@@ -2636,6 +2636,7 @@ The six share one module, which pins their dependency versions, and one image; t
   `TestEachChannelCarriesOnlyWhatItsEntryAllows` (`internal/dispatch/pgchannels`) holds an entry for each channel, with the reason for each message that says more.
   `delivery_freshness` says more: two times and a fixed sentence.
   `dispatch_event_commits` carries, for each event just committed, its number and the moments it was written and committed.
+  `dispatch_session_access_changed` carries a hash of an agent session's id where that id is a UUID, and nothing for an id that somebody chose, such as a Legion daemon's, which holds the key of its project.
   `dispatch_doc_awareness` carries who has which document open while a server has lost NATS, under the seal of the room bus.
   A server drops a message there that has no seal.
   On the other channels it also takes the message that the build before sends, which can hold a key.

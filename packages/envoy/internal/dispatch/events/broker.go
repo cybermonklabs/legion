@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -543,13 +544,22 @@ func (a *OwnerAppender) queueRun(run []model.Event, appended func(model.Event)) 
 
 const SessionAccessChannel = "dispatch_session_access_changed"
 
-// AnnounceSessionAccess tells every process, on SessionAccessChannel, that the access of the session whose id is the
-// statement's first parameter changed. The trigger function agent_sessions_access_changed sends the same message.
-const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', encode(sha256(convert_to($1, 'UTF8')), 'hex'))`
+const randomSessionID = `^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`
 
-// SessionAccessName is the message that names session on SessionAccessChannel. It is a hash of the id, because every login that
-// can connect to the database may hear the channel.
+var isRandomSessionID = regexp.MustCompile(randomSessionID).MatchString
+
+// AnnounceSessionAccess tells every process, on SessionAccessChannel, that the access of the session whose id is the
+// statement's first parameter changed. Its message is SessionAccessName, which the trigger function
+// agent_sessions_access_changed sends too.
+const AnnounceSessionAccess = `pg_notify('` + SessionAccessChannel + `', case when $1 ~ '` + randomSessionID + `' then encode(sha256(convert_to($1, 'UTF8')), 'hex') else '' end)`
+
+// SessionAccessName is the message that names session on SessionAccessChannel: a hash of an id that is a UUID, and nothing for
+// any other. Every login that can connect to the database may hear the channel, and could guess an id that somebody chose, such
+// as a Legion daemon's, which holds the key of its project.
 func SessionAccessName(session string) string {
+	if !isRandomSessionID(session) {
+		return ""
+	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(session)))
 }
 

@@ -3,16 +3,21 @@ package access
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestATokensTieAnnouncesItself(t *testing.T) {
+// TestATiesAndAUsesNoticesNameASessionAlike: the statement of a tie, the trigger of a changed agent and events.SessionAccessName
+// each decide by themselves which ids a message names.
+func TestATiesAndAUsesNoticesNameASessionAlike(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	conn, err := database.Pool.Listener(ctx)
@@ -42,22 +47,35 @@ func TestATokensTieAnnouncesItself(t *testing.T) {
 			t.Fatalf("%s announced itself (payload %q) before the marker; want no notification", what, payload)
 		}
 	}
-	announced := func(what string) {
+	announced := func(what, want string) {
 		t.Helper()
-		if payload, want := next(), events.SessionAccessName("ses_token"); payload != want {
-			t.Fatalf("%s announced %q, want the session's hash %q", what, payload, want)
+		if payload := next(); payload != want {
+			t.Fatalf("%s announced %q, want %q", what, payload, want)
 		}
 		silent(what + "'s second notification")
 	}
 
-	if _, err := TieSession(ctx, database.Pool, "ses_token", "carol@example.com", ProofUnasked); err != nil {
-		t.Fatalf("tie the session: %v", err)
+	const random = "01a28a04-a90d-79d8-b84e-8db5dd2243f4"
+	for session, named := range map[string]bool{
+		random: true, strings.ToUpper(random): false, "{" + random + "}": false, "pod/" + random: false, random + "\n": false, "legion-daemon:QUILL": false,
+	} {
+		name := events.SessionAccessName(session)
+		if (name != "") != named {
+			t.Errorf("the message of %q is %q; it names the session %t, want %t", session, name, name != "", named)
+		}
+		if _, err := TieSession(ctx, database.Pool, session, "carol@example.com", ProofUnasked); err != nil {
+			t.Fatalf("tie %q: %v", session, err)
+		}
+		announced(fmt.Sprintf("the first tie of %q", session), name)
+		if _, err := TieSession(ctx, database.Pool, session, "carol@example.com", ProofUnasked); err != nil {
+			t.Fatalf("tie %q again: %v", session, err)
+		}
+		silent(fmt.Sprintf("a tie of %q that a row already holds", session))
+		if _, err := store.RecordSessionUse(ctx, database.Pool, store.SessionUse{Session: session}); err != nil {
+			t.Fatalf("record the first use of %q: %v", session, err)
+		}
+		announced(fmt.Sprintf("the first use of %q", session), name)
 	}
-	announced("the session's first tie")
-	if _, err := TieSession(ctx, database.Pool, "ses_token", "carol@example.com", ProofUnasked); err != nil {
-		t.Fatalf("tie the session again: %v", err)
-	}
-	silent("a tie a row already holds")
 }
 
 func TestABrokerProofSupersedesConflictingTiesAtTheSameTime(t *testing.T) {
