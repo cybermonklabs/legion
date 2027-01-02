@@ -33,9 +33,12 @@ var (
 func issuePartRefusals() []apicode.Refusal {
 	return []apicode.Refusal{
 		issuePartNotAloneRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal, checkInNotOwnerRefusal,
+		core.JSONBodyInvalidRefusal,
 		{Condition: apicode.MilestoneMissing, Code: apicode.MilestoneNotFound},
 		{Condition: apicode.MilestoneInputInvalid, Code: apicode.MilestoneInput},
 		{Condition: apicode.MilestoneTaskAlreadyHeld, Code: apicode.MilestoneTaskConflict},
+		{Condition: apicode.MilestoneIssueAlreadyHeld, Code: apicode.MilestoneIssueConflict},
+		core.AskMissingRefusal,
 		legionkit.RunReportForbiddenRefusal,
 		legionkit.RunReportConflictRefusal,
 	}
@@ -47,7 +50,7 @@ type CheckInInput struct {
 	ThreadID      *string `json:"thread_id,omitempty" description:"A comment of the issue: the check-in takes the thread that holds it. Required to turn a check-in on; a comment of another thread moves the check-in there."`
 	SessionID     *string `json:"session_id,omitempty" description:"The agent session that gets the prompt. Required to turn a check-in on; a change moves the check-in to another session."`
 	Prompt        *string `json:"prompt,omitempty" minLength:"1" maxLength:"4000" description:"The prompt, 1 to 4000 characters: an empty one is 400 INVALID_INPUT, a longer one 400 CAP_EXCEEDED. A check-in turned on without one takes the default prompt."`
-	IntervalHours *int    `json:"interval_hours,omitempty" enum:"[1,2,4,12,24]" description:"Hours between reminders: 1, 2, 4, 12 or 24. A check-in turned on without one comes every 2 hours."`
+	IntervalHours *int    `json:"interval_hours,omitempty" enum:"1,2,4,12,24" description:"Hours between reminders: 1, 2, 4, 12 or 24. A check-in turned on without one comes every 2 hours."`
 	State         *string `json:"state,omitempty" enum:"active,paused" description:"active or paused. A resume starts a new interval from now."`
 }
 
@@ -78,7 +81,8 @@ const checkInPatchText = " check_in writes a part of the issue and goes alone in
 	"session_id, prompt, interval_hours or state: a resume starts a new interval from now, and a change of the " +
 	"session, prompt or interval keeps the start of the interval, so the next due time moves with the interval. " +
 	"session_id names a session Dispatch knows from its roster or history, or one the Envoy listener lists now, else " +
-	"400 INVALID_INPUT; a session the caller may not see answers as one nobody knows. check_in null removes the " +
+	"400 INVALID_INPUT; a session the caller may not see answers as one nobody knows, and so does one " +
+	"that a limited member names and whose logins never named the issue's project. check_in null removes the " +
 	"check-in, its owner alone: the check-in keeps its row as removed, so its reminders stay in its thread, and a " +
 	"person may turn on a new one; where the issue has none, the write changes nothing and answers check_in null. " +
 	"Each change appends one check_in.changed (created, moved, agent, settings, paused, resumed or removed), and a " +
@@ -257,7 +261,7 @@ func (input CheckInInput) validate() error {
 	return nil
 }
 
-func (s *Server) requireKnownSession(ctx context.Context, w http.ResponseWriter, input CheckInInput) error {
+func (s *Server) requireKnownSession(ctx context.Context, w http.ResponseWriter, issueKey string, input CheckInInput) error {
 	if input.SessionID == nil {
 		return nil
 	}
@@ -269,6 +273,19 @@ func (s *Server) requireKnownSession(ctx context.Context, w http.ResponseWriter,
 	unknown := checkInInputError("session_id %q names no session Dispatch knows", sessionID)
 	if !visibility.Seen[sessionID] {
 		return unknown
+	}
+	if viewer, limited := core.RestrictedPersonViewer(ctx); limited {
+		project, _, err := core.IssueProject(ctx, s.Deps.Store.Pool, issueKey)
+		if err != nil {
+			return fmt.Errorf("read the project of %s: %w", issueKey, err)
+		}
+		reaches, err := access.WriterReachesSession(ctx, s.Deps.Store.Pool, viewer, sessionID, project)
+		if err != nil {
+			return err
+		}
+		if !reaches {
+			return unknown
+		}
 	}
 	known, err := apiaccess.Of(s.Server).KnownSessions(ctx, []string{sessionID})
 	if err != nil {
@@ -360,7 +377,7 @@ func (s *Server) patchCheckIn(w http.ResponseWriter, r *http.Request, raw json.R
 		err = input.validate()
 	}
 	if err == nil && !removal {
-		err = s.requireKnownSession(ctx, w, input)
+		err = s.requireKnownSession(ctx, w, key, input)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)

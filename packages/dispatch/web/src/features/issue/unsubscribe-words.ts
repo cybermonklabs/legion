@@ -1,4 +1,4 @@
-import type { DispatchEvent } from "../../api/types";
+import type { DispatchEvent } from "@legion/contracts";
 import type { SentencePart } from "../activity/SentenceParts";
 import { sessionPart } from "../refs/AgentName";
 import {

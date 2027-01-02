@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -62,20 +63,20 @@ func (*eventfulListener) Unsubscribe(_ context.Context, _ string, topics []strin
 	return topics, nil
 }
 
-func listenTo(f *testserver.SightFixture) *eventfulListener {
+func listenTo(f *routedrives.SightFixture) *eventfulListener {
 	deps := api.ServerDepsForTest(f.Rig.Served)
 	listener := &eventfulListener{Directory: deps.Envoy}
 	deps.Envoy = listener
 	return listener
 }
 
-func moveToHidden(t *testing.T, f *testserver.SightFixture, session string) {
+func moveToHidden(t *testing.T, f *routedrives.SightFixture, session string) {
 	t.Helper()
 	apitest.SeedExec(t, f.Rig.Database, "leave the session no other project", `delete from session_projects where session_id = $1`, session)
 	apitest.SeedExec(t, f.Rig.Database, "move the session", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightHidden)
 }
 
-func removalByTheSession(t *testing.T, f *testserver.SightFixture, target, session string) func() *httptest.ResponseRecorder {
+func removalByTheSession(t *testing.T, f *routedrives.SightFixture, target, session string) func() *httptest.ResponseRecorder {
 	t.Helper()
 	const token = "a token for one project"
 	agent := testserver.NewBrokerCaller(t)
@@ -189,7 +190,7 @@ func TestTheEndOfASubscriptionAsksAgainAfterAWaitAllThatItAskedBeforeIt(t *testi
 
 type storedRemoval struct{ kind, person, actor, by string }
 
-func storedRemovals(t *testing.T, f *testserver.SightFixture) (requests []storedRemoval) {
+func storedRemovals(t *testing.T, f *routedrives.SightFixture) (requests []storedRemoval) {
 	t.Helper()
 	rows, err := f.Rig.Database.Pool.Query(t.Context(), `select actor ->> 'kind', coalesce(actor ->> 'owner', actor ->> 'id'), actor::text, payload ->> 'by'
 		from events where type = 'subscription.remove_requested' order by id`)

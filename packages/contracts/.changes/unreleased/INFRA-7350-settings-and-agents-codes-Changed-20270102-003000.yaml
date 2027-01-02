@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The `/api/v2` document lists the refusal codes that these operations answer:
+
+  - Sixteen writes no longer list `PROJECT_SCOPE_DEPLOYMENT`, because a scope check comes before the
+    project check and no credential that is scoped to a project passes it. Such a credential gets
+    `OAUTH_SCOPE_REQUIRED`, or `READ_ONLY_TOKEN` or `RESULTS_ONLY_TOKEN` where it is a token of that
+    kind. One is `PATCH /projects/{key}`, where a body that names `default_repository` needs the
+    settings scope. The others need the person, the approve or the settings scope: the `PUT` and `DELETE` of
+    `/projects/{key}/legion/daemon`, the `PUT` and `DELETE` of `/settings/new-issue`,
+    `PUT /settings/delivery`, `POST /broadcasts`, `PUT /going-runs/{id}/state`,
+    `PUT /going-runs/{id}/plan-review`, `PUT /going-runs/{id}/reversal`, `PUT /members/{email}`,
+    `PUT /credential-requests/{id}/state`, `DELETE /credential-grants/{id}`,
+    `POST /machine-login-lookups`, `DELETE /machine-logins/{id}` and `DELETE /me/signins/{id}`.
+
+  No answer changes.
+time: 2027-01-02T00:30:00Z
+custom:
+    Issue: INFRA-7350

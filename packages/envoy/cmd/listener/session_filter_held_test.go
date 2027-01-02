@@ -47,16 +47,52 @@ var missingRowCauses = []struct {
 }
 
 type heldRebuildCase struct {
-	name    string
-	writer  string
-	restart bool
-	settles bool
-	prepare func(t *testing.T, rig *relayRig, sessionID string) *relayRun
-	rebuild func(t *testing.T, rig *relayRig, sessionID string, run *relayRun, lose func()) *bus.SessionPull
+	name         string
+	writer       string
+	restart      bool
+	settles      bool
+	takesReturns bool
+	returned     bool
+	prepare      func(t *testing.T, rig *relayRig, sessionID string) *relayRun
+	rebuild      func(t *testing.T, rig *relayRig, sessionID string, run *relayRun, lose func()) *bus.SessionPull
+}
+
+func (writer heldRebuildCase) rig(t *testing.T, sessionID string) *relayRig {
+	t.Helper()
+	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	if writer.returned {
+		rig.bringBack(t, rig.followReturns(t, sessionID), sessionID)
+	}
+	if !writer.restart {
+		rig.relays.setOwned(endlessTerm())
+	}
+	return rig
+}
+
+func (writer heldRebuildCase) register(t *testing.T, rig *relayRig, sessionID, heartbeat string) {
+	t.Helper()
+	rig.subscribe(t, heartbeat)
+	if writer.returned {
+		rig.finishWithReturn(t, sessionID)
+	}
+}
+
+func (writer heldRebuildCase) lose(t *testing.T, rig *relayRig, sessionID string, lose func(*testing.T, *sessionConsumerRig, string)) func() {
+	return func() {
+		t.Helper()
+		lose(t, rig.sessionConsumerRig, sessionID)
+		if !writer.returned {
+			return
+		}
+		rig.awaitUnmarkedRow(t, sessionID)
+		if writer.restart {
+			rig.finishWithReturn(t, sessionID)
+		}
+	}
 }
 
 var heldRebuildCases = []heldRebuildCase{
-	{name: "relay restart through KeepListed", writer: filterAfterRestart, restart: true, prepare: func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
+	{name: "relay restart through KeepListed", writer: filterAfterRestart, restart: true, takesReturns: true, prepare: func(t *testing.T, rig *relayRig, sessionID string) *relayRun {
 		t.Helper()
 		listedAt := rig.deps.consumers.mark()
 		consumers, whole := rig.relays.listConsumers()
@@ -81,7 +117,7 @@ var heldRebuildCases = []heldRebuildCase{
 		pull.Stop()
 		return &relayRun{sessionID: sessionID, done: make(chan struct{}), resume: make(chan uint64, 1), lost: pull}
 	}, rebuild: restartHeld},
-	{name: "refollow after an unsubscribe", writer: filterAfterUnsubscribe, rebuild: func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
+	{name: "refollow after an unsubscribe", writer: filterAfterUnsubscribe, takesReturns: true, rebuild: func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()
 		lose()
 		rig.post(t, "/v1/interests/unsubscribe", `{"session_id":"`+sessionID+`","topics":["notifications.team.heldunfollowed.all"]}`)
@@ -111,7 +147,7 @@ var heldRebuildCases = []heldRebuildCase{
 		}
 		return nil
 	}},
-	{name: "repair of the session's consumer", writer: "repair after registration", rebuild: func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
+	{name: "repair of the session's consumer", writer: "repair after registration", takesReturns: true, rebuild: func(t *testing.T, rig *relayRig, sessionID string, _ *relayRun, lose func()) *bus.SessionPull {
 		t.Helper()
 		lose()
 		if err := repairConsumer(t, rig, sessionID); err != nil {
@@ -165,16 +201,16 @@ const (
 
 func requireRestartHeld(t *testing.T, writer heldRebuildCase, cause, sessionID string, lose func(*testing.T, *sessionConsumerRig, string)) {
 	t.Helper()
-	rig := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	rig := writer.rig(t, sessionID)
 	counted, held := heldMetrics(t, rig.sessionConsumerRig)
 	heartbeat := consumerRegistration(sessionID, "epoch-1", heldFollowed)
-	rig.subscribe(t, heartbeat)
+	writer.register(t, rig, sessionID, heartbeat)
 	run := writer.prepare(t, rig, sessionID)
 	filter := rig.filters(t, sessionID)
 	before := rig.store(t, heldMessage)
 	rig.awaitPending(t, sessionID, 1)
 
-	if pull := writer.rebuild(t, rig, sessionID, run, func() { lose(t, rig.sessionConsumerRig, sessionID) }); pull != nil {
+	if pull := writer.rebuild(t, rig, sessionID, run, writer.lose(t, rig, sessionID, lose)); pull != nil {
 		pull.Stop()
 		t.Errorf("the %s over a %s row started a pull, want none until the row is stored again", writer.name, cause)
 	}
@@ -208,16 +244,16 @@ func requireRestartHeld(t *testing.T, writer heldRebuildCase, cause, sessionID s
 
 func requirePullingHeld(t *testing.T, writer heldRebuildCase, cause, sessionID string, lose func(*testing.T, *sessionConsumerRig, string)) {
 	t.Helper()
-	rig := newRelayRig(t)
+	rig := writer.rig(t, sessionID)
 	counted, held := heldMetrics(t, rig.sessionConsumerRig)
 	standIn := startSessionStandIn(t, rig.url, sessionID, answerDone)
 	heartbeat := consumerRegistration(sessionID, "epoch-1", heldFollowed)
-	rig.subscribe(t, heartbeat)
+	writer.register(t, rig, sessionID, heartbeat)
 	before, _ := rig.storeEvent(t, heldMessage)
 	requireFrames(t, standIn.receive(t, 1), before)
 	filter := rig.filters(t, sessionID)
 
-	writer.rebuild(t, rig, sessionID, nil, func() { lose(t, rig.sessionConsumerRig, sessionID) })
+	writer.rebuild(t, rig, sessionID, nil, writer.lose(t, rig, sessionID, lose))
 	requireHeldRebuild(t, rig, sessionID, filter, writer, cause, counted, held)
 	during, _ := rig.storeEvent(t, heldMessage)
 	requireFrames(t, standIn.receive(t, 1), during)

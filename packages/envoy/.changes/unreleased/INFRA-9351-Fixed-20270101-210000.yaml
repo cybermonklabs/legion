@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Every connection that the secrets broker opens on its databases runs with `jit = off`, as Dispatch's
+  do: those of its own pool, of its listener and of the pools on the login's database. PostgreSQL's
+  servers with LLVM compiled the statement that reads the tokens of a large batch of introspections
+  again at each call, since it is priced above `jit_optimize_above_cost`. With 21,700 tokens in one call
+  that took longer than the read itself. A `jit` in `BROKER_DATABASE_URL` or in the address of the
+  login's database is overwritten. A PgBouncer between the broker and its database refuses the setting
+  until `track_extra_parameters` or `ignore_startup_parameters` names `jit`, so add it there first.
+time: 2027-01-01T21:00:00Z
+custom:
+    Issue: INFRA-9351

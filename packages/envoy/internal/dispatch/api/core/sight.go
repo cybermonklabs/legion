@@ -91,6 +91,26 @@ func WithheldIssueKeys(ctx context.Context, q store.Queryer, keys []string) func
 	return func(key string) bool { return err != nil || hidden[key] }
 }
 
+func DirectPostIDs(ctx context.Context, q store.Queryer, ids []string) (map[string]bool, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := q.Query(ctx, `select c.id::text from comments c
+		where c.id = any($1::uuid[]) and c.issue_key is null and c.artifact_id is null`, ids)
+	if err != nil {
+		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which references are direct posts: %w", err)
+	}
+	direct := make(map[string]bool, len(found))
+	for _, id := range found {
+		direct[id] = true
+	}
+	return direct, nil
+}
+
 func (s *Server) RequestViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
 	if lazy, carried := r.Context().Value(RequestViewerKey{}).(*LazyViewer); carried && lazy.Read.Load() {
 		if lazy.Err != nil {
@@ -141,7 +161,7 @@ func HoldToRow(ctx context.Context, refusalOf func(context.Context, model.Viewer
 // CallerAfterWait reads ctx's caller again after a wait and repeats what HoldOpenViewer and HoldToRow hold them to. It
 // answers the context to go on with. A write names its recipients by that caller too.
 func (s *Server) CallerAfterWait(ctx context.Context) (context.Context, error) {
-	ctx, viewer, err := SnapshotViewerOf(ctx, s.Database())
+	ctx, viewer, err := s.readCallerAgain(ctx)
 	if err == nil {
 		if capture, writes := ctx.Value(WriteCaptureKey{}).(*WriteEventCapture); writes {
 			caller, _ := ctx.Value(RequestViewerKey{}).(*LazyViewer)
