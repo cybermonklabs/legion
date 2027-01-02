@@ -10,6 +10,7 @@
 | `aws:WebhookIntake` | A public webhook receiver on Fargate, three SQS queues, and alerts. |
 | <a name="awsdispatch"></a>`aws:Dispatch` | Dispatch on Fargate, with PostgreSQL, object storage, and backups. See [database role setup](docs/gcp-dispatch-inputs.md#database-roles-on-an-instance-of-your-own). |
 | <a name="awssecretsbroker"></a>`aws:SecretsBroker` | The secrets broker on Fargate, with Aurora PostgreSQL and nightly dumps. |
+| <a name="awsreadservice"></a>`aws:ReadService` | Envoy's [read service](../cmd/catchup/README.md) on Fargate, with an alarm. See [how to deploy it](#deploy-the-read-service-on-aws). |
 | <a name="awsfanout"></a>`aws:Fanout` | Envoy's [fan-out](../cmd/fanout/README.md) on Fargate, with an alarm. See [how to deploy it](#deploy-fan-out-on-aws). |
 | <a name="awsroleservice"></a>`aws:RoleService` | Envoy's [role service](../cmd/role-service/README.md) on Fargate, with an alarm. |
 | <a name="awseventstore"></a>`aws:EventStore` | ClickHouse and its event reader on one Amazon EC2 instance, with a retained disk. |
@@ -68,7 +69,7 @@ Register `webhook-listener/<machineId>/*` for a listener that receives GitHub we
 Set the broker's `BROKER_NATS_AWS_AUDIENCE` to `natsAudience`, and its `BROKER_AWS_OIDC_ISSUER` to the account's issuer, which `aws iam get-outbound-web-identity-federation-info` prints.
 An entry admits every task that runs as the role, because the token names the role and not the task.
 To shut a role out, take its entries out of `BROKER_NATS_SERVICES` and restart the broker.
-Its open connections end with their logins: 10 to 15 minutes after each login began, or sooner where its token ends sooner.
+Its open connections end with their logins, at most 15 minutes after each login began, and at most 10 for the role service, the read service and fan-out.
 To shut out the tokens that a role already has, end the role as the broker's guide says, and replace its tasks.
 A role whose name or path holds `=` cannot stand in `BROKER_NATS_SERVICES`, and the broker refuses to start with one.
 The listener sends its token to a `nats://` address in the clear, so use such an address only on a network that you trust.
@@ -356,6 +357,37 @@ The Deployment becomes available only once a replica is ready, and `pulumi up` w
 `/readyz` of a replica names what keeps it from being ready.
 The [runbook](../alerts/README.md#fan-outs-rules) describes the alerts.
 
+## Deploy the read service on AWS
+
+`aws:ReadService` runs [`envoy-catchup`](../cmd/catchup/README.md) as a Fargate service in the cluster, the subnets and the security group that the consumer names.
+It signs in to the hub as a task role of its own, which ECS alone can take on and no other task uses.
+
+Do these steps in this order, and deploy fan-out after them:
+
+1. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `catchup-store/-/*=<role>` and `catchup-answer/-/*=<role>`.
+   The `<role>` is the ARN of `<namePrefix><component name>-task-role` under `iamPath`, so it is known before the role exists.
+   The component's output `taskRoleArn` holds it.
+2. Update the auth service to the release of this plugin or a later one.
+3. Make the stores of [fan-out's step 3](#deploy-fan-out-on-aws).
+   Then keep [the order of the first start](../cmd/catchup/README.md#the-first-start-on-a-stack) for the hub's login level and for the look whether `KV_envoy_session_records` is empty.
+4. Deploy the component.
+
+The container `read-service` of a task starts once the container `read-service-nats-token` has written the first token.
+Where it does not start, the log of `read-service-nats-token` says why.
+
+| Input | Default | What it sets |
+| --- | --- | --- |
+| `programRecords` | Required | The JSON text of the stack's program records, the same that the auth service has. They say which topics a program may follow. A release of `envoy-catchup` that does not know `ENVOY_CATCHUP_PROGRAM_RECORDS_FILE` ignores them. A change of this input replaces the tasks, one after the other |
+| `githubRepositoryRenames` | None | The former names of GitHub's repositories, the same as on `aws:WebhookListener` |
+| `sourceCheck` | `false` | Whether a page of stored messages leaves out those whose stated source may not stand on their subject |
+| `replicas` | 2 | How many replicas run |
+| `oldMailGib` | None | From 2 to 6: how many GiB of [old mail](../cmd/catchup/README.md#old-mail) the replica that reads it may hold. Keep [its rollout order](../cmd/catchup/README.md#order-of-the-rollout), and set it before real agents use the hub |
+
+A replica has one CPU and 2 GiB of memory, and with `oldMailGib` 2 GiB more than that input.
+Without `oldMailGib`, a session that lacks more than 256 messages gets none of them.
+An update counts a new replica once it has been ready for 45 seconds, and stops an old one only then.
+Nothing collects the metrics of a replica on AWS: the component has only an alarm for a service with no running task.
+
 ## Deploy fan-out on AWS
 
 `aws:Fanout` runs `envoy-fanout` as a Fargate service in the cluster, the subnets and the security group that the consumer names.
@@ -366,7 +398,7 @@ Do these steps in this order:
 1. Add two entries to `BROKER_NATS_SERVICES` of the auth service, `fanout/-/*=<role>` and `fanout-answer/-/*=<role>`.
    The `<role>` is the ARN of `<namePrefix><component name>-task-role` under `iamPath`, so it is known before the role exists.
    The component's output `taskRoleArn` holds it.
-2. Update the auth service to the release of this plugin or a later one, and then the read service, as on Google.
+2. Update the auth service to the release of this plugin or a later one, and then [the read service](#deploy-the-read-service-on-aws).
 3. Make the stores with the hub's `topology` input, which needs a hub of three servers.
    In `topology.stores`, list `ENVOY_MAILBOXES`, `KV_envoy_fanout`, `KV_envoy_fanout_liveness`, `KV_envoy_private_projects` and `KV_envoy_session_records`.
    They count for 109 GiB of the hub's `maxFileStoreGb`, whose default is 9, so raise that input first and leave room for the log.
@@ -374,6 +406,9 @@ Do these steps in this order:
 4. Run the topology job once more when the log stands, [as for a new hub](#start-the-message-server-listener-and-dispatch-in-one-update).
    It then makes fan-out's readers of the log and [turns on `deny_delete` and `deny_purge`](docs/nats-hub.md#the-auth-service), for which fan-out waits.
 5. Deploy the component.
+   Put the first session on the new mail path only [once every slice has stored its first place](../cmd/fanout/README.md#first-deployment).
+
+Let nobody give fan-out's task role to another task, since that task would have both of its logins.
 
 The container `fanout` of a task starts once the container `fanout-nats-token` has written the first token.
 Where it does not start, the log of `fanout-nats-token` says why.
@@ -382,6 +417,8 @@ The inputs `image`, `natsUrls`, `natsAudience`, `instructionsFrom`, `quietCopies
 One hub holds the log and the mailboxes, so there is no `nativeNatsUrls`.
 `cpu` and `memory` are in the units of an ECS task, `2048` and `8192` by default.
 An update counts a new replica once it has been ready for 30 seconds, and stops an old one only then.
+ECS ends a replica that is not ready after about six and a half minutes, where Google lets it wait.
+So while the hub refuses fan-out, an update fails and ECS goes back to the tasks that ran before.
 Nothing collects the metrics of a replica on AWS: the component has only an alarm for a service with no running task.
 
 ## A lost message stops fan-out

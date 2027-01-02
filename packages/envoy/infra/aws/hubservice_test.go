@@ -12,6 +12,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -23,6 +24,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	envoyaws "github.com/sjawhar/envoy/infra/aws"
+	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/internal/catchup"
 	"github.com/sjawhar/envoy/internal/fanout/service"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/roleservice/server"
@@ -81,6 +84,29 @@ func hubServices() map[string]hubServiceRow {
 				values, err := service.ReadSettings(environ)
 				return values.LogURLs, err
 			},
+			port: func(environ []string) (string, error) {
+				values, err := service.ReadSettings(environ)
+				return strconv.Itoa(int(values.HealthPort)), err
+			},
+		},
+		"read service": {
+			typ: "envoy-infra:aws:ReadService", name: "reads", program: "envoy-catchup", tokenSetting: "ENVOY_CATCHUP_NATS_TOKEN_FILE", settle: 45 * time.Second,
+			args: envoyaws.ReadServiceArgs{
+				Image: exampleDispatchImage, NatsUrls: pulumi.ToStringArray([]string{hubServiceNATS}), NatsAudience: "fixture-nats-login",
+				ClusterArn: pulumi.String("arn:aws:ecs:us-west-2:000000000000:cluster/example"), SubnetIds: pulumi.ToStringArray([]string{"subnet-a", "subnet-b"}),
+				SecurityGroupId: pulumi.String("sg-example"), NamePrefix: "trial-", IamPath: "/envoy/",
+				PermissionsBoundaryArn:  pulumi.String(hubServiceBoundary),
+				ProgramRecords:          `{"everyone":{"follow":["notifications.>"]}}`,
+				GitHubRepositoryRenames: "acme/old=acme/new", SourceCheck: true,
+			},
+			natsURLs: func(environ []string) ([]string, error) {
+				values, err := catchup.ReadSettings(environ)
+				return values.NATSURLs, err
+			},
+			port: func(environ []string) (string, error) {
+				values, err := catchup.ReadSettings(environ)
+				return strconv.Itoa(int(values.HealthPort)), err
+			},
 		},
 	}
 }
@@ -107,11 +133,9 @@ func TestAServiceOfTheHubSignsInAsItsOwnTaskRole(t *testing.T) {
 			urls, err := row.natsURLs(environ)
 			require.NoError(t, err, "the program takes the environment it gets")
 			require.Equal(t, []string{hubServiceNATS}, urls)
-			if row.port != nil {
-				port, err := row.port(environ)
-				require.NoError(t, err)
-				require.Contains(t, containerDefinitions(t, children, row.name+"-task")[0]["healthCheck"].(map[string]any)["command"].([]any)[1], "127.0.0.1:"+port+";")
-			}
+			port, err := row.port(environ)
+			require.NoError(t, err)
+			require.Contains(t, containerDefinitions(t, children, row.name+"-task")[0]["healthCheck"].(map[string]any)["command"].([]any)[1], "127.0.0.1:"+port+";")
 
 			require.Equal(t, []string{"--audience", "fixture-nats-login", "--file", file}, writer.Command[:4])
 			require.True(t, writer.Essential)
@@ -168,7 +192,7 @@ func TestAProgramOfTheHubStartsOnceItsTokenIsThere(t *testing.T) {
 			var typed []listenerTaskContainer
 			require.NoError(t, json.Unmarshal([]byte(children[row.name+"-task"].Inputs["containerDefinitions"].StringValue()), &typed))
 			file := typed[0].env(t)[row.tokenSetting]
-			require.Equal(t, []any{map[string]any{"containerName": writer["name"], "condition": "HEALTHY"}}, program["dependsOn"])
+			require.Contains(t, program["dependsOn"], map[string]any{"containerName": writer["name"], "condition": "HEALTHY"})
 
 			check := writer["healthCheck"].(map[string]any)["command"].([]any)
 			require.Equal(t, "CMD-SHELL", check[0])
@@ -243,13 +267,16 @@ func TestAServiceOfTheHubRefusesInputsItCannotRunWith(t *testing.T) {
 			{"namePrefix", property.New(strings.Repeat("a", 38))},
 			{"namePrefix", property.New("trial.")},
 			{"natsUrls", property.New([]property.Value{})},
+			{"natsUrls", property.New([]property.Value{property.New("")})},
 			{"natsUrls", property.New([]property.Value{property.New("nats://login:planted-password@example-nats.internal.example:4222")})},
 		} {
 			t.Run(what+"/"+refused.field, func(t *testing.T) {
 				in := inputs(t, row.args, fromUpstream)
 				in[refused.field] = refused.value
-				_, _, err := construct(t, row.typ, "a-component-name-of-thirty", in, false)
+				const name = "a-component-name-of-thirty"
+				_, _, err := construct(t, row.typ, name, in, false)
 				require.ErrorContains(t, err, refused.field)
+				require.ErrorContains(t, err, row.typ+" "+name, "a stack can have two components with this input")
 				require.NotContains(t, err.Error(), "planted-password")
 			})
 		}
@@ -260,15 +287,101 @@ func TestAServiceOfTheHubRefusesInputsItCannotRunWith(t *testing.T) {
 	require.ErrorContains(t, err, "senderMessageBurst")
 }
 
-func TestAnUpdateOfFanoutStartsOneReplicaMoreThanItHas(t *testing.T) {
+func TestTheReadServiceStartsOnceItsProgramRecordsAreAFile(t *testing.T) {
+	const records = `{"everyone": {"follow": ["notifications.>"]}, "programs": [], "note": "100% of it's \\ \"$HOME\""}`
+	in := inputs(t, hubServices()["read service"].args, fromUpstream)
+	in["programRecords"] = property.New(records)
+	m, _, err := construct(t, "envoy-infra:aws:ReadService", "reads", in, false)
+	require.NoError(t, err)
+	children := childrenOf(t, m)
+	var containers []listenerTaskContainer
+	require.NoError(t, json.Unmarshal([]byte(children["reads-task"].Inputs["containerDefinitions"].StringValue()), &containers))
+	program, writer := containers[0], containers[2]
+	require.False(t, writer.Essential, "ECS takes the condition SUCCESS for a container that may end")
+	require.Contains(t, containerDefinitions(t, children, "reads-task")[0]["dependsOn"], map[string]any{"containerName": writer.Name, "condition": "SUCCESS"})
+	file := program.env(t)["ENVOY_CATCHUP_PROGRAM_RECORDS_FILE"]
+	require.Equal(t, path.Dir(file), program.MountPoints[1].ContainerPath)
+	require.True(t, program.MountPoints[1].ReadOnly)
+	require.Equal(t, path.Dir(file), writer.MountPoints[0].ContainerPath)
+	require.Equal(t, program.MountPoints[1].SourceVolume, writer.MountPoints[0].SourceVolume)
+	require.Contains(t, inputsOf(t, children, "reads-task")["volumes"], map[string]any{"name": writer.MountPoints[0].SourceVolume})
+
+	written := filepath.Join(t.TempDir(), "records.json")
+	words := append(slices.Clone(writer.EntryPoint), strings.ReplaceAll(writer.Command[0], file, written))
+	run := exec.CommandContext(t.Context(), words[0], words[1:]...)
+	for name, value := range writer.env(t) {
+		run.Env = append(run.Env, name+"="+value)
+	}
+	said, err := run.CombinedOutput()
+	require.NoError(t, err, "%s", said)
+	got, err := os.ReadFile(written)
+	require.NoError(t, err)
+	require.Equal(t, records, string(got))
+	info, err := os.Stat(written)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o644), info.Mode().Perm(), "root writes it, and the program reads it as another user")
+
+	for _, refused := range []string{"", "null", "[]", "{"} {
+		in["programRecords"] = property.New(refused)
+		_, _, err := construct(t, "envoy-infra:aws:ReadService", "reads", in, false)
+		require.ErrorContains(t, err, "programRecords", refused)
+	}
+}
+
+func TestTheReadServiceHasRoomForTheOldMailItHolds(t *testing.T) {
+	task := func(t *testing.T, gib *property.Value) (map[string]string, map[string]any, error) {
+		in := inputs(t, hubServices()["read service"].args, fromUpstream)
+		if gib != nil {
+			in["oldMailGib"] = *gib
+		}
+		m, _, err := construct(t, "envoy-infra:aws:ReadService", "reads", in, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		children := childrenOf(t, m)
+		var containers []listenerTaskContainer
+		require.NoError(t, json.Unmarshal([]byte(children["reads-task"].Inputs["containerDefinitions"].StringValue()), &containers))
+		return containers[0].env(t), inputsOf(t, children, "reads-task"), nil
+	}
+	env, size, err := task(t, nil)
+	require.NoError(t, err)
+	require.NotContains(t, env, "ENVOY_CATCHUP_OLD_MAIL_GIB")
+	require.Equal(t, "768MiB", env["GOMEMLIMIT"])
+	require.Equal(t, "2048", size["memory"])
+	for gib, want := range map[float64]struct{ memory, goMemory string }{2: {"4096", "3GiB"}, 6: {"8192", "7GiB"}} {
+		value := property.New(gib)
+		env, size, err = task(t, &value)
+		require.NoError(t, err)
+		require.Equal(t, strconv.Itoa(int(gib)), env["ENVOY_CATCHUP_OLD_MAIL_GIB"])
+		require.Equal(t, want.goMemory, env["GOMEMLIMIT"])
+		require.Equal(t, want.memory, size["memory"])
+	}
+	for _, gib := range []float64{1, 7} {
+		value := property.New(gib)
+		_, _, err := task(t, &value)
+		require.ErrorContains(t, err, "oldMailGib")
+	}
+}
+
+// The rollout of both platforms is core's. ECS counts it in percent of the replicas.
+func TestAnUpdateOfFanoutIsTheRolloutOfCore(t *testing.T) {
 	for _, replicas := range []int{1, 2, 3, 7, 8} {
+		workload, err := core.FanoutConfig{Name: "copies", Image: exampleDispatchImage, Replicas: &replicas}.Workload()
+		require.NoError(t, err)
 		in := inputs(t, hubServices()["fan-out"].args, fromUpstream)
 		in["replicas"] = property.New(float64(replicas))
 		m, _, err := construct(t, "envoy-infra:aws:Fanout", "copies", in, false)
 		require.NoError(t, err)
-		ecs := m.One(t, ecsServiceType).Inputs
-		require.EqualValues(t, replicas, ecs["desiredCount"].NumberValue())
-		require.EqualValues(t, 100, ecs["deploymentMinimumHealthyPercent"].NumberValue())
-		require.Equal(t, replicas+1, replicas*int(ecs["deploymentMaximumPercent"].NumberValue())/100)
+		service := m.One(t, ecsServiceType)
+		require.EqualValues(t, workload.Replicas, service.Inputs["desiredCount"].NumberValue())
+		require.Equal(t, workload.Replicas+workload.MaxSurge, replicas*int(service.Inputs["deploymentMaximumPercent"].NumberValue())/100)
+		require.Equal(t, workload.Replicas-workload.MaxUnavailable, replicas*int(service.Inputs["deploymentMinimumHealthyPercent"].NumberValue())/100)
+		require.EqualValues(t, workload.GraceSeconds, containerDefinitions(t, childrenOf(t, m), "copies-task")[0]["stopTimeout"])
+
+		for _, limit := range []string{service.RPC.GetCustomTimeouts().GetCreate(), service.RPC.GetCustomTimeouts().GetUpdate()} {
+			within, err := time.ParseDuration(limit)
+			require.NoError(t, err)
+			require.GreaterOrEqual(t, within, time.Duration(replicas)*5*time.Minute, "ECS replaces the replicas one after another")
+		}
 	}
 }

@@ -7,6 +7,8 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 )
 
+func roleTokenFile(volumeMountDir string) string { return path.Join(volumeMountDir, "token") }
+
 // awsRoleTokenSidecar renders the container that keeps a role-token file current beside a one-off
 // job that reads the file once. It is not essential: the job's own container ends the task.
 func awsRoleTokenSidecar(image, region, logGroup, name, volumeMountDir, audience string) core.Object {
@@ -17,14 +19,13 @@ func awsRoleTokenSidecar(image, region, logGroup, name, volumeMountDir, audience
 // container reads the file again for each login makes it essential, so ECS stops the task, and the
 // service starts another, when the writer stops.
 func awsRoleTokenWriter(image, region, logGroup, name, volumeMountDir, audience string, essential bool) core.Object {
-	tokenFile := path.Join(volumeMountDir, "token")
 	return core.Object{
 		{Key: "name", Value: name},
 		{Key: "image", Value: image},
 		{Key: "essential", Value: essential},
 		{Key: "user", Value: "0"},
 		{Key: "entryPoint", Value: []string{"envoy-infra", "aws-role-token"}},
-		{Key: "command", Value: []string{"--audience", audience, "--file", tokenFile, "--owner", "envoy"}},
+		{Key: "command", Value: []string{"--audience", audience, "--file", roleTokenFile(volumeMountDir), "--owner", "envoy"}},
 		{Key: "environment", Value: []core.Object{environment("AWS_REGION", region)}},
 		{Key: "mountPoints", Value: []core.Object{mountAt(name, volumeMountDir, false)}},
 		{Key: "logConfiguration", Value: awslogs(logGroup, region, name)},

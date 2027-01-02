@@ -2,7 +2,6 @@ package aws
 
 import (
 	"net/url"
-	"path"
 	"strings"
 	"unicode"
 
@@ -39,7 +38,7 @@ func listenerTokenFile(audience, directory string) string {
 	if audience == "" {
 		return ""
 	}
-	return path.Join(directory, "token")
+	return roleTokenFile(directory)
 }
 
 func (args *WebhookListenerArgs) checkRoleTokens() error {

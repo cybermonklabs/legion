@@ -135,7 +135,7 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - With `migrateStep`, `gcp:Dispatch` replaces its migrate Job on any change and never updates it in place, because Kubernetes refuses a change of a Job's pod template.
 
 - `gcp:Fanout` stands beside the hub and not inside it: one fan-out serves the whole log, whoever runs the servers that hold it and the mailboxes.
-  `core.FanoutConfig` holds its size, rollout, stop time and environment, so that a component for another platform gives the program the same; `gcp` renders the objects.
+  `core.FanoutConfig` holds its size, rollout, stop time and environment, so that `gcp:Fanout` and `aws:Fanout` give the program the same; each renders its own objects.
   Its rollout adds a new replica before it takes an old one, because the slices of a replica that goes stand still until another takes them.
   A replica has to stay ready for 30 seconds before the next one goes, because the program can end itself in its first 15.
 

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  `senderMessagesPerMinute` and `senderMessageBurst` of `aws:RoleService` limit each sending session, and never Dispatch.
+  A `senderMessageBurst` above 2,147,483,647 is now refused before the deploy, on `aws:RoleService`, `aws:WebhookListener`,
+  `host:Listener` and the listener settings of `gcp:NatsHub`, `gcp:ClusteredNatsHub` and `gcp:Dispatch`.
+time: 2027-01-02T08:10:00Z
+custom:
+  Issue: INFRA-10180

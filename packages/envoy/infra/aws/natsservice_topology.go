@@ -212,7 +212,7 @@ func natsTopologyDefinitions(a *NatsTopologyArgs, urls []string, seed, logGroup,
 	} else {
 		main = append(main, core.Field{Key: "mountPoints", Value: []core.Object{mountAt(natsTopologyTokenVolume, natsTopologyTokenDir, true)}})
 		containers = append(containers, awsRoleTokenSidecar(a.Image, region, logGroup, natsTopologyTokenVolume, natsTopologyTokenDir, a.NatsAudience))
-		token := natsTopologyTokenDir + "/token"
+		token := roleTokenFile(natsTopologyTokenDir)
 		script += "for attempt in $(seq 1 60); do [ -s " + token + ` ] && break; [ "$attempt" -lt 60 ] || { echo 'Topology role-token file did not appear' >&2; exit 1; }; sleep 2; done` + "\nexec " +
 			core.EnvoyInfraExecutable + args + " --token-file " + token
 	}

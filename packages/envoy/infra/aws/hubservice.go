@@ -1,6 +1,7 @@
 package aws
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -15,7 +16,9 @@ import (
 
 const (
 	hubServiceTokenDir  = "/var/run/secrets/envoy-nats"
-	hubServiceTokenFile = hubServiceTokenDir + "/token"
+	programRecordsDir   = "/var/run/envoy-program-records"
+	programRecordsFile  = programRecordsDir + "/records.json"
+	writeProgramRecords = `umask 022; printf '%s' "$PROGRAM_RECORDS" > ` + programRecordsFile
 	hubServiceTaskRole  = "-task-role"
 	hubServiceExecution = "-execution-role"
 )
@@ -26,6 +29,7 @@ type hubService struct {
 	tasks, healthPort            int
 	settleSeconds, stopSeconds   int
 	natsUrls                     pulumi.StringArrayInput
+	programRecords               string
 	environment                  func(natsURLs []string, tokenFile string) ([]core.Object, error)
 
 	clusterArn, securityGroupId, alarmTopicArn, boundary pulumi.StringInput
@@ -95,10 +99,10 @@ func newHubService[A any](ctx *pulumi.Context, typ, name string, comp pulumi.Com
 	if err := ctx.RegisterComponentResource(typ, name, comp, opts...); err != nil {
 		return none, err
 	}
-	return s.run(ctx, name, comp)
+	return s.run(ctx, typ, name, comp)
 }
 
-func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) (hubServiceMade, error) {
+func (s hubService) run(ctx *pulumi.Context, typ, name string, comp pulumi.Resource) (hubServiceMade, error) {
 	var none hubServiceMade
 	child := childOptions(comp, false)
 	tags, physical := serviceTags(s.baseTags, name), s.namePrefix+name
@@ -133,10 +137,17 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 		family: physical, cpu: s.cpu, memory: s.memory, executionRoleArn: execution.Arn, taskRoleArn: taskRole.Arn, tags: tags,
 		containerDefinitions: pulumi.All(s.natsUrls.ToStringArrayOutput(), logs.Name, resolveRegion(ctx, s.region, pulumi.Parent(comp))).
 			ApplyT(func(v []any) (string, error) {
-				return s.containers(v[0].([]string), v[1].(string), v[2].(string))
+				containers, err := s.containers(v[0].([]string), v[1].(string), v[2].(string))
+				if err != nil {
+					return "", fmt.Errorf("%s %s: %w", typ, name, err)
+				}
+				return containers, nil
 			}).(pulumi.StringOutput),
 	}.args()
 	taskArgs.Volumes = scratchVolumes(s.tokenContainer())
+	if s.programRecords != "" {
+		taskArgs.Volumes = scratchVolumes(s.tokenContainer(), s.recordsContainer())
+	}
 	task, err := ecs.NewTaskDefinition(ctx, name+"-task", taskArgs, withOpts(child, pulumi.DependsOn([]pulumi.Resource{attachment, mint}))...)
 	if err != nil {
 		return none, err
@@ -151,7 +162,7 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 			Subnets: s.subnetIds, SecurityGroups: pulumi.StringArray{s.securityGroupId}, AssignPublicIp: pulumi.Bool(false),
 		},
 		Tags: tags,
-	}, withOpts(child, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: "15m", Update: "15m"}))...)
+	}, withOpts(child, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: s.deployTime(), Update: s.deployTime()}))...)
 	if err != nil {
 		return none, err
 	}
@@ -174,9 +185,21 @@ func (s hubService) run(ctx *pulumi.Context, name string, comp pulumi.Resource) 
 	}, nil
 }
 
+func (s hubService) deployTime() string { return fmt.Sprintf("%dm", max(15, 5*s.tasks)) }
+
 func oneMoreTask(tasks int) int { return 100 + (100+tasks-1)/tasks }
 
 func (s hubService) tokenContainer() string { return s.container + "-nats-token" }
+
+func (s hubService) recordsContainer() string { return s.container + "-program-records" }
+
+func checkProgramRecords(text string) error {
+	var records map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(text), &records); err != nil || records == nil {
+		return core.InputErrorf("programRecords", "programRecords must be the JSON object of the stack's program records")
+	}
+	return nil
+}
 
 func (s hubService) containers(natsURLs []string, logGroup, region string) (string, error) {
 	if len(natsURLs) == 0 {
@@ -185,9 +208,16 @@ func (s hubService) containers(natsURLs []string, logGroup, region string) (stri
 	if err := core.CheckTokenURLs("natsUrls", natsURLs); err != nil {
 		return "", err
 	}
-	env, err := s.environment(natsURLs, hubServiceTokenFile)
+	tokenFile := roleTokenFile(hubServiceTokenDir)
+	env, err := s.environment(natsURLs, tokenFile)
 	if err != nil {
 		return "", err
+	}
+	mounts := []core.Object{mountAt(s.tokenContainer(), hubServiceTokenDir, true)}
+	needs := []core.Object{{{Key: "containerName", Value: s.tokenContainer()}, {Key: "condition", Value: "HEALTHY"}}}
+	if s.programRecords != "" {
+		mounts = append(mounts, mountAt(s.recordsContainer(), programRecordsDir, true))
+		needs = append(needs, core.Object{{Key: "containerName", Value: s.recordsContainer()}, {Key: "condition", Value: "SUCCESS"}})
 	}
 	service := core.Object{
 		{Key: "name", Value: s.container},
@@ -195,8 +225,8 @@ func (s hubService) containers(natsURLs []string, logGroup, region string) (stri
 		{Key: "essential", Value: true},
 		{Key: "entryPoint", Value: []string{"/usr/local/bin/" + s.program}},
 		{Key: "environment", Value: env},
-		{Key: "mountPoints", Value: []core.Object{mountAt(s.tokenContainer(), hubServiceTokenDir, true)}},
-		{Key: "dependsOn", Value: []core.Object{{{Key: "containerName", Value: s.tokenContainer()}, {Key: "condition", Value: "HEALTHY"}}}},
+		{Key: "mountPoints", Value: mounts},
+		{Key: "dependsOn", Value: needs},
 		{Key: "healthCheck", Value: core.Object{
 			{Key: "command", Value: []string{"CMD-SHELL", s.health()}},
 			{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 300},
@@ -208,10 +238,24 @@ func (s hubService) containers(natsURLs []string, logGroup, region string) (stri
 	}
 	writer := append(awsRoleTokenWriter(s.image, region, logGroup, s.tokenContainer(), hubServiceTokenDir, s.audience, true),
 		core.Field{Key: "healthCheck", Value: core.Object{
-			{Key: "command", Value: []string{"CMD-SHELL", "test -s " + hubServiceTokenFile}},
+			{Key: "command", Value: []string{"CMD-SHELL", "test -s " + tokenFile}},
 			{Key: "interval", Value: 5}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 10}, {Key: "startPeriod", Value: 60},
 		}})
-	return core.PyJSON([]core.Object{service, writer}, core.PyJSONOptions{EnsureASCII: true}), nil
+	containers := []core.Object{service, writer}
+	if s.programRecords != "" {
+		containers = append(containers, core.Object{
+			{Key: "name", Value: s.recordsContainer()},
+			{Key: "image", Value: s.image},
+			{Key: "essential", Value: false},
+			{Key: "user", Value: "0"},
+			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
+			{Key: "command", Value: []string{writeProgramRecords}},
+			{Key: "environment", Value: []core.Object{environment("PROGRAM_RECORDS", s.programRecords)}},
+			{Key: "mountPoints", Value: []core.Object{mountAt(s.recordsContainer(), programRecordsDir, false)}},
+			{Key: "logConfiguration", Value: awslogs(logGroup, region, s.recordsContainer())},
+		})
+	}
+	return core.PyJSON(containers, core.PyJSONOptions{EnsureASCII: true}), nil
 }
 
 func (s hubService) health() string {
