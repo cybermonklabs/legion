@@ -63,11 +63,6 @@ func (r RouteRoster) SessionsOf(ids []string) []envoy.Session {
 	return sessions
 }
 
-func (r RouteRoster) Lists(sessionID string) bool {
-	_, held := r.entries[sessionID]
-	return held
-}
-
 func (r RouteRoster) state(sessionID string) string {
 	index, held := r.entries[sessionID]
 	if !held {
