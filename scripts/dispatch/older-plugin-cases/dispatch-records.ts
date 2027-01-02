@@ -155,11 +155,7 @@ const eventsOf = (types: string): string => `
   from event_delivery
   where type in (${types}) and payload ->> 'id' = p.id::text`;
 
-const recordsOf = (
-  posts: string,
-  attempts: string,
-  more: string = ""
-): string => `
+const recordsOf = (posts: string, attempts: string, more: string = ""): string => `
   select coalesce(json_agg(json_build_object(
     'id', p.id, 'authorKind', p.author ->> 'kind', 'authorId', coalesce(p.author ->> 'id', ''),
     'createdAt', p.created_at, 'askId', p.ask_id,

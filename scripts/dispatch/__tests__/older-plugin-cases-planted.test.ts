@@ -65,7 +65,6 @@ gate.describe("the count over planted posts", () => {
     });
   }
 
-
   test("prints the day after the release beside the day before it", async () => {
     const shown = [
       { sessionId: "s-copy", post: "a comment with a copy, a refused copy and an edit" },
