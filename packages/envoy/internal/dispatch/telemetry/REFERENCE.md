@@ -4612,6 +4612,15 @@ DROP TABLE IF EXISTS events.ci_run_deliveries;
 
 `events.ci_jobs` and `events.ci_runs` keep every row they hold and take each delivery after the drop as before. No code reads the ledger yet, and no login but `legion_dispatch_reader` may, so until the readers' logins get their grants the drop loses no answer a reader uses.
 
+## The store's activity hours view
+
+Legion does not define the view below: the event store does, and its name, parameters and columns are the store's contract with the Activity chart's read (`Reader.ActivityIssueHours`).
+Migration `20270102075500_activity_issue_hours_grant` grants `SELECT` on this view to `legion_dispatch_reader`, and nothing more: no other object, and nothing to `legion_reader`, which does not read it.
+A `GRANT` names an object and does not require it to exist, so the grant can apply before the store makes the view, and takes effect once it exists.
+The view runs as its definer and returns only the hours of sessions that pass the store's shared session visibility lookup; it checks no viewer, so the reader still asks only for issues its viewer may read.
+
+- `events.activity_issue_hours_public(issues, since, until)`: for each asked issue of a public project, each span session tied to it and each whole UTC hour from the hour that holds `since` to before `until`: the session's worker role, its agent name (empty for a root session), the hour's start in milliseconds, the milliseconds of each state in the hour, and when the store wrote the session's current hour rows.
+
 ## Queries
 
 Each Dispatch event of an issue, in the order Dispatch wrote them, as `legion_reader` reads them:
