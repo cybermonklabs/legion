@@ -150,7 +150,7 @@ var (
 
 type IssueReadV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
-	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,check_in,check_in_reminders,timeline,milestones"`
+	Include        []string `query:"include,comma" enum:"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,blocker_evidence,plan_needs,pull_request,approval_gate,conversation_nodes,criteria,check_in,check_in_reminders,timeline,milestones"`
 	Exclude        []string `query:"exclude,comma" enum:"artifacts"`
 }
 

@@ -17,12 +17,15 @@ body: |-
   /api/v1/issues/{key}/events`, `GET /api/v2/issues/{key}/events`, `GET /api/v1/events/log`, `GET
   /api/v2/events` and `GET /api/v2/events/pages`) answer it so only with `include=criteria`: without it a
   `node.changed` lists no criterion among its nodes, and one whose nodes are all criteria is not in the
-  answer, so no limit, total or page counts it. The issue read's `conversation_nodes` counts a criterion
-  as it counts a requirement or a check, but not one that reader's tree leaves out for its post, nor a
-  node under it. A write whose `under` names a criterion's parent and whose `after` names a node that
-  the read without `include=criteria` lists there from under the criterion is placed, not refused: a
-  create or a move of node-operations stands under that criterion right after the node, and a new ask
-  or comment stays under `under` right after the criterion.
+  answer, so no limit, total or page counts it. The issue read's `conversation_nodes` counts no
+  criterion, on `/api/v1` and `/api/v2`; `GET /api/v2/issues/{key}?include=conversation_nodes,criteria`
+  counts a criterion as it counts a requirement or a check. Neither counts a node that reader's tree
+  leaves out because it stands under a criterion whose post the reader may not see. A write whose
+  `under` names a criterion's parent and whose `after` names a node that the read without
+  `include=criteria` lists there from under the criterion is placed, not refused: a create or a move of
+  node-operations stands under that criterion right after the node, and a new ask or comment stays
+  under `under` right after the criterion. The conversation read with `include=criteria` answers
+  `may_write_criteria`: whether the reader may write the issue and the issue takes criterion writes.
 time: 2027-01-02T10:01:45Z
 custom:
   Issue: INFRA-6968

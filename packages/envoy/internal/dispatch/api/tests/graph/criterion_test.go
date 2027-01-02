@@ -455,33 +455,36 @@ func TestACriterionIsNotCreatedMovedOrRestoredUnderAPostOnlyItsAuthorSees(t *tes
 	}
 }
 
-// The issue read's conversation_nodes counts a criterion as it counts a requirement or a check: an
-// issue whose only spec node is a criterion holds one, a criterion a person rejected still counts,
-// and a criterion its own writer withdrew does not.
-func TestTheIssueReadCountsACriterionAsANodeOfTheConversation(t *testing.T) {
+// The issue read's conversation_nodes counts a criterion only where its include= names criteria
+// beside conversation_nodes, as the conversation read lists one only with include=criteria: an
+// issue whose only spec node is a criterion reads false on GET /api/v1/issues/{key} and on GET
+// /api/v2/issues/{key} with include=conversation_nodes, and true with
+// include=conversation_nodes,criteria. There a criterion a person rejected still counts, and a
+// criterion its own writer withdrew does not.
+func TestTheIssueReadCountsACriterionOnlyWhereItsIncludeNamesCriteria(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
-	holds := func(when string, want bool) {
+	holds := func(when string, without, with bool) {
 		t.Helper()
-		for _, target := range issueReadsOfConversationNodes(rig.issue) {
-			response := apitest.WantStatus(t, "read "+target, apitest.DispatchRequest(t, rig.handler, http.MethodGet, target, nil, "bob"), http.StatusOK)
-			if wanted, _ := json.Marshal(want); string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["conversation_nodes"]) != string(wanted) {
-				t.Fatalf("%s, GET %s answers conversation_nodes %s, want %s", when, target, response.Body.String(), wanted)
+		for _, read := range conversationNodesReads(rig.issue, without, with) {
+			response := apitest.WantStatus(t, "read "+read.target, apitest.DispatchRequest(t, rig.handler, http.MethodGet, read.target, nil, "bob"), http.StatusOK)
+			if wanted, _ := json.Marshal(read.want); string(apitest.DecodeBody[map[string]json.RawMessage](t, response)["conversation_nodes"]) != string(wanted) {
+				t.Fatalf("%s, GET %s answers conversation_nodes %s, want %s", when, read.target, response.Body.String(), wanted)
 			}
 		}
 	}
 	comment := rig.comment("alice", map[string]any{"body": "Every write keeps its order."})
-	holds("with only a comment", false)
+	holds("with only a comment", false, false)
 	own := rig.criterion("alice", comment, "Writes keep their order.")
-	holds("with a criterion alone", true)
+	holds("with a criterion alone", false, true)
 	if withdrawn := rig.write("alice withdraws her criterion", "alice", nodeOp("delete", own))[0]; withdrawn.State != graphstore.StateGone {
 		t.Fatalf("the withdrawn criterion is %s, want gone", withdrawn.State)
 	}
-	holds("after alice withdraws her criterion", false)
+	holds("after alice withdraws her criterion", false, false)
 	proposal := rig.criterion(nodeOperationsAgent, comment, "A reload keeps the order.")
-	holds("after an agent proposes a criterion", true)
+	holds("after an agent proposes a criterion", false, true)
 	if rejected := rig.write("alice rejects the proposal", "alice", nodeOp("delete", proposal))[0]; rejected.State != graphstore.StateGone {
 		t.Fatalf("the rejected criterion is %s, want gone", rejected.State)
 	}
-	holds("after alice rejects the agent's criterion", true)
+	holds("after alice rejects the agent's criterion", false, true)
 }

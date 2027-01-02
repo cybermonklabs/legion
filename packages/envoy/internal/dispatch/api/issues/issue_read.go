@@ -86,6 +86,8 @@ type IssueReadParts struct {
 
 	Blocks, openAsks, Children, CommentCount, ConversationNodes, DesignGates, ReferencedByCount, PullRequest, ApprovalGate bool `json:"-" dispatch:"private"`
 
+	ConversationCriteria bool `json:"-" dispatch:"private"`
+
 	// planNeeds reads the issue's stored qualified plan needs; blocks also reads the needs into it.
 	PlanNeeds bool `json:"-" dispatch:"private"`
 }
@@ -266,7 +268,11 @@ func (s *Server) ReadIssueParts(ctx context.Context, who model.Actor, key string
 		if !held {
 			viewer = *model.ServerViewer
 		}
-		first.Queue(issueCommentCountAndConversationNodesStatement, key, refs.VisibilityArg(who), access.VisibilityArgument(viewer)).QueryRow(func(row pgx.Row) error {
+		statement := issueCommentCountAndConversationNodesStatement
+		if parts.ConversationCriteria {
+			statement = issueCommentCountAndConversationNodesWithCriteriaStatement
+		}
+		first.Queue(statement, key, refs.VisibilityArg(who), access.VisibilityArgument(viewer)).QueryRow(func(row pgx.Row) error {
 			var held bool
 			if err := row.Scan(&read.CommentCount, &held); err != nil {
 				return err
@@ -401,7 +407,10 @@ func issueBlocksSelect(from string) string {
 
 const issueCommentCountStatement = `select count(*) from comments where issue_key = $1`
 
-var issueCommentCountAndConversationNodesStatement = `select (` + issueCommentCountStatement + `), ` + issuetree.ConversationHoldsNodeSQL
+var (
+	issueCommentCountAndConversationNodesStatement             = `select (` + issueCommentCountStatement + `), ` + issuetree.ConversationHoldsNodeSQL
+	issueCommentCountAndConversationNodesWithCriteriaStatement = `select (` + issueCommentCountStatement + `), ` + issuetree.ConversationHoldsNodeWithCriteriaSQL
+)
 
 const issuePullRequestStatement = `
 		select repo, number, state, url from pull_request_heads
