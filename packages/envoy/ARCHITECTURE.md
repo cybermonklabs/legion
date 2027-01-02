@@ -2112,7 +2112,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The observation of that pull request delivers the producer as it delivers one that recorded the ids.
   When the project recorded no id for that name by the import, or the observation has other ids or none, no observation delivers the producer; the merger's report of the merge commit stands when the merged head holds the producer's report, and the producer stays undelivered.
   The import marks a merged pull request that one of its reports names, and that Dispatch stored without GitHub's ids, as not read, so the background refresh reads it again.
-  While a converted merger of that pull request is open and has not passed, or still holds the producer's work, Dispatch offers no generated merger for it.
+  Dispatch offers no generated merger of that pull request while a launch of its converted merger can still run, or while that merger holds its open task after a launch and has no decided report.
   A converted merger with no such producer has no work to return, and Dispatch refuses its failing report with that reason.
   The import decides an undecided failing report of a live converted merger by the same rule, its shape included: when the rule refuses the return, the import records the failure of the merger's own attempt alone, without the general rule for task reports, and the producer keeps its pass.
   The import asks that rule before it reads the tasks that the report names, so it takes a report that names the merger's own task, or two producers of one pull request, and fails only the merger for it.

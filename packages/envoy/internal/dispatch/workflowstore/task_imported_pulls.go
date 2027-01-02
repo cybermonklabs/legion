@@ -83,7 +83,7 @@ func ImportedPullsToRead(ctx context.Context, q store.Queryer, issue string) ([]
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-func (w *TaskWorkflow) convertedMergerOwes(source *TaskAttempt) bool {
+func (w *TaskWorkflow) convertedMergerOccupies(source *TaskAttempt) bool {
 	pull := ResultPullRequest(source)
 	if pull == nil {
 		return false
