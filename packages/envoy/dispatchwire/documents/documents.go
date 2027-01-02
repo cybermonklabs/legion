@@ -50,3 +50,11 @@ type ArtifactBlockChange struct {
 	Type   string `json:"type"`
 	Change string `json:"change" enum:"changed,added,removed"`
 }
+
+// OutsideSchemaText is the refusal of a read of a document whose stored text is outside the document
+// schema. DeleteCount is how many times the document was deleted, which the upload that repairs it names.
+type OutsideSchemaText struct {
+	Code        string `json:"code"`
+	DeleteCount *int64 `json:"delete_count"`
+	Error       string `json:"error"`
+}
