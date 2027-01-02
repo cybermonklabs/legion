@@ -86,6 +86,8 @@ type sink interface {
 
 var firstTurnWait = 30 * time.Second
 
+func never() bool { return false }
+
 // Main is Run, and answers the program's status. Status 0 tells the launcher that everything is given
 // back (legionacp.ResumedVariable), so the end of the agent's session has another one.
 func Main(ctx context.Context, s Settings) int {
@@ -117,6 +119,7 @@ func Run(ctx context.Context, s Settings) error {
 	}
 	var conversation sink
 	var launcher *Conversation
+	forks, shell := never, never
 	if h := s.Harness; h != nil {
 		s.Viewed, s.AgentSocket = false, ""
 		conversation = NewSubmitter(func(ctx context.Context) (io.ReadWriteCloser, error) {
@@ -124,7 +127,7 @@ func Run(ctx context.Context, s Settings) error {
 		}, h.Token, h.Session, s.Log)
 	} else {
 		launcher = NewConversation(dial, s.Log)
-		conversation = launcher
+		conversation, forks, shell = launcher, launcher.Forks, launcher.Shell
 	}
 	ended := make(chan error, 1)
 	go func() {
@@ -152,7 +155,7 @@ func Run(ctx context.Context, s Settings) error {
 	}
 	l := &link{
 		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, takeBack: conversation.TakeBack, forget: conversation.Forget, changed: make(chan struct{}, 1),
-		dial: dial, forks: conversation.Forks,
+		dial: dial, forks: forks,
 		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
 	}
 	l.begin()
@@ -162,7 +165,7 @@ func Run(ctx context.Context, s Settings) error {
 	}
 	l.mail = NewMail(MailConfig{
 		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, EveryEvent: s.EveryEvent, Log: s.Log,
-		Run: run, Shell: conversation.Shell,
+		Run: run, Shell: shell,
 		Pictures: func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
 		Refused:  func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
 		Reply: func(subject, word string) {
