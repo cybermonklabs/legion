@@ -88,14 +88,14 @@ func (p *dispatchProcess) seedRankedItems(t *testing.T, databaseURL string, titl
 	key := issue["key"].(string)
 	items := []rankedItem{{Kind: "issue", ID: key}, {Kind: "document", ID: issue["primary_artifact_id"].(string)}}
 	for _, item := range posts {
-		path, body := "/comments", map[string]any{"body": item.text}
+		kind, path, body := item.kind, "/comments", map[string]any{"body": item.text}
 		switch item.kind {
 		case "ask":
 			path, body = "/asks", map[string]any{"question": item.text, "options": []map[string]string{{"label": "Yes"}, {"label": "No"}}}
 		case "message":
-			path = "/messages"
+			kind, path = "comment", "/messages"
 		}
-		items = append(items, rankedItem{Kind: item.kind, ID: post("/api/v1/issues/"+key+path, body)["id"].(string)})
+		items = append(items, rankedItem{Kind: kind, ID: post("/api/v1/issues/"+key+path, body)["id"].(string)})
 	}
 	return items
 }

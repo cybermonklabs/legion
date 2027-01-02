@@ -68,8 +68,8 @@ func holdReadLocks(t *testing.T, database *store.Store) {
 		t.Fatal(err)
 	}
 	testcleanup.Add(t, func() { _ = tx.Rollback(context.Background()) })
-	if _, err := tx.Exec(context.Background(), `lock table issues, messages in access exclusive mode`); err != nil {
-		t.Fatalf("lock the issues and messages tables: %v", err)
+	if _, err := tx.Exec(context.Background(), `lock table issues, comments in access exclusive mode`); err != nil {
+		t.Fatalf("lock the issues and comments tables: %v", err)
 	}
 }
 

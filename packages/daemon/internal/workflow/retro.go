@@ -384,9 +384,10 @@ func retroMergedTask(stood record.Issue, at Standing, linked, several bool) stri
 		"and the issue waits in verifying until the terms of its close are met, its checks among them. The retro moves the issue nowhere and holds no close.")
 }
 
+const retroReportClause = " Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."
+
 func retroTask(stood record.Issue, at Standing, findings, stands string) string {
-	text := taskOpening(stood, at) + at.lines + at.pull + stands + findings +
-		" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict."
+	text := taskOpening(stood, at) + at.lines + at.pull + stands + findings + retroReportClause
 	return text + at.owners
 }
 
