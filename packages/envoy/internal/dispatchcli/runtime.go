@@ -144,10 +144,10 @@ func (x *commandExec) Print(kind clikit.Kind, body []byte, text string) error {
 	machine, _ := x.cmd.Flags().GetBool("json")
 	output := clikit.Output{JSON: machine, Fields: flagValue(x.cmd, "fields")}
 	var host string
-	if output.Fields != "" || !machine && len(text) > clikit.HostTextLimit {
+	if kind != clikit.Bytes && !machine && len(text) > clikit.HostTextLimit {
 		host = x.Getenv("DISPATCH_HOST")
 	}
-	if !machine && len(text) > clikit.HostTextLimit && (host == "claude" || host == "codex") {
+	if host == "claude" || host == "codex" {
 		if identity, err := x.Session(x.cmd.Context()); err == nil && identity.Session != "" {
 			if dir, err := sessionDirectory(stateRoot(x.getenv), identity.Session); err == nil {
 				output.Cut = &clikit.TextCut{Limit: clikit.HostTextLimit, Dir: filepath.Join(dir, "out"), Capped: func() bool { return true }}
