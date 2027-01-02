@@ -165,7 +165,7 @@ func testMergeBotReaderCancellation(t *testing.T, warm bool) {
 		default:
 		}
 		trace := traceOf(goroutinetest.Traces(), id)
-		frame := "cirecord.OpenReader"
+		frame := "cistore.OpenReader"
 		if warm {
 			frame = "cistore.(*Reader).Head"
 		}
@@ -229,12 +229,12 @@ func TestConcurrentColdCIReaderBindWaitHonorsCallerCancellation(t *testing.T) {
 	first, firstDone := start(firstCtx)
 	testwait.UntilPolling(t, 10*time.Millisecond, "the first caller to enter the cold bind", func() (string, bool) {
 		trace := traceOf(goroutinetest.Traces(), first)
-		return trace, strings.Contains(trace, "cirecord.OpenReader")
+		return trace, strings.Contains(trace, "cistore.OpenReader")
 	})
 	second, secondDone := start(secondCtx)
 	testwait.UntilPolling(t, 10*time.Millisecond, "the second caller to wait behind the cold bind", func() (string, bool) {
 		trace := traceOf(goroutinetest.Traces(), second)
-		return trace, strings.Contains(trace, "cistore.(*ClientReader).bind") && !strings.Contains(trace, "cirecord.OpenReader")
+		return trace, strings.Contains(trace, "cistore.(*ClientReader).bind") && !strings.Contains(trace, "cistore.OpenReader")
 	})
 	cancelSecond()
 	select {
