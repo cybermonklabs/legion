@@ -233,10 +233,7 @@ func ReadIssueWrite(ctx context.Context, q core.Queryer, call core.IssueWriteCal
 		return core.IssueWriteRead{}, err
 	}
 	if input.ExternalLinks != nil {
-		for i := range *input.ExternalLinks {
-			link := &(*input.ExternalLinks)[i]
-			link.Kind = lineending.ToLF(link.Kind)
-		}
+		*input.ExternalLinks = storedLinks(*input.ExternalLinks)
 	}
 	if read.Parent != nil {
 		read.ParentKey = *read.Parent

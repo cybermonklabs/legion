@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A stop that withdraws two posts of one direct thread, and a background pass that locks them, take the
+  reply before the thread's first post, the order in which an answer to that reply takes them. So they no
+  longer end in a deadlock with such an answer, after which one of the two had to start again.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-9373

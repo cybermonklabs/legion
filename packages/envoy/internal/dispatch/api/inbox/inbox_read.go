@@ -265,8 +265,9 @@ func (s *Server) markInboxReadUnder(
 // then the threads' projects, then the root of every Agent thread a dismissal writes a mark for,
 // then the caller's rows, then the agent rows it writes.
 // Mark all read takes neither step 3 nor step 5 because it writes no dismissal.
-// An own Agent reply takes the person's marks lock, then its root in the write phase, then
-// writes the individual reply read marks and no dismissal (conversationkit's WriteComment, api/core/sightkit/own_dismiss.go).
+// An own Agent reply takes the person's marks lock, then the post that it answers and the root of its
+// thread, each `for no key update` (core.LockDirectPost), then in its write phase the root again, `for update`.
+// It writes the individual reply read marks and no dismissal (conversationkit's WriteComment, api/core/sightkit/own_dismiss.go).
 // An Agent thread has no issue or document owner to lock.
 //
 //  0. the advisory lock of the caller's marks

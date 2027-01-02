@@ -103,7 +103,6 @@ func TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument(t *tes
 func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.T) {
 	t.Parallel()
 	const grace = 20 * time.Second
-	const lockHeldAfterSIGTERM = grace - 3*time.Second
 	database := storetest.Open(t)
 	process := startDispatchProcessWith(t, database.Pool.Config().ConnString(), dispatchOptions{
 		Env: map[string]string{"DISPATCH_TEST_STOP_GRACE": grace.String()},
@@ -122,8 +121,7 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 		t.Fatalf("the HTTP drain gave up on the held write %s after SIGTERM, want under %s: DISPATCH_TEST_STOP_GRACE=%s "+
 			"drains for %s, a deployment's grace for %s", drained.Round(time.Millisecond), limit, grace, httpDrainWithin(grace), httpDrainBeforeDocuments)
 	}
-	testwait.Quiet(t, "Dispatch's exit", process.Exited, time.Until(signalled.Add(lockHeldAfterSIGTERM)),
-		"no state shows whether a shutdown bound gives up on the held write. Releasing the lock, the only later action, ends that write")
+	process.awaitLoggedLine(t, logLine("dispatch: the stop still waits after its exit deadline").holding("waits_for", requestsInFlight))
 	release()
 	process.WaitExit(t, "SIGTERM")
 	exited := process.ExitedAt().Sub(signalled)
