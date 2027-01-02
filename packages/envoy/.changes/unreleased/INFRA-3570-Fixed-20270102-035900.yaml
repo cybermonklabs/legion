@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A push to a repository's default branch no longer holds up that repository's webhooks. Dispatch
+  works out again which running issues' pull requests need GitHub's word on readiness, and it read
+  every pull request of the repository for that, up to 20 seconds at a time. It now starts from the
+  running issues.
+time: 2027-01-02T03:59:00Z
+custom:
+  Issue: INFRA-3570
