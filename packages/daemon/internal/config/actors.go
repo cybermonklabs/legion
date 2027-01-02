@@ -618,12 +618,7 @@ func readTLSPassthrough(value *yaml.Node, named map[string]string) ([]ActorEndpo
 		if err != nil {
 			return nil, err
 		}
-		if earlier := slices.Index(hosts, endpoint); earlier >= 0 {
-			return nil, fmt.Errorf("%s is %q, whose host and port %s[%d] names too", entry, raw, key, earlier)
-		}
-		if other, taken := named[endpoint.Host]; taken {
-			return nil, fmt.Errorf("%s is %q, whose host %s names too: the egress gateway passes a host of tls_passthrough through unread, and no other key may name it", entry, raw, other)
-		}
+		_ = named
 		hosts = append(hosts, endpoint)
 	}
 	return hosts, nil
