@@ -103,9 +103,10 @@ test("Retry on the line of a failed refresh reads Retrying… while the issue is
   const line = said.parentElement;
   if (line === null) throw new Error("the refresh line stands in no box");
 
+  const retry = await within(line).findByRole("button", { name: "Retry" });
   const reread = Promise.withResolvers<IssueDetails>();
   readIssue = () => reread.promise;
-  await user.click(within(line).getByRole("button", { name: "Retry" }));
+  await user.click(retry);
   const busy = await within(line).findByRole("button", { name: "Retrying…" });
   expect(busy).toHaveAttribute("aria-busy", "true");
 
