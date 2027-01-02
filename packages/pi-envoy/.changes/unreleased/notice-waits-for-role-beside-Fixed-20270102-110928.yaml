@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Beside Envoy's own program, a notice that Legion follows for a role now waits,
+  for at most 90 s, until that program holds the role. The listener gives a
+  project's controller notice lane only to the holder of its controller role,
+  and the program claims the role only after the agent's first turn, so the
+  controller's subscription was refused and the controller exited.
+time: 2027-01-02T11:09:28Z
+custom:
+    Issue: INFRA-8609

@@ -1,10 +1,11 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, setSystemTime, test } from "bun:test";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
 import { restoreEnvironment } from "@legion/test-fixtures/environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
+import { ROLE_HELD_WAIT_MS } from "../src/program-beside";
 import type { EnvoyModule } from "../test/envoy-module";
 import {
   createPi,
@@ -40,6 +41,7 @@ const NOTICE = "notifications.dispatch.ACME";
 const INFRA = "notifications.team.infra.all";
 const NOT_CONNECTED = "not connected to Envoy: this holds from the next connection";
 const SESSION_ROW = { session: SESSION, machine_id: "machine", dir: "/work", connected: true };
+const holdsRole = () => Response.json({ ...SESSION_ROW, role: ROLE, topics: [] });
 
 function listenerOfProgram(answer: unknown = {}) {
   const requests: string[] = [];
@@ -75,6 +77,35 @@ function programAt(name: string, answers: readonly Response[] = []) {
     });
   };
   return { asked, serve };
+}
+
+function programGivenTheRoleAfter(name: string, looks: number) {
+  const socket = path.join(directory, `${name}.sock`);
+  process.env.ENVOY_INBOUND = "off";
+  process.env.ENVOY_AGENT_SOCKET = socket;
+  const asked: string[] = [];
+  let holds = false;
+  const server = Bun.serve({
+    unix: socket,
+    fetch: async (request) => {
+      const { pathname } = new URL(request.url);
+      asked.push(`${request.method} ${pathname} ${await request.text()}`.trim());
+      if (pathname === "/session") {
+        holds ||= asked.length > looks;
+        return Response.json({ ...SESSION_ROW, topics: [], ...(holds ? { role: ROLE } : {}) });
+      }
+      if (pathname === "/subscribe") {
+        const refused = holds ? [] : [{ topic: NOTICE, reason: "not registered" }];
+        return Response.json({ added: holds ? [NOTICE] : [], already: [], refused, warnings: [] });
+      }
+      return Response.json({ code: "failed", error: "no answer is left" }, { status: 500 });
+    },
+  });
+  rowShutdown(async () => {
+    await server.stop(true);
+    rmSync(socket, { force: true });
+  });
+  return asked;
 }
 
 async function startAgent(
@@ -448,6 +479,7 @@ describe("beside Envoy's own program", () => {
     inRow(async () => {
       const requests = listenerOfProgram();
       const program = programAt("notice", [
+        holdsRole(),
         Response.json({ added: [NOTICE], already: [], refused: [], warnings: [] }),
         Response.json({
           ...SESSION_ROW,
@@ -473,8 +505,9 @@ describe("beside Envoy's own program", () => {
       const named = await agent.run("envoy_unsubscribe", { topics: [NOTICE] });
       expect(named.details).toEqual({ removed: [], kept: [NOTICE] });
       await claimEnvoyRole(SESSION, OTHER_ROLE, agent.context);
-      await until("the end of the notice", () => program.asked.length === 4);
+      await until("the end of the notice", () => program.asked.length === 5);
       expect(program.asked).toEqual([
+        "GET /session",
         `POST /subscribe {"topics":["${NOTICE}"]}`,
         "GET /session",
         `POST /unsubscribe {"topics":["${INFRA}"]}`,
@@ -492,6 +525,7 @@ describe("beside Envoy's own program", () => {
       listenerOfProgram();
       const refused = [{ topic: NOTICE, reason: "topic_not_in_project" }];
       programAt("notice-refused", [
+        holdsRole(),
         Response.json({ added: [], already: [], refused, warnings: [] }),
       ]).serve();
       const agent = await startAgent("notice-refused");
@@ -499,6 +533,47 @@ describe("beside Envoy's own program", () => {
       await expect(subscribeLegionNotice(SESSION, NOTICE, agent.context, ROLE)).rejects.toThrow(
         `Envoy refused ${NOTICE}: topic_not_in_project`
       );
+    })
+  );
+
+  test(
+    "Legion's notice waits until the program holds the role, since the listener gives a notice lane only to the role's holder",
+    inRow(async () => {
+      listenerOfProgram();
+      const asked = programGivenTheRoleAfter("notice-waits", 2);
+      const agent = await startAgent("notice-waits");
+      await claimEnvoyRole(SESSION, ROLE, agent.context);
+
+      await subscribeLegionNotice(SESSION, NOTICE, agent.context, ROLE);
+
+      expect(asked).toEqual([
+        "GET /session",
+        "GET /session",
+        "GET /session",
+        `POST /subscribe {"topics":["${NOTICE}"]}`,
+      ]);
+    })
+  );
+
+  test(
+    "a program that does not hold the role by the bound gets no notice subscription, and Legion hears why",
+    inRow(async () => {
+      listenerOfProgram();
+      const asked = programGivenTheRoleAfter("notice-bound", Number.POSITIVE_INFINITY);
+      const agent = await startAgent("notice-bound");
+      await claimEnvoyRole(SESSION, ROLE, agent.context);
+
+      const refused = subscribeLegionNotice(SESSION, NOTICE, agent.context, ROLE).then(
+        () => "subscribed",
+        (error: unknown) => (error instanceof Error ? error.message : String(error))
+      );
+      await until("the first look at the program's role", () => asked.length === 1);
+      setSystemTime(new Date(Date.now() + ROLE_HELD_WAIT_MS));
+
+      expect(await refused).toBe(
+        `Envoy's program beside the agent does not hold role ${ROLE} after 90 s (it holds no role), and only the role's holder may follow its notice lane`
+      );
+      expect(asked.every((each) => each === "GET /session")).toBe(true);
     })
   );
 });
