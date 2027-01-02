@@ -1,7 +1,12 @@
-import { omittedMember } from "./as-of-notice.ts";
+import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import {
+  asObject,
+  field,
+  stringField,
+  stringsField,
+} from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { CTX_READ_TIMEOUT_MS, type CtxResult, type RunCtx } from "./ctx.ts";
 import type { Role } from "./entry.ts";
-import { asObject, field, stringField, stringsField } from "./json.ts";
 
 export interface GraphOpenItem {
   path: string;
@@ -23,14 +28,6 @@ type GraphItemsRead =
   | { ok: true; items: GraphOpenItem[]; owner: string[]; waiting_on: string[] }
   | { ok: false; reason: string };
 
-export interface DispatchAnswer {
-  status: number;
-  body: unknown;
-  absent?: readonly string[];
-}
-
-export type DispatchGet = (path: string) => Promise<DispatchAnswer>;
-
 const OPEN_STATUSES = ["open", "deferred", "proposed"];
 const KINDS: readonly GraphOpenItem["kind"][] = ["commitment", "question", "decision"];
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -38,8 +35,6 @@ const SHA256 = /^[0-9a-f]{64}$/;
 function isKind(value: unknown): value is GraphOpenItem["kind"] {
   return KINDS.some((kind) => kind === value);
 }
-
-export class Unreadable extends Error {}
 
 const QUERIES: { role: Role; flag: string }[] = [
   { role: "owner", flag: "--owner" },
@@ -201,37 +196,4 @@ export async function readGraphItems(
     if (error instanceof Unreadable) return { ok: false, reason: error.message };
     throw error;
   }
-}
-
-export function requireHistoricalMembers(
-  r: DispatchAnswer,
-  path: string,
-  required: readonly string[]
-): void {
-  const omitted = omittedMember(r.absent ?? [], required);
-  if (omitted !== undefined) throw new Unreadable(`${path} left out ${omitted} at the cut`);
-}
-
-export async function getOk(
-  get: DispatchGet,
-  path: string,
-  requiredAtCut: readonly string[] = []
-): Promise<unknown> {
-  let r: DispatchAnswer;
-  try {
-    r = await get(path);
-  } catch (error) {
-    throw new Unreadable(
-      `${path} failed: ${error instanceof Error ? error.message : String(error)}`
-    );
-  }
-  if (r.status !== 200) throw new Unreadable(`${path} answered ${r.status}`);
-  requireHistoricalMembers(r, path, requiredAtCut);
-  return r.body;
-}
-
-export async function listOk(get: DispatchGet, path: string, key: string): Promise<unknown[]> {
-  const list = field(await getOk(get, path), key);
-  if (!Array.isArray(list)) throw new Unreadable(`${path} answered no ${key} list`);
-  return list;
 }

@@ -3,7 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { dispatchApiAnswer } from "../../owner-proxy/graph/commands.ts";
+import { dispatchApiAnswer } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import type { GhGet } from "../../owner-proxy/graph/coverage.ts";
 import type { RunCtx } from "../../owner-proxy/graph/ctx.ts";
 import type { GraphEntry, GraphVerdict } from "../../owner-proxy/graph/entry.ts";
@@ -133,7 +133,7 @@ test("the backtest leaves out an answer the judge's caller would refuse, and cou
 
   expect(run.code).toBe(2);
   expect(report).toContain("whose answer the judge's caller would refuse 2");
-}, 30_000);
+});
 
 test("the backtest is UNKNOWN when Dispatch's projects are no list", async () => {
   const run = await backtest(

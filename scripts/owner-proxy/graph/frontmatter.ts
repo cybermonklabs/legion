@@ -1,5 +1,10 @@
 import { createHash } from "node:crypto";
-import { asObject, field, isStrings, listField } from "./json.ts";
+import {
+  asObject,
+  field,
+  isStrings,
+  listField,
+} from "../../../skills/owner-proxy/scripts/lib/json.ts";
 
 export class RecordTextError extends Error {}
 

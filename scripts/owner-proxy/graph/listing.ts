@@ -1,4 +1,4 @@
-import type { GraphConfig } from "./config.ts";
+import type { GraphConfig } from "../../../skills/owner-proxy/scripts/lib/graph-config.ts";
 import { type GraphEntry, latestEntries, type Role } from "./entry.ts";
 import type { GraphOpenItem } from "./source.ts";
 

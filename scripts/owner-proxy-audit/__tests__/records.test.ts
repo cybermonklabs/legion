@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
+import { recordSlug } from "../../../skills/owner-proxy/scripts/lib/record-doc.ts";
 import { DispatchDocuments } from "../../owner-proxy/__tests__/fixtures/dispatch-documents.ts";
-import { readRecordEntries, recordSlug } from "../../owner-proxy/graph/record-doc.ts";
+import { readRecordEntries } from "../../owner-proxy/graph/record.ts";
 import {
   auditHarness,
   DECIDE,
@@ -45,7 +46,7 @@ test("each check reads its entries from a day document", async () => {
   expect(expected.output).toContain("expect: PASS");
   expect(expected.code).toBe(0);
   expect(expected.calls[0]).toBe(
-    `GET /api/v2/projects/REC/artifacts?issue=none&slug=${recordSlug("2026-12-10")}&limit=2`
+    `GET /api/v2/artifacts?project=REC&issue=none&slug=${recordSlug("2026-12-10")}&limit=2`
   );
   expect(expected.calls[1]).toMatch(/^GET \/api\/v2\/artifacts\/[0-9a-f-]+\?include=text,blocks$/);
 });

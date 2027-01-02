@@ -1,7 +1,7 @@
 // The graph_items audit's fixtures, which its test files share: the entries, judge runs, wakes,
 // events, commits and transcripts of one day, and `auditHarness`, which a test file calls at its
 // module scope for the scratch directories, the graph repository and the run of `main` over them.
-import { beforeAll, setDefaultTimeout } from "bun:test";
+import { beforeAll } from "bun:test";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import {
@@ -10,6 +10,7 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { gitBinary, runTool } from "@legion/test-fixtures/version-control-tools";
+import { recordName } from "../../../../skills/owner-proxy/scripts/lib/record-doc.ts";
 import { DispatchDocuments } from "../../../owner-proxy/__tests__/fixtures/dispatch-documents.ts";
 import type { CtxResult } from "../../../owner-proxy/graph/ctx.ts";
 import {
@@ -18,7 +19,6 @@ import {
   renderGraphEntry,
 } from "../../../owner-proxy/graph/entry.ts";
 import { sha256Hex } from "../../../owner-proxy/graph/frontmatter.ts";
-import { recordName } from "../../../owner-proxy/graph/record-doc.ts";
 import { gitRunner } from "../../commits.ts";
 import { type AuditDeps, main } from "../../graph-items.ts";
 import type { ToolCall } from "../../transcripts.ts";
@@ -326,10 +326,6 @@ export interface RunOver {
  * file's module scope: its hooks land in the scope of the call.
  */
 export function auditHarness({ repository = true }: { repository?: boolean } = {}) {
-  // `bun test scripts/owner-proxy-audit` sets no measured --timeout, and the repository fixture's
-  // git runs pass Bun's 5 s on a loaded machine: this is a hang guard, not a verdict, for every row
-  // and hook of the file that calls this.
-  setDefaultTimeout(60_000);
   const scratch = temporaryDirectories("graph-items");
 
   /** The graph's repository: two ingest writes, then the kind's close of questions/a.md. */
@@ -347,44 +343,60 @@ export function auditHarness({ repository = true }: { repository?: boolean } = {
     const bin = await gitBinary(repoRoot);
     const work = join(repoRoot, "graph");
     await runTool(bin, repoRoot, env, ["init", "-q", "-b", "main", work]);
-    const commit = async (at: string, path: string, text: string, message: string) => {
-      mkdirSync(dirname(join(work, path)), { recursive: true });
-      writeFileSync(join(work, path), text);
-      const date = `@${Date.parse(at) / 1000} +0000`;
-      const identity = {
-        ...env,
-        GIT_AUTHOR_NAME: "Ada Lovelace",
-        GIT_AUTHOR_EMAIL: "ada@example.org",
-        GIT_COMMITTER_NAME: "Ada Lovelace",
-        GIT_COMMITTER_EMAIL: "ada@example.org",
-        GIT_AUTHOR_DATE: date,
-        GIT_COMMITTER_DATE: date,
-      };
-      await runTool(bin, work, identity, ["add", "-A"]);
-      await runTool(bin, work, identity, ["commit", "-q", "-m", message]);
-    };
-    await commit(
-      "2026-12-10T00:30:00Z",
-      "questions/a.md",
-      A0,
-      "record put questions/a.md\n\nSession: ctx-ingest.thread.2"
-    );
-    await commit(
-      "2026-12-10T01:00:00Z",
-      "questions/b.md",
-      B0,
-      "record put questions/b.md\n\nSession: ctx-ingest.thread.3"
-    );
-    await commit(
-      "2026-12-10T02:00:00Z",
-      "questions/a.md",
-      A1,
-      `record put questions/a.md\n\nSession: owner-proxy.graph_items.${E1}`
-    );
+    const commits = [
+      [
+        "2026-12-10T00:30:00Z",
+        "questions/a.md",
+        A0,
+        "record put questions/a.md\n\nSession: ctx-ingest.thread.2",
+      ],
+      [
+        "2026-12-10T01:00:00Z",
+        "questions/b.md",
+        B0,
+        "record put questions/b.md\n\nSession: ctx-ingest.thread.3",
+      ],
+      [
+        "2026-12-10T02:00:00Z",
+        "questions/a.md",
+        A1,
+        `record put questions/a.md\n\nSession: owner-proxy.graph_items.${E1}`,
+      ],
+    ] as const;
+    const fastImportData = (text: string) => `data ${Buffer.byteLength(text)}\n${text}\n`;
+    const stream = commits
+      .map(([at, path, text, message], index) => {
+        const identity = `Ada Lovelace <ada@example.org> ${Date.parse(at) / 1000} +0000`;
+        return (
+          `commit refs/heads/main\nmark :${index + 1}\n` +
+          `author ${identity}\ncommitter ${identity}\n${fastImportData(`${message}\n`)}` +
+          `M 100644 inline ${path}\n${fastImportData(text)}\n`
+        );
+      })
+      .join("");
+    const marks = join(repoRoot, "marks");
+    const imported = Bun.spawn([bin, "fast-import", "--quiet", `--export-marks=${marks}`], {
+      cwd: work,
+      env,
+      stdin: Buffer.from(stream),
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    const [code, stderr] = await Promise.all([
+      imported.exited,
+      new Response(imported.stderr).text(),
+    ]);
+    if (code !== 0) throw new Error(`git fast-import exited ${code}: ${stderr.trim()}`);
+    const finalMark = `:${commits.length} `;
+    const kindCommit = readFileSync(marks, "utf8")
+      .split("\n")
+      .find((line) => line.startsWith(finalMark))
+      ?.slice(finalMark.length);
+    if (!kindCommit) throw new Error(`git fast-import did not export mark ${finalMark.trim()}`);
     repo.git = gitRunner(bin, env);
     repo.dir = join(work, ".git");
-    repo.kindCommit = (await repo.git(["--git-dir", repo.dir, "rev-parse", "HEAD"])).trim();
-  }, 120_000);
+    repo.kindCommit = kindCommit;
+  });
 
   /**
    * The state directory of the judge runs as the audit reads it: its judge runs, the entries.jsonl

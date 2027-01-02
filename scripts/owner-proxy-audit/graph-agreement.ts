@@ -7,23 +7,26 @@ import {
   type ListPage,
   WholeListUnread,
 } from "../../packages/contracts/src/whole-list.ts";
-import { flag } from "../owner-proxy/graph/args.ts";
 import {
   captureCommand,
   captureText,
+  type DispatchGet,
   dispatchApiAnswer,
+  getOk,
   ghAnswer,
-} from "../owner-proxy/graph/commands.ts";
-import type { GhGet } from "../owner-proxy/graph/coverage.ts";
-import { CTX_READ_TIMEOUT_MS, type RunCtx, spawnCtx } from "../owner-proxy/graph/ctx.ts";
-import type { GraphEntry } from "../owner-proxy/graph/entry.ts";
-import { stringField } from "../owner-proxy/graph/json.ts";
+  Unreadable,
+} from "../../skills/owner-proxy/scripts/lib/commands.ts";
 import {
   judgeHomeOf,
   modelsFileOf,
   packetsRootOf,
   resolveJudgeOmp,
-} from "../owner-proxy/graph/judge.ts";
+} from "../../skills/owner-proxy/scripts/lib/graph-judge.ts";
+import { stringField } from "../../skills/owner-proxy/scripts/lib/json.ts";
+import { flag } from "../owner-proxy/graph/args.ts";
+import type { GhGet } from "../owner-proxy/graph/coverage.ts";
+import { CTX_READ_TIMEOUT_MS, type RunCtx, spawnCtx } from "../owner-proxy/graph/ctx.ts";
+import type { GraphEntry } from "../owner-proxy/graph/entry.ts";
 import {
   agreementOf,
   datedFacts,
@@ -39,7 +42,6 @@ import {
   verdictOutcomes,
 } from "../owner-proxy/graph/outcome.ts";
 import { packetText } from "../owner-proxy/graph/packet.ts";
-import { type DispatchGet, getOk, Unreadable } from "../owner-proxy/graph/source.ts";
 import { readStateEntries } from "../owner-proxy/graph/state.ts";
 import { type CaseJudgeCall, caseJudge, type JudgeAnswer, refusalOf } from "./backtest-judge.ts";
 import {

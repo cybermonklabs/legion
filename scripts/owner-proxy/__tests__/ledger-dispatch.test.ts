@@ -1,0 +1,1007 @@
+import { expect, test } from "bun:test";
+import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { captureEnvironment } from "@legion/test-fixtures/environment";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import {
+  dispatchCreateKey,
+  dispatchCreateStore,
+} from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import { savedDispatchCreateAttempts } from "../../../skills/owner-proxy/scripts/lib/dispatch-create-attempt.ts";
+import { newEntry, registerEntryType } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
+import { sendFailureWithDestination } from "../../../skills/owner-proxy/scripts/lib/failure-delivery.ts";
+import {
+  type DispatchLedgerDeps,
+  openLedger,
+} from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import {
+  createProjectDay,
+  DispatchLedgerCreateUnknown,
+  unconfirmedProjectDayCreates,
+} from "../../../skills/owner-proxy/scripts/lib/ledger-day-create.ts";
+import { dispatchBackend } from "../../../skills/owner-proxy/scripts/lib/ledger-dispatch.ts";
+import { deliverReportDocument } from "../../../skills/owner-proxy/scripts/lib/report-document.ts";
+import { DispatchDocuments } from "./fixtures/dispatch-documents.ts";
+
+const day = "2026-12-10";
+const next = "2026-12-11";
+const dayName = `owner-proxy-record-${day}.md`;
+const daySlug = `owner-proxy-record-${day}-md`;
+const graph = `## graph_items\n\n**graph_items** \`notes/é.md\` · in_progress (shadow)\n\n\`\`\`json\n{"kind":"graph_items","id":"old-graph","item":"notes/é.md"}\n\`\`\`\n`;
+const found = newEntry({
+  type: "found",
+  kind: "questions",
+  mode: "shadow",
+  item: "dispatch://REC-1/ask/item",
+  revision: { edited_at: "2026-12-10T23:58:00.000Z", sequence: 1 },
+  id: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+  actor: "proxy-writer",
+  session: "parent-1",
+  arrived: `${day}T23:59:00.000Z`,
+  at: `${next}T00:01:00.000Z`,
+  found_by: "event",
+  event_id: 19,
+});
+const claim = newEntry({
+  ...found,
+  type: "judging",
+  id: "01ARZ3NDEKTSV4RRFFQ69G5FAW",
+  at: `${next}T00:02:00.000Z`,
+  judge_session: "judge-3",
+  started: `${next}T00:02:00.000Z`,
+});
+
+registerEntryType("graph_fixture", (entry) => ({ graph_ref: entry.graph_ref }));
+
+function fixture(mode: "project" | "document") {
+  const project = mode === "project";
+  const slug = project ? daySlug : "owner-ledger-md";
+  const name = project ? dayName : "owner-ledger.md";
+  const title = project ? `# Owner proxy record ${day}\n\n` : `# ${day}\n\n`;
+  const docs = new DispatchDocuments();
+  docs.put("REC", name, `${title}## questions\n\n${graph}`);
+  const deps: DispatchLedgerDeps = {
+    get: async (path) =>
+      docs.answer(path) ?? { status: 404, body: { error: "NOT_FOUND: test route missing" } },
+    create: docs.artifact,
+    insert: (edit) => {
+      if (edit.scope !== "project") throw new Error("test holds a project document");
+      return docs.docEdit({ ...edit, project: edit.key });
+    },
+  };
+  const ledger = openLedger(project ? "dispatch://REC" : `dispatch://REC/artifact/${slug}`, {
+    dispatch: deps,
+  });
+  return { docs, deps, ledger, slug, name };
+}
+
+for (const mode of ["project", "document"] as const) {
+  test(`${mode} round-trips graph_items while preserving the separate graph_records section`, async () => {
+    const { docs, ledger, slug } = fixture(mode);
+    const external = graph
+      .replace("## graph_items", "## graph_records")
+      .replace("**graph_items**", "**graph_records**");
+    docs.insert("REC", slug, "end", external.trim());
+    const entry = newEntry({
+      ...found,
+      type: "graph_fixture",
+      kind: "graph_items",
+      graph_ref: "notes/new.md",
+    });
+    expect(await ledger.append(entry)).toEqual(entry);
+    expect(await ledger.readDays(day, day)).toEqual([entry]);
+    expect(docs.markdown("REC", slug)).toContain(graph.trim());
+    expect(docs.markdown("REC", slug)).toContain(external.trim());
+  });
+
+  test(`${mode} retries a proven stale token and preserves the other writer and graph section`, async () => {
+    const { docs, deps, ledger, slug } = fixture(mode);
+    const send = deps.insert;
+    let first = true;
+    deps.insert = async (edit) => {
+      if (first) {
+        first = false;
+        docs.insert("REC", slug, "end", "Other writer's note.");
+      }
+      return send(edit);
+    };
+    expect(await ledger.append(found)).toEqual(found);
+    expect(await ledger.readDays(day, day)).toEqual([found]);
+    expect(await ledger.readDays(next, next)).toEqual([]);
+    const text = docs.markdown("REC", slug) ?? "";
+    expect(text).toContain(graph.trim());
+    expect(text).toContain("Other writer's note.");
+    expect(text.indexOf("**questions**")).toBeLessThan(text.indexOf("## graph_items"));
+    expect(docs.calls.filter((line) => line.startsWith("dispatch doc-edit"))).toHaveLength(2);
+  });
+
+  test(`${mode} refuses a different record with the same ID and compares the claim against the live record`, async () => {
+    const { docs, ledger, slug } = fixture(mode);
+    await ledger.append(found);
+    await ledger.append({
+      ...found,
+      revision: { sequence: 1, edited_at: "2026-12-10T23:58:00.000Z" },
+    });
+    await expect(ledger.append({ ...found, event_id: 20 })).rejects.toThrow(/conflict/i);
+    const peer = { ...claim, id: "01ARZ3NDEKTSV4RRFFQ69G5FAX", judge_session: "judge-4" };
+    const claims = await Promise.allSettled([
+      ledger.append(claim, { ifLatest: found.id }),
+      ledger.append(peer, { ifLatest: found.id }),
+    ]);
+    expect(claims.filter((result) => result.status === "fulfilled")).toHaveLength(1);
+    expect(claims.filter((result) => result.status === "rejected")).toEqual([
+      { status: "rejected", reason: expect.objectContaining({ name: "LedgerConflictError" }) },
+    ]);
+    expect(await ledger.openEntries()).toHaveLength(1);
+    expect(docs.version("REC", slug)).toBe(3);
+  });
+
+  test(`${mode} reports an unconfirmed write and never resends it on a blind retry`, async () => {
+    const { docs, deps, ledger, slug } = fixture(mode);
+    const send = deps.insert;
+    let attempts = 0;
+    deps.insert = async () => {
+      attempts += 1;
+      docs.insert("REC", slug, "end", "Concurrent edit with an unrelated change.");
+      return { ok: false, text: "dispatch doc-edit timed out" };
+    };
+    await expect(ledger.append(found)).rejects.toThrow(/ambiguous/i);
+    expect(attempts).toBe(1);
+    expect(await ledger.readDays()).toEqual([]);
+    deps.insert = async (edit) => {
+      await send(edit);
+      throw new Error("the client lost its response");
+    };
+    expect(await ledger.append(found)).toEqual(found);
+    expect(await ledger.readDays()).toEqual([found]);
+  });
+}
+
+test("a missing project day is created without overwriting a day opened by the graph writer", async () => {
+  const { docs, deps, ledger } = fixture("project");
+  const tomorrowSlug = `owner-proxy-record-${next}-md`;
+  const create = deps.create;
+  deps.create = async (project, name, content) => {
+    docs.put(project, name, `# Owner proxy record ${next}\n\n${graph}`);
+    return create(project, name, content);
+  };
+  const wake = newEntry({
+    type: "wake",
+    kind: "proxy",
+    session: "parent-1",
+    actor: "proxy-writer",
+    at: `${next}T00:00:00.000Z`,
+  });
+  expect(await ledger.append(wake)).toEqual(wake);
+  expect(await ledger.readDays(next, next)).toEqual([wake]);
+  expect(docs.markdown("REC", tomorrowSlug)).toContain(graph.trim());
+  expect(docs.version("REC", tomorrowSlug)).toBe(2);
+});
+
+test("the ledger follows the final project artifact list through its last page", async () => {
+  const { deps } = fixture("project");
+  const path = "/api/v2/artifacts?project=REC&issue=none&limit=200";
+  const continuation = `${path}&page_token=next%2Bpage`;
+  const first = {
+    id: "a",
+    name: dayName,
+    slug: daySlug,
+    kind: "doc",
+    project: "REC",
+    issue_key: null,
+    session_id: null,
+  };
+  const second = {
+    ...first,
+    id: "b",
+    name: "owner-proxy-record-2026-12-11.md",
+    slug: "owner-proxy-record-2026-12-11-md",
+  };
+  const paths: string[] = [];
+  deps.get = async (route) => {
+    paths.push(route);
+    if (route === path)
+      return { status: 200, body: { items: [first], total: 2, next: continuation } };
+    if (route === continuation)
+      return { status: 200, body: { items: [second], total: 2, next: null } };
+    throw new Error(`Unexpected path: ${route}`);
+  };
+  expect(await dispatchBackend("dispatch://REC", deps).days()).toEqual([day, next]);
+  expect(paths).toEqual([path, continuation]);
+});
+
+test("the ledger reads issue document text from the final issue-scoped list", async () => {
+  const { docs, deps } = fixture("project");
+  docs.put("REC-1", "spec.md", `# ${day}\n`);
+  const seen: string[] = [];
+  const get = deps.get;
+  deps.get = async (path) => {
+    seen.push(path);
+    return get(path);
+  };
+  const ledger = dispatchBackend("dispatch://REC-1/artifact/spec-md", deps);
+  expect(await ledger.days()).toEqual([day]);
+  expect(seen).toEqual([
+    "/api/v2/artifacts?issue=REC-1&slug=spec-md&limit=2",
+    expect.stringMatching(/^\/api\/v2\/artifacts\/[^?]+\?include=text,blocks$/),
+  ]);
+});
+
+const commentTestDir = temporaryDirectory("ledger-comment-history");
+const documentTestDir = temporaryDirectory("ledger-document-history");
+const commentWriteTestDir = temporaryDirectory("ledger-comment-create");
+const reportWriteTestDir = temporaryDirectory("ledger-report-create");
+const dayWriteTestDir = temporaryDirectory("ledger-day-create");
+const conflictingDayDir = temporaryDirectory("ledger-day-conflict");
+const staleDayDir = temporaryDirectory("ledger-day-precondition");
+const unreadableDayDir = temporaryDirectory("ledger-day-history-unreadable");
+const legacyDayDir = temporaryDirectory("ledger-day-legacy-keyed");
+const expiredLegacyDayDir = temporaryDirectory("ledger-day-expired-legacy-keyed");
+const unreadableExpiredDayDir = temporaryDirectory("ledger-day-expired-history-unreadable");
+const expiredCommentDir = temporaryDirectory("ledger-comment-expired");
+const redirectedCommentDir = temporaryDirectory("ledger-comment-superseded");
+const unavailableLoginDir = temporaryDirectory("ledger-comment-login-unavailable");
+const fixtureActor = { kind: "session", id: "saved-fixture", proven: true };
+const fixtureLogin = JSON.stringify({
+  kind: "agent",
+  person: null,
+  session: fixtureActor.id,
+  service: null,
+});
+const fixtureBrokerLogin = JSON.stringify({
+  kind: "user",
+  person: "owner@example.test",
+  session: null,
+  service: null,
+  grantAlias: "REPORT_WRITER",
+});
+
+function expectWireKey(dir: string, logicalKey: string) {
+  const wireKey = readFileSync(join(dir, "calls.keys"), "utf8").trim();
+  const records = readFileSync(
+    join(dir, "legion", "owner-proxy", "reports.jsonl.dispatch-creates.jsonl"),
+    "utf8"
+  )
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(wireKey).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  expect(records).toContainEqual(
+    expect.objectContaining({
+      type: "dispatch_create_attempt",
+      key: logicalKey,
+      requestKey: wireKey,
+    })
+  );
+}
+
+async function readSavedCreates(
+  dir: string,
+  entries: {
+    path: string;
+    key: string;
+    body: Record<string, unknown>;
+    firstPostAt?: number;
+    login?: string;
+    keyed?: false;
+  }[],
+  responses: Record<string, unknown>,
+  read: () => Promise<void>,
+  posts: Record<string, { body: unknown; status?: number }> = {},
+  {
+    proxyLogin = true,
+    session = fixtureActor.id,
+    afterUpload = {},
+  }: {
+    proxyLogin?: boolean;
+    session?: string;
+    afterUpload?: Record<string, unknown>;
+  } = {}
+): Promise<string[]> {
+  const origin = "http://127.0.0.1:1";
+  const journal = join(dir, "legion", "owner-proxy", "reports.jsonl.dispatch-creates.jsonl");
+  const attestation = join(dir, "dispatch-origin");
+  const calls = join(dir, "calls");
+  const before = captureEnvironment([
+    "PATH",
+    "XDG_STATE_HOME",
+    "DISPATCH_URL",
+    "OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION",
+    "OMP_SESSION_ID",
+    "LEDGER_TEST_DISPATCH_CALLS",
+  ]);
+  const rows = entries.flatMap(({ path, key, body, firstPostAt, login, keyed }) => [
+    { type: "dispatch_create_attempt", origin, path, key, session: fixtureActor.id, body, keyed },
+    {
+      type: "dispatch_create_started",
+      origin,
+      path,
+      key,
+      at: firstPostAt ?? Date.now(),
+      endpoint: keyed === false ? path : undefined,
+      login,
+      keyed,
+    },
+  ]);
+  mkdirSync(join(dir, "legion", "owner-proxy"), { recursive: true, mode: 0o700 });
+  if (rows.length) {
+    writeFileSync(journal, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`, {
+      mode: 0o600,
+    });
+  }
+  writeFileSync(attestation, origin, { mode: 0o600 });
+  const proxyIdentity = JSON.stringify({ kind: "agent", person: null, session, service: null });
+  const startModule = new URL(
+    "../../../skills/owner-proxy/scripts/lib/dispatch-keyed-command.ts",
+    import.meta.url
+  );
+  writeFileSync(
+    join(dir, "verified-start.ts"),
+    `import { recordVerifiedDispatchStart } from ${JSON.stringify(startModule.href)};
+await recordVerifiedDispatchStart();
+`,
+    { mode: 0o600 }
+  );
+  writeFileSync(
+    join(dir, "dispatch"),
+    `#!/bin/sh
+reply() {
+  IFS= read -r answer
+  printf '%s\\n' "$answer"
+}
+command="$*"
+if [ "$1" = proxy ]; then
+  command="proxy $9"
+  if [ "$9" = post ]; then
+    command="$command \${10}"
+    key=\${11}
+    login=\${12}
+    expected_login='${proxyIdentity}'
+  fi
+elif [ "\${0##*/}" = agent-secrets ]; then
+  [ "$1" = REPORT_WRITER=DISPATCH_TOKEN ] || exit 73
+  if [ "\${13}" = login ]; then
+    command="broker login"
+  else
+    command="broker post \${13}"
+    key=\${14}
+    login=\${16}
+    expected_login='${fixtureBrokerLogin}'
+  fi
+elif [ "$1" = artifact ]; then
+  [ "$#" -eq 7 ] && [ "$6" = --path ] || exit 73
+  command="$1 $2 $3 $4 $5"
+  {
+    while IFS= read -r line; do printf '%s\\n' "$line"; done
+    if [ -n "$line" ]; then printf '%s' "$line"; fi
+  } < "$7" >> "$LEDGER_TEST_DISPATCH_CALLS".bodies
+fi
+printf '%s\\n' "$command" >> "$LEDGER_TEST_DISPATCH_CALLS"
+case "$command" in
+  'proxy login') ${
+    proxyLogin
+      ? `reply <<'JSON'
+${JSON.stringify(proxyIdentity)}
+JSON`
+      : "exit 74"
+  }
+  ;;
+  'broker login') reply <<'JSON'
+${JSON.stringify(fixtureBrokerLogin)}
+JSON
+  ;;
+${Object.entries(responses)
+  .map(([path, body]) => {
+    const changed = afterUpload[path];
+    return `  'api --path ${path}')
+${
+  changed === undefined
+    ? ""
+    : `if [ -s "$LEDGER_TEST_DISPATCH_CALLS".bodies ]; then
+reply <<'JSON'
+${JSON.stringify(changed)}
+JSON
+else
+`
+}
+reply <<'JSON'
+${JSON.stringify(body)}
+JSON
+${changed === undefined ? "" : "fi"}
+  ;;`;
+  })
+  .join("\n")}
+${Object.entries(posts)
+  .map(
+    ([command, { body, status }]) => `  '${command}')
+if [ "$1" != artifact ]; then
+  IFS= read -r posted || [ -n "$posted" ] || exit 73
+  [ "$login" = "$expected_login" ] || exit 73
+  case "$key" in ''|*[!a-zA-Z0-9._:-]*) exit 73 ;; esac
+  bun "\${0%/*}/verified-start.ts" || exit 73
+  printf '%s\\n' "$key" >> "$LEDGER_TEST_DISPATCH_CALLS".keys
+  printf '%s\\n' "$posted" >> "$LEDGER_TEST_DISPATCH_CALLS".bodies
+fi
+reply <<'JSON'
+${JSON.stringify(body)}
+JSON
+${status === undefined ? "" : `printf '%s\\n' 'dispatch: status: ${status}' >&2\nexit 1`}
+  ;;`
+  )
+  .join("\n")}
+  *) printf 'Unexpected Dispatch command: %s\\n' "$command" >&2; exit 74 ;;
+esac
+`,
+    { mode: 0o700 }
+  );
+  symlinkSync("dispatch", join(dir, "agent-secrets"));
+  try {
+    process.env.PATH = `${dir}:${process.env.PATH}`;
+    process.env.XDG_STATE_HOME = dir;
+    process.env.DISPATCH_URL = origin;
+    process.env.OWNER_PROXY_ISOLATED_DISPATCH_ATTESTATION = attestation;
+    process.env.OMP_SESSION_ID = session;
+    process.env.LEDGER_TEST_DISPATCH_CALLS = calls;
+    await read();
+    return readFileSync(calls, "utf8").trim().split("\n");
+  } finally {
+    before();
+  }
+}
+
+test("paged failure history proves the direct receipt alongside matching replies and document comments", async () => {
+  const path = "/api/v2/comments?issue=REC-1&limit=200";
+  const nextPage = `${path}&page_token=more`;
+  const body = "Failure text\n\n<!-- owner-proxy-report:known-k -->";
+  const row = (id: string, text: string) => ({
+    id,
+    body: text,
+    issue_key: "REC-1",
+    artifact_id: null,
+    author: fixtureActor,
+    reply_to: null,
+    ask_id: null,
+    deleted_at: null,
+  });
+  const calls = await readSavedCreates(
+    commentTestDir,
+    [
+      {
+        path: "/api/v1/issues/REC-1/comments",
+        key: "known-k",
+        body: { body },
+        firstPostAt: Date.now() - 25 * 60 * 60_000,
+      },
+    ],
+    {
+      [path]: {
+        items: [
+          { ...row("reply", body), reply_to: "parent", author: { id: fixtureActor.id } },
+          {
+            ...row("anchored", body),
+            issue_key: null,
+            artifact_id: "b474f375-44cf-446f-8a97-065aea75a1e4",
+            anchor: { block_id: "block-1" },
+          },
+        ],
+        total: 3,
+        next: nextPage,
+      },
+      [nextPage]: { items: [row("receipt-1", body)], total: 3, next: null },
+    },
+    async () => {
+      expect(
+        await sendFailureWithDestination({
+          channel: "comment",
+          issue: "dispatch://REC-1",
+          replacementIssue: "dispatch://REC-2",
+          key: "known-k",
+          body: "Failure text",
+        })
+      ).toEqual({ destination: "dispatch://REC-1", receipt: "receipt-1" });
+    }
+  );
+  expect(calls).toEqual([`api --path ${path}`, `api --path ${nextPage}`]);
+});
+
+test("saved ledger-day and report creates prove their first version on the final routes", async () => {
+  const daily = {
+    id: "daily-document",
+    name: dayName,
+    slug: daySlug,
+    kind: "doc",
+    project: "REC",
+    issue_key: null,
+    session_id: null,
+  };
+  const report = {
+    id: "report-document",
+    key: "report-key",
+    name: "failure-list.md",
+    slug: "failure-list-md",
+    content: "# Failure list\n",
+  };
+  const content = `# Owner proxy record ${day}\n`;
+  const responses = {
+    [`/api/v2/artifacts?project=REC&issue=none&slug=${daySlug}&limit=2`]: {
+      items: [daily],
+      total: 1,
+      next: null,
+    },
+    "/api/v2/artifacts/daily-document?include=text,blocks": {
+      ...daily,
+      markdown: content,
+      token: "sha256:daily",
+      blocks: [],
+    },
+    "/api/v2/artifacts/daily-document/versions/1": {
+      number: 1,
+      markdown: content,
+      authors: [fixtureActor],
+    },
+    "/api/v2/artifacts?issue=REC-1&slug=failure-list-md&limit=2": {
+      items: [
+        {
+          id: report.id,
+          name: report.name,
+          slug: report.slug,
+          kind: "doc",
+          project: "REC",
+          issue_key: "REC-1",
+          session_id: null,
+        },
+      ],
+      total: 1,
+      next: null,
+    },
+    "/api/v2/artifacts/report-document/versions/1": {
+      number: 1,
+      markdown: report.content,
+      authors: [fixtureActor],
+    },
+  };
+  const calls = await readSavedCreates(
+    documentTestDir,
+    [
+      {
+        path: "/api/v1/projects/REC/artifacts",
+        key: dispatchCreateKey("ledger-day", "REC", day),
+        body: { name: dayName, content },
+      },
+      {
+        path: "/api/v1/issues/REC-1/artifacts",
+        key: report.key,
+        body: { name: report.name, content: report.content },
+      },
+    ],
+    responses,
+    async () => {
+      const pending = [];
+      for await (const create of unconfirmedProjectDayCreates("dispatch://REC"))
+        pending.push(create);
+      expect(pending).toEqual([]);
+      expect(
+        await deliverReportDocument(
+          { owner: { email: "owner@example.test", github: "owner" }, ledger: "dispatch://REC" },
+          "dispatch://REC-1",
+          report,
+          "notice-key",
+          `${day}T12:00:00Z`
+        )
+      ).toBeUndefined();
+    }
+  );
+  expect(calls).toEqual(Object.keys(responses).map((path) => `api --path ${path}`));
+});
+
+test("a new failure comment sends its recorded wire key and issue through Dispatch proxy", async () => {
+  const key = "new-failure";
+  const body = "Failure text\n\n<!-- owner-proxy-report:new-failure -->";
+  const command = "proxy post /api/v2/comments";
+  const calls = await readSavedCreates(
+    commentWriteTestDir,
+    [],
+    {},
+    async () => {
+      expect(
+        await sendFailureWithDestination({
+          channel: "comment",
+          issue: "dispatch://REC-1",
+          key,
+          body: "Failure text",
+        })
+      ).toEqual({ destination: "dispatch://REC-1", receipt: "new-receipt" });
+    },
+    {
+      [command]: {
+        body: {
+          status: 201,
+          body: {
+            id: "new-receipt",
+            body,
+            issue_key: "REC-1",
+            artifact_id: null,
+            reply_to: null,
+            ask_id: null,
+            deleted_at: null,
+            author: fixtureActor,
+          },
+        },
+      },
+    }
+  );
+  expect(calls).toEqual(["proxy login", command]);
+  expectWireKey(commentWriteTestDir, key);
+  expect(JSON.parse(readFileSync(join(commentWriteTestDir, "calls.bodies"), "utf8"))).toEqual({
+    issue: "REC-1",
+    body,
+    actor: { kind: "session", id: fixtureActor.id },
+  });
+});
+
+test.each([
+  { target: "REC-1", dir: expiredCommentDir },
+  { target: "REC-2", dir: redirectedCommentDir },
+])(
+  "an expired failure with no saved login creates a fresh attempt for $target after proving absence",
+  async ({ target, dir }) => {
+    const key = "expired-failure";
+    const body = "Failure text\n\n<!-- owner-proxy-report:expired-failure -->";
+    const history = "/api/v2/comments?issue=REC-1&limit=200";
+    const command = "proxy post /api/v2/comments";
+    const calls = await readSavedCreates(
+      dir,
+      [
+        {
+          path: "/api/v1/issues/REC-1/comments",
+          key,
+          body: { body },
+          firstPostAt: Date.now() - 25 * 60 * 60_000,
+        },
+      ],
+      {
+        [history]: {
+          items: [
+            {
+              id: "anchored-nonreceipt",
+              body,
+              issue_key: null,
+              artifact_id: "b474f375-44cf-446f-8a97-065aea75a1e4",
+              anchor: { block_id: "block-1" },
+              author: { ...fixtureActor, proven: false },
+              ask_id: null,
+              reply_to: null,
+              deleted_at: null,
+            },
+          ],
+          total: 1,
+          next: null,
+        },
+      },
+      async () => {
+        const delivery = {
+          channel: "comment" as const,
+          issue: "dispatch://REC-1",
+          replacementIssue: `dispatch://${target}`,
+          key,
+          body: "Failure text",
+        };
+        if (target === "REC-2") {
+          await expect(sendFailureWithDestination(delivery, () => false)).rejects.toThrow(
+            "The report resend is queued for a later wake"
+          );
+          delivery.replacementIssue = "dispatch://REC-3";
+        }
+        expect(await sendFailureWithDestination(delivery)).toEqual({
+          destination: `dispatch://${target}`,
+          receipt: "new-receipt",
+        });
+      },
+      {
+        [command]: {
+          body: {
+            status: 201,
+            body: {
+              id: "new-receipt",
+              body,
+              issue_key: target,
+              artifact_id: null,
+              reply_to: null,
+              ask_id: null,
+              deleted_at: null,
+              author: fixtureActor,
+            },
+          },
+        },
+      }
+    );
+    expect(calls[0]).toBe(`api --path ${history}`);
+    expect(calls.filter((command) => command.startsWith("proxy post"))).toEqual([command]);
+    expect(readFileSync(join(dir, "calls.keys"), "utf8").trim()).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    );
+    expect(JSON.parse(readFileSync(join(dir, "calls.bodies"), "utf8"))).toEqual({
+      issue: target,
+      body,
+      actor: { kind: "session", id: fixtureActor.id },
+    });
+  }
+);
+
+test("an unavailable writer login still permits proving a previously sent failure from history", async () => {
+  const key = "writer-not-available";
+  const body = "Failure text\n\n<!-- owner-proxy-report:writer-not-available -->";
+  const history = "/api/v2/comments?issue=REC-1&limit=200";
+  const calls = await readSavedCreates(
+    unavailableLoginDir,
+    [{ path: "/api/v1/issues/REC-1/comments", key, body: { body }, login: fixtureLogin }],
+    {
+      [history]: {
+        items: [
+          {
+            id: "saved-receipt",
+            body,
+            issue_key: "REC-1",
+            artifact_id: null,
+            reply_to: null,
+            ask_id: null,
+            deleted_at: null,
+            author: fixtureActor,
+          },
+        ],
+        total: 1,
+        next: null,
+      },
+    },
+    async () => {
+      expect(
+        await sendFailureWithDestination({
+          channel: "comment",
+          issue: "dispatch://REC-1",
+          key,
+          body: "Failure text",
+        })
+      ).toEqual({ destination: "dispatch://REC-1", receipt: "saved-receipt" });
+    },
+    {},
+    { proxyLogin: false }
+  );
+  expect(calls).toContain(`api --path ${history}`);
+  expect(calls.filter((command) => command.startsWith("proxy post"))).toEqual([]);
+});
+
+test("one day upload handles a 428 with readback and leaves the scan read-only", async () => {
+  const name = dayName;
+  const content = `# Owner proxy record ${day}\n`;
+  const key = dispatchCreateKey("ledger-day", "REC", day);
+  const command = `artifact --project REC --name ${name}`;
+  const path = `/api/v2/artifacts?project=REC&issue=none&slug=${daySlug}&limit=2`;
+  const calls = await readSavedCreates(
+    dayWriteTestDir,
+    [],
+    { [path]: { items: [], total: 0, next: null } },
+    async () => {
+      expect(await createProjectDay("REC", name, content)).toMatchObject({ status: "uncertain" });
+      for await (const pending of unconfirmedProjectDayCreates("dispatch://REC")) {
+        throw pending;
+      }
+    },
+    { [command]: { body: {}, status: 428 } }
+  );
+  expect(calls).toEqual([
+    "proxy login",
+    "proxy login",
+    command,
+    `api --path ${path}`,
+    `api --path ${path}`,
+  ]);
+  expect(readFileSync(join(dayWriteTestDir, "calls.bodies"), "utf8")).toBe(content);
+  const journal = readFileSync(
+    join(dayWriteTestDir, "legion", "owner-proxy", "reports.jsonl.dispatch-creates.jsonl"),
+    "utf8"
+  );
+  expect(
+    journal
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+  ).toContainEqual(expect.objectContaining({ type: "dispatch_create_attempt", key, keyed: false }));
+});
+
+test.each([
+  {
+    source: "an unkeyed",
+    status: 409,
+    code: "CONFLICT",
+    author: "replacement-fixture",
+    dir: conflictingDayDir,
+    legacy: false,
+  },
+  {
+    source: "an unkeyed",
+    status: 428,
+    code: "PRECONDITION_REQUIRED",
+    author: fixtureActor.id,
+    dir: staleDayDir,
+    legacy: false,
+  },
+  {
+    source: "an expired legacy keyed",
+    status: 428,
+    code: "PRECONDITION_REQUIRED",
+    author: fixtureActor.id,
+    dir: expiredLegacyDayDir,
+    legacy: true,
+  },
+])(
+  "a replacement session proves $source day absent before uploading and reconciles a late $status",
+  async ({ status, code, author, dir, legacy }) => {
+    const content = `# Owner proxy record ${day}\n`;
+    const command = `artifact --project REC --name ${dayName}`;
+    const path = "/api/v2/artifacts?project=REC";
+    const previousPath = "/api/v1/projects/REC/artifacts";
+    const key = dispatchCreateKey("ledger-day", "REC", day);
+    const scope = `/api/v2/artifacts?project=REC&issue=none&slug=${daySlug}&limit=2`;
+    const detail = "/api/v2/artifacts/racing-day?include=text,blocks";
+    const version = "/api/v2/artifacts/racing-day/versions/1";
+    const doc = {
+      id: "racing-day",
+      name: dayName,
+      slug: daySlug,
+      kind: "doc",
+      project: "REC",
+      issue_key: null,
+      session_id: null,
+    };
+    const calls = await readSavedCreates(
+      dir,
+      [
+        {
+          path: legacy ? previousPath : path,
+          key,
+          body: { name: dayName, content },
+          login: fixtureLogin,
+          firstPostAt: legacy ? Date.now() - 25 * 60 * 60_000 : undefined,
+          keyed: legacy ? undefined : false,
+        },
+      ],
+      {
+        [scope]: { items: [], total: 0, next: null },
+        [detail]: { ...doc, markdown: content, token: "sha256:racing", blocks: [] },
+        [version]: { number: 1, markdown: content, authors: [{ ...fixtureActor, id: author }] },
+      },
+      async () => {
+        expect(await createProjectDay("REC", dayName, content)).toEqual({ status: "confirmed" });
+        if (legacy) {
+          const previous = await savedDispatchCreateAttempts(
+            path,
+            { logicalKey: key, previousPaths: [previousPath] },
+            dispatchCreateStore
+          );
+          const successor = previous?.get(key)?.supersededBy;
+          expect(successor).toEqual({
+            path,
+            logicalKey: dispatchCreateKey("ledger-day-unkeyed", "REC", day),
+          });
+          const pending = await savedDispatchCreateAttempts(path, undefined, dispatchCreateStore);
+          const request = successor && pending?.get(successor.logicalKey)?.request;
+          expect(request).toMatchObject({
+            body: { name: dayName, content },
+            keyed: false,
+            session: "replacement-fixture",
+          });
+          expect(request?.requestKey).toBeUndefined();
+          expect(await createProjectDay("REC", dayName, content)).toEqual({ status: "confirmed" });
+        }
+      },
+      { [command]: { body: { code }, status } },
+      {
+        session: "replacement-fixture",
+        afterUpload: { [scope]: { items: [doc], total: 1, next: null } },
+      }
+    );
+    const upload = calls.indexOf(command);
+    expect(calls.filter((call) => call.startsWith("artifact "))).toEqual([command]);
+    expect(calls.filter((call) => /^(proxy|broker) post /.test(call))).toEqual([]);
+    expect(calls.slice(0, upload)).toContain(`api --path ${scope}`);
+    expect(calls.slice(upload + 1)).toContain(`api --path ${version}`);
+    expect(readFileSync(join(dir, "calls.bodies"), "utf8")).toBe(content);
+  }
+);
+
+test.each([
+  {
+    source: "unkeyed with incomplete history",
+    dir: unreadableDayDir,
+    legacy: false,
+    readable: false,
+  },
+  { source: "legacy keyed within retention", dir: legacyDayDir, legacy: true, readable: true },
+  {
+    source: "expired legacy keyed with incomplete history",
+    dir: unreadableExpiredDayDir,
+    legacy: true,
+    readable: false,
+  },
+])(
+  "a replacement session never uploads a saved day that is $source",
+  async ({ dir, legacy, readable }) => {
+    const content = `# Owner proxy record ${day}\n`;
+    const apiPath = `/api/v2/artifacts?project=REC&issue=none&slug=${daySlug}&limit=2`;
+    const calls = await readSavedCreates(
+      dir,
+      [
+        {
+          path: legacy ? "/api/v1/projects/REC/artifacts" : "/api/v2/artifacts?project=REC",
+          key: dispatchCreateKey("ledger-day", "REC", day),
+          body: { name: dayName, content },
+          login: fixtureLogin,
+          firstPostAt: legacy && !readable ? Date.now() - 25 * 60 * 60_000 : undefined,
+          keyed: legacy ? undefined : false,
+        },
+      ],
+      { [apiPath]: { items: [], total: readable ? 0 : 1, next: null } },
+      async () => {
+        const result = createProjectDay("REC", dayName, content);
+        if (readable) {
+          expect(await result).toMatchObject({ status: "uncertain" });
+        } else {
+          await expect(result).rejects.toBeInstanceOf(DispatchLedgerCreateUnknown);
+        }
+      },
+      {},
+      { session: "replacement-fixture" }
+    );
+    expect(calls.filter((call) => call.startsWith("api "))).toEqual([`api --path ${apiPath}`]);
+    expect(calls.filter((call) => call.startsWith("artifact "))).toEqual([]);
+    if (legacy) expect(calls).toEqual([`api --path ${apiPath}`]);
+  }
+);
+
+test("a final report create refused with 428 keeps its key and posts only once", async () => {
+  const report = {
+    key: "first-report",
+    name: "report.md",
+    slug: "report-md",
+    content: "# A report\n",
+  };
+  const command = "broker post /api/v2/artifacts?issue=REC-1";
+  const calls = await readSavedCreates(
+    reportWriteTestDir,
+    [],
+    {},
+    async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect(
+          await deliverReportDocument(
+            {
+              ledger: "dispatch://REC",
+              owner: { email: "owner@example.test", github: "owner" },
+              credentials: { dispatch: { write: "REPORT_WRITER" }, grant_ttl: 60_000 },
+            },
+            "dispatch://REC-1",
+            report,
+            "notice",
+            `${day}T12:00:00Z`
+          )
+        ).toMatchObject({ errors: [expect.stringContaining("PRECONDITION_REQUIRED")] });
+      }
+    },
+    {
+      [command]: {
+        body: {
+          status: 428,
+          code: "PRECONDITION_REQUIRED",
+          body: { code: "PRECONDITION_REQUIRED" },
+        },
+      },
+    }
+  );
+  expect(calls).toEqual(["broker login", "proxy login", command]);
+  expectWireKey(reportWriteTestDir, report.key);
+  expect(JSON.parse(readFileSync(join(reportWriteTestDir, "calls.bodies"), "utf8"))).toEqual({
+    name: "report.md",
+    content: "# A report\n",
+    actor: { kind: "session", id: fixtureActor.id },
+  });
+});

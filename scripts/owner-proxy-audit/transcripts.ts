@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import { asObject, field, stringField } from "../owner-proxy/graph/json.ts";
+import { asObject, field, stringField } from "../../skills/owner-proxy/scripts/lib/json.ts";
 import { type Findings, message } from "./findings.ts";
 
 export interface ToolCall {

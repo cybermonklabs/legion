@@ -1,13 +1,19 @@
 #!/usr/bin/env bun
 import { writeFile } from "node:fs/promises";
-import { captureCommand, dispatchApiAnswer, ghAnswer } from "../owner-proxy/graph/commands.ts";
+import {
+  captureCommand,
+  type DispatchGet,
+  dispatchApiAnswer,
+  ghAnswer,
+  Unreadable,
+} from "../../skills/owner-proxy/scripts/lib/commands.ts";
+import { field } from "../../skills/owner-proxy/scripts/lib/json.ts";
 import type { GhGet } from "../owner-proxy/graph/coverage.ts";
 import { CTX_READ_TIMEOUT_MS, type RunCtx, spawnCtx } from "../owner-proxy/graph/ctx.ts";
 import { DAY_MS } from "../owner-proxy/graph/day.ts";
 import { type GraphEntry, type GraphVerdict, latestEntries } from "../owner-proxy/graph/entry.ts";
 import { sha256Hex } from "../owner-proxy/graph/frontmatter.ts";
-import { field } from "../owner-proxy/graph/json.ts";
-import { type DispatchGet, readGraphItems, Unreadable } from "../owner-proxy/graph/source.ts";
+import { readGraphItems } from "../owner-proxy/graph/source.ts";
 import { type Commits, type Git, gitCommits, githubCommits, gitRunner } from "./commits.ts";
 import { checkAsk, faultWritesWithoutCommit, linksOf } from "./decide-acts.ts";
 import { checkEvents, windowEvents } from "./events.ts";

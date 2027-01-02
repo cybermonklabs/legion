@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
-import type { CommandText, DocumentInsert } from "../../graph/record-doc.ts";
+import type {
+  CommandText,
+  DocumentInsert,
+} from "../../../../skills/owner-proxy/scripts/lib/record-doc.ts";
 
 interface Doc {
   id: string;
@@ -115,30 +118,46 @@ export class DispatchDocuments {
   /** The answer of `dispatch api --path` for a read of a document, or undefined for another path. */
   answer(path: string): { status: number; body: unknown } | undefined {
     const url = new URL(path, "http://dispatch.example");
-    const meta = /^\/api\/v2\/projects\/([A-Z][A-Z0-9]*)\/artifacts$/.exec(url.pathname);
-    if (meta !== null && url.searchParams.get("issue") === "none") {
-      const project = meta[1] as string;
-      const slug = url.searchParams.get("slug") ?? "";
-      const limit = Number(url.searchParams.get("limit"));
-      const doc = this.#doc(project, slug);
-      const items =
-        doc === undefined ? [] : [{ id: doc.id, name: doc.name, slug, kind: "doc", project }];
-      return {
-        status: 200,
-        body: { items: items.length === 0 ? null : items, total: items.length, offset: 0, limit },
-      };
+    if (url.pathname === "/api/v2/artifacts") {
+      const issue = url.searchParams.get("issue");
+      const project = url.searchParams.get("project");
+      const slug = url.searchParams.get("slug");
+      const owner = issue === "none" ? project : issue;
+      if (!owner || (issue === "none" ? !project : project !== null)) return undefined;
+      const items = [...this.#docs.entries()].flatMap(([key, doc]) => {
+        const [docOwner, docSlug] = key.split("/");
+        if (docOwner !== owner || (slug !== null && docSlug !== slug)) return [];
+        return [
+          {
+            id: doc.id,
+            name: doc.name,
+            slug: docSlug,
+            kind: "doc",
+            project: owner.split("-")[0],
+            issue_key: issue === "none" ? null : issue,
+            session_id: null,
+          },
+        ];
+      });
+      return { status: 200, body: { items, total: items.length, next: null } };
     }
     const text = /^\/api\/v2\/artifacts\/([^/?]+)$/.exec(url.pathname);
     if (text === null || url.searchParams.get("include") !== "text,blocks") return undefined;
-    const doc = [...this.#docs.values()].find((d) => d.id === text[1]);
-    if (doc === undefined) {
+    const entry = [...this.#docs.entries()].find(([, d]) => d.id === text[1]);
+    if (entry === undefined) {
       return { status: 404, body: { error: "ARTIFACT_NOT_FOUND: artifact not found" } };
     }
+    const [key, doc] = entry;
+    const [owner, slug] = key.split("/");
     return {
       status: 200,
       body: {
         id: doc.id,
         kind: "doc",
+        project: owner?.split("-")[0],
+        issue_key: owner?.includes("-") ? owner : null,
+        session_id: null,
+        slug,
         markdown: doc.markdown,
         token: `sha256:${sha256(doc.markdown)}`,
         version: doc.version,

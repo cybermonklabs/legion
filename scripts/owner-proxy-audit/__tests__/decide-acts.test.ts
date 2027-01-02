@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
-import { dispatchApiAnswer } from "../../owner-proxy/graph/commands.ts";
+import { dispatchApiAnswer } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import { asObject } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 import { sha256Hex } from "../../owner-proxy/graph/frontmatter.ts";
-import { asObject } from "../../owner-proxy/graph/json.ts";
 import {
   ASK,
   ASK2,

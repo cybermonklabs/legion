@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import type { Mode } from "../graph/config.ts";
+import type { DispatchGet } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
+import type { Mode } from "../../../skills/owner-proxy/scripts/lib/graph-config.ts";
 import {
   type Coverage,
   CoverageUnreadable,
@@ -7,7 +8,6 @@ import {
   readOpenAsks,
   reviewCoverage,
 } from "../graph/coverage.ts";
-import type { DispatchGet } from "../graph/source.ts";
 
 const FIXED = "01930000-0000-7000-8000-000000000001";
 const PR1 = { owner: "acme", repo: "app", number: 1 };

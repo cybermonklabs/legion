@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import type { GraphConfig, Mode } from "../graph/config.ts";
+import type { GraphConfig, Mode } from "../../../skills/owner-proxy/scripts/lib/graph-config.ts";
 import type { EntryState, GraphEntry } from "../graph/entry.ts";
 import { type AskState, type GraphWorkItem, listGraphWork } from "../graph/listing.ts";
 import type { GraphOpenItem } from "../graph/source.ts";

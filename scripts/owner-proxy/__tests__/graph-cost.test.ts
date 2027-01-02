@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import {
   actedOn,
   COST_LINE,
@@ -16,7 +17,6 @@ import type {
   RecordVersion,
   UndatedOutcome,
 } from "../graph/outcome.ts";
-import { Unreadable } from "../graph/source.ts";
 
 const DAY = "2026-12-09";
 const PROJECT = "acme-metrics";

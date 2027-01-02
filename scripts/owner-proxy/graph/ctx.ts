@@ -1,4 +1,4 @@
-import { captureCommand } from "./commands.ts";
+import { captureCommand } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 
 export interface CtxResult {
   code: number | null;

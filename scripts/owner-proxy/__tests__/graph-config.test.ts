@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
-import { GraphConfigError, graphConfigOf, parseDuration } from "../graph/config.ts";
+import {
+  GraphConfigError,
+  graphConfigOf,
+  parseDuration,
+} from "../../../skills/owner-proxy/scripts/lib/graph-config.ts";
 
 const GRAPH = {
   person: "Ada Lovelace",

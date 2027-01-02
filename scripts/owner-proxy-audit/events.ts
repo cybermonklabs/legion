@@ -1,7 +1,11 @@
+import {
+  type DispatchGet,
+  getOk,
+  Unreadable,
+} from "../../skills/owner-proxy/scripts/lib/commands.ts";
+import { asObject, field, stringField } from "../../skills/owner-proxy/scripts/lib/json.ts";
+import { RECORD_PREFIX } from "../../skills/owner-proxy/scripts/lib/record-doc.ts";
 import { graphAskPath } from "../owner-proxy/graph/ask-marker.ts";
-import { asObject, field, stringField } from "../owner-proxy/graph/json.ts";
-import { RECORD_PREFIX } from "../owner-proxy/graph/record-doc.ts";
-import { type DispatchGet, getOk, Unreadable } from "../owner-proxy/graph/source.ts";
 import type { Findings } from "./findings.ts";
 import { inside } from "./window.ts";
 

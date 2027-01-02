@@ -1,7 +1,7 @@
+import type { DispatchGet } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import type { GhGet } from "../../owner-proxy/graph/coverage.ts";
 import type { CtxResult, RunCtx } from "../../owner-proxy/graph/ctx.ts";
 import type { RecordVersion } from "../../owner-proxy/graph/outcome.ts";
-import type { DispatchGet } from "../../owner-proxy/graph/source.ts";
 import type { JudgeAnswer } from "../backtest-judge.ts";
 import type { PacketDeps } from "../backtest-packet.ts";
 

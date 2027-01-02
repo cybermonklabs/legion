@@ -1,4 +1,5 @@
-import { asObject, isStrings } from "./json.ts";
+import { codeSpan, markedEntry } from "../../../skills/owner-proxy/scripts/lib/entry-format.ts";
+import { asObject, isStrings } from "../../../skills/owner-proxy/scripts/lib/json.ts";
 
 export type Role = "owner" | "waiting_on";
 export type GraphVerdict = "close" | "link" | "hand_on" | "ask";
@@ -224,25 +225,14 @@ export function parseGraphEntry(value: unknown): GraphEntry {
   };
 }
 
-function codeSpan(text: string): string {
-  const flat = text.replace(/\s+/g, " ").trim();
-  let longest = 0;
-  for (const run of flat.matchAll(/`+/g)) longest = Math.max(longest, run[0].length);
-  const ticks = "`".repeat(longest + 1);
-  if (flat === "") return `${ticks} ${ticks}`;
-  const pad = flat.startsWith("`") || flat.endsWith("`") ? " " : "";
-  return `${ticks}${pad}${flat}${pad}${ticks}`;
-}
-
 export function renderGraphEntry(entry: GraphEntry): string {
-  let line = `**graph_items** ${codeSpan(entry.item)} · ${entry.verdict ?? entry.state} (${entry.mode}) · ${codeSpan(entry.reason)}`;
-  if (entry.reverse !== null) line += ` · reverse: ${codeSpan(entry.reverse)}`;
-  const lines = [line];
-  if (entry.state === "unknown") {
-    lines.push("", `Write not confirmed: the record should read sha256 ${entry.sha_expected}.`);
-  }
-  lines.push("", "```json", JSON.stringify(entry), "```", "");
-  return lines.join("\n");
+  let tag = `${entry.verdict ?? entry.state} (${entry.mode}) · ${codeSpan(entry.reason)}`;
+  if (entry.reverse !== null) tag += ` · reverse: ${codeSpan(entry.reverse)}`;
+  const note =
+    entry.state === "unknown"
+      ? `Write not confirmed: the record should read sha256 ${entry.sha_expected}.`
+      : undefined;
+  return markedEntry(entry.kind, entry.item, tag, entry, note);
 }
 
 export function recordedEntry(entry: GraphEntry): GraphEntry {

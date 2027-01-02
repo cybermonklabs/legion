@@ -1,9 +1,9 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { dispatchApiAnswer } from "../graph/commands.ts";
+import { dispatchApiAnswer, Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import type { CtxResult, RunCtx } from "../graph/ctx.ts";
 import type { GraphEntry, GraphVerdict } from "../graph/entry.ts";
 import {
@@ -21,7 +21,6 @@ import {
   type UndatedOutcome,
   verdictOutcomes,
 } from "../graph/outcome.ts";
-import { Unreadable } from "../graph/source.ts";
 
 const directories = temporaryDirectories("graph-outcome");
 
@@ -387,17 +386,16 @@ function fixtureRepository(dir: string, home: string, commits: FixtureCommit[]):
     })
     .join("");
   const marks = join(home, "marks");
-  for (const [args, stdin] of [
-    [["init", "-q", "-b", "main"], undefined],
-    [["fast-import", "--quiet", `--export-marks=${marks}`], stream],
-  ] as const) {
-    const r = Bun.spawnSync(["git", ...args], {
-      cwd: dir,
-      env,
-      stdin: stdin === undefined ? undefined : Buffer.from(stdin),
-    });
-    if (r.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${r.stderr.toString()}`);
-  }
+  const gitDir = join(dir, ".git");
+  mkdirSync(join(gitDir, "objects"), { recursive: true });
+  mkdirSync(join(gitDir, "refs"), { recursive: true });
+  writeFileSync(join(gitDir, "HEAD"), "ref: refs/heads/main\n");
+  const r = Bun.spawnSync(["git", "fast-import", "--quiet", `--export-marks=${marks}`], {
+    cwd: dir,
+    env,
+    stdin: Buffer.from(stream),
+  });
+  if (r.exitCode !== 0) throw new Error(`git fast-import: ${r.stderr.toString()}`);
   const shas = new Map(
     readFileSync(marks, "utf8")
       .trim()
@@ -425,7 +423,7 @@ test("gitHistory reads each version of a path, oldest first, with its time and S
     { commit: second, at: T2, session: "owner-proxy.graph_items.e1", text: "second\n" },
   ]);
   expect((await gitHistory(clone)("a.md", T1, T3)).map((v) => v.commit)).toEqual([second]);
-}, 30_000);
+});
 
 test("githubHistory pages the commits of a window and reads each version at its commit", async () => {
   const requests: string[] = [];
