@@ -6,7 +6,6 @@ go_library(
         "delivery.go",
         "infra.go",
         "legionbench.go",
-        "standin.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/legion/legionbench",
     visibility = ["//packages/envoy:__subpackages__"],

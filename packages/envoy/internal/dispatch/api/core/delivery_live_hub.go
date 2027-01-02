@@ -29,16 +29,12 @@ type DeliverySubscription struct {
 	Sub         string
 	View        DeliveryLiveView
 	Resume      *DeliveryLiveResume
-	Visible     []string
 	Caller      model.Actor
 	ReaderEpoch <-chan struct{} `json:"-" dispatch:"private"`
 }
 
 func (h *DeliveryHub) Subscribe(conn deliveryLiveConn, frame DeliverySubscription) bool {
 	spec, refusal := parseDeliveryLiveView(frame.View)
-	if refusal == nil && spec.kind == LegionBoardView {
-		refusal = spec.seenBy(frame.Visible)
-	}
 	if refusal != nil {
 		refusal.Sub = frame.Sub
 		conn.Send(*refusal)
@@ -185,10 +181,7 @@ type deliveryView struct {
 	cause                 string
 	computing             bool
 	marks                 map[string]int
-	reading               bool
-	heardIssues           map[string]struct{}
 	body                  *deliveryLiveEncoded
-	issues, ancestors     map[string]struct{}
 }
 
 type deliverySub struct {
@@ -205,19 +198,9 @@ type deliverySub struct {
 type deliveryLiveSpec struct {
 	kind    string
 	project string
-	visible []string
 	issue   string
 	key     string
 	reader  *model.Actor
-}
-
-func (spec *deliveryLiveSpec) seenBy(visible []string) *dispatchwire.LiveError {
-	if !slices.Contains(visible, spec.project) {
-		return invalidLiveView(apicode.ProjectNotFound, "project not found")
-	}
-	spec.visible = visible
-	spec.key += strings.Join(visible, ",")
-	return nil
 }
 
 func (spec *deliveryLiveSpec) forReader(reader model.Actor) {
@@ -232,10 +215,6 @@ func (spec *deliveryLiveSpec) forReader(reader model.Actor) {
 }
 
 func (spec deliveryLiveSpec) readAs(caller model.Actor, viewer model.Viewer) deliveryLiveSpec {
-	if spec.kind == LegionBoardView {
-		spec.key, spec.visible = LegionBoardView+"|"+spec.project+"|", nil
-		_ = spec.seenBy(viewer.Sees)
-	}
 	caller.Viewer = &viewer
 	spec.forReader(caller)
 	return spec
@@ -319,12 +298,8 @@ func (h *DeliveryHub) holdSubsLocked(g *hubGeneration, view *deliveryView, check
 		switch {
 		case !read:
 		case !slices.Contains(viewer.Sees, view.spec.project):
-			code, message := apicode.ProjectNotFound, "project not found"
-			if view.spec.kind == legionIssueView {
-				code, message = apicode.NotFound, "not found"
-			}
-			if sub.told != code {
-				sub.conn.Send(LiveRefusal(sub.id, code, message))
+			if sub.told != apicode.NotFound {
+				sub.conn.Send(LiveRefusal(sub.id, apicode.NotFound, "not found"))
 			}
 			h.dropLocked(sub.conn, sub.id)
 		case view.spec.readAs(sub.caller, viewer).key != view.spec.key:

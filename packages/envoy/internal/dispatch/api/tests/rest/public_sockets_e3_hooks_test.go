@@ -26,7 +26,7 @@ func TestSocketsSendWhatMainSendsWithNoPrivateProject(t *testing.T) {
 	t.Run("L7_all_public_frames_from_one_shared_read", publicEventsUseSharedRead)
 	t.Run("D7_all_public_stays_open_with_one_room_read", publicRoomKeepsExistingReadPace)
 	t.Run("A3_all_public_agent_view_as_on_main", publicAgentViewDoesNotReadSession)
-	t.Run("V3_all_public_one_shared_view", publicBoardUsesOneView)
+	t.Run("V3_all_public_one_shared_view", publicIssueUsesOneView)
 }
 
 func publicAgentViewDoesNotReadSession(t *testing.T) {
@@ -143,23 +143,23 @@ func publicRoomKeepsExistingReadPace(t *testing.T) {
 	}
 }
 
-func publicBoardUsesOneView(t *testing.T) {
+func publicIssueUsesOneView(t *testing.T) {
 	database, _ := publicSocketStore(t)
 	rig := testserver.NewLiveSocketRig(t, testserver.TestServerOptions{Store: database}, nil)
-	apitest.SeedLegionBoards(t, rig.Handler, database, time.Now(), "OPEN")
-	view := testserver.LegionView("OPEN")
+	apitest.SeedLegionStates(t, rig.Handler, database, time.Now(), "OPEN")
+	view := testserver.LegionIssueView("OPEN-4")
 	alice := rig.DialBuild(t, "dev", apitest.AsUser("alice@example.com"))
 	bob := rig.DialBuild(t, "dev", apitest.AsUser("bob@example.com"))
-	alice.Send(t, testserver.DeliverySubscribe("board", view))
-	bob.Send(t, testserver.DeliverySubscribe("board", view))
-	first, second := alice.Snapshot(t, "board"), bob.Snapshot(t, "board")
+	alice.Send(t, testserver.DeliverySubscribe("issue", view))
+	bob.Send(t, testserver.DeliverySubscribe("issue", view))
+	first, second := alice.Snapshot(t, "issue"), bob.Snapshot(t, "issue")
 	hub := api.ServerDeliveryHubForTest(rig.Served)
 	core.DeliveryHubMuForTest(hub).Lock()
 	count := len(core.HubGenerationViewsForTest(core.DeliveryHubGenerationForTest(hub)))
 	core.DeliveryHubMuForTest(hub).Unlock()
 	if count != 1 {
-		t.Errorf("two public subscribers to one board created %d views, want one", count)
+		t.Errorf("two public subscribers to one issue created %d views, want one", count)
 	}
-	apitest.RequireSameBody(t, "two public subscribers to one board", first.Body, second.Body)
-	apitest.RequireSameBody(t, "the shared board's snapshot", second.Body, testserver.FreshViewBody(t, rig.Handler, core.LegionBoardViewForTest, second.Body))
+	apitest.RequireSameBody(t, "two public subscribers to one issue", first.Body, second.Body)
+	apitest.RequireSameBody(t, "the shared issue's snapshot", second.Body, testserver.FreshViewBody(t, rig.Handler, core.LegionIssueViewForTest, second.Body))
 }

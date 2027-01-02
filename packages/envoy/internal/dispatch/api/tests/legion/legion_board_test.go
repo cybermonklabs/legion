@@ -59,7 +59,7 @@ func TestTheLegionBoardPutsEachIssueInOneColumn(t *testing.T) {
 	apitest.SeedLegionProjects(t, handler, "INFRA")
 	apitest.NameLegionDaemon(t, handler, "INFRA", "http://legion-infra.invalid:13370")
 	now := time.Now().UTC()
-	apitest.SeedLegionBoard(t, database, "INFRA", now)
+	apitest.SeedLegionState(t, database, "INFRA", now)
 
 	board := testserver.LegionBoardOf(t, handler, "INFRA")
 	if board.Project != "INFRA" {
@@ -765,7 +765,7 @@ func TestEachProjectsLegionBoardIsItsOwn(t *testing.T) {
 	now := time.Now().UTC()
 	for _, project := range []string{"INFRA", "LINUX"} {
 		apitest.NameLegionDaemon(t, handler, project, "http://legion-"+project+".invalid:13370")
-		apitest.SeedLegionBoard(t, database, project, now)
+		apitest.SeedLegionState(t, database, project, now)
 	}
 
 	for _, project := range []string{"INFRA", "LINUX"} {

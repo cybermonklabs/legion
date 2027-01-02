@@ -2,11 +2,9 @@ package legionbench
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"strings"
 	"time"
 
@@ -202,26 +200,4 @@ func (c Counts) Lines() []string {
 		}
 	}
 	return lines
-}
-
-func ServerBuild(ctx context.Context, url string) (string, error) {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/healthz", nil)
-	if err != nil {
-		return "", err
-	}
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		return "", fmt.Errorf("read the server's health: %w", err)
-	}
-	defer response.Body.Close()
-	var health struct {
-		Commit string `json:"commit"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&health); err != nil {
-		return "", fmt.Errorf("read the server's health: %w", err)
-	}
-	if health.Commit == "" {
-		return "", errors.New("the server answers no commit: build it with -ldflags \"-X main.buildCommit=<commit>\", so that the arm's summary names its build")
-	}
-	return health.Commit, nil
 }

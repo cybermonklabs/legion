@@ -308,16 +308,16 @@ test("an error frame rejects the query with an ApiError carrying the code", asyn
     socket.receive({
       type: "error",
       sub,
-      code: "LEGION_NOT_CONFIGURED",
-      message: "no Legion daemon",
+      code: "INTERNAL_ERROR",
+      message: "the subscription could not read the projects its caller sees",
     });
     await settle();
     const result = observer.getCurrentResult();
     expect(result.status).toBe("error");
     expect(result.error).toBeInstanceOf(ApiError);
     expect(result.error).toMatchObject({
-      code: "LEGION_NOT_CONFIGURED",
-      message: "no Legion daemon",
+      code: "INTERNAL_ERROR",
+      message: "the subscription could not read the projects its caller sees",
     });
 
     void observer.refetch();
@@ -390,7 +390,7 @@ test("a delta after an error brings the view back, and the next subscribe resume
     const { socket, sub } = await opened();
     socket.receive(snapshot(sub));
     await settle();
-    socket.receive({ type: "error", sub, code: "LEGION_NOT_CONFIGURED", message: "no daemon" });
+    socket.receive({ type: "error", sub, code: "INTERNAL_ERROR", message: "read failed" });
     expect(queryClient.getQueryState(key)?.status).toBe("error");
 
     socket.receive(moved(sub, "41"));

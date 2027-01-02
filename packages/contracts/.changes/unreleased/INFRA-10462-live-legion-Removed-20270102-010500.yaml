@@ -1,0 +1,6 @@
+kind: Removed
+body: |-
+  `DeliveryLiveView` has no `legion` kind, and `DeliveryLiveBody` no `LegionBoardResponse`: the live socket no longer serves a project's Legion board. The kind `legion_issue` stays.
+time: 2027-01-02T01:05:00Z
+custom:
+  Issue: INFRA-10462

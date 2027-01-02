@@ -5,18 +5,14 @@ import (
 	"errors"
 	"flag"
 	"fmt"
-	"net"
-	"net/http"
 	"os"
-	"os/signal"
-	"syscall"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/legion/legionbench"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const usage = "usage: legionbench load|standin|drive|compare [flags]; legionbench <subcommand> -h lists its flags"
+const usage = "usage: legionbench load [flags]; legionbench load -h lists its flags"
 
 func main() {
 	if len(os.Args) < 2 {
@@ -28,12 +24,6 @@ func main() {
 	switch command {
 	case "load":
 		err = load(args)
-	case "standin":
-		err = standin(args)
-	case "drive":
-		err = drive(args)
-	case "compare":
-		err = compare(args)
 	default:
 		fmt.Fprintln(os.Stderr, usage)
 		os.Exit(2)
@@ -88,58 +78,5 @@ func load(args []string) error {
 		fmt.Printf("RESULT load %s\n", line)
 	}
 	fmt.Printf("RESULT load seconds=%.0f\n", time.Since(started).Seconds())
-	return nil
-}
-
-func standin(args []string) error {
-	flags := flag.NewFlagSet("standin", flag.ExitOnError)
-	var database, listen, project string
-	var cards int
-	flags.StringVar(&database, "database", "", "the loaded database (required)")
-	flags.StringVar(&listen, "listen", "127.0.0.1:13370", "the address to serve on")
-	flags.StringVar(&project, "project", legionbench.Project, "the project whose daemon the stand-in is")
-	flags.IntVar(&cards, "cards", legionbench.DefaultCards, "how many cards the state puts on the board")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	if database == "" {
-		return errors.New("name the database with -database")
-	}
-	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
-	defer stop()
-	opened, err := store.Open(ctx, database)
-	if err != nil {
-		return fmt.Errorf("open the database: %w", err)
-	}
-	state, err := legionbench.StandInState(ctx, opened.Pool, project, cards)
-	opened.Pool.Close()
-	if err != nil {
-		return err
-	}
-	handler, err := legionbench.StandIn(state)
-	if err != nil {
-		return err
-	}
-	listener, err := net.Listen("tcp", listen)
-	if err != nil {
-		return err
-	}
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
-	slots := len(state.Admission.Active)
-	fmt.Printf("STANDIN serving %s's state at http://%s: %d cards, %d holding a slot, %d waiting, %d trees\n",
-		project, listener.Addr(), len(state.Issues), slots, len(state.Admission.Waiting), len(state.Admission.Trees))
-	if len(state.Issues) < cards {
-		fmt.Printf("STANDIN the loaded history holds %d open issues with a working phase, fewer than the %d cards asked for\n",
-			len(state.Issues), cards)
-	}
-	go func() {
-		<-ctx.Done()
-		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = server.Shutdown(shutdown)
-	}()
-	if err := server.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
-		return err
-	}
 	return nil
 }

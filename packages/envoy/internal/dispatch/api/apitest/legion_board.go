@@ -69,7 +69,7 @@ func AnnounceLegionRead(t *testing.T, database *store.Store, project string) {
 		from (select id from legion_reads where project = $1 order by id desc limit 1) newest`, project, legion.StateChannel)
 }
 
-func SeedLegionBoard(t *testing.T, database *store.Store, project string, now time.Time) {
+func SeedLegionState(t *testing.T, database *store.Store, project string, now time.Time) {
 	t.Helper()
 	ago := func(hours float64) time.Time { return now.Add(-time.Duration(hours * float64(time.Hour))) }
 	p1 := 1
@@ -170,11 +170,17 @@ func LegionStateOf(project, issues string) string {
 		"issues":{%s}}`, project, issues)
 }
 
-func SeedLegionBoards(t *testing.T, handler http.Handler, database *store.Store, now time.Time, projects ...string) {
+func SeedLegionStates(t *testing.T, handler http.Handler, database *store.Store, now time.Time, projects ...string) {
 	t.Helper()
 	SeedLegionProjects(t, handler, projects...)
 	for _, project := range projects {
 		NameLegionDaemon(t, handler, project, "http://legion-hub.invalid:13370")
-		SeedLegionBoard(t, database, project, now)
+		SeedLegionState(t, database, project, now)
 	}
+}
+
+func RecordLegionRead(t *testing.T, database *store.Store, project, failure string) {
+	t.Helper()
+	SeedLegionRead(t, database, project, time.Now(), failure)
+	AnnounceLegionRead(t, database, project)
 }

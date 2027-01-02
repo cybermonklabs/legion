@@ -57,27 +57,13 @@ var HubInboxTakeForTest = (*hubInbox).take
 
 type LegionBoardColumnForTest = legionBoardColumn
 
-var LegionBoardColumnLabelsForTest = legionBoardColumnLabels
-
-var LegionBoardComputeForTest = LegionBoardCompute
-
 type LegionBoardHeaderForTest = legionBoardHeader
-
-type LegionBoardPopulationFieldsForTest struct {
-	Cards     map[string][]legionBoardCard
-	Project   string
-	Telemetry legionBoardTelemetry
-}
 
 type LegionBoardWaitingForTest = legionBoardWaiting
 
 var LiveHeartbeatForTest = liveHeartbeat
 
 func NewHubInboxForTest(f HubInboxFieldsForTest) *hubInbox { return &hubInbox{filled: f.Filled} }
-
-func NewLegionBoardPopulationForTest(f LegionBoardPopulationFieldsForTest) *legionBoardPopulation {
-	return &legionBoardPopulation{cards: f.Cards, project: f.Project, telemetry: f.Telemetry}
-}
 
 type UndeliveredDocumentFieldsForTest struct {
 	Id       *string

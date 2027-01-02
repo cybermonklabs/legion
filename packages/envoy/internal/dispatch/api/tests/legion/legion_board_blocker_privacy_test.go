@@ -11,12 +11,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -54,7 +52,7 @@ const limitedReader = "limited@example.com"
 
 func (world blockedAcrossProjects) boardsOf(t *testing.T, login string) map[string][]byte {
 	t.Helper()
-	bodies := map[string][]byte{"the live view": world.liveBoard(t, login)}
+	bodies := map[string][]byte{}
 	for _, version := range []string{"v1", "v2"} {
 		path := "/api/" + version + "/projects/SEEN/legion/board"
 		response := apitest.DispatchRequest(t, world.rig.Handler, http.MethodGet, path, nil, login)
@@ -68,36 +66,22 @@ func (world blockedAcrossProjects) boardsOf(t *testing.T, login string) map[stri
 	return bodies
 }
 
-func (world blockedAcrossProjects) liveBoard(t *testing.T, login string) []byte {
+func (world blockedAcrossProjects) live(t *testing.T, login, issue string) []byte {
 	t.Helper()
-	return world.live(t, login, testserver.LegionView("SEEN"))
+	return world.subscribe(t, login, issue).Snapshot(t, legionIssueSub).Body
 }
 
-func (world blockedAcrossProjects) live(t *testing.T, login string, view core.DeliveryLiveView) []byte {
+func (world blockedAcrossProjects) subscribe(t *testing.T, login, issue string) *testserver.FakeLiveConn {
 	t.Helper()
-	return world.subscribe(t, login, view).Snapshot(t, legionIssueSub).Body
-}
-
-func (world blockedAcrossProjects) subscribe(t *testing.T, login string, view core.DeliveryLiveView) *testserver.FakeLiveConn {
-	t.Helper()
-	caller := model.BrowserActor(login)
-	viewer, err := api.ServerViewerOfForTest(api.DeliveryHubServerForTest(world.rig.Hub), t.Context(), caller)
-	if err != nil {
-		t.Fatalf("read the projects %s sees: %v", login, err)
-	}
-	caller.Viewer = &viewer
-	frame := testserver.SubscribeFrame(legionIssueSub, view)
-	frame.Caller, (*core.DeliverySubscriptionReaderEpochForTest(&frame)), frame.Visible = caller, api.ServerSocketAccessForTest(api.DeliveryHubServerForTest(world.rig.Hub)).Epoch(), viewer.Sees
 	conn := testserver.NewFakeLiveConn()
-	world.rig.Hub.Subscribe(conn, frame)
+	world.rig.Hub.Subscribe(conn, readerFrame(t, world.rig, login, legionIssueSub, issue))
 	passLegionDue(t, world.rig)
 	return conn
 }
 
 // TestALegionCardThatAHiddenIssueBlocksSaysThatItIsBlocked reads one board while every project is public, and again once the
-// blocker's project is private. A card keeps its column and the word for its wait for every reader, on the route, which refuses a
-// limited member, and in the live view, whether or not the daemon's line names the blocker. A reader outside the blocker's project
-// finds it nowhere in the answer.
+// blocker's project is private. A card keeps its column and the word for its wait for every reader, whether or not the daemon's line
+// names the blocker. A reader outside the blocker's project finds it nowhere in the answer. The route refuses a limited member.
 func TestALegionCardThatAHiddenIssueBlocksSaysThatItIsBlocked(t *testing.T) {
 	t.Parallel()
 	for name, lineEnd := range map[string]string{"the line names the blocker": `,"HIDE-1"`, "the line does not name it": ""} {

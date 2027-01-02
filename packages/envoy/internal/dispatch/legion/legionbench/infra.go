@@ -24,6 +24,8 @@ var roles = []string{"architect", "planner", "implementer", "tester", "reviewer"
 
 const roleCount = 6
 
+const slots = 8
+
 var (
 	rolePhases    = []string{legion.PhaseAdmitted, legion.PhasePlanning, legion.PhaseImplementing, legion.PhaseTesting, legion.PhaseReviewing, legion.PhaseMerging}
 	handoffPhases = []string{"", "plan", "implement", "test", "review", ""}
@@ -482,7 +484,7 @@ func copyObservations(ctx context.Context, pool *store.Pool, history infraHistor
 			}
 		}
 		if issue.reached > 2 {
-			observe(issue.key, legion.FieldSlot, fmt.Sprintf("%d", issue.number%standInSlots), issue.stretch[2])
+			observe(issue.key, legion.FieldSlot, fmt.Sprintf("%d", issue.number%slots), issue.stretch[2])
 		}
 		if issue.closed != nil {
 			observe(issue.key, legion.FieldPhase, fmt.Sprintf("%q", legion.PhaseDone), *issue.closed)

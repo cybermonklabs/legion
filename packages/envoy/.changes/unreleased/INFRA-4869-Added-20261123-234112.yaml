@@ -24,9 +24,8 @@ body: |-
   daemon: its body says `configured` `false`.
 
   At each connection of the live hub's listener to Postgres, the first one included, the hub reads
-  every Legion view again: the `legion` board views and the `legion_issue` views. Postgres does not
-  keep a notification sent while the listener was down, so before this change a board view could
-  stay stale until the sampler's next read of its daemon.
+  every `legion_issue` view again. Postgres does not keep a notification sent while the listener
+  was down.
 time: 2026-11-23T23:41:12Z
 custom:
     Issue: INFRA-4869

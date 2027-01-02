@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The live socket `/ws/live` no longer serves the view `legion` of a project's Legion board.
+  - A subscription to it is refused `UNKNOWN_VIEW`, as one to `timeline`, `measures` or `pipeline` is, and the socket stays open.
+  - The view `legion_issue` of one issue stays. No page opened the board's view since the board's page went.
+  - `GET /api/v1/projects/{key}/legion/board` and `GET /api/v2/projects/{key}/legion/board` still give the board.
+  - The log line of a live view's recompute no longer has `compute_ms`, `read_cards_ms`, `read_priority_ms`, `read_telemetry_ms`, `read_wait_ms` and `read_other_ms`, which told how long the board's reads took.
+time: 2027-01-02T01:05:00Z
+custom:
+  Issue: INFRA-10462

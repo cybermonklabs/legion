@@ -423,23 +423,6 @@ func (c *FakeLiveConn) DeltaSent(t *testing.T, sub string) (core.DeliveryLiveDel
 	return delta, sent.At
 }
 
-func (c *FakeLiveConn) DeltasQueued(t *testing.T) map[string][]core.DeliveryLiveDelta {
-	t.Helper()
-	deltas := map[string][]core.DeliveryLiveDelta{}
-	for {
-		select {
-		case sent := <-c.Frames:
-			delta, ok := sent.Frame.(core.DeliveryLiveDelta)
-			if !ok {
-				t.Fatalf("frame %+v, want a delta", sent.Frame)
-			}
-			deltas[delta.Sub] = append(deltas[delta.Sub], delta)
-		default:
-			return deltas
-		}
-	}
-}
-
 func (c *FakeLiveConn) EventDelta(t *testing.T, database *store.Store, sub string) core.DeliveryLiveDelta {
 	t.Helper()
 	frame := c.EventNext(t, database, "a delta of "+sub)
@@ -479,10 +462,7 @@ func (c *FakeLiveConn) FirstSnapshots(t *testing.T, subs ...string) map[string]c
 
 func SubscribeFrame(sub string, view core.DeliveryLiveView) core.DeliverySubscriptionForTest {
 	frame := core.DeliverySubscriptionForTest{Sub: sub, View: view}
-	switch {
-	case view.Kind == core.LegionBoardViewForTest && view.Project != nil:
-		frame.Visible, frame.Caller = []string{*view.Project}, model.BrowserActor("alice")
-	case view.Kind == core.LegionIssueViewForTest:
+	if view.Kind == core.LegionIssueViewForTest {
 		frame.Caller = model.BrowserActor("alice")
 	}
 	return frame
@@ -491,14 +471,10 @@ func SubscribeFrame(sub string, view core.DeliveryLiveView) core.DeliverySubscri
 func FreshViewBody(t *testing.T, handler http.Handler, kind string, body json.RawMessage) json.RawMessage {
 	t.Helper()
 	var shape struct {
-		Issue   string `json:"issue"`
-		Project string `json:"project"`
+		Issue string `json:"issue"`
 	}
 	if err := json.Unmarshal(body, &shape); err != nil {
 		t.Fatalf("read what the %s body is of: %v", kind, err)
-	}
-	if kind == core.LegionBoardViewForTest {
-		return apitest.GetBody(t, handler, "/api/v1/projects/"+shape.Project+"/legion/board")
 	}
 	return apitest.LegionIssueBody(t, handler, shape.Issue)
 }
@@ -507,40 +483,16 @@ func RequireLandsOnRead(t *testing.T, handler http.Handler, kind string, held js
 	t.Helper()
 	applied := ApplyLiveDelta(t, kind, held, delta)
 	want := MustEncodeLive(t, kind, FreshViewBody(t, handler, kind, applied))
-	if got, wantBody := LiveComparable(t, MustEncodeLive(t, kind, applied)), LiveComparable(t, want); !reflect.DeepEqual(got, wantBody) {
+	if got, wantBody := LiveDecoded(t, MustEncodeLive(t, kind, applied)), LiveDecoded(t, want); !reflect.DeepEqual(got, wantBody) {
 		t.Fatalf("the delta does not land on a fresh read's body:\napplied: %v\nfresh:   %v", got, wantBody)
 	}
 	return applied
 }
 
-func RequireBoardTitles(t *testing.T, what string, columns json.RawMessage, titles map[string]string) {
-	t.Helper()
-	var board []struct {
-		Cards []struct {
-			Key   string `json:"key"`
-			Title string `json:"title"`
-		} `json:"cards"`
-	}
-	if err := json.Unmarshal(columns, &board); err != nil {
-		t.Fatalf("%s: decode the board's columns %s: %v", what, columns, err)
-	}
-	shown := map[string]string{}
-	for _, column := range board {
-		for _, card := range column.Cards {
-			shown[card.Key] = card.Title
-		}
-	}
-	for key, title := range titles {
-		if shown[key] != title {
-			t.Fatalf("%s titles %s %q, want %q; the board titles %v", what, key, shown[key], title, shown)
-		}
-	}
-}
-
 func ApplyLiveDelta(t *testing.T, kind string, held json.RawMessage, delta core.DeliveryLiveDelta) json.RawMessage {
 	t.Helper()
 	applied := LiveApply(t, MustEncodeLive(t, kind, held), delta)
-	raw, err := json.Marshal(applied.Body)
+	raw, err := json.Marshal(applied)
 	if err != nil {
 		t.Fatalf("encode the applied body: %v", err)
 	}
@@ -577,6 +529,6 @@ func AppendHubEvents(t *testing.T, rig *HubRig, count int, event model.Event) mo
 	return appended
 }
 
-func LegionView(project string) core.DeliveryLiveView {
-	return core.DeliveryLiveView{Kind: core.LegionBoardViewForTest, Project: &project}
+func LegionIssueView(issue string) core.DeliveryLiveView {
+	return core.DeliveryLiveView{Kind: core.LegionIssueViewForTest, Issue: apitest.IssueMember(issue)}
 }

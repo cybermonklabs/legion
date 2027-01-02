@@ -18,7 +18,7 @@ var (
 )
 
 var (
-	LegionNotConfigured = both("LEGION_NOT_CONFIGURED", http.StatusNotFound, "No Legion settings are set, so the Legion board or live view has nothing to read.")
+	LegionNotConfigured = both("LEGION_NOT_CONFIGURED", http.StatusNotFound, "No Legion settings are set, so the Legion board has nothing to read.")
 	LegionSettingInput  = both("LEGION_SETTING_INPUT", http.StatusBadRequest, "The Legion settings the write names are invalid; the error says which.")
 )
 

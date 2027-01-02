@@ -1,6 +1,6 @@
 kind: Removed
 body: |-
-  The metric `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is gone: remove the panels and alerts that read it. Dispatch's server no longer reads, moves or prunes the tables `delivery_changes` and `delivery_changes_pending`. An open Legion board follows the event log and the daemon's reports, and an issue's Legion view follows the daemon's reports and the issue's workflow runs. The frames of both keep `seq`, now always `"0"`, and `changed_at`, now always null. The rows that both tables hold now stay until a later release drops the tables. Until then `delivery_changes` can grow where the delivery settings are saved, and `delivery_changes_pending` can gain rows when a project is deleted. You need to do nothing about that.
+  The metric `envoy_dispatch_delivery_changes_waiting_oldest_seconds` is gone: remove the panels and alerts that read it. Dispatch's server no longer reads, moves or prunes the tables `delivery_changes` and `delivery_changes_pending`. An issue's open Legion view follows the daemon's reports and the issue's workflow runs. Its frames keep `seq`, now always `"0"`, and `changed_at`, now always null. The rows that both tables hold now stay until a later release drops the tables. Until then `delivery_changes` can grow where the delivery settings are saved, and `delivery_changes_pending` can gain rows when a project is deleted. You need to do nothing about that.
 time: 2027-01-01T07:00:00Z
 custom:
   Issue: INFRA-10519

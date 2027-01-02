@@ -14,12 +14,10 @@
 ["TestADeployedCommitBeforeTheMergeCannotDecideALiveCheck"]	300
 ["TestAForwardMergeWorkerHTTPErrorDoesNotExposeAClippedCredential"]	300
 ["TestAForwardMergeWorkerHTTPErrorDoesNotExposeRepeatedCredentialsAtTheReadBoundary"]	300
-["TestAFreshHubServesDeliveryChangesWhileATransactionHoldsTheEventHorizon"]	300
+["TestAFreshHubServesLegionChangesWhileATransactionHoldsTheEventHorizon"]	300
 ["TestAGenerationBelowTheNewestIsRefused"]	300
 ["TestAGraphCheckReadsTheCurrentDeployAsProductionDoes"]	300
-["TestALegionBoardOfAProjectThatDoesNotExistIsRefusedAsTheRouteRefusesIt"]	300
-["TestALegionBoardsSnapshotAndDeltasLandOnItsGET"]	300
-["TestALegionViewNamesItsProjectAndNothingElse"]	300
+["TestALegionIssuesSnapshotAndDeltasLandOnItsGET"]	300
 ["TestALiveCheckCountsOnlyTheDeployOfTheProgramItNames"]	300
 ["TestAMarginRewordReachesTheAskInTheEditorsNameAfterTheReopen"]	300
 ["TestAMarkMadeBeforeAReadTakesItsPositionIsThatReadsToAnswer"]	300
@@ -70,7 +68,6 @@
 ["TestAnAskBlockWithNoRowIsResolvedWhileClosedAndOpensAtTheReopen"]	300
 ["TestAnAskStateWriteSkipsADocumentRetiredAfterItsListWasRead"]	300
 ["TestAnEventAnotherTaskCommittedReachesThisHub"]	300
-["TestAnIssueTitleChangeDuringTheReadThatFirstNamesItRecomputesAgain"]	300
 ["TestAnUnboundPersonalDeployNamesItsProvedAccount"]	300
 ["TestAnUnnamedLiveCheckReadsTheOnlyProgram"]	300
 ["TestCIReconcilePassesAnswersAnEmptyListWhenNoPassHasRun"]	300

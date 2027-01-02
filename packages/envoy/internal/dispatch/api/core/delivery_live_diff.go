@@ -9,7 +9,6 @@ import (
 const deliveryLiveSeq = "0"
 
 type deliveryLiveEncoded struct {
-	kind   string
 	body   json.RawMessage
 	fields map[string]deliveryLiveValue
 	revs   DeliveryLiveRevs
@@ -35,44 +34,22 @@ func encodeDeliveryBody(kind string, body any) (deliveryLiveEncoded, time.Durati
 		return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: read %s body: %w", kind, err)
 	}
 	encoded := deliveryLiveEncoded{
-		kind:   kind,
 		body:   raw,
 		fields: make(map[string]deliveryLiveValue, len(classes.whole)),
 		revs:   DeliveryLiveRevs{Fields: make(map[string]string, len(classes.whole))},
 	}
-	for name, excluded := range classes.whole {
+	for _, name := range classes.whole {
 		value, ok := top[name]
 		if !ok {
 			return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: the %s body has no field %q", kind, name)
 		}
 		started := time.Now()
-		rev, err := deliveryLiveRevisionWithout(value, excluded)
+		rev := deliveryLiveRevision(value)
 		revising += time.Since(started)
-		if err != nil {
-			return deliveryLiveEncoded{}, revising, fmt.Errorf("delivery live: %s.%s: %w", kind, name, err)
-		}
 		encoded.fields[name] = deliveryLiveValue{raw: value, rev: rev}
 		encoded.revs.Fields[name] = rev
 	}
 	return encoded, revising, nil
-}
-
-func deliveryLiveRevisionWithout(value json.RawMessage, excluded []string) (string, error) {
-	if len(excluded) == 0 {
-		return deliveryLiveRevision(value), nil
-	}
-	var object map[string]json.RawMessage
-	if err := json.Unmarshal(value, &object); err != nil {
-		return "", err
-	}
-	for _, name := range excluded {
-		delete(object, name)
-	}
-	kept, err := json.Marshal(object)
-	if err != nil {
-		return "", err
-	}
-	return deliveryLiveRevision(kept), nil
 }
 
 func (e deliveryLiveEncoded) snapshot(sub string) DeliveryLiveSnapshot {
