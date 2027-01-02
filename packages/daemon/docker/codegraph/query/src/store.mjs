@@ -16,6 +16,10 @@ export const LOCAL_ONLY_GITIGNORE = "*\n"; // what `codegraph init --local-only`
 // A tree made ready or used this recently is never evicted: a commit built for a waiting caller must live long enough
 // to answer it, else a full volume would rebuild the same commit forever.
 export const EVICT_GRACE_MS = 30 * 60_000;
+// The format of the ready records this version writes. A tree whose record has another format was installed by an
+// earlier version, without this version's checks before an install (a fresh .codegraph directory, the full receipt of a
+// prefetched base, the commit's own tree in Git): it is not ready, and cleanWork removes it at the next start.
+export const READY_FORMAT = 2;
 
 export function sha256File(file) {
   const fd = fs.openSync(file, "r");
@@ -82,7 +86,7 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
   function readReady(id, commit) {
     if (!COMMIT.test(commit)) return null;
     const ready = readJson(readyFile(id, commit));
-    return ready && ready.commit === commit ? ready : null;
+    return ready && ready.commit === commit && ready.format === READY_FORMAT ? ready : null;
   }
 
   function listReady(id) {
@@ -149,6 +153,7 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
       readyAt: new Date(now()).toISOString(),
       installId: crypto.randomUUID(), // this install's identity: another install at the same commit has its own
       ...info,
+      format: READY_FORMAT,
     };
     writeJsonAtomic(readyFile(id, commit), ready);
     lastUsed.set(`${id}/${commit}`, now());
@@ -312,20 +317,23 @@ export function createStore({ dataRoot, now = Date.now, freeRatio, minFreeRatio 
     return evicted;
   }
 
-  // Leftovers of a process that ended: staging trees, tmp and trash are this service's own, removed whole. Each is
-  // renamed into trash at once (one staging checkout of legion is 64,773 files, about 2 s of rmSync) and removed in the
-  // background; resolves { entries, ms } when all are gone. Eviction waits until then.
+  // Leftovers of a process that ended: staging trees, tmp and trash are this service's own, removed whole, and so is a
+  // tree with no ready record of this version's format (moved into place before a crash, or installed by an earlier
+  // version). Each is renamed into trash at once (one staging checkout of legion is 64,773 files, about 2 s of rmSync)
+  // and removed in the background; resolves { entries, ms } when all are gone. Eviction waits until then.
   let clearing = 0;
   function cleanWork() {
     const started = Date.now();
-    for (const dir of [dirs.staging, dirs.tmp]) {
-      for (const name of fs.readdirSync(dir)) {
-        fs.renameSync(
-          path.join(dir, name),
-          path.join(dirs.trash, `${name}.${crypto.randomBytes(4).toString("hex")}`)
-        );
-      }
-    }
+    const toTrash = (from, name) =>
+      fs.renameSync(
+        from,
+        path.join(dirs.trash, `${name}.${crypto.randomBytes(4).toString("hex")}`)
+      );
+    for (const dir of [dirs.staging, dirs.tmp])
+      for (const name of fs.readdirSync(dir)) toTrash(path.join(dir, name), name);
+    for (const id of repositoryIds())
+      for (const name of fs.readdirSync(path.join(dirs.trees, String(id))))
+        if (COMMIT.test(name) && !readReady(id, name)) toTrash(treeBase(id, name), name);
     const names = fs.readdirSync(dirs.trash);
     clearing += 1;
     return Promise.all(
