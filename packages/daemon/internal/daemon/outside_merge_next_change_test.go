@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/http/httptest"
@@ -45,8 +46,9 @@ import (
 // only k. The architect's session must receive the defect through Envoy, and the architect selects the
 // next change with the defect reference it received, through its own grant and session. While f's
 // failed result stands, the merge bot's gate, run in print mode, must take f's pull at f's head and
-// the protected base. f's merge task must then merge f's pull through the stand-in's merge route
-// pinned to f's head, and Dispatch must finalize that merge at the ref the route wrote. The daemon must
+// the protected base. f's merge task must then merge f's pull over that base through the stand-in's
+// merge route pinned to f's head, and Dispatch must finalize that merge at the ref the route wrote.
+// Dispatch must keep one durable notice of the defect for the architect's session. The daemon must
 // hold the fix before and during that merge and start it once on the same issue only after Dispatch
 // finalizes f's protected merge, with the selected plan and the started attempt both naming f's failed
 // report, k's attempt and launches unchanged.
@@ -138,20 +140,25 @@ Test F with K integrated. If the test fails, name only the failed task.
 	failure := tester.submit(t, client, failed)
 	tester.worker.endTurn()
 	recordAttestationCheck(r, fHead, "fail")
-	awaitAttestationCheck(r, client, fHead, "no", "fail")
+	published := awaitAttestationCheck(r, client, fHead, "no", "fail")
+	awaitStoredDecision(r, provider, failure.ID, published.Serial, "F's failed report")
 	defect := dispatch.WorkflowDefect{Attempt: k.start.Run, Receipt: failure.ID}
-	recorded := awaitReportDecision(r, client, tester.start.Run, failure.ID, "F's failed report")
-	if !slices.Equal(recorded.Defects, []dispatch.WorkflowDefect{defect}) {
-		t.Fatalf("the failure against integrated K recorded defects %+v, want only %+v", recorded.Defects, defect)
+	recorded := readTypedPlan(t, client, issue)
+	if kept := attestationAttempt(t, recorded, tester.start.Run); kept.Report == nil || kept.Report.ID != failure.ID ||
+		kept.Report.Verdict != "fail" || kept.Report.Commit != fHead || !slices.Equal(kept.Report.FailedTasks, []string{"k"}) {
+		t.Errorf("Dispatch did not keep F's failed report %s with verdict fail at %s naming only k: report %+v", failure.ID, fHead, kept.Report)
 	}
-	kept := attestationAttempt(t, recorded, tester.start.Run)
-	if kept.Report.Verdict != "fail" || kept.Report.Commit != fHead || !slices.Equal(kept.Report.FailedTasks, []string{"k"}) {
-		t.Fatalf("Dispatch did not keep F's failed report %s with verdict fail at %s naming only k: %+v", failure.ID, fHead, kept.Report)
+	if !slices.Equal(recorded.Defects, []dispatch.WorkflowDefect{defect}) {
+		t.Errorf("the failure against integrated K recorded defects %+v, want only %+v", recorded.Defects, defect)
+	}
+	if t.Failed() {
+		t.FailNow()
 	}
 	requireOutsideMergeKStays(r, recorded, k, kStarts, kLaunches, "after F's tester failed")
 
 	notice := collectDefectNotices(t, inbox, failure.ID, 1)[0]
 	body := relayedBody(t, notice, issue, architect.session)
+	requireDurableDefectNotices(r, provider, failure.ID, architect.session, []string{body}, "after F's failure settled")
 	if !strings.Contains(body, "`k`") || !strings.Contains(body, k.start.Run) || !strings.Contains(body, kMerge) {
 		t.Fatalf("the defect the architect's session received does not name task k, K's attempt %s and its merge %s: %q", k.start.Run, kMerge, body)
 	}
@@ -206,11 +213,11 @@ Review the fix for the defect in K.
 	requireNextChangeFixes(t, selected, artifact, failure.ID, "after the architect recorded the next change")
 	implementers := taskRoleRuntimeStarts(r, claim.RoleImplementer)
 	requireFixHeld(r, client, implementers, defect, "before F's merge task reports")
-	requireGateAdmitsF(r, client, fPull, fHead, r.repo.Head(t, "main"))
+	gateBase := requireGateAdmitsF(r, client, fPull, fHead, r.repo.Head(t, "main"))
 
 	merger := takeAttestationTask(r, client, mergerID, claim.RoleMerger, fHead, fPull)
 	requireFixHeld(r, client, implementers, defect, "while F's merge task runs")
-	fOpen, fMerge := protectedWriteOfMergeTask(r, writes, merger, fBranch, fHead, fPull)
+	fOpen, fMerge := protectedWriteOfMergeTask(r, writes, merger, fBranch, fHead, fPull, gateBase)
 	requireFixHeld(r, client, implementers, defect, "after F's merge task wrote F's protected merge")
 	finalized := finalizeMergedPull(r, listener, fOpen, fHead, fPull, fMerge)
 	if main := r.repo.Head(t, "main"); main != fMerge {
@@ -276,6 +283,7 @@ Review the fix for the defect in K.
 	requireOneMergeTaskForF(t, started)
 	t.Logf("fix attempt %s started in session %s at grant sequence %d after F's finalization at %d",
 		fix.start.Run, fix.saved.Session, grantSeq, finalized)
+	requireDurableDefectNotices(r, provider, failure.ID, architect.session, []string{body}, "after the fix started")
 	requireNoFurtherDefectNotice(t, inbox, failure.ID, "after the fix started")
 }
 
@@ -372,8 +380,9 @@ Test A, B and C together. If the test fails, name each failed task.
 	failure := tester.submit(t, client, failed)
 	tester.worker.endTurn()
 	recordAttestationCheck(r, c.head, "fail")
-	awaitAttestationCheck(r, client, c.head, "no", "fail")
-	after := awaitReportDecision(r, client, tester.start.Run, failure.ID, "the failed report naming a, b and c")
+	published := awaitAttestationCheck(r, client, c.head, "no", "fail")
+	awaitStoredDecision(r, provider, failure.ID, published.Serial, "the failed report naming a, b and c")
+	after := readTypedPlan(t, client, issue)
 	want := []dispatch.WorkflowDefect{{Attempt: a.task.start.Run, Receipt: failure.ID}, {Attempt: b.task.start.Run, Receipt: failure.ID}}
 	slices.SortFunc(want, func(x, y dispatch.WorkflowDefect) int { return strings.Compare(x.Attempt, y.Attempt) })
 	got := slices.Clone(after.Defects)
@@ -388,9 +397,10 @@ Test A, B and C together. If the test fails, name each failed task.
 			t.Fatalf("merged input %s must keep its delivery at merge %s and its attempt %s: %+v", in.id, in.merge, in.task.start.Run, after)
 		}
 	}
+	architect := r.worker(claim.RoleArchitect).session
 	notices := map[string]string{}
 	for _, notice := range collectDefectNotices(t, inbox, failure.ID, 2) {
-		body := relayedBody(t, notice, issue, r.worker(claim.RoleArchitect).session)
+		body := relayedBody(t, notice, issue, architect)
 		if strings.Contains(body, c.task.start.Run) {
 			t.Fatalf("the architect's session received a defect of unmerged c: %q", body)
 		}
@@ -408,6 +418,8 @@ Test A, B and C together. If the test fails, name each failed task.
 			t.Fatalf("the architect's session received a relay of defect report %s naming %v, want exactly one of a and b: %q", failure.ID, named, body)
 		}
 	}
+	relayed := []string{notices["a"], notices["b"]}
+	requireDurableDefectNotices(r, provider, failure.ID, architect, relayed, "after the failure settled")
 
 	returned := awaitTaskReturn(r, client, "c", failure)
 	fixer := takeAttestationTask(r, client, "c", claim.RoleImplementer, "", 0, c.pull)
@@ -433,6 +445,7 @@ Test A, B and C together. If the test fails, name each failed task.
 	if !slices.Equal(view.Defects, after.Defects) {
 		t.Fatalf("the return of c changed the defects from %+v to %+v", after.Defects, view.Defects)
 	}
+	requireDurableDefectNotices(r, provider, failure.ID, architect, relayed, "after c returned")
 	requireNoFurtherDefectNotice(t, inbox, failure.ID, "after c returned")
 }
 
@@ -495,7 +508,7 @@ func (s *standInWrites) of(heads ...string) []standInWrite {
 	return slices.DeleteFunc(slices.Clone(s.merges), func(write standInWrite) bool { return !slices.Contains(heads, write.Head) })
 }
 
-func protectedWriteOfMergeTask(r *tasksRig, writes *standInWrites, merger attestationTask, branch, head string, number int) (map[string]any, string) {
+func protectedWriteOfMergeTask(r *tasksRig, writes *standInWrites, merger attestationTask, branch, head string, number int, base string) (map[string]any, string) {
 	t := r.t
 	t.Helper()
 	agent := string(merger.worker.token)
@@ -512,13 +525,12 @@ func protectedWriteOfMergeTask(r *tasksRig, writes *standInWrites, merger attest
 	if earlier := writes.of(head, branch); len(earlier) != 0 {
 		t.Fatalf("F's head %s was written to the protected base before its merge task wrote it: %+v", head, earlier)
 	}
-	before := r.repo.Head(t, "main")
 	route := pinnedPullMergeRoute(r)
 	path := fmt.Sprintf("/repos/%s/pulls/%d/merge", liveRepo, number)
-	if status, answer := pinnedMerge(r, route, agent, path, before); status != http.StatusConflict || r.repo.Head(t, "main") != before ||
+	if status, answer := pinnedMerge(r, route, agent, path, base); status != http.StatusConflict || r.repo.Head(t, "main") != base ||
 		len(writes.of(head, branch)) != 0 {
-		t.Fatalf("a merge of #%d pinned to %s, not F's head %s, answered %d %s and left main at %s with writes %+v, want 409 and no write",
-			number, before, head, status, answer, r.repo.Head(t, "main"), writes.of(head, branch))
+		t.Fatalf("a merge of #%d pinned to %s, not F's head %s, answered %d %s and left main at %s, not the gate's base %s, with writes %+v, want 409 and no write",
+			number, base, head, status, answer, r.repo.Head(t, "main"), base, writes.of(head, branch))
 	}
 	status, answer := pinnedMerge(r, route, agent, path, head)
 	var written struct {
@@ -537,10 +549,10 @@ func protectedWriteOfMergeTask(r *tasksRig, writes *standInWrites, merger attest
 	parents, err := r.git.Try(r.repo.Dir(), "git", "rev-list", "--parents", "-n", "1", "--end-of-options", written.SHA)
 	requests := writes.of(head, branch)
 	want := standInWrite{Authorization: "Bearer agent-of-" + agent, Base: "main", Head: head}
-	if err != nil || protected.Object.SHA != written.SHA || !slices.Equal(strings.Fields(parents), []string{written.SHA, before, head}) ||
+	if err != nil || protected.Object.SHA != written.SHA || !slices.Equal(strings.Fields(parents), []string{written.SHA, base, head}) ||
 		len(requests) != 1 || requests[0] != want {
-		t.Fatalf("F's merge task's protected write of %s does not form one trace: merge %s with parents %q over %s, protected main reads %s, requests %+v, want %+v (%v)",
-			head, written.SHA, parents, before, protected.Object.SHA, requests, want, err)
+		t.Fatalf("F's merge task's protected write of %s does not form one trace: merge %s with parents %q, want first parent the gate's base %s and second parent F's head; protected main reads %s, requests %+v, want %+v (%v)",
+			head, written.SHA, parents, base, protected.Object.SHA, requests, want, err)
 	}
 	return open, written.SHA
 }
@@ -800,20 +812,64 @@ func requireNoFurtherDefectNotice(t *testing.T, inbox <-chan idleRigEnvelope, re
 	}
 }
 
-func awaitReportDecision(r *tasksRig, client *dispatch.HTTPClient, attempt, receipt, what string) dispatch.WorkflowSnapshot {
+func awaitStoredDecision(r *tasksRig, db *pgx.Conn, receipt string, serial int64, what string) {
 	t := r.t
 	t.Helper()
-	var view dispatch.WorkflowSnapshot
+	var decision string
+	var stored int64
+	var err error
 	if !testwait.Holds(outsideMergeSettle, testwait.Poll, func() bool {
-		view = readTypedPlan(t, client, r.key)
-		kept := attestationAttempt(t, view, attempt)
-		return kept.Report != nil && kept.Report.ID == receipt && (kept.Decision == "pass" || kept.Decision == "fail")
+		err = db.QueryRow(t.Context(), `select coalesce(task_decision, ''), coalesce(check_serial, 0) from workflow_run_reports
+			where issue_key = $1 and id = $2`, r.key, receipt).Scan(&decision, &stored)
+		return err == nil && stored == serial && decision != "" && decision != "waiting"
 	}) {
-		kept := attestationAttempt(t, view, attempt)
-		t.Fatalf("Dispatch made no terminal decision on %s %s of attempt %s within %s: decision %q, defects %+v, report %+v",
-			what, receipt, attempt, outsideMergeSettle, kept.Decision, view.Defects, kept.Report)
+		t.Fatalf("Dispatch stored no decision on %s %s at the published check serial %d within %s: it holds decision %q at serial %d (%v)",
+			what, receipt, serial, outsideMergeSettle, decision, stored, err)
 	}
-	return view
+}
+
+type durableDefectNotice struct {
+	Comment string
+	Target  string
+	Attempt int64
+	Body    string
+	Type    string
+	Mode    string
+	State   string
+}
+
+func requireDurableDefectNotices(r *tasksRig, db *pgx.Conn, receipt, session string, relayed []string, stage string) {
+	t := r.t
+	t.Helper()
+	rows, err := db.Query(t.Context(), `
+		select c.id::text, i.target, i.attempt, c.body, event.type, i.delivery, i.state
+		from delivery_intents i
+		join comments c on c.id = i.post_id
+		join comment_mentions m on m.comment_id = c.id and m.target = i.target
+		join events event on event.id = i.event_id and event.issue_key = c.issue_key and event.payload->>'id' = c.id::text
+		where c.issue_key = $1 and i.post_kind = 'comment' and strpos(c.body, $2) > 0
+		order by event.seq, i.attempt`, r.key, receipt)
+	if err != nil {
+		t.Fatalf("read Dispatch's durable notices naming defect report %s %s: %v", receipt, stage, err)
+	}
+	intents, err := pgx.CollectRows(rows, pgx.RowToStructByPos[durableDefectNotice])
+	if err != nil {
+		t.Fatalf("read Dispatch's durable notices naming defect report %s %s: %v", receipt, stage, err)
+	}
+	posts := map[string]string{}
+	for _, intent := range intents {
+		if intent.Target != "session:"+session || intent.Type != "comment.created" || intent.Mode != "aside" {
+			t.Fatalf("Dispatch recorded a notice of defect report %s %s that is not an aside comment to the architect's session %s: %+v",
+				receipt, stage, session, intent)
+		}
+		posts[intent.Comment] = intent.Body
+	}
+	bodies := slices.Sorted(maps.Values(posts))
+	want := slices.Sorted(slices.Values(relayed))
+	if !slices.Equal(bodies, want) {
+		t.Fatalf("Dispatch recorded %d durable notices of defect report %s for the architect's session %s %s, want the %d the session received through Envoy: intents %+v, received %q",
+			len(posts), receipt, session, stage, len(want), intents, relayed)
+	}
 }
 
 func relayedPlanRefusals(r *tasksRig) []string {

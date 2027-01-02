@@ -62,7 +62,7 @@ type gateLeftOut struct {
 	Fact   string   `json:"fact"`
 }
 
-func requireGateAdmitsF(r *tasksRig, client *dispatch.HTTPClient, number int, head, base string) {
+func requireGateAdmitsF(r *tasksRig, client *dispatch.HTTPClient, number int, head, base string) string {
 	t := r.t
 	t.Helper()
 	requireGateFailureStands(r, client, head, "before")
@@ -98,6 +98,7 @@ func requireGateAdmitsF(r *tasksRig, client *dispatch.HTTPClient, number int, he
 	t.Logf("the merge bot's gate took F's pull #%d at %s at base %s in group %s (mode %s, pass %s): members %+v, left out %+v; the observation took %s",
 		number, head, base, group.ID, group.Mode, group.PassAt.Format(time.RFC3339Nano), group.Members, group.LeftOut,
 		time.Since(started).Round(time.Millisecond))
+	return group.BaseSHA
 }
 
 func requireGateFailureStands(r *tasksRig, client *dispatch.HTTPClient, head, when string) {
