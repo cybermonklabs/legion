@@ -20,7 +20,7 @@ This file owns the interface between those two plugins and the rules both follow
   After a conflict refusal, a call with the same text asks under the new key, and a call with other text saves a new report, also when the refused report was since accepted under its new key.
   Once a newer report is saved for the same task identity, no older report of it is sent again, in the send loop or after a restart.
   If Dispatch already holds different facts for the submission, the conflict ends the pending report.
-  When the report that Dispatch took is in the store with another verdict, the answer names that verdict and the issue's architect: only the issue's daemon can return a taken report.
+  When the report that Dispatch took is in the store with another verdict, the answer names that verdict and the issue's architect: only the issue's daemon can return a taken report. When the store does not know the verdict that Dispatch took, a report with a verdict hears that, and to write to the architect if it is not its own.
   An input refusal, an in-flight key response, or a send whose outcome is unknown keeps the same key for replay.
   Startup replay includes an unanswered resend of a previously refused report.
   When Dispatch takes a replayed report that it refused before, the sender tells the agent that the report now stands.

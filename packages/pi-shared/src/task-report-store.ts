@@ -95,9 +95,11 @@ function reportConflict(
 ): ReportConflict {
   const held = "Dispatch holds a different report for this launch. This report was not taken.";
   const error =
-    taken === undefined || taken === verdict
+    taken === verdict
       ? `${held} No further report is needed.`
-      : `${held} The report that Dispatch holds has verdict ${taken}, and that verdict stands. ${takeBack(issue)}`;
+      : taken === undefined
+        ? `${held} The plugin does not know which verdict it has. If it is not ${verdict}, write to the architect of ${issue}.`
+        : `${held} The report that Dispatch holds has verdict ${taken}, and that verdict stands. ${takeBack(issue)}`;
   return { ok: false, conflict: true, error };
 }
 
