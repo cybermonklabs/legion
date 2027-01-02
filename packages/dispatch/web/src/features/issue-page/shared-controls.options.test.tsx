@@ -709,7 +709,7 @@ test("inside NoTooltips the empty labels control says Add a label", () => {
   }
 });
 
-test("inside NoTooltips the saving labels control is named by its visible words", () => {
+test("the saving labels control is named by its visible words", () => {
   const saving = withoutEllipsis(ANSWER_LINES.saving_labels);
   for (const labels of [[], ["api"]]) {
     for (const surface of ["inside", "outside"] as const) {
@@ -729,7 +729,7 @@ test("inside NoTooltips the saving labels control is named by its visible words"
         try {
           const name =
             surface === "outside"
-              ? "Edit labels"
+              ? "Saving labels…"
               : issueKey === undefined
                 ? saving
                 : `${saving} ${CONTROL_LABELS.control_name_of} ${issueKey}`;

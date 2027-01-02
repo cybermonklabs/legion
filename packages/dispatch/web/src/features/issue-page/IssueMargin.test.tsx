@@ -32,7 +32,7 @@ import { displayTree } from "../../__tests__/display-trees";
 import { realClock } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
-import { expectWords, heldNotDisabled } from "../../__tests__/held-press";
+import { expectWords, heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { pressAsInputMethod } from "../../__tests__/input-method-keys";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { lateEndings } from "../../__tests__/late-endings";
@@ -636,7 +636,7 @@ test("a blocked-by that is set can be changed and cleared from the panel", async
   }
 });
 
-test("the blocked-by editor refuses Cancel and Escape while the save is out", async () => {
+test("the blocked-by editor holds its box, and refuses a second Enter, Cancel and Escape, while the save is out", async () => {
   const user = userEvent.setup();
   const { patchIssue, restore } = stubIssueApi();
   const saving = Promise.withResolvers<Issue>();
@@ -651,8 +651,11 @@ test("the blocked-by editor refuses Cancel and Escape while the save is out", as
     const keys = (await screen.findByLabelText("Issues CORE-1 waits on")) as HTMLInputElement;
     await user.click(keys);
     await user.paste("CORE-9");
-    await user.click(screen.getByRole("button", { name: CONTROL_LABELS.save_blocked_by }));
-    await waitFor(() => expect(patchIssue).toHaveBeenCalledTimes(1));
+    await pressHeld(user, keys, {
+      name: "the box",
+      sent: () => patchIssue.mock.calls.length,
+    });
+    expect(keys).toHaveAttribute("readonly");
 
     const cancel = screen.getByRole("button", { name: CONTROL_LABELS.cancel });
     expect(

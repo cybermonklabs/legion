@@ -22,6 +22,7 @@ import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks, frameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import {
+  expectWords,
   focusedName,
   heldNotDisabled,
   pressHeld,
@@ -1118,12 +1119,12 @@ test("IssuePage shows the labels the server stored after a save, so s and ſ sho
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { labels: ["s", "\u017f"] }, keyedAttempt)
     );
     expect(patchIssue).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(trigger).toHaveTextContent("Saving labels…"));
+    await waitFor(() => expectWords(trigger, { words: "Saving labels…" }));
     await act(async () => {
       save.resolve({ ...labeledIssue, labels: ["s"] });
       await save.promise;
     });
-    await waitFor(() => expect(trigger).not.toHaveTextContent("Saving labels…"));
+    await waitFor(() => expectWords(trigger, { name: "Edit labels", words: "+" }));
 
     const row = screen.getByTestId("issue-labels");
     expect(within(row).getByText("s")).toBeDefined();

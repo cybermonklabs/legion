@@ -110,12 +110,14 @@ function FootMenu({
     checkIn.session_id,
     checkIn.session_title === "" ? undefined : checkIn.session_title
   );
+  const held = write.isPending || write.keptPending;
   const paused = checkIn.state === "paused";
   const note = opened === null ? checkInWriteNote(write) : undefined;
   return (
     <div className="flex min-w-0 flex-col gap-2" data-check-in-foot="menu" ref={footer}>
       <Menu
         onOpenChange={(value) => {
+          if (value && held) return;
           if (value) next.current = null;
           setOpen(value);
         }}
@@ -131,7 +133,7 @@ function FootMenu({
         <MenuTrigger
           ref={trigger}
           render={
-            <TextButton pending={write.isPending} tone="inherit" wrap>
+            <TextButton pending={held} tone="inherit" wrap>
               <span className="inline-flex items-center gap-1">
                 {words}
                 <Icon name="chevron-down" />
@@ -200,7 +202,7 @@ function FootMenu({
           </MenuItem>
         </MenuPopup>
       </Menu>
-      {write.isPending && opened === null ? <span role="status">Saving…</span> : null}
+      {held && opened === null ? <span role="status">Saving…</span> : null}
       {note === undefined ? null : <QueryError message={note} onRetry={write.retry} />}
       {opened === null ? null : (
         <FootDialog

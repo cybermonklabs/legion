@@ -41,27 +41,26 @@ export function AskTurnLine({
 }): ReactNode {
   const tooltips = useTooltips();
   const waitingOnPerson = askWaitingOnPerson(ask) ?? "";
-  const turnLabel: ReactNode =
-    turnHolder === null ? null : handOn.pending ? (
-      ASK_HAND_ON_WORDS.handing_on
-    ) : turnHolder !== "you" ? (
-      <>
-        {`${ASK_LINE_WORDS.waiting_on} `}
-        <AskAgent actor={turnHolder} agentNames={agentNames} inline marks={marks} />
-      </>
-    ) : waitingOnPerson === "" || waitingOnPerson === viewer ? null : (
-      <>
-        {`${ASK_LINE_WORDS.waiting_on} `}
-        {authored(marks, waitingOnPerson)}
-      </>
-    );
+  const turnLabel: ReactNode = handOn.pending ? (
+    ASK_HAND_ON_WORDS.handing_on
+  ) : turnHolder === null ? null : turnHolder !== "you" ? (
+    <>
+      {`${ASK_LINE_WORDS.waiting_on} `}
+      <AskAgent actor={turnHolder} agentNames={agentNames} inline marks={marks} />
+    </>
+  ) : waitingOnPerson === "" || waitingOnPerson === viewer ? null : (
+    <>
+      {`${ASK_LINE_WORDS.waiting_on} `}
+      {authored(marks, waitingOnPerson)}
+    </>
+  );
   const handedOnBy = ask.state === "open" ? (ask.asked_of_by ?? "") : "";
   const handedOnAt = ask.asked_of_at ?? "";
   const handedOn = handedOnBy !== "" && handedOnAt !== "" && !handOn.pending;
   return (
     <>
       {}
-      {quiet || (turnLabel === null && !handedOn) ? null : (
+      {(quiet && !handOn.pending) || (turnLabel === null && !handedOn) ? null : (
         <p
           className={`mt-1 flex min-w-0 items-center gap-x-1 text-xs ${tooltips ? `whitespace-nowrap ${textMutedOnSurface}` : `flex-wrap ${ON_PAGE.quiet}`}`}
         >
