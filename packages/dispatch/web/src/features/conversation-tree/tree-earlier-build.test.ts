@@ -3,8 +3,20 @@ import { afterEach, expect, test } from "bun:test";
 import { tick } from "../../__tests__/fake-clock";
 import { keptLinesEntry } from "./kept-lines";
 import { KEY } from "./tree-fixtures";
-import { resetTreeLineStores } from "./tree-line-store";
-import { KINDS, onIssue, openSaved, SAVED, type Server, settleAll } from "./tree-tab-fixtures";
+import { NEW_POST_PAUSE_MS, resetTreeLineStores } from "./tree-line-store";
+import {
+  beginOf,
+  KINDS,
+  NEW,
+  OLD,
+  onIssue,
+  openSaved,
+  SAVED,
+  type Server,
+  settleAll,
+  type Tab,
+  withFullStorage,
+} from "./tree-tab-fixtures";
 
 afterEach(() => {
   resetTreeLineStores();
@@ -58,3 +70,55 @@ test("the mark that the earlier build reads goes with the typing: a line its wri
     await tick(25);
     expect(keptNow().map(({ text, typedAt }) => [text, typedAt])).toEqual([["Typed.", undefined]]);
   }, "question"));
+
+const earlierTabCrashes = (reader: Tab, text: string) => {
+  const draft = [{ ...reader.savedLine(), text, typedAt: Date.now() }];
+  window.localStorage.setItem(keptLinesEntry("alice", KEY), JSON.stringify(draft));
+};
+
+const ALL_WAITS_MS = NEW_POST_PAUSE_MS + 10_000;
+
+for (const kind of KINDS) {
+  for (const opens of ["after the crash", "before the crash"] as const) {
+    test(`the words typed over a saved ${kind} in a tab of the earlier build that crashed are saved by a tab that opened ${opens}, once the pause of a tab that still types is over`, () =>
+      onIssue(async (server, tab) => {
+        const early = tab();
+        early.read();
+        earlierTabCrashes(early, "Typed before the crash.");
+        if (opens === "after the crash") early.close();
+        const reader = opens === "after the crash" ? tab() : early;
+        reader.hear();
+        reader.read();
+        await tick(NEW_POST_PAUSE_MS - 1_000);
+        expect(server.rows.get(SAVED)?.text).toBe(OLD);
+        await tick(ALL_WAITS_MS - NEW_POST_PAUSE_MS + 1_000);
+        expect(server.rows.get(SAVED)?.text).toBe("Typed before the crash.");
+        expect(server.sent).toHaveLength(1);
+      }, kind));
+  }
+
+  test(`the words typed in a saved ${kind} stay in a storage with room for them alone, without the mark for the earlier build`, () =>
+    withFullStorage((fill) =>
+      onIssue(async (server, tab) => {
+        const own = tab();
+        const key = openSaved(own);
+        server.state.network = "cut";
+        own.type(key, "Half.");
+        fill(5);
+        own.type(key, "Half a thought.");
+        expect(keptNow().map(({ text }) => text)).toEqual(["Half a thought."]);
+      }, kind)
+    ));
+}
+
+test("a post begun in a tab of the earlier build that crashed stays as a draft", () =>
+  onIssue(async (server, tab) => {
+    const draft = { ...beginOf("post"), key: NEW, text: "Begun.", typedAt: Date.now() };
+    window.localStorage.setItem(keptLinesEntry("alice", KEY), JSON.stringify([draft]));
+    const reader = tab();
+    reader.read();
+    await tick(ALL_WAITS_MS);
+    expect(server.sent).toEqual([]);
+    expect(reader.line(NEW)?.text).toBe("Begun.");
+    expect(keptNow().map(({ text }) => text)).toEqual(["Begun."]);
+  }));

@@ -579,13 +579,15 @@ export function storedFrom(kind: LineKind, answer: unknown): StoredNode | undefi
   };
 }
 
+export const EARLIER_BUILD_TAB = "";
+
 type KeptLine = Line & { readonly typedAt?: unknown };
 
 function withTyped({ typedAt, ...line }: KeptLine): Line {
   if (typeof typedAt !== "number" || (line.typed?.at ?? Number.NEGATIVE_INFINITY) >= typedAt) {
     return line;
   }
-  return { ...line, typed: { at: typedAt, by: "" } };
+  return { ...line, typed: { at: typedAt, by: EARLIER_BUILD_TAB } };
 }
 
 function withTypedAt(line: Line): KeptLine {

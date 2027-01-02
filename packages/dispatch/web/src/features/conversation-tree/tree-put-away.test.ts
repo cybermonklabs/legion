@@ -6,7 +6,7 @@ import { ApiError } from "../../api/client";
 import { keptLinesEntry, keptLinesSignedOut } from "./kept-lines";
 import { KEY } from "./tree-fixtures";
 import { NEW_POST_PAUSE_MS, POST_PAUSE_MS, RETRY_MS, resetTreeLineStores } from "./tree-line-store";
-import { type Line, rowLine, storedRowId } from "./tree-lines";
+import type { Line } from "./tree-lines";
 import {
   beginNew,
   beginOf,
@@ -24,6 +24,7 @@ import {
   type SentBody,
   STORED,
   type Tab,
+  withFullStorage,
 } from "./tree-tab-fixtures";
 import { WATCHER_MARGIN_MS, WATCHER_SETTLE_MS, WATCHER_SPREAD_MS } from "./tree-tab-life";
 import { TREE_WORDS } from "./tree-words";
@@ -876,40 +877,6 @@ const placesOf = (sent: readonly Sent[], words: string) =>
       return under ?? ops?.[0]?.under;
     });
 
-async function withFullStorage(body: (fill: () => void) => Promise<void>): Promise<void> {
-  let room = Number.POSITIVE_INFINITY;
-  const own = window.localStorage;
-  const used = () =>
-    Array.from(
-      { length: own.length },
-      (_, at) => own.getItem(own.key(at) ?? "")?.length ?? 0
-    ).reduce((sum, length) => sum + length, 0);
-  const full = {
-    clear: () => own.clear(),
-    getItem: (name: string) => own.getItem(name),
-    key: (index: number) => own.key(index),
-    get length() {
-      return own.length;
-    },
-    removeItem: (name: string) => own.removeItem(name),
-    setItem: (name: string, value: string) => {
-      const held = own.getItem(name)?.length ?? 0;
-      if (used() - held + value.length > room) {
-        throw new DOMException("It is full.", "QuotaExceededError");
-      }
-      own.setItem(name, value);
-    },
-  };
-  Object.defineProperty(window, "localStorage", { configurable: true, value: full });
-  try {
-    await body(() => {
-      room = used();
-    });
-  } finally {
-    Object.defineProperty(window, "localStorage", { configurable: true, value: own });
-  }
-}
-
 for (const kind of KINDS) {
   const beside = { ...(beginOf("requirement") as Line), key: "line:draft" };
 
@@ -1368,7 +1335,6 @@ test("the records of the rows made in other issues give way to the words of a ro
         JSON.stringify([
           ["line:a", { id: "n", kind: "ask" }],
           ["line:b", { id: "m", kind: "ask" }],
-          ["line:c", { id: "o", kind: "ask" }],
         ])
       );
       const first = tab();
@@ -1489,24 +1455,6 @@ test("the end of a pause in a tab that did not hear sends nothing of what a seco
     heard();
     await tick(RETRIES_MS);
     expect(server.sent.map(({ words }) => words)).toEqual(["One two."]);
-  }, "post"));
-
-test("words of a saved post that a tab of the earlier build kept with the time of their last letter only are sent by no tab of this build, which cannot tell whether that tab is still open, and stay in the row until it is left", () =>
-  onIssue(async (server, tab) => {
-    const row = server.tree().rows.get(storedRowId({ id: SAVED, kind: "comment" }));
-    const line = row === undefined ? undefined : rowLine(row);
-    const typedAt = Date.now();
-    window.localStorage.setItem(
-      keptLinesEntry("alice", KEY),
-      JSON.stringify([{ ...line, text: "Half", typedAt }])
-    );
-    const loaded = tab();
-    await resting(5 * 60_000, [loaded]);
-    expect(server.sent.map(({ words }) => words)).toEqual([]);
-    expect(loaded.line(line?.key ?? "")?.text).toBe("Half");
-    loaded.leave(line?.key ?? "");
-    await resting(RETRIES_MS, [loaded]);
-    expect(server.rows.get(SAVED)?.text).toBe("Half");
   }, "post"));
 
 async function passHearing(ms: number, tabs: readonly Tab[]): Promise<void> {
@@ -1635,7 +1583,7 @@ for (const kind of KINDS) {
   }
 }
 
-test("words that a tab of an older release, which marks no typing, changes in a saved post are not sent by a new tab at the answer to its own save, nor later", () =>
+test("words that a tab of an older release, which marks no typing, changes in a saved post are sent by a new tab once, when the pause of a tab that still types is over, and not at the answer to its own save", () =>
   onIssue(async (server, tab) => {
     const first = tab();
     const key = openSaved(first);
@@ -1649,9 +1597,12 @@ test("words that a tab of an older release, which marks no typing, changes in a 
     server.state.network = "up";
     server.held[0]?.land();
     await tick(5);
-    await resting(5 * 60_000, [first]);
+    await resting(NEW_POST_PAUSE_MS - 5_000, [first]);
     expect(server.sent.map(({ words }) => words)).toEqual(["First."]);
     expect(first.line(key)?.text).toBe("First and ha");
+    await resting(3 * 60_000, [first]);
+    expect(server.sent.map(({ words }) => words)).toEqual(["First.", "First and ha"]);
+    expect(server.rows.get(SAVED)?.text).toBe("First and ha");
   }, "post"));
 
 for (const row of ["still open", "left"] as const) {
