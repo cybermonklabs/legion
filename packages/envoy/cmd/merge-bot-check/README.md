@@ -60,9 +60,10 @@ wait for a listed check (`--check-wait`, the bot's `DISPATCH_MERGE_BOT_CHECK_WAI
 default, above zero and under 15 minutes) after the staging run completed, by GitHub's
 `updated_at` of the completed run. Read before that end, such a check is UNKNOWN, as the bot still
 waits; read at or after it, it fails the staging with no result. Beside a failed listed check the
-bot waits for nothing, and such a check is UNKNOWN. A record keeps the list, the wait, the time the
-checks were read and what it read, so a record taken before this reading cannot pass; a replay
-refuses another `--check-wait`, and gives its wait to a record that holds none.
+bot waits for nothing, so such a check gives no line: the failure decides. A record keeps the
+list, the wait, the time the checks were read and what it read, so a record taken before this
+reading cannot pass; a replay refuses another `--check-wait`, and gives its wait to a record that
+holds none.
 
 A staging pushed more than once tests the same commit on each push's branch, and the commit keeps
 every push's checks; after a landing, main's runs test it too. The bot counts the push's own: a
