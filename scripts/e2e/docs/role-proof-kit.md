@@ -30,3 +30,4 @@ It records the local image ID and the listener digest in `listener-image.txt`.
 
 To exercise the prerequisites without bringing up services or admitting an agent, run `single-node-acceptance.sh` with the relevant `--scenario`, `--source`, `--kit`, and `--preflight`.
 Add `--case NAME` when checking the prerequisites for one development case.
+Use `--boot-preflight` in place of `--preflight` to verify actual daemon and model admission against an isolated rig before admitting any fixture issue.

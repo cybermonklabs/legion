@@ -19,6 +19,7 @@ usage() {
     '  counter-control: the counter'\''s own controls' \
     '  relay-control:   --probe-pull NUMBER --probe-sha SHA for an open same-repository Legion pull request' \
     '  v-forward-judge and v-own-work accept --case NAME for one development trial and --preflight to stop before services start' \
+    '  --boot-preflight: start the isolated role rig and verify daemon boot without admitting a fixture issue' \
     '  tree-stop:       takes no --expect; --control child-left-running counts the moved child among the sessions the parent'\''s stop must end, so the run must FAIL'
 }
 scenario='' source_root='' kit='' expect='' tree_stop_control=''
@@ -26,7 +27,8 @@ probe_pull='' probe_sha='' ci_delivery='' proof_case='' proof_preflight=''
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --help) usage; exit 0 ;;
-    --preflight) proof_preflight=1; shift ;;
+    --preflight) proof_preflight=prerequisites; shift ;;
+    --boot-preflight) proof_preflight=boot; shift ;;
     --scenario | --source | --kit | --expect | --probe-pull | --probe-sha | --control | --case)
       [ "$#" -ge 2 ] || { usage >&2; exit 2; }
       case "$1" in
@@ -1425,7 +1427,7 @@ esac
 export XDG_STATE_HOME="$work/xdg"
 export TMUX_TMPDIR="$work/tmux"
 pass
-[ -z "$proof_preflight" ] || exit 0
+[ "$proof_preflight" != prerequisites ] || exit 0
 
 
 begin rig
@@ -1472,6 +1474,11 @@ if [ "$scenario" != relay-control ]; then
     *) instructions_for_work ;;
   esac
   start_daemon
+  if [ "$proof_preflight" = boot ]; then
+    note "daemon boot passed with no fixture issue admitted"
+    pass
+    exit 0
+  fi
   bun "$root/scripts/e2e/daemon-writes.ts" install --dsn-file "$work/store-dsn" >/dev/null
   start_process relay bun "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
     --listener "http://$listener_host:$port_listener" --secret-file "$work/webhook-secret" --log "$evidence/relay.jsonl"

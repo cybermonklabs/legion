@@ -176,19 +176,32 @@ providers:
     headers:
       X-Api-Key: "!exec $key_command"
 EOF
+openai_models=()
+if [ "$base_url" = https://model-gateway.internal.theorem.dev ]; then
+  openai_models=(gpt-6.2-sol-daybreak gpt-6.2-sol gpt-6.1-sol-flex)
+  {
+    cat <<EOF
+  openai:
+    baseUrl: $base_url/v1
+    auth: apiKey
+    api: openai-responses
+    apiKey: "!exec $key_command"
+    models:
+EOF
+    for id in "${openai_models[@]}"; do
+      printf '      - id: %s\n        name: %s\n        reasoning: true\n' "$id" "$id"
+    done
+  } >>"$agent/models.yml"
+fi
 cat >"$agent/config.yml" <<EOF
-# Written by scripts/e2e/lib/install-key-file-model-route.sh. The --base-url endpoint is the one
-# model route, and Oh My Pi falls back from a failing provider without a word: with the key command
-# failing, install-model-gateway.sh measured a pane answering from
-# amazon-bedrock/us.anthropic.claude-opus-4-8 on the devbox's instance role, and a Stage 3 retro's
-# scout subagent on Bedrock's openai.gpt-oss-120b. enabledModels holds every session's own model to
-# anthropic, so a pane without the key refuses to start. Subagents and retries choose from every
-# enabled provider instead, so each one a pane can use without the key file is disabled: Bedrock
-# twice (the instance role is its key), Google (Stage 2's provider-key path hands panes
-# GEMINI_API_KEY), and the local servers OMP uses with no key. Every role is the one model. The
-# daemon's boot gate refuses to start without the roles Legion's task agents name.
+# These model families use the same configured gateway. Keep the other built-in
+# providers out of this isolated profile so a missing gateway key cannot route
+# the proof through another provider.
 enabledModels:
   - $model
+EOF
+for id in "${openai_models[@]}"; do printf '  - openai/%s\n' "$id" >>"$agent/config.yml"; done
+cat >>"$agent/config.yml" <<EOF
 disabledProviders:
   - amazon-bedrock
   - bedrock-mantle
