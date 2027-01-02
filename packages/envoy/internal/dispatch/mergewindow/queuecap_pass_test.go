@@ -144,7 +144,8 @@ func TestTheWindowsOrdinaryPatchesWaitForTheHalf(t *testing.T) {
 			with read_repository as (
 				update merge_window_repositories set read_at = $2 where repo = $1 returning repo
 			)
-			update merge_window_queues q set read_at = $2 from read_repository r where q.repo = r.repo`,
+			update merge_bot_queue_reads q set read_at = $2 from read_repository r
+			where q.repo = r.repo and q.read_at = (select max(read_at) from merge_bot_queue_reads where repo = r.repo)`,
 			mergewindowtest.Repo, h.Clock.Now()).RowsAffected(); n != 1 {
 			t.Fatalf("advanced the observation time of %d recorded queues, want one", n)
 		}

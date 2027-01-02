@@ -40,7 +40,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery/distinct"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/cancel"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -58,7 +57,6 @@ type Intake struct {
 	events      *events.Broker
 	windowRepos []string
 	windowCI    CIRecords
-	cancels     []cancel.Entry
 	pushes      ArchitectureImports
 	settings    *SettingsCache
 	attributor  *Attributor
@@ -78,7 +76,7 @@ func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, l
 				return "", nil, false
 			}
 		}
-		return intakeKey(msg, in.windowRepos, in.cancels)
+		return intakeKey(msg, in.windowRepos)
 	}, in.deliver)
 	in.fencedHold = true
 	in.records.watch = &recordWatch{nats: natsClient, pool: pool, tuning: tuning}
@@ -93,7 +91,7 @@ func newPullIntake(tuning *intakeTuning, client *bus.Client, deps IntakeDeps) *I
 	in := &Intake{pool: deps.Pool, events: deps.Broker, attributor: deps.Attributor,
 		projections: deps.Projections, outcomes: deps.Outcomes}
 	in.heldDurable = newHeldDurable(tuning, client, deps.Leases.events, pullConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
-		return intakeKey(msg, nil, nil)
+		return intakeKey(msg, nil)
 	}, in.deliver)
 	in.fencedHold = true
 	in.startAtFirstRetained = true
@@ -288,13 +286,6 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *Deliv
 		return handled, failures
 	}
 	failed(partMergeWindow, in.applyWindow(ctx, envelope, payload, fields))
-	switch {
-	case fencedOut(ctx):
-	case kind == "merge_group" && len(in.cancels) != 0:
-		failed(partMergeGroup, in.recordMergeGroupCancel(ctx, envelope, payload)...)
-	case kind == "workflow" && len(in.cancels) != 0:
-		failed(partMergeGroup, in.recordMergeGroupCancelRun(ctx, payload)...)
-	}
 	return handled, failures
 }
 

@@ -15,14 +15,13 @@ type RequestAnswer struct {
 	Method, PathTemplate string
 	Installation         int64
 	Answer               int
-	AppID                int64
 	Rate                 RateHeaders
 }
 
 type RateHeaders struct {
-	Resource                                               string
-	Limit, Remaining, Used, Reset                          int64
-	HasResource, HasLimit, HasRemaining, HasUsed, HasReset bool
+	Resource                                      string
+	Limit, Remaining, Reset                       int64
+	HasResource, HasLimit, HasRemaining, HasReset bool
 }
 
 var rateResourceName = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -34,7 +33,6 @@ func rateHeadersOf(header http.Header) RateHeaders {
 	}
 	rate.Limit, rate.HasLimit = rateCount(header, "X-RateLimit-Limit")
 	rate.Remaining, rate.HasRemaining = rateCount(header, "X-RateLimit-Remaining")
-	rate.Used, rate.HasUsed = rateCount(header, "X-RateLimit-Used")
 	rate.Reset, rate.HasReset = rateCount(header, "X-RateLimit-Reset")
 	return rate
 }
@@ -72,7 +70,7 @@ func (t requestObserverTransport) RoundTrip(req *http.Request) (*http.Response, 
 		installation = minted.installation
 	}
 	response, err := t.base.RoundTrip(req)
-	answer := RequestAnswer{Method: req.Method, PathTemplate: template, Installation: installation, AppID: t.client.app.ID}
+	answer := RequestAnswer{Method: req.Method, PathTemplate: template, Installation: installation}
 	if response != nil {
 		answer.Answer = response.StatusCode
 		answer.Rate = rateHeadersOf(response.Header)
@@ -140,12 +138,8 @@ func requestEndpoint(route string) (template string, installation int64) {
 			}
 		case strings.HasPrefix(rest, "actions/runs/"):
 			id, suffix, _ := strings.Cut(strings.TrimPrefix(rest, "actions/runs/"), "/")
-			switch {
-			case id == "":
-			case suffix == "":
+			if id != "" && suffix == "" {
 				return repo + "/actions/runs/{id}", 0
-			case suffix == "force-cancel":
-				return repo + "/actions/runs/{id}/force-cancel", 0
 			}
 		case strings.HasPrefix(rest, "git/ref/heads/") && rest != "git/ref/heads/":
 			return repo + "/git/ref/heads/{branch}", 0

@@ -1250,6 +1250,108 @@ func TestMergeBotBuildTesterChosenWithNoClientStartsNoStaging(t *testing.T) {
 	}
 }
 
+func TestReplayTakesTheFirstCauseAfterTheFirstResult(t *testing.T) {
+	t.Parallel()
+	first, later := Cause{Unknown: "the first cause recorded"}, Cause{Unknown: "a later cause"}
+	read, ok := replayResult([]BuildEvent{
+		{Kind: BuildResult, Result: "failed"},
+		{Kind: BuildResult, Result: "failed"},
+		{Kind: BuildEvidence, Cause: &first},
+		{Kind: BuildEvidence, Cause: &later},
+	})
+	if !ok || read.State != BuildFailed || read.Cause == nil || read.Cause.Unknown != first.Unknown {
+		t.Fatalf("replay = %+v (cause %+v), %v; want the first result's failure with the first cause, %q", read, read.Cause, ok, first.Unknown)
+	}
+}
+
+type firstResultJournal struct {
+	*memJournal
+	first []BuildEvent
+}
+
+func (j *firstResultJournal) RecordBuildResult(ctx context.Context, e BuildEvent) (bool, error) {
+	for _, other := range j.first {
+		if err := j.memJournal.AppendBuildEvent(ctx, other); err != nil {
+			return false, err
+		}
+	}
+	j.first = nil
+	return j.memJournal.RecordBuildResult(ctx, e)
+}
+
+// TestAStepWhoseResultCameSecondActsOnTheRunsAcceptedResult: another step records the run's failed
+// result and its cause between this step's read, which found no result, and its own record. The
+// journal keeps the first result alone, and this step ends the staging on that failure rather
+// than running the push again on its own read.
+func TestAStepWhoseResultCameSecondActsOnTheRunsAcceptedResult(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	run := BuildEvent{Repo: r.s.Repo, Staging: r.s.ID, Push: r.push.N, At: r.now}
+	cause := Cause{Unknown: "the cause another step read", UnknownNamesOnlyMembers: true}
+	result, recorded := run, run
+	result.Kind, result.Result, result.TargetReportsDigest = BuildResult, "failed", "digest of another step's reports"
+	recorded.Kind, recorded.Cause = BuildEvidence, &cause
+	r.restart(func(t *BuildTester) {
+		t.Journal = &firstResultJournal{memJournal: r.jr, first: []BuildEvent{result, recorded}}
+	})
+	wantNoResult(t, r.lostRun(jobRun{end: "failed:DeadlineExceeded"}), "ended Failed (DeadlineExceeded)")
+	b, stagings := r.bot()
+	r.stepBot(b)
+	if results := r.jr.kinds(BuildResult); len(results) != 1 || results[0].Result != "failed" {
+		t.Fatalf("results journaled %+v; want the other step's failure alone", results)
+	}
+	if len(stagings.pushes) != 0 || len(stagings.cancels) != 0 || !slices.Equal(stagings.ended, []StagingVerdict{StagingSplits}) {
+		t.Fatalf("pushes %+v, cancels %v, ends %v; want the accepted failure's split and no run again", stagings.pushes, stagings.cancels, stagings.ended)
+	}
+}
+
+type causeLostJournal struct{ *memJournal }
+
+func (causeLostJournal) RecordBuildCause(context.Context, BuildEvent) (Cause, error) {
+	return Cause{}, errors.New("the process stopped before it recorded the cause")
+}
+
+// TestAStepRecordsTheCauseOfAResultWhoseProcessStoppedBeforeTheCause: a process records a run's
+// failed result and stops before it records the cause. A later process replays the result,
+// records the cause, and ends the staging on it.
+func TestAStepRecordsTheCauseOfAResultWhoseProcessStoppedBeforeTheCause(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	r.s.Members = r.s.Members[:1]
+	objects := r.partObjects(1, 3, map[string]string{"//a:a_test": "failed"})
+	objects[BuildFailedObject] = []byte(`{"version":2,"complete":false,"targets_only":true,"oom_kills":{"machine":0,"cgroup":0},` +
+		`"global_names":[],"global_suffixes":[],"global_dirs":[],"packages":[],"targets":[{"label":"//a:a_test","status":"FAILED","inputs":[]}]}`)
+	r.restart(func(t *BuildTester) { t.Journal = causeLostJournal{r.jr} })
+	if read := r.partsRun(map[int]jobRun{1: {objects: objects}}); read.State != BuildFailed {
+		t.Fatalf("state %v (%s), want a failure", read.State, read.Reason)
+	}
+	causes := func() int {
+		n := 0
+		for _, e := range r.jr.kinds(BuildEvidence) {
+			if e.Job == "" && e.Cause != nil {
+				n++
+			}
+		}
+		return n
+	}
+	b, stagings := r.bot()
+	r.s.Pushes = []StagingPush{r.push}
+	if _, err := b.stepTester(context.Background(), r.s, r.push, r.now, &causeCache{}); err == nil {
+		t.Fatal("control: the step whose process stopped before the cause answered no error")
+	}
+	if results := r.jr.kinds(BuildResult); len(results) != 1 || results[0].Result != "failed" || causes() != 0 ||
+		len(stagings.ended)+len(stagings.unknown) != 0 {
+		t.Fatalf("control: results %+v, %d causes, ends %v %v; want the failed result alone", results, causes(), stagings.ended, stagings.unknown)
+	}
+	r.restart(func(t *BuildTester) { t.Journal = r.jr })
+	b, stagings = r.bot()
+	r.stepBot(b)
+	if results := r.jr.kinds(BuildResult); len(results) != 1 || causes() != 1 || len(stagings.ended)+len(stagings.unknown) != 1 || len(stagings.pushes) != 0 {
+		t.Fatalf("after the restart: results %+v, %d causes, ends %v %v, pushes %+v; want the one result's cause recorded and the staging ended on it",
+			results, causes(), stagings.ended, stagings.unknown, stagings.pushes)
+	}
+}
+
 // A bucket that refuses to read an ended run's results gives an error, and the run is read again,
 // until the grace after the last Job's completion, or after its deadline where the manager gives
 // no completion time. From then on the run is lost, with the bucket's error as the reason. A bucket
@@ -1357,7 +1459,7 @@ func TestASlowReadDoesNotLoseTheRunAnotherWorkerMovedOn(t *testing.T) {
 					t.Errorf("the other worker's read: %v", err)
 				}
 				state = read.State
-				if err := other.recordBuildResult(t.Context(), r.s, r.push.N, read.forDecision(), at.Add(StagingInterval), false); err != nil {
+				if _, err := other.recordBuildResult(t.Context(), r.s, r.push.N, read.forDecision(), at.Add(StagingInterval), false); err != nil {
 					t.Errorf("the other worker's record: %v", err)
 				}
 			}}
