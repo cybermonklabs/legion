@@ -13,6 +13,7 @@ import (
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -181,7 +182,15 @@ func boots(t *testing.T, g *rig) []string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return strings.Fields(string(data))
+	return strings.FieldsFunc(string(data), func(r rune) bool { return r == '\n' })
+}
+
+func untilBootedOn(t *testing.T, g *rig, template string) {
+	t.Helper()
+	untilTrue(t, "the latest boot of the actor on its template "+template, func() bool {
+		all := boots(t, g)
+		return len(all) > 0 && strings.HasSuffix(all[len(all)-1], " "+template)
+	})
 }
 
 func untilBoots(t *testing.T, g *rig, want int) {
@@ -323,18 +332,22 @@ func TestAWorkerLossRecordsThePodsEndAndTheStopIsReadAgainWithNoEvent(t *testing
 	}
 }
 
-// The owner places a crash event by Agent Substrate's own clock. An event written at the recorded
-// worker's Started, the time of the write that set the activation running, is of that activation,
-// though it came before the daemon read the answer, and starts its recovery. An event that comes
+// The owner places a crash event by Agent Substrate's own clock. The recorded worker's Started is
+// Agent Substrate's time of the write that set the activation running, not the daemon's clock, which
+// here runs an hour ahead. An event written at that time or later, by Agent Substrate's clock, is of
+// that activation and starts its recovery. An event that comes
 // while the record holds a cold resume is held, since the activation that resume starts is not yet
 // recorded. A node deletion of the recorded node's name and another UID is of another node, and
 // starts no recovery.
 func TestACrashIsPlacedByAgentSubstratesClockAndANodeByItsUID(t *testing.T) {
-	g, owners, _ := newRecoveryRig(t)
+	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.Now = func() time.Time { return time.Now().Add(time.Hour) } })
 	actor := spawnTester(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
 	if worker.Started.IsZero() || worker.NodeUID == "" || worker.Worker == "" || worker.Epoch != 1 {
 		t.Fatalf("the spawn recorded no start, node UID, Worker or epoch for the worker of its activation: %+v", worker)
+	}
+	if worker.Started.After(time.Now()) {
+		t.Fatalf("the worker's Started %v is after Agent Substrate's clock %v: it came from the daemon's clock", worker.Started, time.Now())
 	}
 	if err := g.r.WorkerGone(g.ctx, WorkerLoss{Node: worker.Node, NodeUID: "uid-of-an-earlier-node"}); err != nil {
 		t.Fatal(err)
@@ -352,11 +365,11 @@ func TestACrashIsPlacedByAgentSubstratesClockAndANodeByItsUID(t *testing.T) {
 		t.Fatalf("a held crash event changed the record to %+v", sleep)
 	}
 	owners.put(actor.UID, Sleep{}, func(*Recovery) {})
-	if err := g.r.ActorCrashed(g.ctx, actor.UID, "the activation crashed", worker.Started); err != nil {
+	if err := g.r.ActorCrashed(g.ctx, actor.UID, "the activation crashed", time.Now()); err != nil {
 		t.Fatal(err)
 	}
 	if sleep := owners.sleepOf(actor.UID); sleep.Phase != PhaseConfirming {
-		t.Fatalf("a crash event written at the activation's start recorded %+v, not its recovery", sleep)
+		t.Fatalf("a crash event written after the activation's start by Agent Substrate's clock recorded %+v, not its recovery", sleep)
 	}
 }
 
@@ -578,6 +591,7 @@ func untilRecovered(t *testing.T, g *rig, owners *recoveryOwners, actor Owner, f
 	if got := lifecycleCalls(g, from); !slices.Equal(got, want) {
 		t.Fatalf("the recovery called %q, want %q", got, want)
 	}
+	untilBootedOn(t, g, issueColdTemplate)
 }
 
 func TestASuspendWhoseSaveIsNotConfirmedResumesColdOnTheTwinTemplate(t *testing.T) {
@@ -752,6 +766,100 @@ func TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate(t *testing.T)
 		t.Fatalf("the actor runs on template %q after the wake, not %q", rec.Worker.Template, releasedTemplate)
 	}
 	untilBoots(t, g, 2)
+	if first := boots(t, g)[0]; !strings.HasSuffix(first, " "+issueTemplate) {
+		t.Fatalf("the actor's first boot was %q, not on %s", first, issueTemplate)
+	}
+	untilBootedOn(t, g, releasedTemplate)
+}
+
+// A release leaves a running actor on its template, and the actor's next suspend moves it to the
+// released template, which its next resume boots.
+func TestARunningActorMovesToTheReleasedTemplateAtItsNextSuspend(t *testing.T) {
+	g, owners, _ := newRecoveryRig(t)
+	actor := spawnTester(t, g, owners)
+	g.r.actors.IssueTemplate, g.r.actors.IssueColdTemplate = releasedTemplate, releasedColdTemplate
+	from := len(g.callLog())
+	if err := g.r.MoveReleased(g.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if calls := lifecycleCalls(g, from); len(calls) != 0 {
+		t.Fatalf("the release of a template moved the running actor: %q", calls)
+	}
+	if err := g.r.RecordIssueSleep(g.ctx, testIssue, "t-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := g.r.SleepIssue(g.ctx, testIssue, runtime.SleepOrder{Transition: "t-1"}); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := lifecycleCalls(g, from), []string{"UpdateActor " + releasedTemplate}; !slices.Equal(got, want) {
+		t.Fatalf("the suspend called %q, want %q", got, want)
+	}
+	if link := g.r.links.Link(actor.UID, actor.UID); link != nil {
+		link.Close()
+	}
+	g.mu.Lock()
+	g.launched[actor.UID] = false
+	g.mu.Unlock()
+	if err := g.r.WakeIssue(g.ctx, testIssue); err != nil {
+		t.Fatal(err)
+	}
+	untilBoots(t, g, 2)
+	untilBootedOn(t, g, releasedTemplate)
+}
+
+// A dead agent is gone, and its next generation starts, only once PID 1 itself reports that the old
+// process exited: while PID 1 holds that report the owner finds the agent alive and sends its
+// launcher nothing, and the next start stops no generation. The launcher refuses a start while a
+// generation runs, so one process of the role runs at a time.
+func TestADeadAgentIsGoneOnlyOnPIDOnesOwnExitReport(t *testing.T) {
+	g, owners, _ := newRecoveryRig(t)
+	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	spawned := owners.recoveryOf(g.owner(testIssue).UID)
+	if spawned.Worker.Activation == "" {
+		t.Fatalf("the spawn recorded no activation: %+v", spawned)
+	}
+	token := loc.Claim
+	report := make(chan struct{})
+	g.mu.Lock()
+	kill, from := g.kills[token], len(g.commands[token])
+	g.mu.Unlock()
+	if kill == nil {
+		t.Fatalf("the rig holds no role launcher of %s", token)
+	}
+	kill(report)
+	for range 5 {
+		if obs, err := g.r.Probe(g.ctx, loc); err != nil || obs.Kind != runtime.Alive {
+			t.Fatalf("the probe while PID 1 holds the exit report = %+v, %v, want alive", obs, err)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	sent := func() []shimwire.Frame {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		return slices.Clone(g.commands[token][from:])
+	}
+	if frames := sent(); len(frames) != 0 {
+		t.Fatalf("the owner sent the launcher of the dead agent %+v before PID 1 reported its exit", frames)
+	}
+	close(report)
+	untilTrue(t, "the agent gone after PID 1's report", func() bool {
+		obs, err := g.r.Probe(g.ctx, loc)
+		return err == nil && obs.Kind == runtime.Gone
+	})
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 2)); err != nil {
+		t.Fatal(err)
+	}
+	for _, frame := range sent() {
+		if _, stop := frame.(shimwire.LauncherStop); stop {
+			t.Fatalf("the owner stopped a generation after PID 1 reported the exit: %+v", sent())
+		}
+	}
+	if _, started := g.launcherStart(token, 2); !started {
+		t.Fatal("generation 2 did not start after PID 1 reported the exit of generation 1")
+	}
 }
 
 // A crash event written a moment before the recorded activation's start, or with no time, names

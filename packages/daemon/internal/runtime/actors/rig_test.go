@@ -176,6 +176,7 @@ type rig struct {
 	endChildren      map[string][]string
 	keepChildren     bool
 	holdSuspend      chan struct{}
+	kills            map[claim.Token]func(report <-chan struct{})
 	suspendDeadlines []time.Time
 }
 
@@ -288,10 +289,13 @@ func (c spyClient) DeleteActor(ctx context.Context, ref substrate.Ref) error {
 func newRig(t *testing.T, opts ...func(*Options)) *rig {
 	t.Helper()
 	boots := filepath.Join(t.TempDir(), "boots")
-	booting := atefake.Template{Command: []string{"sh", "-c", `echo "$$" >> '` + boots + `'; exec sleep 3600`}, ExternalVolume: true}
+	booting := func(template string) atefake.Template {
+		return atefake.Template{Command: []string{"sh", "-c", `echo "$$ ` + template + `" >> '` + boots + `'; exec sleep 3600`}, ExternalVolume: true}
+	}
 	ate, err := atefake.New(atefake.Config{StateDir: t.TempDir(), Templates: map[string]atefake.Template{
-		issueTemplate: booting, issueColdTemplate: booting, releasedTemplate: booting, releasedColdTemplate: booting,
-		controllerTemplate: {Command: []string{"sleep", "3600"}, ExternalVolume: true},
+		issueTemplate: booting(issueTemplate), issueColdTemplate: booting(issueColdTemplate), releasedTemplate: booting(releasedTemplate),
+		releasedColdTemplate: booting(releasedColdTemplate),
+		controllerTemplate:   {Command: []string{"sleep", "3600"}, ExternalVolume: true},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -318,6 +322,7 @@ func newRig(t *testing.T, opts ...func(*Options)) *rig {
 		holds: map[string]shimwire.LauncherSavedListResult{}, workspace: map[string]shimwire.WorkspaceWorkResult{},
 		drains: map[string][]string{}, deleted: map[string]bool{}, rolesUp: map[string]chan struct{}{},
 		boots: boots, pid1: map[string]*shimwire.Writer{}, holdRevert: map[string]chan struct{}{}, endChildren: map[string][]string{},
+		kills: map[claim.Token]func(report <-chan struct{}){},
 	}
 	g.owners.addIssue(testIssue, testTree)
 	g.owners.addIssue(otherIssue, "LEGION-209")
@@ -472,10 +477,23 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 		g.t.Errorf("the role hello of %s in %s was refused: %s", slot, actor.Name, refusal)
 		return
 	}
+	writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
+	var runMu sync.Mutex
+	var running uint64
+	g.mu.Lock()
+	g.kills[claimToken] = func(report <-chan struct{}) {
+		runMu.Lock()
+		ended := running
+		running = 0
+		runMu.Unlock()
+		go func() {
+			<-report
+			_ = writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: ended, Code: 1, ScopeEnded: true}})
+		}()
+	}
+	g.mu.Unlock()
 	go func() {
-		writer, reader := shimwire.NewWriter(conn), shimwire.NewReader(conn)
 		_ = writer.WriteFrame(shimwire.LauncherState{})
-		var running uint64
 		for {
 			line, err := reader.ReadLine()
 			if err != nil {
@@ -495,7 +513,9 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 					_ = writer.WriteFrame(shimwire.LauncherStartResult{ID: start.ID, Error: "the agent program did not start"})
 					continue
 				}
+				runMu.Lock()
 				answers := answerGeneration(frame, &running)
+				runMu.Unlock()
 				g.mu.Lock()
 				hold := g.holdStop
 				g.mu.Unlock()
