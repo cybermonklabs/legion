@@ -22,7 +22,7 @@ export interface RowDismiss {
 
 export const RowDismissContext = createContext<RowDismiss | undefined>(undefined);
 
-const HEAD_LINE = `inline-flex shrink-0 ${CARD_HEAD_HEIGHT}`;
+const HEAD_LINE = `inline-flex shrink-0 items-center ${CARD_HEAD_HEIGHT}`;
 const ROW_LINE = "inline-flex min-h-11 items-center md:min-h-8";
 const ROW_LINE_AT_HAND = `${ROW_LINE} opacity-0 group-focus-within:opacity-100 group-hover:opacity-100 [@media(hover:none)]:opacity-100 any-pointer-coarse:opacity-100`;
 
