@@ -35,8 +35,6 @@ var EveryIssueReadPartForTest = everyIssueReadPart
 
 var GoneNodeUnderIssueQueryForTest = goneNodeUnderIssueQuery
 
-const HandoffRequestLimitForTest = handoffRequestLimit
-
 var IndexedCheckBlockForTest = indexedCheckBlock
 
 type IssueCloseRefusalBodyForTest = issueCloseRefusalBody
@@ -50,10 +48,6 @@ type IssueDecisionsForTest = issueDecisions
 type IssueDesignGatesForTest = issueDesignGates
 
 type IssueProposedForTest = issueProposed
-
-type IssueRoleHolderForTest = issueRoleHolder
-
-type IssueRoleHoldersForTest = issueRoleHolders
 
 type LensFindingForTest = lensFinding
 
@@ -95,8 +89,6 @@ type ProposedNodeForTest = proposedNode
 const ReferencesClosureBoundForTest = referencesClosureBound
 
 type RiskWrittenForTest = riskWritten
-
-type RunReportReturnInputForTest = runReportReturnInput
 
 func StateTargetAddressForTest(v *stateTarget) string { return v.address }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 )
@@ -30,13 +31,13 @@ func TestV2RoleHoldersPublicationOfTheStoredSetWritesNothing(t *testing.T) {
 	if again.Code != http.StatusOK {
 		t.Fatalf("the stored set again, in another order: %d %s, want 200 with the set", again.Code, again.Body.String())
 	}
-	if answer := apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, again); !testserver.SameRoleHolderAnswer(answer, stored) {
+	if answer := apitest.DecodeBody[plans.IssueRoleHoldersForTest](t, again); !testserver.SameRoleHolderAnswer(answer, stored) {
 		t.Fatalf("the stored set again answered %+v, want the set as it was stored, %+v", answer, stored)
 	}
 
 	moved := tour.PublishRoleHolders(t, issue, []issues.IssueRoleHolderForTest{testserver.TourHolders[0], {Role: "tester", Session: "ses-tour-tester-2"}})
-	kept := issues.IssueRoleHoldersForTest{Issue: stored.Issue, Holders: stored.Holders[:1]}
-	if len(moved.Holders) != 2 || !testserver.SameRoleHolderAnswer(issues.IssueRoleHoldersForTest{Issue: moved.Issue, Holders: moved.Holders[:1]}, kept) ||
+	kept := plans.IssueRoleHoldersForTest{Issue: stored.Issue, Holders: stored.Holders[:1]}
+	if len(moved.Holders) != 2 || !testserver.SameRoleHolderAnswer(plans.IssueRoleHoldersForTest{Issue: moved.Issue, Holders: moved.Holders[:1]}, kept) ||
 		moved.Holders[1].Session != "ses-tour-tester-2" || !moved.Holders[1].RecordedAt.After(stored.Holders[1].RecordedAt) {
 		t.Fatalf("the tester moved to another session answered %+v, want the implementer kept as stored (%+v) and the tester's new session recorded anew",
 			moved.Holders, stored.Holders[0])
@@ -67,7 +68,7 @@ func TestV2RoleHoldersPublicationOfAStoredSetWithPlanRolesWritesNothing(t *testi
 	if again.Code != http.StatusOK {
 		t.Fatalf("the stored set again, in another order: %d %s, want 200 with the set", again.Code, again.Body.String())
 	}
-	if answer := apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, again); !testserver.SameRoleHolderAnswer(answer, stored) {
+	if answer := apitest.DecodeBody[plans.IssueRoleHoldersForTest](t, again); !testserver.SameRoleHolderAnswer(answer, stored) {
 		t.Fatalf("the stored set again answered %+v, want the set as it was stored, %+v", answer, stored)
 	}
 }

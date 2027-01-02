@@ -75,6 +75,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/issues/issuekit",
         "//packages/envoy/internal/dispatch/api/issues/lists",
+        "//packages/envoy/internal/dispatch/api/issues/plans",
         "//packages/envoy/internal/dispatch/api/legion",
         "//packages/envoy/internal/dispatch/api/platform",
         "//packages/envoy/internal/dispatch/api/search",
@@ -188,7 +189,7 @@ go_control_test(
 go_control_test(
     name = "control_composed_workflows_drop_removal_notice",
     driver = "//scripts:e2e/composed-workflows.sh",
-    library = "//packages/envoy/internal/dispatch/api/issues",
+    library = "//packages/envoy/internal/dispatch/api/issues/plans",
     patch = "//scripts:e2e/controls/composed-workflows/drop-removal-notice.patch",
 )
 

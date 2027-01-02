@@ -18,7 +18,7 @@ DATABASE_URL=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 ```
 
 Runs on any Linux host with `go`, `bun`, `curl`, `psql`, `openssl` and `python3` (for [`lib/loopback-dsn.py`](./lib/loopback-dsn.md#libloopback-dsnpy) and [`lib/held-port.py`](./lib/held-port.md#libheld-portpy)) — no Docker.
-It proves the check states settler (`packages/envoy/internal/dispatch/api/delivery/check_states.go`) and a `test` handoff (`recordHandoff` in `api/issues/handoffs.go`) on the wire:
+It proves the check states settler (`packages/envoy/internal/dispatch/api/delivery/check_states.go`) and a `test` handoff (`recordHandoff` in `api/issues/plans/handoffs.go`) on the wire:
 the real `envoy-dispatch` computes the state of each `before_merge` check of an issue at each head of its pull request, appends one `check.state_changed` event for each change of a state or of its result references, in the transaction that stores the state in `check_states` with that event's seq (`event_seq`), and deletes the marks of `check_states_owed` it settled in the settle's last transaction, and the run reads each event's envelope on the run's own NATS, where the Legion daemon reads it.
 
 Each item below names an input and its default, then what it means.

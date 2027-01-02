@@ -20,8 +20,6 @@ type EntryJSONFieldsForTest struct {
 
 type HandoffBodyForTest = handoffBody
 
-type HandoffV2ForTest = handoffV2
-
 var IssueBlocksStatementAtCutForTest = issueBlocksStatementAtCut
 
 var IssueBlocksStatementForTest = issueBlocksSelect(`issue_links where target_key = $1 and kind = 'blocked_by'`)
@@ -84,8 +82,6 @@ func NewIssueTreeTextSourceForTest(f IssueTreeTextSourceFieldsForTest) *IssueTre
 type IssueTreeQueryForTest = IssueTreeQuery
 
 var LayoutIssueMapForTest = layoutIssueMap
-
-const MaxRoleHolderSessionBytesForTest = maxRoleHolderSessionBytes
 
 func NewIssueMapCardForTest(f IssueMapCardFieldsForTest) *issueMapCard {
 	return &issueMapCard{issueMapHead: f.IssueMapHead}

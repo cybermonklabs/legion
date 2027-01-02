@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/plans"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -60,7 +61,7 @@ func (a collaboratorsAnswer) sessionIDs() []string {
 	return ids
 }
 
-func roleRecordedAt(t *testing.T, stored issues.IssueRoleHoldersForTest, role string) time.Time {
+func roleRecordedAt(t *testing.T, stored plans.IssueRoleHoldersForTest, role string) time.Time {
 	t.Helper()
 	for _, holder := range stored.Holders {
 		if holder.Role == role {
@@ -550,7 +551,7 @@ func TestIssueCollaboratorsFoldsLoginsAndSortsSessions(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("publish architect ses-b on %s: status=%d body=%s", key, response.Code, response.Body.String())
 		}
-		atB := roleRecordedAt(t, apitest.DecodeBody[issues.IssueRoleHoldersForTest](t, response), "architect")
+		atB := roleRecordedAt(t, apitest.DecodeBody[plans.IssueRoleHoldersForTest](t, response), "architect")
 		if atB.Before(released) {
 			t.Fatalf("ses-b's pair is recorded at %s, before the lock it waited for was released at %s",
 				apiform.Timestamp(atB), apiform.Timestamp(released))
