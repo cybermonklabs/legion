@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
@@ -147,9 +148,10 @@ func TestAPageHearsAnEditsOwnUpdateBeforeTheRoomsRecord(t *testing.T) {
 					}
 				}
 			}
-			if _, err := service.ApplyOps(context.Background(), artifactID, []model.EditOp{{Op: "delete", Block: gone}}, unseenAgent, nil); err != nil {
-				t.Fatalf("delete the paragraph: %v", err)
-			}
+			joined(t, service, func(ctx context.Context, _ pgx.Tx) error {
+				_, err := service.ApplyOps(ctx, artifactID, []model.EditOp{{Op: "delete", Block: gone}}, unseenAgent, nil)
+				return err
+			})
 			if err := page.AwaitText(t, peerMarkdown, "Keep this.\n"); err != nil {
 				t.Fatal(err)
 			}
@@ -196,9 +198,10 @@ func TestAPageOnAnotherProcessHearsTheStoredRowsBeforeTheRoomsRecord(t *testing.
 		{Op: "delete", Block: gone},
 		{Op: "insert", After: kept, Markdown: "The second new paragraph.\n"},
 	} {
-		if _, err := pair.taskA.ApplyOps(context.Background(), pair.artifactID, []model.EditOp{op}, unseenAgent, nil); err != nil {
-			t.Fatalf("%s on task A: %v", op.Op, err)
-		}
+		joined(t, pair.taskA, func(ctx context.Context, _ pgx.Tx) error {
+			_, err := pair.taskA.ApplyOps(ctx, pair.artifactID, []model.EditOp{op}, unseenAgent, nil)
+			return err
+		})
 	}
 	room := pair.taskB.srv.GetDoc(pair.artifactID)
 	if outcome, err := pair.taskB.catchUpRoom(context.Background(), pair.database.Pool, pair.artifactID, room); err != nil || outcome != catchUpApplied {
