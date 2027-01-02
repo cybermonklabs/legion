@@ -21,11 +21,13 @@ import (
 // Config is what a Session is started with.
 //
 // Session is the session's id, and ClientInstanceID names this process of it: a new one for each start of the
-// program. PreviousSession is the session that this one replaces in the same process, or empty. Roles are the
-// roles that the host wants from the start. Presence is what the session's heartbeat says of it. The session
-// sets the two ids. It is called for each heartbeat and returns at once: while it does not, no heartbeat goes
-// out. Clock and Log are clock.Real and slog.Default where they are nil. Mail is what the host has stored of the
-// session's own mail, and Host is a SessionMailHost then. Where it is nil, the session takes no mail of its own.
+// program, or one that the host stores for the session and gives at every start, so that the next start after a
+// crash has the session's roles at once. Two processes that run at the same time need two. PreviousSession is the
+// session that this one replaces in the same process, or empty. Roles are the roles that the host wants from the
+// start. Presence is what the session's heartbeat says of it. The session sets the two ids. It is called for each
+// heartbeat and returns at once: while it does not, no heartbeat goes out. Clock and Log are clock.Real and
+// slog.Default where they are nil. Mail is what the host has stored of the session's own mail, and Host is a
+// SessionMailHost then. Where it is nil, the session takes no mail of its own.
 //
 // NewerWanted is for a program of which one process at a time does the work under the session: each heartbeat
 // then asks whether a newer process of the session runs, and NewerCopy says it. ClientInstanceID is a UUID of

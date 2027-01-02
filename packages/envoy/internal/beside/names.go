@@ -21,11 +21,13 @@ import (
 const namesKept = 7 * 24 * time.Hour
 
 type names struct {
-	file string
-	log  *slog.Logger
+	file    string
+	log     *slog.Logger
+	durable bool
 
 	mu    sync.Mutex
 	known map[string]string
+	torn  bool
 }
 
 type named struct {
@@ -68,11 +70,12 @@ func openNames(file string, log *slog.Logger) *names {
 	}
 	if err != nil {
 		log.Error("the old names of messages stay in the file", "error", err)
+		n.torn = true
 	}
 	return n
 }
 
-func (n *names) id(e listenerwire.Envelope, own string) string {
+func (n *names) id(e listenerwire.Envelope, own string) (string, error) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	mine, id := namesOf(e), own
@@ -84,24 +87,42 @@ func (n *names) id(e listenerwire.Envelope, own string) string {
 	}
 	mine = slices.DeleteFunc(mine, func(name string) bool { return n.known[name] != "" })
 	if len(mine) == 0 {
-		return id
+		return id, nil
 	}
 	for _, name := range mine {
 		n.known[name] = id
 	}
 	if n.file == "" {
-		return id
+		return id, nil
 	}
-	if err := n.write(named{At: time.Now().UTC(), ID: id, Names: mine}); err != nil {
+	err := n.write(named{At: time.Now().UTC(), ID: id, Names: mine})
+	if err != nil {
 		n.log.Error("the names of a message are not on the disk; after a restart a second copy of it can show", "message", id, "error", err)
 	}
-	return id
+	if err != nil && n.durable {
+		for _, name := range mine {
+			delete(n.known, name)
+		}
+	}
+	return id, err
 }
 
 func (n *names) write(one named) error {
 	line, err := json.Marshal(one)
 	if err != nil {
 		return err
+	}
+	if n.torn {
+		line = append([]byte("\n"), line...)
+	}
+	err = n.append(append(line, '\n'), one.ID)
+	n.torn = err != nil
+	return err
+}
+
+func (n *names) append(line []byte, id string) error {
+	if n.durable {
+		return appendDurably(n.file, line)
 	}
 	if err := os.MkdirAll(filepath.Dir(n.file), 0o700); err != nil {
 		return err
@@ -110,10 +131,10 @@ func (n *names) write(one named) error {
 	if err != nil {
 		return err
 	}
-	_, err = file.Write(append(line, '\n'))
+	_, err = file.Write(line)
 	go func() {
 		if err := errors.Join(file.Sync(), file.Close()); err != nil {
-			n.log.Error("a crash of the machine can lose what is known of a message", "message", one.ID, "error", err)
+			n.log.Error("a crash of the machine can lose what is known of a message", "message", id, "error", err)
 		}
 	}()
 	return err
