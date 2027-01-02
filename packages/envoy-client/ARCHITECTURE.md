@@ -391,6 +391,7 @@ Each host supplies the session identity, working directory and shell environment
   The number goes out once a message has waited 10 seconds, again when it changes, as 0 when no message waits, and once at each start.
   An end sends nothing: Dispatch shows the number only while the session is live, and keeps the last report until the session's next start reports the present value.
   So at a stop or a leave the host ends the reporter before it lets any wait go, or the waits it lets go would send a smaller number.
+  Oh My Pi can change the session's id before it tells the plugin, as when another process takes the session's file; the reporter of the id it left then sends nothing.
   A host that can open one session twice takes its reporters from `heldMessagesOfSessions`: the later one of a session sends its first report only once the earlier one's last request is answered, so Dispatch keeps the newer value.
   No delivery waits for that report, and a Dispatch without the route (404, 405 or `API_ROUTE_ENDED`) or one that refuses the session with 403 hears nothing more until the next start.
 
