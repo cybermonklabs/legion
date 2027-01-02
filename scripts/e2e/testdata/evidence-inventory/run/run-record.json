@@ -4,7 +4,7 @@
   "agent_infra_commit": "unknown"
  },
  "test_run": {
-  "commit": "cccccccccccccccccccccccccccccccccccccccc",
+  "commit": "617db7a92a6e37597222da0f251469517f7f6098",
   "labels": [
    "//packages/daemon/internal/daemon:daemon_test_shard_1",
    "//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1"
@@ -12,7 +12,7 @@
   "flags": [
    "--config=ci",
    "--nocache_test_results",
-   "--build_metadata=COMMIT_SHA=cccccccccccccccccccccccccccccccccccccccc",
+   "--build_metadata=COMMIT_SHA=617db7a92a6e37597222da0f251469517f7f6098",
    "--build_event_json_file=/work/out/ordinary/bep.json",
    "--nobuild_event_json_file_path_conversion"
   ],
