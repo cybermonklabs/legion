@@ -100,8 +100,8 @@ func writtenFeeds(t *testing.T, rig *roleRig, project string, since int64) []int
 // Dispatch. A session that cannot read the project, since it is private and lists no one but its
 // owner, then claims the role, and receives exactly those three feeds, once each, in the order of the
 // writes, each naming its write. The live controller of another project, whose controller record a
-// daemon published too, receives none. So it is whether the writes record their recipients, and
-// each feed with them, or leave both to the outbox.
+// daemon published too, receives none. So it is whether the writes record their recipients or leave
+// them to the outbox: a feed records the role's row either way.
 //
 // Negative controls: skip a controller feed's route while the role is vacant (eventRoleForward), and
 // the first feed is published to no one before the holder claims; take issue.closed out of the WHEN
@@ -177,11 +177,8 @@ func requirePersonsFeedsReachTheNextController(t *testing.T, recording bool) {
 	}
 
 	recorded := storetest.ReadRecipientRows(t, rig.database, feeds)
+	want := []storetest.RecipientRow{{Kind: model.RecipientKindRole, Addressee: feedRole, Reason: model.RecipientReasonController, Place: 1, AtCommit: true}}
 	for _, id := range feeds {
-		var want []storetest.RecipientRow
-		if recording {
-			want = []storetest.RecipientRow{{Kind: model.RecipientKindRole, Addressee: feedRole, Reason: model.RecipientReasonController, Place: 1, AtCommit: true}}
-		}
 		if !slices.Equal(recorded[id], want) {
 			t.Fatalf("the write of feed %d recorded the rows %+v, want %+v", id, recorded[id], want)
 		}
