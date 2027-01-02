@@ -398,13 +398,6 @@ func (s *Server) editCommentAs(w http.ResponseWriter, r *http.Request, actor mod
 		return
 	}
 	if match != nil {
-		if err := ledger.Queue(func(b *store.WriteBatch) error {
-			refs.QueueEditions(b)
-			return nil
-		}); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
 		var written commentBodyV2
 		if err := ledger.CommitReading(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 			var err error

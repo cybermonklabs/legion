@@ -38,17 +38,9 @@ func WordsRevision(ctx context.Context, q store.Queryer, kind ItemKind, itemID s
 	return revision, nil
 }
 
-// QueueEditions queues the fill of text_editions from the writes queued before it. Its triggers wait for the commit, so a
-// read of an item's parts or of their revision in the transaction that wrote them finds those from before without it.
-func QueueEditions(b *store.WriteBatch) {
-	b.Queue("fill text_editions before the commit", `set constraints text_editions_follow immediate`)
-	b.Queue("leave text_editions to the commit again", `set constraints text_editions_follow deferred`)
-}
-
 // QueueWordsRevision queues the read of WordsRevision into revision, which holds what the writes
 // queued before it leave once the batch has run.
 func QueueWordsRevision(b *store.WriteBatch, kind ItemKind, itemID string, revision *string) {
-	QueueEditions(b)
 	b.Queue(fmt.Sprintf("read the revision of the words of %s %s", kind, itemID),
 		`select `+WordsRevisionSQL(kind, "$1::uuid"), itemID).QueryRow(func(row pgx.Row) error { return row.Scan(revision) })
 }

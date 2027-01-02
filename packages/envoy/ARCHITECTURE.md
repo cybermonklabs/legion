@@ -1175,11 +1175,12 @@ The six share one module, which pins their dependency versions, and one image; t
 
 - `text_editions` holds each wording of a comment or a question once, with the edition that it was and the parts of that edition.
   Every answer reads the parts and the earlier words of comments and questions there (`refs/part_reads.go`), and none falls back to an older table.
-  A save still writes the seven tables that held them before (`comment_blocks`, `comment_block_state`, `comment_block_texts`, the same three of `ask_`, and `post_body_history`), because a build before this one reads them, and `text_editions` is to replace all seven.
+  A save writes its edition there itself, and triggers on `text_editions` write the seven tables that held them before (`comment_blocks`, `comment_block_state`, `comment_block_texts`, the same three of `ask_`, and `post_body_history`), because a build before this one reads them.
+  `text_editions` is to replace all seven.
   The nearest of them, `post_body_history`, cannot take the other wordings, because it has no column for a question, and a build before this one shows each of its rows as a correction of a comment.
   A part is a pair of places in the words, or a field of a question, so no text of a part is stored twice.
-  Triggers on the old tables make the rows of a text right at the commit, by reading the whole text again (`text_editions_follow`), so the order of the writes in a transaction does not matter.
-  A transaction that reads the parts or the revision of a text it has just written fills the rows first (`refs.QueueEditions`), because those triggers wait for the commit.
+  A build before this one saves to the old tables alone.
+  Triggers on those make the rows of a text right at the commit, by reading the whole text again (`text_editions_follow`), so the order of the writes in a transaction does not matter.
   They do so once for each text of a commit, whatever comes of it, because the save holds the lock of its issue meanwhile and writes a row for each part.
   Only a commit of more than 80 texts can read one of them twice.
   All texts of one commit together get half a second, whatever their number, and each further one is only left to the copy's job.
