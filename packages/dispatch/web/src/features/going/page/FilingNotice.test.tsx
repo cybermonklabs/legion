@@ -371,6 +371,24 @@ const filedNothing = changeRun({
   words: WORDS,
 });
 
+test("a notice that filed nothing takes Tab at Try again and then Hide this notice, and Enter on Hide this notice takes the notice away and forgets the filing", async () => {
+  show(filedNothing);
+  await notice();
+  const user = userEvent.setup();
+  const order: (string | undefined)[] = [];
+  for (let step = 0; step < 2; step += 1) {
+    await user.tab();
+    const focused = document.activeElement;
+    order.push(focused?.getAttribute("aria-label") ?? focused?.textContent?.trim());
+  }
+  expect(order).toEqual(["Try again", "Hide this notice"]);
+  await user.keyboard("{Enter}");
+  await waitFor(() => {
+    expect(screen.queryByTestId("going-filing")).toBeNull();
+  });
+  expect(keptFiling()).toBeUndefined();
+});
+
 test("a Try again whose answer is lost says the issue may have been made, and the next Try again sends the same key", async () => {
   let answers = 0;
   let release: () => void = () => undefined;
