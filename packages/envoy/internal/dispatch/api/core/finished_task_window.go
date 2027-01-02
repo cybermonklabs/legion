@@ -95,6 +95,7 @@ var finishedTaskWindowSQL = `
 					and not s.cancelled and split_part(s.issue_key, '-', 1) = $1
 				` + finishedTaskNativeLaunch + `
 				where a.issue_key = i.key and split_part(a.issue_key, '-', 1) = $1
+					and a.issue_key <> ($1 || '-200')
 					and ` + finishedTaskNativeSight + `
 				union all
 				select o.task, i.closed_at
