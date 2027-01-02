@@ -3,7 +3,10 @@ package pmdoc
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"fmt"
+	"runtime"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -20,7 +23,7 @@ func TestAReadingRecordIsTheReadingOfItsTextAlone(t *testing.T) {
 			continue
 		}
 		stored, held := read.Layout.ReadingRecord(read.Markdown)
-		if want := read.Layout.reading.Known() && len(doc.Children) > 1 && !footnoted(doc); held != want {
+		if want := read.Layout.reading.Known() && !definesALabelTwice(doc); held != want {
 			t.Errorf("%s: the layout has a reading to store: %t, want %t", corpus.name, held, want)
 		}
 		if !held {
@@ -47,13 +50,52 @@ func TestAReadingRecordIsTheReadingOfItsTextAlone(t *testing.T) {
 	}
 }
 
-func footnoted(doc *Node) bool {
-	found := false
+func definesALabelTwice(doc *Node) bool {
+	keys, twice := map[string]bool{}, false
 	Walk(doc, func(node *Node) bool {
-		found = node.Type == "footnote_reference" || node.Type == "footnote_definition"
-		return !found
+		if node.Type == "footnote_definition" {
+			key := FootnoteLabelKey(attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Value())
+			twice, keys[key] = twice || keys[key], true
+		}
+		return !twice
 	})
-	return found
+	return twice
+}
+
+//nolint:paralleltest // it reads what the whole process allocates, which a parallel test would add to.
+func TestAWholeReadingOfAMisreadTextHoldsNoReasonForEachBlock(t *testing.T) {
+	const address, long = "https://a.example/page", 50_000
+	allocated := func(paragraphs int) int {
+		doc := &Node{Type: "doc"}
+		add := func(text string, marks ...Mark) {
+			doc.Children = append(doc.Children, &Node{Type: "paragraph", Attrs: Attrs{BlockID: Some(fmt.Sprintf("b-%d", len(doc.Children)))}, Children: []*Node{{Type: "text", Text: text, Marks: marks}}})
+		}
+		add(address + strings.Repeat(" word", long/len(" word")))
+		for range 8 {
+			add(address)
+		}
+		for range paragraphs {
+			add("Word.")
+		}
+		struck := Mark{Type: "strike_through"}
+		add("x", struck, struck)
+		add("End.")
+		markdown, err := Render(doc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		reading := ReadWhole(doc, markdown)
+		runtime.ReadMemStats(&after)
+		if reading.Known() {
+			t.Fatal("the text reads back as the document, want it misread")
+		}
+		return int(after.TotalAlloc - before.TotalAlloc)
+	}
+	if once, twice := allocated(1000), allocated(2000); twice-once > 1000*long/5 {
+		t.Errorf("a reading of a misread text with 1000 short paragraphs allocates %d bytes, and one with 2000 %d, want less than a fifth of the long paragraph more for each", once, twice)
+	}
 }
 
 func TestAReadingRecordPastTheReadersLimitsSaysNothing(t *testing.T) {
