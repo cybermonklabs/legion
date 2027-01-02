@@ -267,6 +267,10 @@ type RowSecurityParent struct {
 //
 // LockOrder is the table's place in the order in which one write takes the rows of several tables. The tables without
 // one come after the rest, by name.
+//
+// Leaving names the migration from which on the key fill and the propagations pass the table by, because a later release
+// drops it. Its own triggers, rights and policies stay until then, because a server of the release before still writes rows
+// into it.
 type RowSecurityTable struct {
 	GeneratorMarks
 
@@ -333,6 +337,7 @@ type RowSecurityTable struct {
 	OrdersRestamp                   bool
 	MeetsInOneRow                   string
 	LockOrder                       int
+	Leaving                         string
 }
 
 // Keyed says whether the table's class requires a project or owner key on each row.
