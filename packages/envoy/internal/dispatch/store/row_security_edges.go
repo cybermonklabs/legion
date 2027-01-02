@@ -132,15 +132,30 @@ var wordQuestionSources = from{
 	rowOf("projects", `p.key = t.project`),
 }
 
-func windowOwnerOf(column string) from {
-	item := fmt.Sprintf("split_part(split_part(t.%s, '#', 1), '/', 2)", column)
-	return from{
-		rowOf("issues", "t.kind = 'issue' and p.key = t."+column),
-		rowOf("artifacts", fmt.Sprintf("t.kind = 'document_block' and p.id::text = split_part(t.%s, '#', 1)", column)),
-		rowOf("comments", "t.kind = 'comment_block' and p.id::text = "+item),
-		rowOf("messages", "t.kind = 'message_block' and p.id::text = "+item),
-		lateRowOf("asks", "t.kind = 'ask_part' and p.id::text = "+item),
+var windowItems = []struct {
+	kind, table    string
+	ofPost, isLate bool
+}{
+	{kind: "document_block", table: "artifacts"},
+	{kind: "comment_block", table: "comments", ofPost: true},
+	{kind: "message_block", table: "messages", ofPost: true},
+	{kind: "ask_part", table: "asks", ofPost: true, isLate: true},
+}
+
+func windowItemID(owner string, ofPost bool) string {
+	if ofPost {
+		return "split_part(" + owner + ", '/', 2)"
 	}
+	return owner
+}
+
+func windowOwnerOf(column string) from {
+	owners := from{rowOf("issues", "t.kind = 'issue' and p.key = t."+column)}
+	for _, item := range windowItems {
+		id := windowItemID(fmt.Sprintf("split_part(t.%s, '#', 1)", column), item.ofPost)
+		owners = append(owners, RowSecurityParent{Table: item.table, On: fmt.Sprintf("t.kind = '%s' and p.id::text = %s", item.kind, id), Late: item.isLate})
+	}
+	return owners
 }
 
 type lateItems struct {

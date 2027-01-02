@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The windows of an item that wait for their vectors are read for a caller who sees the item.
+time: 2027-01-02T04:50:00Z
+custom:
+  Issue: INFRA-10019

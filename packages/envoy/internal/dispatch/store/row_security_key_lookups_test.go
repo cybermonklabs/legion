@@ -402,3 +402,57 @@ func TestOnlyARequestAndTheOwnerRunTheKeyLookupFunctions(t *testing.T) {
 		}
 	}
 }
+
+// TestTheQueueGivesARequestTheWindowsOfTheItemsThatItSees holds embedding_queue_windows, for each kind of window, to the
+// policy of the table that keeps the item.
+func TestTheQueueGivesARequestTheWindowsOfTheItemsThatItSees(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	seedContentProjects(t, database)
+	for _, window := range []struct {
+		kind, prefix string
+		items        keyLookupCase
+	}{
+		{"ask_part", "ask/", keyLookupCase{table: "asks", insert: `insert into asks (issue_key, author, question)
+			select 'KEYCASE-1', '{"kind":"user","id":"carol"}', $1::text || $2::text from generate_series(1, $3::int)`}},
+		{"comment_block", "comment/", keyLookupCase{table: "comments", insert: `insert into comments (issue_key, author, body)
+			select 'KEYCASE-1', '{"kind":"user","id":"carol"}', $1::text || $2::text from generate_series(1, $3::int)`}},
+		{"document_block", "", keyLookupCase{table: "artifacts", insert: `insert into artifacts (slug, name, kind, created_by, project_key)
+			select $1::text || $2::text, $2::text, 'doc', '{"kind":"user","id":"carol"}', 'SEEDA' from generate_series(1, $3::int)`}},
+		{"message_block", "message/", keyLookupCase{table: "messages", held: []string{"copied"}, insert: `insert into messages (issue_key, author, body)
+			select 'KEYCASE-1', '{"kind":"user","id":"carol"}', $1::text || $2::text from generate_series(1, $3::int)`}},
+	} {
+		t.Run(window.kind, func(t *testing.T) {
+			window.items.key = "id::text"
+			var items []string
+			for _, label := range []string{"hidden", "open"} {
+				item := window.prefix + window.items.write(t, database, "queued", label, 1)[0]
+				changeRow(t, database, `insert into embedding_queue (kind, id, text_snapshot, content_hash) values ($1, $2, 'A window', 'hash')`, window.kind, item+"#"+label)
+				items = append(items, item)
+			}
+			readAsTextSearcher(t, database, Viewer{Sees: []string{"SEEDA"}, Person: "dave"}, func(tx pgx.Tx) {
+				windows := func() []string {
+					rows, err := tx.Query(t.Context(), `select split_part(queued.id, '#', 2)
+						from unnest($2::text[]) item cross join lateral public.embedding_queue_windows($1, item) queued order by 1`, window.kind, items)
+					if err != nil {
+						t.Fatal(err)
+					}
+					found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+					if err != nil {
+						t.Fatal(err)
+					}
+					return found
+				}
+				if got := windows(); !slices.Equal(got, []string{"open"}) {
+					t.Errorf("a limited reader gets the windows of the items %v, want those of the one that they see", got)
+				}
+				if _, err := tx.Exec(t.Context(), switchToOwnerSQL); err != nil {
+					t.Fatal(err)
+				}
+				if got := windows(); !slices.Equal(got, []string{"hidden", "open"}) {
+					t.Errorf("the owner's work gets the windows of the items %v, want both", got)
+				}
+			})
+		})
+	}
+}

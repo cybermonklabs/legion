@@ -33,6 +33,7 @@ func matchRequestRules(t *testing.T, rendered map[string]bool) {
 		"20261229080519_content_key_lookups.down":            func() (string, error) { return RowSecurityKeyLookupDownSQL(), nil },
 		"20261231190002_missing_issue_names.up":              func() (string, error) { return RowSecurityIssueNamesSQL(RowSecurityClasses) },
 		"20261231190002_missing_issue_names.down":            func() (string, error) { return RowSecurityIssueNamesDownSQL(RowSecurityClasses) },
+		"20270102060000_embedding_queue_windows_by_sight.up": func() (string, error) { return RowSecurityQueuedWindowsSQL(RowSecurityClasses) },
 	} {
 		sql, err := render()
 		if err != nil {

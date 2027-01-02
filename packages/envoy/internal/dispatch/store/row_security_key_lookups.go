@@ -100,3 +100,32 @@ func RowSecurityKeyLookupDownSQL() string {
 	}
 	return sql.String()
 }
+
+const queuedWindowsHeader = `-- embedding_queue is closed to requests and its rows hold no keys of the policies. So embedding_queue_windows reads it as
+-- the owner, and gives a request the windows of an item only where the policy of the item's own table admits the item.
+-- The owner's own work, which no policy holds, gets every window. The name, the answer and the rights of the function
+-- stay, and no table is locked.
+`
+
+// RowSecurityQueuedWindowsSQL renders embedding_queue_windows, the owner-run function that gives the windows of one item
+// which wait for their vectors. It keeps one plan: a plan for one call would cast an owner that is no uuid while it folds
+// constants, before the condition that guards the cast.
+func RowSecurityQueuedWindowsSQL(classes RowSecurityList) (string, error) {
+	var seen strings.Builder
+	for _, item := range windowItems {
+		predicate, err := RowSecurityPredicate(classes, item.table, "t", requestRowViewer.forFewRows())
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&seen, "\n       when '%s' then exists (select from public.%s t where t.id = %s and (%s))",
+			item.kind, item.table, CastableUUID(windowItemID("p_owner", item.ofPost)), predicate)
+	}
+	function := requestReadSQL("embedding_queue_windows", "p_kind text, p_owner text", "text, text",
+		"table (id text, covers text[], content_hash text)", "\nset enable_seqscan = off\nset plan_cache_mode = force_generic_plan", `  select q.id, q.covers, q.content_hash
+    from public.embedding_queue q
+   where q.kind = p_kind
+     and split_part(q.id, '#', 1) = p_owner
+     and (not (select public.dispatch_request_role()) or (select case p_kind`+seen.String()+`
+       else false end))`)
+	return queuedWindowsHeader + strings.Replace(function, "create function ", "create or replace function ", 1), nil
+}
