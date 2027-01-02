@@ -96,6 +96,10 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	if len(sent) != 2 || sent[0].DeliveryID != first || sent[1].DeliveryID != later {
 		t.Fatalf("the daemon sent the planner %+v, want the start prompt of %s and then one prompt of %s", sent, first, later)
 	}
+	conn := rig.workers[plannerToken]
+	if dropped, ok := conn.TakePromptResult(); !ok || dropped != later {
+		t.Fatalf("the planner's dropped prompt = %q, want %s", dropped, later)
+	}
 	if fired := rig.clock.fireKind(supervise.TimerTurn); fired != 1 {
 		t.Fatalf("fired %d waits for the later prompt's turn, want the one its acknowledgement armed", fired)
 	}
@@ -119,19 +123,34 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 		t.Fatalf("the implementer as the store holds it = %s holding %+v, its last step at %s in a turn begun at %s, want it between turns holding no task, past the former silence deadline of %s at %s",
 			c.State, c.Pending, c.Step.At, c.Step.TurnStartedAt, podUpdateSilence, now)
 	}
-	rig.orphanSweepPasses()
-	if queued := rig.superviseRequestsOf(""); len(queued) != 0 {
-		t.Fatalf("past the former silence deadline the daemon queued %+v, want no start: the daemon sends no task on its own because an agent is silent", queued)
+	if c := rig.storedClaimOf(planned, planner); c.Pending == nil || c.Pending.ID != later || !c.Pending.ConfirmedAt.IsZero() ||
+		(c.State != supervise.StateReady && c.State != supervise.StateIdle) || c.Step.LastStep().IsZero() ||
+		now.Sub(c.Step.LastStep()) <= podUpdateSilence {
+		t.Fatalf("past the former silence deadline the planner is %s with pending task %+v and last step at %s, want it between turns still owed %s",
+			c.State, c.Pending, c.Step.LastStep(), later)
 	}
-	if got := rig.prompts(planned, planner); len(got) != 2 {
-		t.Fatalf("past the former silence deadline the daemon sent the planner %+v, want the start prompt and the dropped later prompt alone", got)
+	rig.orphanSweepPass()
+	rig.sent(planned, planner)
+	rig.sent(quiet, implementer)
+	unsolicited, delivered := conn.TakePromptResult()
+	afterSweep := rig.prompts(planned, planner)
+	launches := len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume"))
+	status, answer := rig.pluginAsksTask(planned, planner, plannerSecret)
+
+	if delivered {
+		t.Fatalf("past the former silence deadline %s's %s received unsolicited task delivery %s: %+v",
+			planned, planner, unsolicited, afterSweep)
+	}
+	if len(afterSweep) != len(sent) {
+		t.Fatalf("past the former silence deadline the daemon sent the planner %+v, want the start prompt and the dropped later prompt alone", afterSweep)
 	}
 	if got := rig.prompts(quiet, implementer); len(got) != 0 {
 		t.Fatalf("past the former silence deadline the daemon sent the implementer %+v, want nothing", got)
 	}
+	if queued := rig.superviseRequestsOf(""); len(queued) != 0 {
+		t.Fatalf("past the former silence deadline the daemon queued %+v, want no start: the daemon sends no task on its own because an agent is silent", queued)
+	}
 
-	launches := len(rig.rt.CallsOf("Spawn")) + len(rig.rt.CallsOf("Resume"))
-	status, answer := rig.pluginAsksTask(planned, planner, plannerSecret)
 	if status != http.StatusOK || answer.Task != sent[1].Message || answer.DeliveryID != later {
 		t.Fatalf("the planner's plugin asking claims/task was answered %d %+v, want 200 with the text the dropped prompt carried, %q, and the delivery %s",
 			status, answer, sent[1].Message, later)
@@ -176,7 +195,7 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 		t.Fatalf("the implementer whose wait stands asked claims/task and was answered %d %+v, want 200 and no task before the time it named", status, answer)
 	}
 	rig.clock.advance(time.Hour)
-	rig.orphanSweepPasses()
+	rig.orphanSweepPass()
 	if queued := rig.superviseRequestsOf(quiet); len(queued) != 0 {
 		t.Fatalf("the daemon queued %+v for %s while its implementer's wait stands, want no start before the time it named", queued, quiet)
 	}
@@ -248,22 +267,13 @@ func (r *fleetRig) seedQuietWorker(secret string) {
 	}
 }
 
-func (r *fleetRig) orphanSweepPasses() {
+func (r *fleetRig) orphanSweepPass() {
 	r.t.Helper()
-	r.s.plan.orphanSweep = 10 * time.Millisecond
 	before := len(r.rt.CallsOf("ReconcileOrphans"))
-	ctx, cancel := context.WithCancel(r.ctx)
-	defer cancel()
-	stopped := make(chan struct{})
-	go func() {
-		defer close(stopped)
-		r.s.reconcileOrphans(pg.Worker(ctx, pg.ClassSupervise))
-	}()
-	testwait.Eventually(r.t, "two whole passes of the orphan sweep", func() bool {
-		return len(r.rt.CallsOf("ReconcileOrphans")) >= before+3
-	})
-	cancel()
-	<-stopped
+	r.s.sweepOnce(pg.Worker(r.ctx, pg.ClassSupervise))
+	if got := len(r.rt.CallsOf("ReconcileOrphans")) - before; got != 1 {
+		r.t.Fatalf("the orphan sweep ran %d times, want once", got)
+	}
 }
 
 func (r *fleetRig) superviseRequestsOf(issue string) []record.SuperviseRequest {
