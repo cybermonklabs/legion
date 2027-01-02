@@ -5609,6 +5609,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A program often reaches the listener before it signs in on the native path, so the listener looks before it makes anything for the session and again at a heartbeat every five minutes: both paths can serve the session for that long.
   A look that had no answer spares only the next heartbeats theirs: a registration that would make or change anything looks again, and makes nothing while it still has none.
   A list that cannot be read is a side that is not known.
+  A registration waits for that answer until one second of its time is left, so a hub that pauses for a moment turns no new session away.
   A presence that cannot be read counts as none, because a session there has a list, and a registration would else need one more bucket to answer.
   The listener that hears this word need not be the one that delivers, so it marks the session's registration entry (`session.SessionEntry.ElsewhereAdmission`), which every listener watches, and each of them then stops serving the session.
   A listener whose last look at the records failed cannot tell whether a record says otherwise, so it stops at its next complete look.

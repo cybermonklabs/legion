@@ -58,11 +58,12 @@ func (m *sessionDelivery) newPathLookDue(sessionID string, told sessionpath.Told
 	return !looked || !heartbeat && found != sessionpath.NothingThere || m.lastSide(sessionID, nil).Word
 }
 
-func (m *sessionDelivery) lookAtNewPath(ctx context.Context, sessionID string, told sessionpath.Told) sessionpath.There {
+func (m *sessionDelivery) lookAtNewPath(ctx context.Context, budgetEnds time.Time, sessionID string, told sessionpath.Told) sessionpath.There {
 	if !m.newPathLookDue(sessionID, told, false) {
 		return sessionpath.NothingThere
 	}
-	there := m.shownThere(ctx, sessionID)
+	wait := max(budgetEnds.Sub(m.clk().Now())-knownRecordWriteBound(), sendRequestBound(sendSessionReadTimeout))
+	there := m.shownThere(ctx, wait, sessionID)
 	if there == sessionpath.NothingThere {
 		m.newPath.note(sessionID, m.clk().Now(), there)
 	}
@@ -70,18 +71,19 @@ func (m *sessionDelivery) lookAtNewPath(ctx context.Context, sessionID string, t
 }
 
 func (m *sessionDelivery) lookAtHeartbeat(ctx context.Context, budgetEnds time.Time, sessionID string, told sessionpath.Told) sessionpath.There {
-	if !m.newPathLookDue(sessionID, told, true) || budgetEnds.Sub(m.clk().Now()) < sendRequestBound(sendSessionReadTimeout)+knownRecordWriteBound() {
+	wait := sendRequestBound(sendSessionReadTimeout)
+	if !m.newPathLookDue(sessionID, told, true) || budgetEnds.Sub(m.clk().Now()) < wait+knownRecordWriteBound() {
 		return sessionpath.NothingThere
 	}
-	there := m.shownThere(ctx, sessionID)
+	there := m.shownThere(ctx, wait, sessionID)
 	if there != sessionpath.ServedThere {
 		m.newPath.note(sessionID, m.clk().Now(), there)
 	}
 	return there
 }
 
-func (m *sessionDelivery) shownThere(ctx context.Context, sessionID string) sessionpath.There {
-	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, sendRequestBound(sendSessionReadTimeout))
+func (m *sessionDelivery) shownThere(ctx context.Context, wait time.Duration, sessionID string) sessionpath.There {
+	ctx, cancel := clock.WithShownTimeout(m.clk(), ctx, wait)
 	defer cancel()
 	last, err := lastListEntry(ctx, m.stream, sessionID)
 	switch {
