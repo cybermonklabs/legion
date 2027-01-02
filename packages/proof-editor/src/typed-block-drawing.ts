@@ -43,7 +43,10 @@ function defaultAttrs(type: NodeType): Record<string, unknown> {
   );
 }
 
-function placeholders(schema: Schema, children: MdastNode[]): ProseMirrorNode[] | undefined {
+function placeholders(
+  schema: Schema,
+  children: readonly MdastNode[]
+): ProseMirrorNode[] | undefined {
   const targets = [...Object.values(schema.nodes), ...Object.values(schema.marks)];
   const nodes: ProseMirrorNode[] = [];
   for (const child of children) {
@@ -62,7 +65,11 @@ function placeholders(schema: Schema, children: MdastNode[]): ProseMirrorNode[] 
   return nodes;
 }
 
-function fitsContentRule(schema: Schema, name: string, children: MdastNode[]): boolean {
+export function fitsContentRule(
+  schema: Schema,
+  name: string,
+  children: readonly MdastNode[]
+): boolean {
   const type = schema.nodes[name];
   if (type === undefined) return true;
   const content = placeholders(schema, children);

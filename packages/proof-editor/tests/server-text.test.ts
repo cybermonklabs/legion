@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import type { TextCounts } from "@legion/contracts/dispatch-editor-text";
 import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import { withBlockIds } from "../src/lib-headless.js";
 import {
@@ -31,7 +32,12 @@ function write(run: Run): Writing {
 function written(run: Run) {
   const answer = write(run);
   if (answer.kind !== "written") throw new Error(answer.reason);
+  if ("unreadable" in answer) throw new Error(answer.unreadable);
   return answer;
+}
+
+function writtenBack(reading: Reading): Writing | undefined {
+  return reading.kind === "answered" ? reading.written : undefined;
 }
 
 function bytesOf(markdown: string, from: number, to?: number): string {
@@ -144,6 +150,28 @@ describe("writeRuns", () => {
     }
   });
 
+  test("counts what it wrote as a reading of that text counts it", () => {
+    const [reference] = blocksOf("word[^a] **b**\n\n[^a]: text\n");
+    const table = blocksOf("| a | b |\n| --- | --- |\n| 1 | *2* |\n\n- [ ] one\n");
+    const empty = blocksOf("");
+    const runs: readonly Run[] = [
+      { blocks: [reference], place: "inside", footnotes: ["a"] },
+      { blocks: [reference], place: "inside" },
+      { blocks: table, place: "whole", readBack: true },
+      { blocks: table, place: "opening" },
+      { blocks: empty, place: "inside" },
+      { blocks: [], place: "whole" },
+    ];
+    for (const [index, answer] of text.writeRuns(runs).entries()) {
+      if (answer.kind !== "written" || "unreadable" in answer) throw new Error("not read back");
+      const { place, footnotes } = runs[index];
+      const piece = { markdown: answer.markdown, place, footnotes, source: "stored" } as const;
+      expect([index, answer.counts]).toEqual([index, read(piece).counts]);
+    }
+    const [defined, undefinedLabel] = text.writeRuns(runs) as readonly { counts: TextCounts }[];
+    expect(defined.counts).not.toEqual(undefinedLabel.counts);
+  });
+
   test("one refused run leaves the others good", () => {
     const callout = text.editor.parseMarkdown(':::callout{kind="note"}\nhi\n:::').children;
     const blocks = blocksOf("- one\n");
@@ -214,11 +242,6 @@ const fixtures = JSON.parse(
   )
 ) as readonly { name: string; markdown: string }[];
 
-const TABLES_THAT_GO_PLACES_AT_THE_TEXT_BEFORE_THEM = new Set([
-  "a table right behind text",
-  "corpus/table-then-setext-underline.md",
-]);
-
 const LINK_DEFINITION = /^\[[^^\]]+\]:/m;
 
 function read(piece: Piece): Reading {
@@ -246,9 +269,7 @@ function expectAsInGo(name: string, piece: Piece, want: GoReading) {
   if (want.blocks) {
     expect(blocks.map(withoutUnsetAttributes)).toEqual(want.blocks.map(withoutUnsetAttributes));
   }
-  if (!TABLES_THAT_GO_PLACES_AT_THE_TEXT_BEFORE_THEM.has(name)) {
-    expect([label, starts]).toEqual([label, want.starts ?? []]);
-  }
+  expect([label, starts]).toEqual([label, want.starts ?? []]);
   expect([label, counts.cells]).toEqual([label, want.cells ?? 0]);
   const placed = source.map(({ path, type, id }) => [path, type, id ?? ""].join(" "));
   const wantPlaced = (want.source ?? []).map((own) => own.slice(0, 3).join(" "));
@@ -317,7 +338,7 @@ describe("readPieces", () => {
         .filter(({ path, type }) => {
           return !notPlaced.has(type) && !cells.has(path.slice(0, path.lastIndexOf(".")));
         })
-        .filter(({ from }) => from >= 0)
+        .filter(({ from, to }) => from < to)
         .map(({ type, from, to }) => [type, from, linesOf(markdown, from, to)]);
       const wrote = offsets
         .filter(({ from, to }) => from < to)
@@ -341,9 +362,10 @@ describe("readPieces", () => {
       for (const [index, piece] of text.readPieces(pieces).entries()) {
         const same = blocks.slice(index, index + 2);
         const label = [name, index];
+        const couldGoOn = index === 0 && blocks[0].type.name === "hr" && markdown.startsWith("---");
         expect([...label, piece.kind, ...piece.blocks.map(String)]).toEqual([
           ...label,
-          "answered",
+          couldGoOn ? "open" : "answered",
           ...same.map(String),
         ]);
         expect(piece.blocks.every((block, at) => block.eq(same[at]))).toBe(true);
@@ -351,6 +373,14 @@ describe("readPieces", () => {
       }
     }
     expect(compared).toBeGreaterThan(2000);
+  });
+
+  test("finds a footnote of the document by the label that its text shows", () => {
+    const piece = { place: "inside", source: "stored", footnotes: ["a_b"] } as const;
+    for (const markdown of ["x[^a_b]\n", "x[^a\\_b]\n"]) {
+      const [block] = read({ ...piece, markdown }).blocks;
+      expect([markdown, block.lastChild?.attrs.label]).toEqual([markdown, "a_b"]);
+    }
   });
 
   test("counts bytes", () => {
@@ -398,6 +428,30 @@ describe("readPieces", () => {
     expect(blocks.map(({ attrs }) => attrs.blockId)).toEqual(["one", null, "one"]);
   });
 
+  test.each([
+    ["- \n  > x\n\n>\n", ["0.0.0 paragraph 2-2", "0.0.1 blockquote 5-8", "1.0 paragraph 11-11"]],
+    [
+      "  | a | b\\|c |\n  | - | - |\n  | | d |\n",
+      [
+        "0.0.1 table_header 8-12",
+        "0.1 table_row 29-36",
+        "0.1.0 table_cell -1--1",
+        "0.1.0.0 paragraph -1--1",
+        "0.1.1.0 paragraph 33-34",
+      ],
+    ],
+    [
+      "- :::ask{#q}\n\n  - x\n  :::\n",
+      ["0.0.0 paragraph 2-2", "0.0.1 ask 2-25", "0.0.1.0 paragraph 13-13"],
+    ],
+    ["- ```\n  x\n\n- b\n", ["0.0 list_item 0-9", "0.1 list_item 11-14"]],
+  ])("places the blocks of %j, empty and unclosed ones too", (markdown, places) => {
+    const { source } = read({ markdown, place: "whole", source: "stored" });
+    expect(source.map(({ path, type, from, to }) => `${path} ${type} ${from}-${to}`)).toEqual(
+      expect.arrayContaining(places)
+    );
+  });
+
   test("one refused piece leaves the others good", () => {
     const piece = { place: "whole", source: "stored" } as const;
     const good = { ...piece, markdown: "- one\n" };
@@ -428,6 +482,9 @@ describe("readPieces", () => {
     expect(kindOf("---\na: 1\n", "opening")).toBe("open");
     expect(kindOf("---\na: 1\n", "inside")).toBe("answered");
     expect(kindOf(code, "whole")).toBe("answered");
+    const tooDeep = `${"**".repeat(101)}a${"**".repeat(101)}\n`;
+    expect(kindOf(`${tooDeep}\n${code}`, "inside")).toBe("refused");
+    expect(kindOf(`---\n${tooDeep}`, "opening")).toBe("open");
   });
 
   test("names each typed block whose content breaks its rule", () => {
@@ -437,7 +494,41 @@ describe("readPieces", () => {
     };
     const ask = ':::ask{#q urgency="high" multiple="false"}\nWhich?\n\n- A\n- B\n\nMore.\n:::\n';
     expect(broken(`Text.\n\n${ask}`)).toEqual([["ask", "q", 3, expect.any(String)]]);
+    expect(broken(`a\r\n\r\nb\rc\r\n\r\n${ask}`)).toEqual([["ask", "q", 6, expect.any(String)]]);
     expect(broken(ask.replace("\nMore.\n", ""))).toEqual([]);
+    expect(broken(ask.replace("Which?\n\n", ""))).toEqual([
+      ["ask", "q", 1, "a paragraph after its options"],
+    ]);
+    expect(broken(ask.replace("Which?\n\n", "").replace("\nMore.\n", ""))).toEqual([]);
+  });
+
+  test("places a typed block that it reads as text because its content breaks its rule", () => {
+    const ask = ':::ask{#q urgency="med"}\nWhich?\n\n- A\n\nMore.\n:::\n';
+    const quoted = `> ${ask.trimEnd().replaceAll("\n", "\n> ")}\n`;
+    const places = (markdown: string) =>
+      read({ markdown, place: "whole", source: "stored" }).source.map(
+        ({ path, type, id, from, to, attributes }) => [
+          path,
+          type,
+          id ?? "",
+          bytesOf(markdown, from, to).slice(0, 7),
+          ...(attributes === undefined ? [] : [attributes]),
+        ]
+      );
+    expect(places(`a\n\n${ask}`)).toEqual([
+      ["0", "paragraph", "", "a"],
+      ["1", "ask", "q", ":::ask{", { urgency: "med" }],
+      ["1.0", "paragraph", "", "Which?"],
+      ["1.1", "bullet_list", "", "- A"],
+      ["1.1.0", "list_item", "", "- A"],
+      ["1.1.0.0", "paragraph", "", "A"],
+      ["1.2", "paragraph", "", "More."],
+    ]);
+    expect(places(quoted).slice(0, 3)).toEqual([
+      ["0", "blockquote", "", "> :::as"],
+      ["0.0", "ask", "q", ":::ask{", { urgency: "med" }],
+      ["0.0.0", "paragraph", "", "Which?"],
+    ]);
   });
 
   test("writes back what it read, in the same call", () => {
@@ -448,7 +539,93 @@ describe("readPieces", () => {
     });
     const typed = read({ ...piece, markdown: ':::callout{kind="note" title="T"}\nhi\n:::\n' });
     expect(typed.kind).toBe("answered");
-    expect(typed.written).toBeUndefined();
+    expect(typed).not.toHaveProperty("written");
+  });
+
+  test("reads a piece once where only its last line breaks are written otherwise", () => {
+    const reading = spyOn(text.editor, "parseMarkdown");
+    const timesRead = (markdown: string) => {
+      reading.mockClear();
+      const answer = read({ markdown, place: "inside", source: "stored", writeBack: true });
+      expect(writtenBack(answer)).toMatchObject({ same: true });
+      return reading.mock.calls.length;
+    };
+    try {
+      for (const end of ["", "\n", "\n\n\n"]) {
+        expect([end, timesRead(`- a\n- b${end}`)]).toEqual([end, 1]);
+        expect([end, timesRead(`~~~\na\n~~~${end}`)]).toEqual([end, 2]);
+      }
+    } finally {
+      reading.mockRestore();
+    }
+  });
+
+  test("writes a sent definition that nothing uses as words", () => {
+    for (const address of ["/u", "https://example.com/a"]) {
+      const markdown = `[a]: ${address}\n`;
+      for (const place of ["whole", "inside"] as const) {
+        const answer = read({ markdown, place, source: "sent", writeBack: true });
+        expect(writtenBack(answer)).toMatchObject({ markdown: `\\${markdown}`, same: true });
+      }
+    }
+  });
+
+  test("names a written block without an id by its path", () => {
+    const markdown = "a\n\n- one\n\n  > two\n-\n\n  - three\n\n| b |\n| - |\n| c |\n";
+    const piece = { source: "stored", writeBack: true } as const;
+    const reading = read({ ...piece, markdown, place: "whole" });
+    const written = writtenBack(reading);
+    if (written?.kind !== "written") throw new Error("nothing is written");
+    expect(written.offsets.map(({ id, type }) => `${id} ${type}`)).toEqual([
+      "/0 paragraph",
+      "/1 bullet_list",
+      "/1.0.0 paragraph",
+      "/1.0.1 blockquote",
+      "/1.0.1.0 paragraph",
+      "/1.1.0 paragraph",
+      "/1.2.0 paragraph",
+      "/2 table",
+    ]);
+    const types = new Map(reading.source.map(({ path, type }) => [`/${path}`, type]));
+    for (const { id, type } of written.offsets) expect([id, types.get(id)]).toEqual([id, type]);
+    expect(writtenBack(read({ ...piece, markdown: "", place: "inside" }))).toMatchObject({
+      markdown: "",
+      starts: [0],
+      offsets: [{ id: "/0", type: "paragraph", from: 0, to: 0 }],
+    });
+  });
+
+  test("gives an empty paragraph one place, written and read", () => {
+    const empty = ({ type, from, to }: { type: string; from: number; to: number }) =>
+      type === "paragraph" && from === to;
+    const placesIn = (markdown: string) => {
+      const answer = read({ markdown, place: "whole", source: "stored", writeBack: true });
+      const written = writtenBack(answer);
+      if (written?.kind !== "written")
+        throw new Error(`${JSON.stringify(markdown)} is not written`);
+      return {
+        markdown: written.markdown,
+        written: written.offsets.filter(empty).map(({ id, from }) => `${id} ${from}`),
+        read: answer.source.filter(empty).map(({ path, from }) => `/${path} ${Math.max(from, 0)}`),
+      };
+    };
+    for (const given of [
+      "",
+      "- # a\n- \n",
+      "- ***\n",
+      "1. - x\n",
+      "- - # a\n",
+      "> - ```\n>   x\n>   ```\n",
+      "> \n",
+      "- > x\n",
+      "- | a |\n  | - |\n",
+      ':::ask{#a1 multiple="false" state="open" urgency="med"}\n- x\n:::\n',
+      '- :::callout{#c1 kind="note" title="T"}\n  :::\n- a\n',
+    ]) {
+      const { markdown, written } = placesIn(given);
+      expect(written).not.toEqual([]);
+      expect([markdown, written]).toEqual([markdown, placesIn(markdown).read]);
+    }
   });
 
   test("counts a text as its reading does", () => {

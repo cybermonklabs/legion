@@ -238,6 +238,7 @@ go_library(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/doctext",
+        "//packages/envoy/internal/dispatch/doctext/editorcode",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/editorengine",
         "//packages/envoy/internal/dispatch/embed",

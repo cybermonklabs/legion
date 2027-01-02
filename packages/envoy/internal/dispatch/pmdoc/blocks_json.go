@@ -3,6 +3,7 @@ package pmdoc
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 )
 
 // EncodeBlocks is blocks as the JSON of ProseMirror, with every attribute that they hold. It checks
@@ -10,6 +11,9 @@ import (
 func EncodeBlocks(blocks []*Node) ([]byte, error) {
 	encoded := make([]*jsonNode, len(blocks))
 	for index, block := range blocks {
+		if holdsNil(block) {
+			return nil, fmt.Errorf("%w: nil node", ErrSchema)
+		}
 		encoded[index] = block.toJSON()
 	}
 	return json.Marshal(encoded)
@@ -27,6 +31,10 @@ func DecodeBlocks(encoded []byte) ([]*Node, error) {
 		sortNodeMarks(blocks[index])
 	}
 	return blocks, nil
+}
+
+func holdsNil(n *Node) bool {
+	return n == nil || slices.ContainsFunc(n.Children, holdsNil)
 }
 
 func (n *Node) toJSON() *jsonNode {
