@@ -171,3 +171,114 @@ func TestASendThatAStopInterruptsIsStoredOnceAndChargedOnce(t *testing.T) {
 		}
 	})
 }
+
+func (s *scene) runs() (end func()) {
+	ctx, stop := context.WithCancel(s.Context())
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		s.engine.Run(ctx)
+	}()
+	return func() { stop(); <-ended }
+}
+
+func TestAStopWhoseMoverDiedEndsAfterASecond(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := stopScene(t, nil, asItIs)
+		defer s.runs()()
+		moves := roleservice.Group{Side: roleservice.SideService, Number: served, StartedAt: s.world.Now()}
+		s.world.Serve(roleservice.Groups{Small: moves, Rest: moves})
+		time.Sleep(10 * time.Second)
+		s.leaves()
+		began := time.Now()
+		claim := waiters()[0]
+		if got, took := claim.do(s), time.Since(began); got != claim.service || took < time.Second || took > 1600*time.Millisecond {
+			t.Errorf("a claim in the stop = %s after %v, want %s once the stop is given up after a second", got, took, claim.service)
+		}
+	})
+}
+
+// The mover stops the group again under a higher number each time, so no stop is a second old.
+func TestEachStopHasItsOwnSecond(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := stopScene(t, nil, asItIs)
+		defer s.runs()()
+		for number := uint64(served + 1); number < served+8; number++ {
+			s.numbered(roleservice.SideMoving, roleservice.SideService, number)
+			time.Sleep(900 * time.Millisecond)
+			groups, err := s.world.Stores().Groups.Read(t.Context())
+			if err != nil || groups.Rest.Side != roleservice.SideMoving || groups.Rest.Number != number {
+				t.Fatalf("the stop %d is %+v after 900 ms (%v)", number, groups.Rest, err)
+			}
+		}
+	})
+}
+
+func TestTheNotesAreReadWithoutACallAndFasterInAMove(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var reads atomic.Int64
+		s := stopScene(t, nil, func(_ context.Context, call storetest.Call, do func() error) error {
+			if call.Name == "Groups.Read" {
+				reads.Add(1)
+			}
+			return do()
+		})
+		defer s.runs()()
+		time.Sleep(time.Second)
+		reads.Store(0)
+		time.Sleep(50 * time.Second)
+		if n := reads.Load(); n != 10 {
+			t.Errorf("without a move the notes were read %d times in 50 seconds, want 10", n)
+		}
+		moves := roleservice.Group{Side: roleservice.SideListener, Number: served + 1, StartedAt: s.world.Now()}
+		s.world.Serve(roleservice.Groups{Small: moves, Rest: roleservice.Group{Side: roleservice.SideService, Number: served}})
+		time.Sleep(5*time.Second + 100*time.Millisecond)
+		reads.Store(0)
+		time.Sleep(2 * time.Second)
+		if n := reads.Load(); n != 10 {
+			t.Errorf("in a move the notes were read %d times in two seconds, want 10", n)
+		}
+	})
+}
+
+// The note that the engine has read can be older than the one by which the listener passed the call on.
+func TestACallThatAListenerPassedOnGoesByTheNoteAtTheLeader(t *testing.T) {
+	const old = served + 1
+	for what, row := range map[string]struct {
+		read, now roleservice.Side
+		changed   bool
+	}{
+		"the service serves, and the engine has not read it":   {roleservice.SideListener, roleservice.SideService, false},
+		"a listener serves, and the engine has not read it":    {roleservice.SideService, roleservice.SideListener, true},
+		"a listener serves, and the engine has read it":        {roleservice.SideListener, roleservice.SideListener, true},
+		"a listener serves, and the engine has read of a stop": {roleservice.SideMoving, roleservice.SideListener, true},
+	} {
+		for _, call := range waiters()[:4] {
+			t.Run(what+", "+call.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					s := stopScene(t, nil, asItIs)
+					from := roleservice.SideMissing
+					if row.read == roleservice.SideMoving {
+						from = roleservice.SideService
+					}
+					s.numbered(row.read, from, old)
+					time.Sleep(10 * time.Second)
+					_, _ = s.engine.ReadHolder(t.Context(), daemon, native.RoleLeaseReadRequest{Role: "tester", Project: "ACME"})
+					if row.now != roleservice.SideService {
+						s.world.CutOff(contracts.CutoffRest, old)
+					}
+					s.numbered(row.now, 0, old+1)
+					ctx, changed := roleservice.PassedOn(t.Context())
+					got := call.do(s.with(ctx))
+					want := call.service
+					if row.changed {
+						want = call.listener
+					}
+					if number, yes := changed(); got != want || yes != row.changed || yes && number != old+1 {
+						t.Errorf("%s = %s, and the side has changed: %t, by the number %d; want %s and %t", call.name, got, yes, number, want, row.changed)
+					}
+				})
+			})
+		}
+	}
+}

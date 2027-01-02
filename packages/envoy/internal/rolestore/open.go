@@ -82,6 +82,7 @@ func openLog(ctx context.Context, stores *roleservice.Stores, conn, calls *nats.
 	if err != nil {
 		return err
 	}
+	stores.GiveUpStop = groups.giveUpStop
 	presence, err := openBucket(ctx, conn, native.PresenceBucket, signals, logger)
 	if err != nil {
 		return err

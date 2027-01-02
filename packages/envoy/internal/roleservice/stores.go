@@ -30,6 +30,9 @@ var ErrAway = errors.New("the servers of the store are away")
 // Leases are under rolelease.Role.Key and Outcomes under the id of their copy. Links holds which session took
 // the place of which, under rolelease.Link.Key. Held is a copy of Leases that finds work and fills lists, and
 // nothing is decided from it.
+//
+// GiveUpStop gives a group back to the side that it leaves, if its record still stops it under this number and
+// rolelease.GiveUpStop allows it. If another writer is first, it writes nothing, and that is no error.
 type Stores struct {
 	Leases    Bucket
 	Links     Bucket
@@ -45,6 +48,7 @@ type Stores struct {
 
 	LeasesCutoff func(ctx context.Context, group contracts.CutoffGroup) (rolelease.Cutoff, error)
 	LeasesTime   func(ctx context.Context) (time.Time, error)
+	GiveUpStop   func(ctx context.Context, group contracts.CutoffGroup, number uint64, known time.Duration) error
 }
 
 // Bucket holds one record for each key. The leader of its stream answers each read.

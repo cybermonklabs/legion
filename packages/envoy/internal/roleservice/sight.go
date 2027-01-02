@@ -40,7 +40,7 @@ func (s sight) rules() rolelease.GroupSight {
 
 func (e *Engine) goesOn(ctx context.Context, act rolelease.Act, s sight) (sight, error) {
 	for {
-		switch rolelease.RouteCall(act, rolelease.SideService, false, s.rules()) {
+		switch rolelease.RouteCall(act, rolelease.SideService, passedOn(ctx) != nil, s.rules()) {
 		case rolelease.RouteServe:
 			return s, nil
 		case rolelease.RouteReadLeader:
@@ -50,6 +50,9 @@ func (e *Engine) goesOn(ctx context.Context, act rolelease.Act, s sight) (sight,
 			}
 		case rolelease.RouteKeep:
 			return sight{}, stopped{s.group.name}
+		case rolelease.RouteSideChanged:
+			passedOn(ctx).sideChanged(s.group.Number)
+			return sight{}, ErrListenerServes
 		case rolelease.RoutePassOn, rolelease.RouteTryAgain:
 			return sight{}, ErrListenerServes
 		default:

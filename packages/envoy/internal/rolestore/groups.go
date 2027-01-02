@@ -15,8 +15,10 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/roleservice"
+	"github.com/sjawhar/envoy/rolelease"
 )
 
 var (
@@ -67,6 +69,11 @@ type groupsRead struct {
 var sides = map[roles.GroupSide]roleservice.Side{
 	roles.GroupMoving: roleservice.SideMoving, roles.GroupListener: roleservice.SideListener, roles.GroupService: roleservice.SideService,
 }
+
+var (
+	groupKey  = map[contracts.CutoffGroup]string{contracts.CutoffSmall: bus.RoleGroupSmall, contracts.CutoffRest: bus.RoleGroupRest}
+	leftSides = map[roles.GroupSide]rolelease.Side{roles.GroupListener: rolelease.SideListener, roles.GroupService: rolelease.SideService}
+)
 
 var (
 	errNewestFailed = errors.New("the store that gave the newest record failed then")
@@ -424,6 +431,44 @@ func (g groups) MakeWhole(ctx context.Context) error {
 		}
 	}
 	return errors.Join(failed...)
+}
+
+func (g groups) giveUpStop(ctx context.Context, group contracts.CutoffGroup, number uint64, known time.Duration) error {
+	key := groupKey[group]
+	read, joined := g.both(ctx, groupKeys)
+	record, first := joined[key].Group, read[0].records[key]
+	if joined[key].Stop != "" || record.Number != number {
+		return nil
+	}
+	next, may := rolelease.GiveUpStop(rolelease.GroupNote{
+		Side: leftSides[record.From], Stopped: record.Side == roles.GroupMoving, Number: record.Number, Place: record.Place,
+	}, !first.silent && first.Said == roles.GroupGood, known)
+	if !may {
+		return nil
+	}
+	record.Side, record.From, record.StartedAt, record.Goal, record.Read = record.From, "", time.Time{}, "", nil
+	record.Number, record.Place = next.Number, next.Place
+	text, err := roles.EncodeGroup(key, record)
+	if err != nil {
+		return err
+	}
+	for i, store := range g.stores {
+		stored := read[i].records[key]
+		if stored.silent {
+			break
+		}
+		landed, err := store.bucket.Load().Write(ctx, key, text, stored.newest)
+		if err != nil {
+			return fmt.Errorf("give up the stop of %s in bucket %s: %w", key, store.name, err)
+		}
+		if !landed {
+			break
+		}
+		if i == 0 {
+			g.logger.WarnContext(ctx, "a stop took too long, and the side that the group was leaving serves it again", "key", key, "side", record.Side, "number", record.Number)
+		}
+	}
+	return nil
 }
 
 func waitsForAPerson(stored [len(groupBuckets)]storedGroup, counts roles.JoinedGroup) bool {

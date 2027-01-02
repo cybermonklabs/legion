@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"maps"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -880,7 +881,7 @@ func TestTheHoldersOfAGroupThatMovesAwayStayInTheList(t *testing.T) {
 	moving := func(from roles.GroupSide, names ...string) roles.Group {
 		return roles.Group{Side: roles.GroupMoving, From: from, StartedAt: time.Now().Truncate(time.Millisecond), Roles: names}
 	}
-	rolestoretest.Serve(t, s.admin, moving(roles.GroupService, "ACME.leaves"), moving(roles.GroupListener))
+	rolestoretest.Stop(t, s.admin, moving(roles.GroupService, "ACME.leaves"), moving(roles.GroupListener))
 	page := testwait.Until(t, "the service to read that both groups move", func() (native.RoleHoldersAnswer, bool) {
 		page := hub.holders(t)
 		return page, page.Small.Side == native.RoleGroupSideMoving && page.Rest.Side == native.RoleGroupSideMoving
@@ -888,6 +889,49 @@ func TestTheHoldersOfAGroupThatMovesAwayStayInTheList(t *testing.T) {
 	require.Equal(t, map[string]string{"ACME/leaves": "ses_a"}, holdersOf(page))
 	require.Equal(t, native.RoleClaimResultUnavailable, hub.forSession("ses_a", named("ACME")).claim(t, acme("leaves"), hard, "").Result)
 	awaitReady(t, s.base, http.StatusOK)
+}
+
+func TestAListenerHearsThatTheSideHasChanged(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, roles.Group{Side: roles.GroupListener, Roles: []string{"ACME.reviewer"}}, served())
+	s.seen(t, "ses_a", "p1")
+	hub := s.listener(t, hubListener)
+	behindIt, number := hub.forSession("ses_a", named("ACME")), hub.holders(t).Small.Number
+	asks := func(subject string, authority *native.RoleRequestAuthority, request []byte) string {
+		t.Helper()
+		answer, err := hub.conn.RequestMsgWithContext(testwait.Context(t), messageOf(t, subject, authority, request))
+		require.NoError(t, err)
+		return answer.Header.Get(native.RoleSideChangedHeader)
+	}
+	for name, want := range map[string]string{"reviewer": strconv.FormatUint(number, 10), "tester": ""} {
+		claim, err := native.EncodeRoleClaimRequest(native.RoleClaimRequest{Role: name, Project: "ACME", ClientInstanceID: "p1", Mode: soft})
+		require.NoError(t, err)
+		subject, err := native.RoleServiceSubject(native.RoleCallVerbClaim, hub.kind, hub.identity, hub.contextID)
+		require.NoError(t, err)
+		require.Equal(t, want, asks(subject, &behindIt.authority, claim), "a claim of %s", name)
+
+		send, err := native.EncodeRoleSendRequest(behindIt.request(t, "publish."+name, acme(name), nil))
+		require.NoError(t, err)
+		subject, err = native.RoleSendSubject(hub.kind, hub.identity, hub.contextID)
+		require.NoError(t, err)
+		require.Equal(t, want, asks(subject, nil, send), "a send to %s", name)
+	}
+}
+
+func TestTheServiceEndsAStopWhoseMoverIsGone(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	hub, role := s.listener(t, hubListener), acme("reviewer")
+	s.seen(t, "ses_a", "p1")
+	epoch := s.session(t, "ses_a", named("ACME")).takes(t, role)
+	before := hub.holders(t).Rest.Number
+	stop := roles.Group{Side: roles.GroupMoving, From: roles.GroupService, StartedAt: time.Now().Truncate(time.Millisecond)}
+	rolestoretest.Serve(t, s.admin, stop, stop)
+	testwait.Until(t, "the service to serve both groups again", func() (native.RoleHoldersAnswer, bool) {
+		page := hub.holders(t)
+		return page, page.Small.Side == native.RoleGroupSideService && page.Rest == (native.RoleGroupState{Side: native.RoleGroupSideService, Number: before + 2})
+	})
+	require.Equal(t, epoch, s.session(t, "ses_a", named("ACME")).takes(t, role))
 }
 
 func TestAListenerSaysWhoMayEndACopyThatTheServiceStillHas(t *testing.T) {

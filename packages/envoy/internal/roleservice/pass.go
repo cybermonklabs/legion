@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -22,8 +23,11 @@ const (
 	passAtOnce = 16
 )
 
-// Run does a pass at once and then one each PassEvery, until its context ends.
+// Run does a pass at once and then one each PassEvery, and follows the groups' records, until its context ends.
 func (e *Engine) Run(ctx context.Context) {
+	var follows sync.WaitGroup
+	follows.Go(func() { e.follow(ctx) })
+	defer follows.Wait()
 	due := time.NewTicker(e.passEvery)
 	defer due.Stop()
 	for {

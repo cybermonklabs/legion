@@ -54,6 +54,7 @@ type scene struct {
 	faults *storetest.Faults
 
 	listener roleservice.AtListener
+	ctx      context.Context
 
 	sent     map[string]sent
 	tries    int
@@ -64,6 +65,19 @@ type scene struct {
 
 func noListener(context.Context, native.RoleLeaseReadRequest) native.RoleLeaseRead {
 	return native.RoleLeaseRead{Result: native.LeaseResultUnavailable, RetryAfterMs: 1}
+}
+
+func (s *scene) Context() context.Context {
+	if s.ctx != nil {
+		return s.ctx
+	}
+	return s.T.Context()
+}
+
+func (s *scene) with(ctx context.Context) *scene {
+	other := *s
+	other.ctx = ctx
+	return &other
 }
 
 func newScene(t *testing.T, what string) *scene {
