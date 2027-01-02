@@ -78,7 +78,7 @@ var GateArtifactsTerms = `
 			select v.id from artifacts v
 			where '` + model.GatedStepCriteria + `' = any(i.steps) and v.issue_key = i.key
 				and ` + DocumentRolePredicate("v", model.ArtifactRoleVerification) + `
-			order by v.role nulls last limit 1
+			order by v.role nulls first limit 1
 		) verification on true
 		join artifacts a on a.issue_key = i.key
 		where (a.is_primary and (cardinality(i.steps) = 0 or '` + model.GatedStepSpec + `' = any(i.steps)))

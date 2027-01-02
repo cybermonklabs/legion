@@ -848,11 +848,11 @@ func issueRowColumns(parent, priority string, atCut bool) string {
 }
 
 func issueRowRoleDocument(role string, atCut bool) string {
-	document := RoleDocumentFrom("a", "", "i.key", role)
+	document, order := RoleDocumentFrom("a", "", "i.key", role), RoleHolderFirst
 	if atCut {
-		document = ` from artifacts a where a.issue_key = i.key and ` + inboxsql.DocumentRolePredicate("a", role)
+		document, order = ` from artifacts a where a.issue_key = i.key and `+inboxsql.DocumentRolePredicate("a", role), ` order by role nulls first limit 1`
 	}
-	return `coalesce((select a.id::text` + document + RoleHolderFirst + `), '')`
+	return `coalesce((select a.id::text` + document + order + `), '')`
 }
 
 var issueRowLiveColumns = issueRowColumns("i.parent_key", refs.IssuePriorityColumns, false)
