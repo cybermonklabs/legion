@@ -1736,6 +1736,9 @@ func (r *outbox) requestVerifiedClose(ctx context.Context, row record.OutboxRow,
 				"row", row.ID, "issue", row.Issue, "revision", issue.LastSeq, "status", issue.Status, "closed_by_this_row", closed)
 			return r.closeTaken(row, payload, closed)
 		}
+		if r.supervisor != nil && runtime.KeepsPod(r.supervisor.deps.Runtime, row.Issue) {
+			return wait.Routine(wait.Errorf("the close of %s waits while the setting kept_pods names it", row.Issue))
+		}
 		if payload.Reason == "" && issue.HandedOver && issue.Parent == nil && r.checkAutomaticClose != nil {
 			held, recheck, err := r.checkAutomaticClose(ctx, issue)
 			if err != nil {
@@ -5228,6 +5231,9 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 	switch {
 	case errors.Is(err, runtime.ErrSandboxChanged):
 		r.log.Info("outbox suspension left a changed Sandbox alone", "issue", row.Issue)
+		ended = false
+	case errors.Is(err, runtime.ErrPodKept):
+		r.log.Info("outbox suspension finished without acting: kept_pods names the issue", "issue", row.Issue)
 		ended = false
 	case errors.Is(err, errIssueSuspensionSuperseded):
 		r.log.Info("outbox suspension finished without acting: the native task Pod changed", "issue", row.Issue)

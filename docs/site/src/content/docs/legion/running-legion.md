@@ -1373,6 +1373,26 @@ What each part is for:
   It does not end the release's wait for a started agent whose task is unfinished, which has no
   time limit.
   Pod update rounds do not read it: a round waits, with no time limit, until nothing holds its pod.
+- **`kept_pods`** (optional, empty by default, Kubernetes only) is a list of exact issue keys of
+  `project`, for example `kept_pods: [ACME-12]`. The daemon leaves the pod of each listed issue as
+  it is:
+  - It does not suspend or delete the pod, its Sandbox or its disk. This holds at a start of the
+    daemon, when the issue or its tree closes, for `legion claims delete-pod`, and for a deletion
+    that an earlier daemon recorded and did not finish.
+  - It opens no update round for the pod, and ends a round that is open, with the pod kept.
+    `legion replace-pod` answers `409 POD_UPDATE_LIMITED`.
+  - It starts no agent of the issue. A message or a task for one waits, without a charge, and the
+    log says `supervise: launch waits while the setting kept_pods names its issue`.
+  - It asks Dispatch for no close of the issue, also when every check of the issue passes. A person
+    can still close it in Dispatch.
+
+  The setting does not stop an agent that already runs in the pod. It does not protect the pod from
+  another program or a person, or from the loss of its node.
+  The daemon reads the list when it starts, so add the key before you restart the daemon or move it
+  to another version. It then logs `sandbox runtime: kept_pods names these issues`, with the keys in
+  `issues`. To go back to normal, remove the key and restart the daemon: what waited then runs, and
+  the pod of a closed issue is deleted.
+  A daemon of a release before `kept_pods` refuses the key at load, and does not keep the pod.
 - **`fact_scope`** (`tree`) is how the daemon serializes its writes within the project. Under
   `tree`, a write the daemon scopes to its issue trees holds the project barrier shared and its
   trees' keys, so it runs beside the writes of other trees; a write that spans trees holds the

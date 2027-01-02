@@ -4669,6 +4669,9 @@ func mergerOwesReport(snapshot dispatch.WorkflowSnapshot, slot dispatch.Workflow
 }
 
 func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+	if runtime.KeepsPod(w.idleRuntime, snapshot.Issue) {
+		return nil
+	}
 	if held, err := w.reopenedRootCloseWaits(ctx, snapshot); err != nil || held {
 		return err
 	}
@@ -5118,7 +5121,7 @@ func (w *workflowRuntime) readAutomaticCloseWait(ctx context.Context, issue disp
 }
 
 func (w *workflowRuntime) closeDelivered(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
-	if w.engine == nil || !closesDelivered(snapshot) {
+	if w.engine == nil || !closesDelivered(snapshot) || runtime.KeepsPod(w.idleRuntime, snapshot.Issue) {
 		return nil
 	}
 	if held, err := w.reopenedRootCloseWaits(ctx, snapshot); err != nil || held {

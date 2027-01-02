@@ -126,6 +126,7 @@ type Config struct {
 	Capabilities                Capabilities
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
+	KeptPods                    []string
 	Answers                     *Answers
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
@@ -262,6 +263,7 @@ type fileConfig struct {
 	Counts                      map[string]int
 	RoleTypes                   []plan.Type
 	WorkerBackends              map[claim.Role]runtime.Backend
+	KeptPods                    []string
 	Answers                     *answersFile
 	RoleConfigFiles             map[claim.Role][]string
 	Models                      []string
@@ -1099,6 +1101,7 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		cfg.Capabilities = *file.Capabilities
 	}
 	cfg.WorkerBackends = file.WorkerBackends
+	cfg.KeptPods = file.KeptPods
 	if err := checkAgents(cfg); err != nil {
 		return Config{}, err
 	}
@@ -1143,6 +1146,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 		return Config{}, err
 	}
 	if err := cfg.CheckCodex(); err != nil {
+		return Config{}, err
+	}
+	if err := cfg.checkKeptPods(); err != nil {
 		return Config{}, err
 	}
 	if cfg.Runtime.Name == "kubernetes" {

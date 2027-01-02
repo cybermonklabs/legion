@@ -148,6 +148,20 @@ var ErrEvictionRefused = errors.New("kubernetes refused the eviction of the pod"
 
 var ErrPreviousTreeInUse = errors.New("another tree holds the issue's Sandbox")
 
+var ErrPodKept = errors.New("the setting kept_pods names the issue, so its pod stays as it is")
+
+// PodKeeper is a runtime that leaves the pods of the issues its operator names as they are: a start in one, and
+// each act that would end it, is refused with ErrPodKept.
+type PodKeeper interface {
+	KeepsPod(issue string) bool
+}
+
+// KeepsPod says whether rt is a PodKeeper that keeps the pod of issue.
+func KeepsPod(rt any, issue string) bool {
+	keeper, ok := rt.(PodKeeper)
+	return ok && keeper.KeepsPod(issue)
+}
+
 var ErrLaunchOfLeftTree = errors.New("the launch names a tree its issue has left")
 
 // IssueHome is read from one snapshot of the store: Tree is the tree the issue's Sandbox belongs to ("" for none),

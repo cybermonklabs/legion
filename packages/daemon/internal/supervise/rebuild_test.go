@@ -460,6 +460,7 @@ var rebuildFields = map[string]string{
 	"commandMessageTold":    "kept: the held delivery whose legacy start was logged; rebuilding the row does not undo that notice",
 	"taskBlockedTold":       "kept: the generation, state, delivery and reason whose task-binding block was logged; a different key logs again",
 	"leftTreeWaitLogged":    "kept: the tree whose launch wait for a refusal of a left tree was logged at Warn; rebuilding the row does not undo that notice, and a claim in another tree warns again",
+	"keptPodWaitLogged":     "kept: whether the launch's wait for a pod the operator keeps was logged at Warn; rebuilding the row does not undo that notice",
 	"refusalLogged":         built,
 	"unagedSession":         built,
 	"admitted":              built,

@@ -83,6 +83,9 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 			failed = runtime.NoProcessStarted(failed)
 		}
 	}()
+	if issue, _ := spec.Claim.Issue(); r.KeepsPod(issue) {
+		return runtime.Locator{}, fmt.Errorf("launch %s: %w", spec.Claim, runtime.ErrPodKept)
+	}
 	ctx = launching(ctx)
 	l, err := r.prepare(spec)
 	if err != nil {
@@ -2526,6 +2529,9 @@ func suspensionEnd(s *sandbox, pod *corev1.Pod) suspensionNames {
 }
 
 func (r *Runtime) suspendOver(ctx context.Context, s *sandbox, pod *corev1.Pod, names suspensionNames, guarded bool) (*sandbox, error) {
+	if err := r.refuseKept("suspend", s); err != nil {
+		return nil, err
+	}
 	annotations := names.annotations()
 	if ownsScopedVolume(s) {
 		if _, marked := s.Annotations[volumeResetAnnotation]; marked {

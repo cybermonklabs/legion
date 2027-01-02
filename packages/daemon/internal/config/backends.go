@@ -13,6 +13,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
+const keptPodsKey = "kept_pods"
+
 func (c Config) BackendFor(role claim.Role) runtime.Backend {
 	if backend, ok := c.WorkerBackends[role]; ok {
 		return backend
@@ -130,6 +132,43 @@ func codexGatewayProjection(pod PodConfig) bool {
 		}
 	}
 	return false
+}
+
+func (c Config) checkKeptPods() error {
+	if len(c.KeptPods) != 0 && c.Runtime.Kubernetes == nil {
+		return fmt.Errorf("%s needs the Kubernetes runtime, which alone runs an issue in a pod", keptPodsKey)
+	}
+	for index, issue := range c.KeptPods {
+		if claim.ProjectOfKey(issue) != c.Project {
+			return fmt.Errorf("%s entry %d must belong to project %s", keptPodsKey, index+1, c.Project)
+		}
+	}
+	return nil
+}
+
+func readKeptPods(value *yaml.Node, key string, file *fileConfig) error {
+	if file.KeptPods != nil {
+		return fmt.Errorf("%s is set twice", key)
+	}
+	if value.Kind != yaml.SequenceNode || value.Tag != "!!seq" {
+		return fmt.Errorf("%s must be a list of exact issue keys from project, such as [DEMO-123]", key)
+	}
+	for index, node := range value.Content {
+		if node.Kind != yaml.ScalarNode || node.Tag != "!!str" {
+			return fmt.Errorf("%s entry %d must be a string", key, index+1)
+		}
+		issue := node.Value
+		project, number, _ := strings.Cut(issue, "-")
+		if !claim.IsProjectKey(project) || !claim.IsIssueKey(issue) || strings.HasPrefix(number, "0") {
+			return fmt.Errorf("%s entry %d must be an exact issue key, such as DEMO-123", key, index+1)
+		}
+	}
+	issues, err := readIssueKeys(value, key)
+	if err != nil {
+		return err
+	}
+	file.KeptPods = append([]string{}, issues...)
+	return nil
 }
 
 func readWorkerBackends(value *yaml.Node, key string) (map[claim.Role]runtime.Backend, error) {

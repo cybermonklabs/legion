@@ -346,6 +346,11 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readWorkerBackends, func(f *fileConfig, v map[claim.Role]runtime.Backend) { f.WorkerBackends = v }),
 		},
 		{
+			Name: keptPodsKey, Default: "`[]`", RequiredBy: "no",
+			Description: "The operator's list of exact issue keys in `project`, each named once, for example `[DEMO-123]`, whose pods the daemon leaves as they are. It starts no agent of a listed issue, opens no update round for its pod, and neither suspends nor deletes the pod, its Sandbox or its disk: not at a start of the daemon, not when the issue or its tree closes, not for `legion claims delete-pod`, and not to finish a deletion that an earlier daemon recorded. It asks Dispatch for no close of a listed issue, also once every check of the issue passes; a person can close it. An agent that already runs there goes on until something stops it. A request for an agent of the issue, and a close that the daemon had queued, wait without a charge until the operator takes the key off the list and restarts the daemon. Needs the Kubernetes runtime.",
+			Read:        readKeptPods,
+		},
+		{
 			Name: "role_config_files", Default: "no role-specific overlays are configured", RequiredBy: "no",
 			Description: "Oh My Pi settings overlays one role names and no other — a model fallback chain for the roles whose output a machine checks, say: each key a role, each value absolute paths that role's `PI_CONFIG_FILES` names after the overlays every role names, so each outranks those.",
 			Read:        reads(readRoleConfigFiles, func(f *fileConfig, v map[claim.Role][]string) { f.RoleConfigFiles = v }),

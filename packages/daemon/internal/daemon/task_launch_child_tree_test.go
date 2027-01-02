@@ -124,6 +124,7 @@ func TestAWorkerWaitsUnchargedWhileItsIssuesPreviousTreeHoldsTheSandbox(t *testi
 	}{
 		"another tree holds the issue's Sandbox":     {runtime.ErrPreviousTreeInUse, "task launch: another tree holds its issue's Sandbox"},
 		"the launch names a tree its issue has left": {runtime.ErrLaunchOfLeftTree, "task launch: its issue left the tree the launch names"},
+		"the operator keeps the issue's pod":         {runtime.ErrPodKept, "task launch: the setting kept_pods names its issue"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

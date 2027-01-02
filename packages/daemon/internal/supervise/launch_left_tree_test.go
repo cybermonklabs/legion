@@ -135,3 +135,32 @@ func TestALaunchRefusedAgainAndAgainBecauseItsIssueLeftTheTreeWarnsOnce(t *testi
 		t.Fatalf("after a start and %d launches in all the wait logged at %v, want a Warn line for the first refusal after the start", spawns, levels)
 	}
 }
+
+func TestAStartAMessageAsksOfAKeptIssueWaitsUnchargedUntilTheRuntimeTakesIt(t *testing.T) {
+	t.Parallel()
+	h := newBareHarness(t)
+	c := queuedClaim()
+	h.token = c.Token
+	if _, err := h.store.PutClaim(h.ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	h.start(c)
+	refused := fake.SpawnResult{Err: fmt.Errorf("launch %s: %w", c.Token, runtime.ErrPodKept)}
+	h.rt.ScriptSpawn(refused, refused, refused)
+	if err := h.handle(RequestSpawn{Claim: c.Token}); err != nil {
+		t.Fatalf("the refused start answered %v, want no error", err)
+	}
+	h.advance(testProbe)
+	h.advance(testProbe)
+	h.wantBudgets(Budgets{})
+	levels := h.records.levels("supervise: launch waits while the setting kept_pods names its issue")
+	if got := h.claim(); got.Locator != nil || !slices.Equal(levels, []slog.Level{slog.LevelWarn, slog.LevelDebug, slog.LevelDebug}) {
+		t.Fatalf("after three refusals the claim runs at %v and the wait logged at %v, want no process and one Warn line, then Debug", got.Locator, levels)
+	}
+	h.advance(testProbe)
+	h.wantCalls("Spawn", 4)
+	h.wantBudgets(Budgets{})
+	if got := h.claim(); got.State != StateLaunching || got.Locator == nil {
+		t.Fatalf("the claim is %s over %v once the runtime took the start, want it launched", got.State, got.Locator)
+	}
+}

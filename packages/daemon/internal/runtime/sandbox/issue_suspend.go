@@ -24,6 +24,9 @@ func (r *Runtime) SuspendIssue(ctx context.Context, issue, tree string, authoriz
 // SuspendIssueWithReceipt writes the receipt with the suspension so a later attempt can finish that same cleanup.
 func (r *Runtime) SuspendIssueWithReceipt(ctx context.Context, issue, tree string, receipt runtime.IssueSuspensionReceipt, authorize func(context.Context) (bool, error),
 	settle ...func(context.Context, runtime.ActRead) error) (bool, error) {
+	if r.KeepsPod(issue) {
+		return false, fmt.Errorf("suspend issue %s: %w", issue, runtime.ErrPodKept)
+	}
 	name, err := r.issueSandbox(issue)
 	if err != nil {
 		return false, fmt.Errorf("suspend issue %s: %w", issue, err)

@@ -393,17 +393,22 @@ func (w *workflowRuntime) settleRefusedLaunch(ctx context.Context, client dispat
 
 func onlyTaskStartWait(err error) bool {
 	return wait.OnlyWaits(err, runtime.ErrAwaitingPodRound, runtime.ErrTaskPodHeld,
-		runtime.ErrTaskPreparation, runtime.ErrProcessStartStopped, runtime.ErrPreviousTreeInUse, runtime.ErrLaunchOfLeftTree)
+		runtime.ErrTaskPreparation, runtime.ErrProcessStartStopped, runtime.ErrPreviousTreeInUse, runtime.ErrLaunchOfLeftTree, runtime.ErrPodKept)
 }
 
 func (w *workflowRuntime) deferBehindPreviousTree(launch store.SavedTaskLaunch, revision int64, err error) error {
 	if !onlyTaskStartWait(err) {
 		return err
 	}
-	why := "another tree holds its issue's Sandbox"
-	if errors.Is(err, runtime.ErrLaunchOfLeftTree) {
+	var why string
+	switch {
+	case errors.Is(err, runtime.ErrPodKept):
+		why = "the setting kept_pods names its issue"
+	case errors.Is(err, runtime.ErrLaunchOfLeftTree):
 		why = "its issue left the tree the launch names"
-	} else if !errors.Is(err, runtime.ErrPreviousTreeInUse) {
+	case errors.Is(err, runtime.ErrPreviousTreeInUse):
+		why = "another tree holds its issue's Sandbox"
+	default:
 		return err
 	}
 	w.deferTaskLaunch(launch, revision, why, err)

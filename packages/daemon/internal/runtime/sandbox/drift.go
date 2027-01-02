@@ -469,6 +469,9 @@ func (r *Runtime) replaceRoundPod(ctx context.Context, name, podUID string, due 
 	if err := r.releaseHolds("replace " + of + "'s pod"); err != nil {
 		return err
 	}
+	if err := r.refuseKept("replace the pod of", s); err != nil {
+		return err
+	}
 	if err := due(ctx); err != nil {
 		return err
 	}
