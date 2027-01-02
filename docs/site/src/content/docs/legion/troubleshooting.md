@@ -1593,6 +1593,7 @@ Each role process writes them from its own environment, so the workspace that th
 A jj commit gets them from the role's jj overlay: the `omp-attribution-<session id>.toml` file that the role's harness plugin writes and puts at the end of `JJ_CONFIG`.
 The overlay sets `templates.commit_trailers`, `templates.revert_description` and `templates.duplicate_description`, so a `jj revert` gets the two lines too.
 So does a `jj duplicate` of a commit that already carries a `Legion-Role` line, or whose author is the role's own identity, the `JJ_EMAIL` of the role's process.
+A role that the launcher runs over ACP has no such plugin: the launcher names `commit-trailers.toml` in the role's private directory last in the program's `JJ_CONFIG` and writes it when the program has opened its conversation, and that role's `legion git` asks the launcher on `ENVOY_LAUNCHER_SOCKET` for the session.
 A `git commit` gets them from the git wrapper first on the role's `PATH`, which hands the commit to `legion git`: the image's `/opt/legion/bin/git` in a pod, and under tmux the `git` in the state directory's `bin/`, or the image's wrapper where that is the first git on the daemon's `PATH`.
 `Omp-Session` holds the role's session id, and `Legion-Role` holds the role process's `LEGION_ROLE`.
 Read the two lines of each commit on a branch with this template:
