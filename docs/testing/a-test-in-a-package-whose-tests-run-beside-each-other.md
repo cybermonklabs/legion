@@ -25,3 +25,5 @@ One top-level test runs alone:
 `TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound` reads the test process's `TotalAlloc`, which other tests would add to.
 A memory row opens every template another test can build before it reserves slots (`dispatchSlots.reserve`), so it waits for no other test to build a template while holding slots.
 It reserves the most processes its schedule runs at once before its first start that runs beside another of its own.
+A two-build test opens its two-build database (`newTwoBuilds`, `laneDatabaseAfter`, `soloDatabase`) before it reserves slots, for the same reason: the first test that asks for the solo migration template (`soloMigrationTemplate`) makes it with a Dispatch process, so it needs a slot, and four tests that reserve two slots each and then wait for that template hold all eight slots of a shard, which then waits until its deadline.
+A test that makes two such databases makes them one after the other before it reserves, since a test with no reservation starts one process at a time.

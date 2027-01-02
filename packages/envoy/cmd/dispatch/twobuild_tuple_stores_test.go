@@ -154,7 +154,6 @@ func openTupleStores(t *testing.T) tupleStores {
 	t.Helper()
 	build := openPreviousBuild(t)
 	current := twoBuildCurrentBeside(t, build)
-	dispatchSlots.reserve(t, 2)
 	open, closed := uniqueProjectKey(t, "TUP"), uniqueProjectKey(t, "TUQ")
 	var stores tupleStores
 	for index, binary := range []twoBuildExecutable{build.executable(), current} {
@@ -162,6 +161,7 @@ func openTupleStores(t *testing.T) tupleStores {
 		requireEarlierBuildFirst(t, builds.database, build.commit)
 		stores[index] = &tupleStore{builds: builds, open: open, closed: closed}
 	}
+	dispatchSlots.reserve(t, 2)
 	settings := map[string]string{blockIndexWakeSetting: "1", "DISPATCH_TEST_SETTLE_DELAY": "100ms"}
 	stores[0].process = stores[0].builds.startPrevious(t, maps.Clone(settings))
 	stores[1].process = stores[1].builds.startCurrent(t, maps.Clone(settings))
