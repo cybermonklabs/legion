@@ -2,13 +2,16 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { rmSync } from "node:fs"
 import { join } from "node:path"
 import { SHELL_COMMAND_REPORT_TEXT } from "@legion/contracts/agent-stream"
+import { until } from "@legion/test-fixtures/wait"
 import {
+  alive,
   awaitProcessExit,
   executeShellCommand,
   makeHostAdapter,
   readChildPid,
   scratch,
   stopAllCommands,
+  terminalClaudeStop,
   testCommands,
 } from "./shell-entrypoint-helpers"
 
@@ -135,6 +138,101 @@ describe("shell and model turn lifetimes are independent", () => {
       messageId: "msg_order",
     })
     expect(order).toEqual(["report", "context"])
+  })
+
+  test("model-turn Stop leaves a running shell command alive; output delivered once", async () => {
+    const pidFile = join(directory, "model-stop-child.pid")
+    const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
+    const injections: Array<{ sid: string; report: string; mid: string }> = []
+    const reports: Array<{ sid: string; report: string; mid: string }> = []
+    const adapter = makeHostAdapter(
+      {
+        sessionId: "ses_model_stop",
+        shuttingDown: false,
+        open: true,
+        current: true,
+        cwd: directory,
+      },
+      {
+        onCommandStarted: () => {
+          onStarted()
+        },
+        onContextInject: async (sid, report, mid) => {
+          injections.push({ sid, report, mid })
+        },
+        onReport: (sid, report, mid) => {
+          reports.push({ sid, report, mid })
+        },
+      },
+    )
+
+    const running = executeShellCommand(
+      adapter,
+      "ses_model_stop",
+      `sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 0.15; printf model_stop_output'`,
+      `!sh -c 'echo $$ > ${JSON.stringify(pidFile)}; sleep 0.15; printf model_stop_output'`,
+      { limitMs: 10_000, messageId: "msg_model_stop" },
+    )
+    await started
+    expect(testCommands.get("ses_model_stop")).toBeDefined()
+
+    const childPid = await readChildPid(pidFile)
+
+    const claudeStop = terminalClaudeStop("ses_model_stop", "turn_active")
+    await until("the check of the pane", () => claudeStop.capability.stoppable)
+    expect(claudeStop.capability).toEqual({ stoppable: true, path: "tmux" })
+
+    const stopResult = await claudeStop.stopTurn("turn_active")
+    expect(stopResult.outcome).toBe("stopped")
+
+    expect(alive(childPid)).toBe(true)
+    expect(testCommands.get("ses_model_stop")).toBeDefined()
+
+    const outcome = await running
+
+    expect(outcome.result?.status).toBeUndefined()
+    expect(outcome.result?.output).toBe("model_stop_output")
+    expect(reports).toHaveLength(1)
+    expect(reports[0]?.mid).toBe("msg_model_stop")
+    expect(injections).toHaveLength(1)
+    expect(injections[0]?.mid).toBe("msg_model_stop")
+    expect(reports[0]?.report).not.toContain("stopped")
+    expect(injections[0]?.report).not.toContain("stopped")
+    expect(testCommands.get("ses_model_stop")).toBeUndefined()
+  })
+
+  test("negative control: wiring stopTurn to stopping the command would kill the shell", async () => {
+    const { promise: started, resolve: onStarted } = Promise.withResolvers<void>()
+    const adapter = makeHostAdapter(
+      {
+        sessionId: "ses_neg_stop",
+        shuttingDown: false,
+        open: true,
+        current: true,
+        cwd: directory,
+      },
+      {
+        onCommandStarted: () => {
+          onStarted()
+        },
+      },
+    )
+    const running = executeShellCommand(adapter, "ses_neg_stop", "sleep 300", "!sleep 300", {
+      limitMs: 10_000,
+      messageId: "msg_neg_stop",
+    })
+    await started
+    expect(testCommands.get("ses_neg_stop")).toBeDefined()
+
+    const claudeStop = terminalClaudeStop("ses_neg_stop", "turn_neg")
+    const stopResult = await claudeStop.stopTurn("turn_neg")
+    expect(stopResult.outcome).toBe("stopped")
+
+    testCommands.get("ses_neg_stop")?.stop()
+
+    const outcome = await running
+    expect(outcome.result?.status).toBe(SHELL_COMMAND_REPORT_TEXT.stopped)
+    expect(testCommands.get("ses_neg_stop")).toBeUndefined()
   })
 
   test("shutdown (stopAllCommands) kills running command and its grandchild processes", async () => {
