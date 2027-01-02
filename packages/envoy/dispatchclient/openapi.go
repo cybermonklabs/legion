@@ -122,13 +122,13 @@ func (c openAPIComponents) operation(pathParams []openAPIParameter, op openAPIOp
 	if name, ok := componentName(body.Ref, "#/components/requestBodies/"); ok {
 		body = c.RequestBodies[name]
 	}
-	var bodyMembers []string
-	if media, ok := body.Content["application/json"]; ok {
-		members := make(map[string]struct{})
-		c.collectMembers(media.Schema, members, make(map[string]bool))
-		bodyMembers = slices.Sorted(maps.Keys(members))
+	members := make(map[string]struct{})
+	for _, contentType := range [...]string{"application/json", "multipart/form-data"} {
+		if media, ok := body.Content[contentType]; ok {
+			c.collectMembers(media.Schema, members, make(map[string]bool))
+		}
 	}
-	return Operation{QueryKeys: queryKeys, BodyMembers: bodyMembers}
+	return Operation{QueryKeys: queryKeys, BodyMembers: slices.Sorted(maps.Keys(members))}
 }
 
 func (c openAPIComponents) collectMembers(schema openAPISchema, members map[string]struct{}, seen map[string]bool) {

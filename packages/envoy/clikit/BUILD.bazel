@@ -44,8 +44,8 @@ go_test(
         "settings_testhooks_test.go",
         "version_test.go",
     ],
-    embed = [":clikit"],
     deps = [
+        ":clikit",
         "//packages/envoy/clikit/compat",
         "@com_github_spf13_cobra//:cobra",
     ] + select({
