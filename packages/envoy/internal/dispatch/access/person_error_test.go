@@ -140,6 +140,28 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			_, _, err := SetVisibility(ctx, tx, broker, "PRIV", model.ProjectPublic, by)
 			return err
 		}},
+		{"DeleteProject", func(tx pgx.Tx) error { _, err := DeleteProject(ctx, tx, broker, "PRIV", by); return err }},
+		{"RestoreProject", func(tx pgx.Tx) error {
+			if _, err := DeleteProject(ctx, tx.(*failAtTx).Tx, broker, "PRIV", by); err != nil {
+				t.Fatalf("delete PRIV: %v", err)
+			}
+			_, err := RestoreProject(ctx, tx, broker, "PRIV", by)
+			return err
+		}},
+		{"Live of a project that the person deleted", func(tx pgx.Tx) error {
+			if _, err := DeleteProject(ctx, tx.(*failAtTx).Tx, broker, "PRIV", by); err != nil {
+				t.Fatalf("delete PRIV: %v", err)
+			}
+			err := Live(ctx, tx, "PRIV")
+			var deleted *DeletedError
+			if !errors.As(err, &deleted) {
+				return err
+			}
+			if part := namesThePerson(err.Error()); part != "" {
+				t.Errorf("the error of a deleted project names %s: %v", part, err)
+			}
+			return nil
+		}},
 		{"ReadPrivacy", func(tx pgx.Tx) error { _, err := ReadPrivacy(ctx, tx, map[string]int64{"PRIV": 1}); return err }},
 		{"RestorePrivate of a project", func(tx pgx.Tx) error {
 			_, err := RestorePrivate(ctx, tx, broker, LostPrivacy{Project: "PRIV", Revision: 1, State: "committed"}, nil)

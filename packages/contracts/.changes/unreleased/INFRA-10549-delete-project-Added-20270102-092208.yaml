@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  The OpenAPI description of `/api/v2` has the delete and the restore of a project, the numbers for
+  the person who is about to delete one, and the list of deleted projects. The reads of one issue and
+  one artifact carry `project_deletion` while their project is deleted, and `project.access_changed`
+  has the changes `deleted` and `restored`.
+time: 2027-01-02T09:22:08Z
+custom:
+  Issue: INFRA-10549

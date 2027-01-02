@@ -61,6 +61,7 @@ go_test(
         "check_constraints_test.go",
         "clause_answers_test.go",
         "credential_covers_test.go",
+        "deletion_test.go",
         "delivery_test.go",
         "document_clause_test.go",
         "group_delete_race_test.go",
