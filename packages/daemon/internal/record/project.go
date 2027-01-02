@@ -24,7 +24,7 @@ func RankLess(a, b Issue) bool {
 	return a.Rank < b.Rank
 }
 
-const DoneStatus = "done"
+const DoneStatus = "closed"
 
 func AcceptedStatus(status string) bool {
 	return status == DoneStatus || status == "retro"
