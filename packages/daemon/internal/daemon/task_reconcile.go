@@ -2156,7 +2156,7 @@ func (q *taskIssueQueue) applyTodoBeforeLabelStop(ctx context.Context, event int
 			if err != nil {
 				return err
 			}
-			if replay {
+			if replay && false {
 				id := intake.DispatchEventID(notice.Event)
 				if err := record.NewStore().ForgetProcessed(ctx, tx, "dispatch", id); err != nil {
 					return err
