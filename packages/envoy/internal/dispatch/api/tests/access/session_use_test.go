@@ -13,6 +13,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -469,6 +470,58 @@ func TestAUseWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 	}
 	if !remembered() {
 		t.Error("this process does not remember a use that no forget crossed")
+	}
+}
+
+// TestTheLaterOfTwoFirstUsesAtOneTimeIsRefused holds bob's request once Dispatch has read that nobody has the agent, lets the other
+// person's request take it meanwhile, and lets bob's go on.
+func TestTheLaterOfTwoFirstUsesAtOneTimeIsRefused(t *testing.T) {
+	t.Parallel()
+	const session, carol = "ses_of_two_at_once", "carol@example.com"
+	for _, row := range []struct {
+		name     string
+		limited  bool
+		status   int
+		comments int64
+	}{
+		{"a full member signs the agent in", false, http.StatusOK, 0},
+		{"a limited member's token names the agent", true, http.StatusCreated, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			asked := apitest.NewHeldStatement(t, "select "+access.SessionClosedToSQL("$1", "$2"))
+			rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Tracer: asked})
+			testserver.SeedSessionProjects(t, rig.Database, apitest.BrokerTestProject)
+			issue := testserver.CreateProjectIssue(t, rig.Handler, apitest.BrokerTestProject, "An issue that two agents comment on", "")
+			comment := func(token string) *http.Request {
+				return apitest.BrokerRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+					map[string]any{"body": "A note.", "actor": apitest.NamedSession(session)}, "Bearer "+token, "")
+			}
+			bobs := comment(apitest.MintPersonalToken(t, rig.Handler, "bob", "bob's machine", []string{}).Token)
+			var others *http.Request
+			if row.limited {
+				testserver.SeedMember(t, rig.Database, rig.Deps, carol, "restricted", apitest.BrokerTestProject)
+				others = comment(apitest.MintListingToken(t, rig.Handler, carol, "carol's machine", []string{apitest.BrokerTestProject}))
+			} else {
+				caller := testserver.NewBrokerCaller(t)
+				login := apitest.LiveNamedToken(caller.Jkt)
+				login.Session = session
+				rig.Broker.Says("alices-login", login)
+				others = caller.Presenting(t, http.MethodGet, "/api/v2/me", "alices-login", nil)
+			}
+
+			asked.Armed.Store(true)
+			answered := apitest.StartResultRequest(rig.Handler, bobs)
+			testwait.Receive(t, "bob's request to read whose agent it names", asked.Reached)
+			if first := rig.Serve(others); first.Code != row.status {
+				t.Fatalf("the other person's request: %d %s, want %d", first.Code, first.Body, row.status)
+			}
+			asked.Let()
+			apitest.RequireSessionOfAnotherPersonRefused(t, "bob's request", testwait.Receive(t, "the answer to bob's request", answered))
+			if wrote := apitest.CountRows(t, rig.Database, `select count(*) from comments where author ->> 'id' = $1`, session); wrote != row.comments {
+				t.Errorf("the agent wrote %d comments, want %d", wrote, row.comments)
+			}
+		})
 	}
 }
 
