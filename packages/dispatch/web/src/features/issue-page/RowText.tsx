@@ -55,6 +55,7 @@ export function RowText({
   tabStops = false,
   tableKey,
   tree,
+  variant,
 }: {
   focused?: boolean;
   markdown: string;
@@ -63,6 +64,7 @@ export function RowText({
   tabStops?: boolean;
   tableKey?: string;
   tree?: DisplayTree;
+  variant?: "block" | "inline";
 }): ReactNode {
   const { engine, failed } = useLoadedEngine();
   const parsed = useMemo(() => {
@@ -81,6 +83,7 @@ export function RowText({
       tableKey={tableKey}
       taskComments={blockTextScope(tree)}
       tree={reading}
+      variant={variant}
     />
   );
 }
@@ -257,6 +260,7 @@ function DrawnText({
   tableKey,
   taskComments,
   tree,
+  variant,
 }: {
   focused: boolean | undefined;
   markdown: string;
@@ -266,6 +270,7 @@ function DrawnText({
   tableKey: string | undefined;
   taskComments: TaskCommentScope;
   tree: DisplayTree;
+  variant: "block" | "inline" | undefined;
 }): ReactNode {
   const box = useRef<HTMLDivElement>(null);
   const words = useMemo(() => wordsOf(tree), [tree]);
@@ -321,6 +326,7 @@ function DrawnText({
             surface="node-row-words"
             tableKey={tableKey}
             tree={tree}
+            variant={variant}
           />
         </WordedLinksMarked.Provider>
       </TextAskCard.Provider>
