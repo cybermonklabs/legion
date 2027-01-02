@@ -325,7 +325,7 @@ func newWalkTwinPair(t *testing.T) (fixture, twin *walkTwinWorld) {
 
 func (w *walkTwinWorld) handler(lowered bool) http.Handler {
 	if lowered {
-		return w.lowered()
+		return w.exact()
 	}
 	return w.production
 }
