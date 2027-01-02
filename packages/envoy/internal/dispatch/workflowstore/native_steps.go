@@ -1,153 +1,105 @@
 package workflowstore
 
 import (
-	"cmp"
 	"context"
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RecordedStepPass is a task's standing passing decision and its stored clocks.
+// RecordedStepPass is a task's standing passing decision, with the end of its run and the time at which
+// the task closed.
 type RecordedStepPass struct {
 	RunID        string
 	At, ClosedAt *time.Time
 }
 
-// IssueNativeSteps returns the caller's visible attempts. When observe is set,
-// it also observes every projected run and returns the standing pass of each task.
-func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool, observe func(model.StepRecord), hiddenPull func(string, StepPullRequest)) ([]model.StepRecord, map[string]RecordedStepPass, error) {
-	held, err := IssueHasTaskAttempts(ctx, q, issue)
-	if err != nil || !held {
-		return nil, nil, err
-	}
-	w, err := readTaskWorkflowFacts(ctx, q, issue)
+// IssueNativeSteps answers the runs that the page shows of the issue's attempts that the reader may
+// see, numbered for the page. IssueStepsByWriter reads the runs that step nodes hold. If held, observe
+// receives the run of every attempt, numbered among all of them, and the answer then also gives the
+// standing pass of each task, without its time: that is the end of the run that the attempt and its
+// node make together.
+func IssueNativeSteps(ctx context.Context, q store.Queryer, issue string, plans []MadePlan, visible func(string) bool, observe func(StepRead)) ([]StepRead, map[string]RecordedStepPass, error) {
+	stored, err := readTaskRuns(ctx, q, `select issue_key as issue, id from workflow_task_attempts where issue_key = $1`, issue)
 	if err != nil {
 		return nil, nil, err
 	}
-	if observe != nil && w.Plan.TaskForm() {
-		if err := w.deriveSelectedTaskStanding(ctx, q); err != nil {
+	var passes map[string]RecordedStepPass
+	if observe != nil {
+		for _, run := range nativeRuns(stored, plans) {
+			observe(run)
+		}
+		if passes, err = standingPasses(ctx, q, issue); err != nil {
 			return nil, nil, err
 		}
 	}
-	projectionSight := visible
-	if observe != nil {
-		projectionSight = func(string) bool { return true }
+	return nativeRuns(slices.DeleteFunc(stored, func(attempt storedTaskRun) bool { return !attempt.seen(visible) }), plans), passes, nil
+}
+
+func standingPasses(ctx context.Context, q store.Queryer, issue string) (map[string]RecordedStepPass, error) {
+	held, err := IssueHasTaskAttempts(ctx, q, issue)
+	if err != nil || !held {
+		return nil, err
 	}
-	if err := w.ProjectNativeSteps(ctx, q, plans, projectionSight); err != nil {
-		return nil, nil, err
+	w, err := readTaskWorkflowFacts(ctx, q, issue)
+	if err != nil {
+		return nil, err
 	}
-	if hiddenPull != nil {
-		for i := range w.Attempts {
-			attempt := &w.Attempts[i]
-			if attempt.PlanID == "" || w.attemptVisible(attempt, visible) {
-				continue
-			}
-			if launch := shownLaunch(attempt); launch != nil && launch.Session != "" {
-				if pull := nativeStepPull(attempt, launch); pull != nil {
-					hiddenPull(attempt.Task, *pull)
-				}
-			}
+	if w.Plan.TaskForm() {
+		if err := w.deriveSelectedTaskStanding(ctx, q); err != nil {
+			return nil, err
 		}
 	}
-	steps := make([]model.StepRecord, 0, len(w.Attempts))
-	var passes map[string]RecordedStepPass
-	ordinals := make(map[nativeStepOrdinal]int)
+	passes := make(map[string]RecordedStepPass)
 	for i := range w.Attempts {
 		attempt := &w.Attempts[i]
-		if attempt.PlanID == "" {
-			continue
-		}
-		if observe != nil {
-			if attempt.Step != nil {
-				observe(*attempt.Step)
-			}
-			if slot := w.Slot(attempt.TaskKey); attempt.PassStands && slot != nil {
-				if passes == nil {
-					passes = make(map[string]RecordedStepPass)
-				}
-				pass := RecordedStepPass{RunID: attempt.ID, ClosedAt: slot.ClosedAt}
-				if attempt.Step != nil {
-					pass.At = attempt.Step.EndedAt
-				}
-				passes[slot.ID] = pass
-			}
-		}
-		if attempt.Step != nil && w.attemptVisible(attempt, visible) {
-			step := *attempt.Step
-			key := nativeStepOrdinal{step.Generation, step.Task, step.Kind}
-			ordinals[key]++
-			step.Attempt = ordinals[key]
-			steps = append(steps, step)
+		if slot := w.Slot(attempt.TaskKey); attempt.PlanID != "" && attempt.PassStands && slot != nil {
+			passes[slot.ID] = RecordedStepPass{RunID: attempt.ID, ClosedAt: slot.ClosedAt}
 		}
 	}
-	return steps, passes, nil
+	return passes, nil
 }
 
 // ProjectNativeSteps adds Step records for views of native attempts. It uses
-// each attempt's own plan and the event that accepted its exact report.
-func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, plans []MadePlan, visible func(string) bool) error {
-	expose := w.nativeStepExposed(visible)
-	if !slices.ContainsFunc(w.Attempts, func(attempt TaskAttempt) bool { return expose(&attempt) }) {
+// each attempt's own plan and the event that accepted its exact report, lays an imported attempt
+// over its step node (OverNode), and numbers the attempts alone. visible answers whether the reader
+// sees the project whose agents run an attempt, and writer whether the reader sees the node that an
+// actor wrote.
+func (w *TaskWorkflow) ProjectNativeSteps(ctx context.Context, q store.Queryer, visible func(string) bool, writer func(model.Actor) bool) error {
+	var stored []storedTaskRun
+	for _, attempt := range w.Attempts {
+		run := storedTaskRun{issue: w.Issue, project: w.Project, attempt: attempt, decision: w.byAttempt[attempt.ID].decision}
+		if attempt.Step != nil || len(attempt.Launches) == 0 || !run.seen(visible) {
+			continue
+		}
+		stored = append(stored, run)
+	}
+	if len(stored) == 0 {
 		return nil
 	}
-	if plans == nil {
-		held, err := IssuesPlans(ctx, q, []string{w.Issue})
-		if err != nil {
-			return err
-		}
-		plans = held[w.Issue].Versions
+	nodes, err := IssueStepsByWriter(ctx, q, w.Issue, writer, nil)
+	if err != nil {
+		return err
 	}
-	var receipts []string
-	runs := make(map[string]string)
-	for i := range w.Attempts {
-		a := &w.Attempts[i]
-		if expose(a) && a.Report != nil {
-			receipts = append(receipts, a.Report.ID)
-			runs[a.Report.ID] = a.ID
-		}
+	plans, err := IssuesPlans(ctx, q, []string{w.Issue})
+	if err != nil {
+		return err
 	}
-	accepted := make(map[string]time.Time, len(receipts))
-	if len(receipts) != 0 {
-		rows, err := q.Query(ctx, `
-			select payload->>'receipt', payload->>'run', min(created_at)
-			from events
-			where issue_key = $1 and type = '`+report.Event+`' and payload->>'receipt' = any($2::text[])
-			group by payload->>'receipt', payload->>'run'`, w.Issue, receipts)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var receipt string
-			var run *string
-			var at time.Time
-			if err := rows.Scan(&receipt, &run, &at); err != nil {
-				return err
-			}
-			if run != nil && *run == runs[receipt] {
-				accepted[receipt] = at
-			}
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
+	if err := acceptRunReports(ctx, q, stored); err != nil {
+		return err
 	}
-	w.projectNativeSteps(plans, accepted, expose)
+	for _, run := range nativeRuns(stored, plans[w.Issue].Versions) {
+		if at := slices.IndexFunc(nodes, func(node StepRead) bool { return node.ID == run.ID }); at >= 0 {
+			attempt := run.Attempt
+			run = OverNode(nodes[at], run)
+			run.Attempt = attempt
+		}
+		record := run.Record()
+		w.Attempt(run.ID).Step = &record
+	}
 	return nil
-}
-
-func (w *TaskWorkflow) nativeStepExposed(visible func(string) bool) func(*TaskAttempt) bool {
-	return func(attempt *TaskAttempt) bool {
-		return attempt.Step == nil && attempt.PlanID != "" && len(attempt.Launches) != 0 && w.attemptVisible(attempt, visible)
-	}
-}
-
-func (w *TaskWorkflow) attemptVisible(attempt *TaskAttempt, visible func(string) bool) bool {
-	return attempt.TeamProject == "" || attempt.TeamProject == w.Project || visible(attempt.TeamProject)
 }
 
 type nativeStepOrdinal struct {
@@ -165,99 +117,4 @@ func nativeStepPlacement(taskKey string) (kind string, place int) {
 		}
 	}
 	return StepKindStep, 1
-}
-
-func nativeStepPull(attempt *TaskAttempt, launch *AttemptLaunch) *StepPullRequest {
-	if attempt.Report != nil && attempt.Report.PullRequest != nil {
-		pull := attempt.Report.PullRequest
-		return &StepPullRequest{Repo: pull.Repository, Number: pull.Number}
-	}
-	if placement := launch.Placement; placement != nil && placement.PullRequest > 0 {
-		return &StepPullRequest{Repo: placement.Repository, Number: placement.PullRequest}
-	}
-	return nil
-}
-
-type planVersion struct {
-	id      string
-	version int
-}
-
-type nativeStepProjection struct {
-	workflow  *TaskWorkflow
-	plans     map[string]Plan
-	documents map[planVersion]*report.StepPlanDocument
-	accepted  map[string]time.Time
-	ordinals  map[nativeStepOrdinal]int
-}
-
-func (w *TaskWorkflow) nativeStepProjection(plans []MadePlan, accepted map[string]time.Time) nativeStepProjection {
-	projection := nativeStepProjection{workflow: w, plans: make(map[string]Plan), documents: make(map[planVersion]*report.StepPlanDocument),
-		accepted: accepted, ordinals: make(map[nativeStepOrdinal]int)}
-	for _, made := range plans {
-		p := made.Plan
-		projection.plans[p.ID] = p
-		if d := p.Document; d != nil {
-			projection.documents[planVersion{p.ID, d.Version}] = &report.StepPlanDocument{ArtifactID: d.ArtifactID, Version: d.Version}
-		}
-	}
-	return projection
-}
-
-func (w *TaskWorkflow) projectNativeSteps(plans []MadePlan, accepted map[string]time.Time, expose func(*TaskAttempt) bool) {
-	projection := w.nativeStepProjection(plans, accepted)
-	for i := range w.Attempts {
-		a := &w.Attempts[i]
-		if !expose(a) {
-			continue
-		}
-		plan, known := projection.plans[a.PlanID]
-		if !known || plan.Generation <= 0 {
-			continue
-		}
-		launch := shownLaunch(a)
-		if launch == nil || launch.Session == "" {
-			continue
-		}
-		a.Step = projection.step(a, launch, plan.Generation)
-	}
-}
-
-func (projection nativeStepProjection) step(a *TaskAttempt, launch *AttemptLaunch, generation int64) *model.StepRecord {
-	kind, place := nativeStepPlacement(a.TaskKey)
-	key := nativeStepOrdinal{generation, a.Task, kind}
-	projection.ordinals[key]++
-	step := model.StepRecord{
-		ID: a.ID, Issue: projection.workflow.Issue, Task: a.Task, Step: place, Kind: kind,
-		Role: a.Definition.Role, Type: cmp.Or(launch.RoleType, a.Definition.Type),
-		Agent: launch.Agent, Session: launch.Session, SetModel: a.Definition.Model,
-		Attempt: projection.ordinals[key], StartedAt: a.StartedAt, EndedAt: launch.EndedAt,
-		Generation: generation, PlanDocument: projection.documents[planVersion{a.PlanID, a.PlanVersion}],
-		FixCheck: textOrNull(a.FixCheck),
-	}
-	if m := launch.ExecutionModel; m != nil {
-		step.Model = *m
-	}
-	if placement := launch.Placement; placement != nil {
-		step.StartCommit = textOrNull(placement.Revision)
-	}
-	if pull := nativeStepPull(a, launch); pull != nil {
-		step.Repo, step.PullRequest = textOrNull(pull.Repo), &pull.Number
-	}
-	if r := a.Report; r != nil {
-		if at, known := projection.accepted[r.ID]; known {
-			step.EndedAt = &at
-		}
-		step.Report, step.EndCommit = textOrNull(r.HandoffID), textOrNull(r.Commit)
-		step.Rating, step.RatingReason = r.Rating, r.RatingReason
-		switch projection.workflow.byAttempt[a.ID].decision {
-		case report.TaskPass:
-			step.Result = "passed"
-		case report.TaskFail:
-			step.Result = "failed"
-		}
-	} else if launch.Retired {
-		step.Result = "stopped"
-	}
-	return &step
 }

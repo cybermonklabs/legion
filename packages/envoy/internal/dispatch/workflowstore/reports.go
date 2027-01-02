@@ -120,6 +120,31 @@ func RetireRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch i
 	return err
 }
 
+// AttemptStarted is the SQL condition that the attempt id of issue is a run: a session took up one
+// of its starts.
+func AttemptStarted(issue, id string) string {
+	return `exists (
+		select from workflow_run_launches started
+		where started.issue_key = ` + issue + ` and started.run_id = ` + id + ` and ` + LaunchStarted("started") + `
+	)`
+}
+
+// LaunchStarted is the SQL condition that a session took up launch, a row of workflow_run_launches.
+func LaunchStarted(launch string) string { return launch + `.session <> ''` }
+
+// RunTask answers the task of the run that an attempt of the issue is. It answers "" for an attempt
+// that no session started and for a run that no attempt holds.
+func RunTask(ctx context.Context, q store.Queryer, issue, run string) (string, error) {
+	var task string
+	err := q.QueryRow(ctx, `
+		select a.task_id from workflow_task_attempts a
+		where a.issue_key = $1 and a.id = $2::uuid and `+AttemptStarted("a.issue_key", "a.id"), issue, run).Scan(&task)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	return task, err
+}
+
 func SealRunLaunch(ctx context.Context, tx pgx.Tx, issue, run string, launch int64) error {
 	_, err := tx.Exec(ctx, `
 		insert into workflow_run_launch_seals (issue_key, run_id, launch)

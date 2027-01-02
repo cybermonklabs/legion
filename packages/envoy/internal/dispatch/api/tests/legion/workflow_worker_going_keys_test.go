@@ -86,8 +86,7 @@ func (rig taskWorkerGoingKeys) tracked(t *testing.T, request *http.Request, run 
 	var hit []apitest.SentStatement
 	for _, statement := range rig.reads.Take() {
 		if strings.Contains(statement.Sql, "request_keys") || strings.Contains(statement.Sql, "request_invocations") ||
-			strings.Contains(statement.Sql, "worker_request_digest") || strings.Contains(statement.Sql, "worker_reply") || strings.Contains(statement.Sql, "workflow_run_report_acceptances") ||
-			strings.Contains(statement.Sql, "workflow_run_report_refusals") {
+			strings.Contains(statement.Sql, "worker_request_digest") || strings.Contains(statement.Sql, "worker_reply") || strings.Contains(statement.Sql, "workflow_run_report_answers") {
 			hit = append(hit, statement)
 		}
 	}
@@ -117,7 +116,7 @@ func (rig taskWorkerGoingKeys) reportRows(t *testing.T) (rows struct{ reports, r
 	t.Helper()
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select
 		(select count(*) from workflow_run_reports where issue_key = $1),
-		(select count(*) from workflow_run_report_refusals where issue_key = $1),
+		(select count(*) from workflow_run_report_answers where issue_key = $1),
 		(select count(*) from workflow_run_report_notices where issue_key = $1),
 		(select count(*) from events where issue_key = $1 and type = 'workflow.report.accepted')`, rig.Issue.Key).
 		Scan(&rows.reports, &rows.refusals, &rows.notices, &rows.events); err != nil {

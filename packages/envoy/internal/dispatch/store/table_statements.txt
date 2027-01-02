@@ -466,21 +466,19 @@ user_issue_state mark | what a person marked on an issue: pinned, dismissed, and
 user_sessions actor | a number for each person that, raised by one, ends all of that person's browser sign-ins
 user_threads mark | how far a person read a thread that they wrote in or are named in, when somebody else last replied there, and whether the person dismissed it
 word_questions event | each time that a person asked what words mean, with those words, so that a model that writes for the person knows them
-workflow_launch_task_texts text | the task text that an agent was given at a start | until one run node and its report hold it, then INFRA-10506 deletes it
 workflow_merge_inclusions observation | GitHub's answer whether a merge contains the commit that an agent reported
 workflow_nodes node | the runs of workflow steps, the plans that they ran from, the attestations, and the milestones of an issue, as things of the graph | until graph_nodes holds its rows, then INFRA-10503 deletes it | into graph_nodes
 workflow_people_waits event | each declaration of an agent that an issue waits for a person's answer to one revision of a question, and the receipt of that answer
 workflow_plan_cancellation_answers event | the answer that a repeated cancellation of a plan gets again
 workflow_run_launch_seals judgement | that a start number of a run was given up before an agent started, so that no start takes it
-workflow_run_launches event | each start of an agent on a step of a task
-workflow_run_report_acceptances event | the answer that a repeat of an accepted report gets again | until workflow_run_report_answers holds the answers to a report, then INFRA-10506 deletes it
-workflow_run_report_notices delivery | the notices Dispatch owes after a final worker report refusal and the pending report identities that owe no notice | nearest workflow_run_report_refusals: it holds the reply to the worker, with no delivery state or pending report
-workflow_run_report_refusals event | the refusal that a repeat of a refused report gets again | until workflow_run_report_answers holds the answers to a report, then INFRA-10506 deletes it
+workflow_run_launches event | each start of an agent on a step of a task, with the task text that it was given
+workflow_run_report_answers event | the acceptance or the refusal that a repeat of a report gets again | nearest workflow_run_reports: a refused report has no row there, and a row there does not hold the request that a repeat is compared with
+workflow_run_report_notices delivery | the notices Dispatch owes after a final worker report refusal and the pending report identities that owe no notice | nearest workflow_run_report_answers: it holds the reply to the worker, with no delivery state or pending report
 workflow_run_reports event | what an agent reported at the end of a step: the verdict, the summary and the commit
 workflow_step_fill duty | how far the first filling of the order of steps is | until that filling is done in every database, then INFRA-10507 deletes it
 workflow_step_order view | the order in which the steps of a task started | from workflow_nodes, workflow_tuples
 workflow_task_attempt_inputs link | the earlier attempts whose work an attempt takes in or vouches for
-workflow_task_attempt_keys view | the keys by which an attempt is found | from workflow_task_attempts | until one run node and its report hold it, then INFRA-10506 deletes it
+workflow_task_attempt_keys view | the keys by which an earlier release finds an attempt | from workflow_task_attempts | until one run node and its report hold it, then INFRA-10506 deletes it
 workflow_task_attempt_keys_fill duty | how far the first filling of the keys of attempts is | until workflow_task_attempt_keys goes, then INFRA-10507 deletes it
 workflow_task_attempts event | each attempt at a task, with the plan that it follows
 workflow_task_carried_heads judgement | that a report stays valid for a later commit of a pull request, and on what ground

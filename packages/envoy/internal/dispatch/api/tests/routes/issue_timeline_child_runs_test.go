@@ -43,8 +43,9 @@ type timelineChildRunsAnswer struct {
 }
 
 type timelineChildTestRun struct {
-	Role    string `json:"role"`
-	Session string `json:"session_id"`
+	Role    string     `json:"role"`
+	Session string     `json:"session_id"`
+	Ended   *time.Time `json:"ended_at"`
 }
 
 func timelineChildRunRow(t *testing.T, answer timelineChildRunsAnswer, key string) json.RawMessage {
@@ -317,11 +318,19 @@ func TestIssueTimelineStartedChildKeepsItsNewestRunsAndCountsTheRest(t *testing.
 		t.Fatalf("control: the started child shows %d runs, worker-1's among them %t, and omitted_runs %s; want 200 with worker-1's and 0",
 			len(runs), held(runs, "worker-1"), omitted)
 	}
-	timelineRun(t, tour, apitest.TourIssue{Key: started}, "work", "currently-working", start.Add(300*time.Minute), nil)
+	working := timelineRun(t, tour, apitest.TourIssue{Key: started}, "work", "currently-working", start.Add(300*time.Minute), nil)
 	runs, omitted := row("201 runs")
 	if len(runs) != 200 || omitted != "1" || !held(runs, "currently-working") || held(runs, "worker-1") {
 		t.Errorf("the started child shows %d runs and omitted_runs %s, the open run among them %t and the oldest %t; want 200, 1, the open run and not the oldest",
 			len(runs), omitted, held(runs, "currently-working"), held(runs, "worker-1"))
+	}
+
+	ended := start.Add(310 * time.Minute)
+	seedTimelineAttempt(t, tour, started, working, "work", "currently-working", start.Add(300*time.Minute), ended)
+	runs, omitted = row("the newest run ended by its attempt")
+	newest := slices.IndexFunc(runs, func(run timelineChildTestRun) bool { return run.Session == "currently-working" })
+	if len(runs) != 200 || omitted != "1" || newest < 0 || runs[newest].Ended == nil || !runs[newest].Ended.Equal(ended) {
+		t.Errorf("the started child shows %d runs, omitted_runs %s and the newest run at %d of %+v; want 200, 1 and that run ended at %v", len(runs), omitted, newest, runs[max(newest, 0)], ended)
 	}
 }
 

@@ -428,7 +428,8 @@ func TestTaskFirstDeliveryRefusesStaleInputsButBoundNoticeRemainsEligible(t *tes
 
 func TestPublicTaskSnapshotConcealsPrivateTaker(t *testing.T) {
 	source := testserver.NewTaskWorkflowRig(t)
-	source.SetPlan(t, apitest.GraphTask("work"))
+	const agentOfThePlan, agentOfTheStart = "agent-of-the-plan", "agent-of-the-start"
+	source.SetPlan(t, apitest.WithFields(apitest.GraphTask("work"), map[string]any{"agent": agentOfThePlan}))
 	testserver.SetDefaultRepository(t, source.Handler, core.LegionProjectOfForTest(source.Issue.Key), "acme/source")
 	taker, team := testserver.ActiveTaskTeam(t, source.RouteTour)
 	takerProject := core.LegionProjectOfForTest(taker.Issue.Key)
@@ -437,11 +438,18 @@ func TestPublicTaskSnapshotConcealsPrivateTaker(t *testing.T) {
 	outsiderDaemon := testserver.OutageByItsDaemon(t, source.RouteTour, outsider, nil).As
 	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "the private team takes the original public task", source.Call(t, http.MethodPost,
 		"/tasks/work/take", taker.Daemon, apitest.OutsideTaskTakeBody(taker.Issue.Key, team, source.Revision(t, "work"), "acme/source", "implementer")), http.StatusOK))
+	worker, binding := taker.Worker(t, "session-private-executing-worker"), uuid.NewString()
+	apitest.WantStatus(t, "the taking daemon confirms the exact source attempt", source.Call(t, http.MethodPut, "/runs/"+grant.Attempt+"/launches/1"+apitest.DurableReportBind, taker.Daemon,
+		map[string]any{"team_run": team, "session": worker.Token, "binding_id": binding, "agent_key": agentOfTheStart,
+			"readiness_revision": source.LaunchRevision(t, grant.Attempt)}), http.StatusOK)
+	apitest.WantStatus(t, "the worker reports", source.Submit(t, grant.Attempt, binding, worker,
+		report.Facts{Summary: "The work.", Commit: apitest.TaskWorkflowHead, Body: "{}"}), http.StatusOK)
 	for _, tc := range []struct {
 		name   string
 		caller testserver.TourCaller
 		sees   bool
-	}{{"unrelated daemon", outsiderDaemon, false}, {"source daemon", source.Daemon, true}, {"taking daemon", taker.Daemon, true}} {
+	}{{"unrelated daemon", outsiderDaemon, false}, {"source daemon", source.Daemon, true}, {"taking daemon", taker.Daemon, true},
+		{"person outside the executing project", testserver.TourPerson("bob"), false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := apitest.WantStatus(t, "read the public source's workflow", source.Call(t, http.MethodGet, "/workflow", tc.caller, nil), http.StatusOK)
 			view := apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, response)
@@ -450,21 +458,34 @@ func TestPublicTaskSnapshotConcealsPrivateTaker(t *testing.T) {
 				t.Fatalf("workflow lost the original held attempt: %+v", view)
 			}
 			got := view.Attempts[0]
+			if len(got.Launches) != 1 || got.Launches[0].Number != 1 || got.Report == nil || got.Report.Commit != apitest.TaskWorkflowHead {
+				t.Fatalf("the attempt lost its start or its result: %+v", got)
+			}
 			if tc.sees {
 				if got.TeamIssue != taker.Issue.Key || got.TeamProject != takerProject {
 					t.Fatalf("authorized view lost custody identity: %+v", got)
 				}
-			} else if got.TeamIssue != "" || got.TeamProject != "" || strings.Contains(response.Body.String(), taker.Issue.Key) ||
+				if start := got.Launches[0]; start.Session != worker.Token || start.Agent != agentOfTheStart || start.Placement == nil ||
+					got.Report.Session != worker.Token || got.Definition.Agent != agentOfThePlan {
+					t.Errorf("the authorized view lost the agent, the session or the place of the start: %+v", got)
+				}
+				return
+			}
+			if start := got.Launches[0]; start.Session != "" || start.Agent != "" || start.Placement != nil || got.PreparedPlacement != nil ||
+				got.Report.Session != "" || got.Definition.Agent != "" {
+				t.Errorf("the public source disclosed the private agent, its session or its place: %+v", got)
+			}
+			for _, private := range []string{worker.Token, agentOfTheStart} {
+				if strings.Contains(response.Body.String(), private) {
+					t.Errorf("the public source disclosed %s: %s", private, response.Body.String())
+				}
+			}
+			if got.TeamIssue != "" || got.TeamProject != "" || strings.Contains(response.Body.String(), taker.Issue.Key) ||
 				strings.Contains(response.Body.String(), takerProject) {
 				t.Fatalf("public source disclosed private custody identity: %s", response.Body.String())
 			}
 		})
 	}
-	worker := taker.Worker(t, "session-private-executing-worker")
-	launch := "/runs/" + grant.Attempt + "/launches/1"
-	apitest.WantStatus(t, "the taking daemon still confirms the exact source attempt", source.Call(t, http.MethodPut, launch, taker.Daemon,
-		map[string]any{"team_run": team, "session": worker.Token, "binding_id": uuid.NewString(),
-			"readiness_revision": source.LaunchRevision(t, grant.Attempt)}), http.StatusOK)
 }
 
 func TestSelectedWorkflowConcealsAFormerlyVisibleQualifiedNeed(t *testing.T) {

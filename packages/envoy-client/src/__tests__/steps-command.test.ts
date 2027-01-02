@@ -544,6 +544,25 @@ describe("dispatch steps", () => {
     expect(result.text.split("\n")[1]).toBe("Experiment planning: variant b.");
   });
 
+  test("a run with no plan is older than every run that has one", async () => {
+    const { result } = await readSteps({
+      issue: "LEG-1",
+      tasks: [
+        {
+          task: "default",
+          needs: null,
+          document: null,
+          steps: [
+            { ...implementer, generation: null, experiment: "planning", variant: "a" },
+            { ...tester, experiment: "planning", variant: "b" },
+          ],
+        },
+      ],
+    });
+
+    expect(result.text.split("\n")[1]).toBe("Experiment planning: variant b.");
+  });
+
   test("a retro's rating and its reason reach the details, and its line keeps the columns", async () => {
     const answer: IssueSteps = {
       issue: "LEG-1",

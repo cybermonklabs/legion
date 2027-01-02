@@ -283,7 +283,8 @@ const stepAssigneeText = "A credential that acts for a person, a sign-in, a pers
 	"request. A pull request is Legion if it uses its issue's Legion branch or a record from a proven " +
 	"Legion daemon session for the issue names it. Another person, an issue with no assignee, a run " +
 	"another writer made, a run of another role or kind, any other field and any other route of the " +
-	"run are 403 STEP_WRITER, even where the body changes nothing the run holds. "
+	"run are 403 STEP_WRITER, even where the body changes nothing the run holds. So is a write that would make " +
+	"the record of a run that a task's attempt holds, for every writer but the daemon of the project that runs it. "
 
 func (s *Server) stepWriter(w http.ResponseWriter, r *http.Request, supplied *model.Actor) (actor model.Actor, assignee, ok bool) {
 	if s.CallerHoldsScope(r, model.ScopePerson) {
@@ -606,37 +607,18 @@ type issueStepsFacts struct {
 	passes                  map[string]workflowstore.RecordedStepPass
 	visiblePositionalPasses map[string]*time.Time
 	allRuns                 map[string][]model.StepRecord
-	privatePulls            map[string][]workflowstore.StepPullRequest
+	hiddenPulls             map[string][]workflowstore.StepPullRequest
 }
 
 func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDoneAt bool) (issueStepsFacts, error) {
 	var facts issueStepsFacts
-	var observePositional func(workflowstore.StepRead, bool)
-	var observeNative func(model.StepRecord)
-	var hiddenPull func(string, workflowstore.StepPullRequest)
-	nativeTasks := make(map[string]bool)
+	var nodes, attempts []workflowstore.StepRead
+	var observeNode, observeAttempt func(workflowstore.StepRead)
 	if includeDoneAt {
-		facts.allRuns = make(map[string][]model.StepRecord)
-		facts.privatePulls = make(map[string][]workflowstore.StepPullRequest)
-		positionalIDs := make(map[string]bool)
-		hiddenPull = func(task string, pull workflowstore.StepPullRequest) {
-			facts.privatePulls[task] = append(facts.privatePulls[task], pull)
-		}
-		observePositional = func(step workflowstore.StepRead, visible bool) {
-			facts.allRuns[step.Task] = append(facts.allRuns[step.Task], step.Record())
-			positionalIDs[step.ID] = true
-			if !visible && step.PullRequest != nil {
-				hiddenPull(step.Task, *step.PullRequest)
-			}
-		}
-		observeNative = func(step model.StepRecord) {
-			nativeTasks[step.Task] = true
-			if !positionalIDs[step.ID] {
-				facts.allRuns[step.Task] = append(facts.allRuns[step.Task], step)
-			}
-		}
+		observeNode = func(run workflowstore.StepRead) { nodes = append(nodes, run) }
+		observeAttempt = func(run workflowstore.StepRead) { attempts = append(attempts, run) }
 	}
-	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx), observePositional)
+	steps, err := workflowstore.IssueStepsByWriter(ctx, q, key, core.RunSeen(ctx), observeNode)
 	if err != nil {
 		return issueStepsFacts{}, err
 	}
@@ -657,13 +639,30 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 	if err := RedactVisiblePlanVersions(ctx, q, toRedact); err != nil {
 		return issueStepsFacts{}, err
 	}
-	native, nativePasses, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx), observeNative, hiddenPull)
+	native, nativePasses, err := workflowstore.IssueNativeSteps(ctx, q, key, versions, core.ReferenceSeen(ctx), observeAttempt)
 	if err != nil {
 		return issueStepsFacts{}, err
 	}
-	steps, _ = workflowstore.WithNativeEnds(steps, native)
+	steps, native = workflowstore.OverNodes(steps, native)
 	read := IssueStepTasks(key, versions, steps)
 	if includeDoneAt {
+		nativeTasks := make(map[string]bool)
+		for _, run := range attempts {
+			nativeTasks[run.Task] = true
+		}
+		facts.allRuns = make(map[string][]model.StepRecord)
+		ended := make(map[string]*time.Time)
+		runs, unrecorded := workflowstore.OverNodes(nodes, attempts)
+		for _, run := range append(runs, unrecorded...) {
+			facts.allRuns[run.Task] = append(facts.allRuns[run.Task], run.Record())
+			ended[run.ID] = run.EndedAt
+		}
+		facts.hiddenPulls = make(map[string][]workflowstore.StepPullRequest)
+		for _, run := range slices.Concat(nodes, attempts) {
+			if run.PullRequest != nil && run.HiddenFrom(core.ReferenceSeen(ctx)) {
+				facts.hiddenPulls[run.Task] = append(facts.hiddenPulls[run.Task], *run.PullRequest)
+			}
+		}
 		facts.passes = make(map[string]workflowstore.RecordedStepPass)
 		for task, steps := range facts.allRuns {
 			if pass := positionalTaskPass(steps); pass != nil && !nativeTasks[task] {
@@ -682,16 +681,12 @@ func issueStepFacts(ctx context.Context, q store.Queryer, key string, includeDon
 				delete(facts.visiblePositionalPasses, task.ID)
 			}
 		}
-		maps.Copy(facts.passes, nativePasses)
-	}
-	if len(native) != 0 {
-		recorded := make(map[string]bool, len(steps))
-		for _, step := range steps {
-			recorded[step.ID] = true
+		for task, pass := range nativePasses {
+			pass.At = ended[pass.RunID]
+			facts.passes[task] = pass
 		}
-		native = slices.DeleteFunc(native, func(step model.StepRecord) bool { return recorded[step.ID] })
-		read.Tasks = AppendNativeStepTasks(read.Tasks, native)
 	}
+	read.Tasks = AppendNativeStepTasks(read.Tasks, native)
 	facts.steps = read
 	return facts, nil
 }
@@ -713,7 +708,7 @@ func positionalTaskPass(steps []model.StepRecord) *model.StepRecord {
 	return merged
 }
 
-func AppendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []model.StepTask {
+func AppendNativeStepTasks(tasks []model.StepTask, native []workflowstore.StepRead) []model.StepTask {
 	indexes := make(map[string]int, len(tasks))
 	for index, task := range tasks {
 		indexes[task.Task] = index
@@ -723,9 +718,9 @@ func AppendNativeStepTasks(tasks []model.StepTask, native []model.StepRecord) []
 		if !known {
 			index = len(tasks)
 			indexes[step.Task] = index
-			tasks = append(tasks, model.StepTask{Task: step.Task, Document: step.PlanDocument})
+			tasks = append(tasks, model.StepTask{Task: step.Task, Document: step.Document})
 		}
-		tasks[index].Steps = append(tasks[index].Steps, step)
+		tasks[index].Steps = append(tasks[index].Steps, step.Record())
 	}
 	return tasks
 }
@@ -762,13 +757,15 @@ func FirstStepRecordsOf(ctx context.Context, q store.Queryer, keys []string, pla
 	if err != nil {
 		return nil, err
 	}
-	if err := nativeReader.WithEnds(ctx, q, runs); err != nil {
+	imported, err := nativeReader.Imported(ctx, q, runs)
+	if err != nil {
 		return nil, err
 	}
 	tasksByIssue := make(map[string][]model.StepTask, len(keys))
 	budgets := make(map[string]map[string]int, len(nativeCounts))
 	for _, key := range keys {
-		tasks := IssueStepTasks(key, plans[key].Versions, runs[key].Steps).Tasks
+		steps, _ := workflowstore.OverNodes(runs[key].Steps, imported[key])
+		tasks := IssueStepTasks(key, plans[key].Versions, steps).Tasks
 		tasksByIssue[key] = tasks
 		if budget := listedNativeStepBudget(tasks, nativeCounts[key], limit); len(budget) != 0 {
 			budgets[key] = budget
@@ -780,10 +777,7 @@ func FirstStepRecordsOf(ctx context.Context, q store.Queryer, keys []string, pla
 	}
 	read := make(map[string]FirstStepRecords, len(keys))
 	for _, key := range keys {
-		tasks := tasksByIssue[key]
-		if len(native[key]) != 0 {
-			tasks = AppendNativeStepTasks(tasks, native[key])
-		}
+		tasks := AppendNativeStepTasks(tasksByIssue[key], native[key])
 		total := runs[key].Runs + nativeCounts[key].Total
 		records := make([]model.StepRecord, 0, min(total, limit))
 		for _, task := range tasks {

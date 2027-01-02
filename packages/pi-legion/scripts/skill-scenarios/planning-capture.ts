@@ -254,7 +254,10 @@ const PlansAnswer = z.looseObject({
 
 const RUN_MEMBERS = [
   "plan",
+  "plans",
   "failed_steps",
+  "attempts",
+  "failures",
   "set_model_steps",
   "fixes",
   "experiment",

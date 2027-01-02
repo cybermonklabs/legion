@@ -130,7 +130,7 @@ type StepRecord struct {
 	SetModel     string            `json:"set_model"`
 	Answers      []StepAnswer      `json:"answers"`
 	Profile      *string           `json:"profile"`
-	Generation   int64             `json:"generation"`
+	Generation   *int64            `json:"generation" description:"null: the run has no plan"`
 	Attempt      int               `json:"attempt"`
 	StartedAt    *time.Time        `json:"started_at"`
 	EndedAt      *time.Time        `json:"ended_at"`

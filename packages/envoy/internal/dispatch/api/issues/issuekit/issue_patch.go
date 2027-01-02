@@ -490,6 +490,7 @@ type issueWritePrepared struct {
 type issueWriteRows struct {
 	p0Role     string
 	gateEvents []*model.Event
+	endedRuns  []string
 }
 
 type issueWriteChange struct {
