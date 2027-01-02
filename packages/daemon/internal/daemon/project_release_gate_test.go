@@ -169,45 +169,6 @@ func TestProjectReleaseRuntimeRefusalChargesNoLaunchFailure(t *testing.T) {
 	})
 }
 
-func TestProjectReleaseHandsNoTaskWhenATurnEnds(t *testing.T) {
-	t.Parallel()
-	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	release := &projectRelease{}
-	sup.deps.ProjectReleaseHolds = release.held
-	ctx := context.Background()
-	token := launchedClaim(t, sup, "LEGION-208", "LEGION-208", claim.RoleArchitect)
-	m, _ := sup.Machine(token)
-	registered, _ := sup.deps.Conns.Conn(token)
-	conn := registered.(*fake.Conn)
-	if err := m.Handle(ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-		t.Fatalf("start the turn: %v", err)
-	}
-	release.mark()
-
-	t.Run("the turn's end hands no task while the release holds", func(t *testing.T) {
-		if err := m.Handle(ctx, supervise.StreamTurnEnd{Claim: token}); err != nil {
-			t.Fatalf("end the turn: %v", err)
-		}
-		m.Wait()
-		if prompts := conn.Prompts(); len(prompts) != 0 {
-			t.Fatalf("the role was sent %d prompts while the release holds, want none", len(prompts))
-		}
-		if got := m.Claim(); got.State != supervise.StateIdle {
-			t.Fatalf("after the turn's end the claim is %s holding, want it idle with the task still pending", got.State)
-		}
-	})
-
-	t.Run("a failed commit's unmark sends the task the machine held", func(t *testing.T) {
-		release.unmark()
-		testwait.Eventually(t, "the held task sent once the mark is cleared", func() bool {
-			return len(conn.Prompts()) == 1
-		})
-		if prompt := conn.Prompts()[0]; !strings.Contains(prompt.Message, "Carry on with the tree.") {
-			t.Fatalf("the role was sent %q, want the task it held", prompt.Message)
-		}
-	})
-}
-
 func TestProjectReleaseHoldsThePeriodicWork(t *testing.T) {
 	t.Parallel()
 	t.Run("the sweep", func(t *testing.T) {
@@ -451,7 +412,7 @@ func TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot(t *testing.T) {
 			t.Fatalf("rows run while released = %d, want the start", ran)
 		}
 		if got := machine.Claim(); got.State != supervise.StateQueued || len(rt.CallsOf("Resume")) != 0 {
-			t.Fatalf("while released the tester is %s with %d resumes, holding; want it queued, unresumed, given nothing",
+			t.Fatalf("while released the tester is %s with %d resumes, want it queued and unresumed",
 				got.State, len(rt.CallsOf("Resume")))
 		}
 		if attempts, lastError, present := outboxRowState(t, pool, root.Key); !present || attempts != 0 || !strings.Contains(lastError, api.ProjectReleaseHeldSentence) {
@@ -463,12 +424,14 @@ func TestProjectReleaseHoldsADeliveryAndANoticeUntilTheNextBoot(t *testing.T) {
 			t.Fatalf("rows run by the next process = %d, want the start", ran)
 		}
 		machine.Wait()
-		if _ = machine.Claim(); len(rt.CallsOf("Resume")) != 1 {
-			t.Fatalf("in the next process the tester has %d resumes, holding; want it resumed once with the delivered task",
-				len(rt.CallsOf("Resume")))
+		if resumes := len(rt.CallsOf("Resume")); resumes != 1 {
+			t.Fatalf("in the next process the tester has %d resumes, want one", resumes)
 		}
-		if _, _, present := outboxRowState(t, pool, root.Key); present {
-			t.Fatal("the start row is still in the outbox after the next process ran it")
+		if starts := startRequestsOf(t, pool, root.Key); len(starts) != 0 {
+			t.Fatalf("the outbox still holds the starts %+v after the next process ran the one that the release held", starts)
+		}
+		if said := startMessagesOf(t, pool, root.Key); len(said) != 1 || said[0].Of.Agent != token || said[0].Of.Request.Task != "Carry on testing." {
+			t.Fatalf("the start says %+v, want its one task, to the tester", said)
 		}
 	})
 

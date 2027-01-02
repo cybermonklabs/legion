@@ -614,7 +614,7 @@ var nestedKeys = []memberGroup{
 		{Name: "unit", Default: "`tree`", RequiredBy: "no",
 			Description: "What the experiment draws one at a time: a whole `tree`, or each `issue` on its own."},
 		{Name: "live_trial", Default: "`false`", RequiredBy: "no",
-			Description: "Set to `true` on an issue-level hash experiment to let its Oh My Pi launches journal the intended instruction text for recorded hash assignments. This journal does not confirm provider delivery."},
+			Description: "Accepted only on an issue-level hash experiment, and changes nothing that a launch gets: a launch appends the drawn arm's `instructions` to the system prompt of each role the experiment reaches, for every agent program."},
 		{Name: "starts_at", Default: "none: a block with `mode: hash` must name a timestamp", RequiredBy: "when `mode` is `hash`",
 			Description: "The earliest eligible Dispatch issue creation time, inclusive, in UTC RFC 3339 with whole seconds and a `Z` suffix. `starts_at` applies to `mode: hash` trials and `mode: on` issue rollouts. Earlier issues and issues without a known creation time are not enrolled."},
 		{Name: "ends_at", Default: "no upper cutoff", RequiredBy: "no",

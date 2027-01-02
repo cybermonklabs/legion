@@ -214,7 +214,10 @@ func TestProjectReleaseBootRecoversQueuedClaimAfterAdmitCrash(t *testing.T) {
 	}
 	after, found, err := rig.st.ReadClaim(ctx, architect.Token)
 	if err != nil || !found || after.State != supervise.StateLaunching || after.Generation != architect.Generation+1 || after.LastStartRow != first.ID || after.Locator == nil || after.ProjectReleaseStopped {
-		t.Errorf("after replay: state=%s generation=%d last start=%d locator=%+v release stop=%t pending= found=%t error=%v, want one launch from row %d carrying no obsolete task",
+		t.Errorf("after replay: state=%s generation=%d last start=%d locator=%+v release stop=%t found=%t error=%v, want one launch from row %d",
 			after.State, after.Generation, after.LastStartRow, after.Locator, after.ProjectReleaseStopped, found, err, first.ID)
+	}
+	if said := startMessagesOf(t, rig.pool, issue.Key); len(said) != 0 {
+		t.Errorf("the replayed starts of %s say %+v to it, want nothing: the work of both is obsolete", architect.Token, said)
 	}
 }
