@@ -151,7 +151,7 @@ const SearchKeywordListLengthsForTest = searchKeywordListLengths
 var SearchKeywordListLengthOfForTest = searchKeywordListLengthOf
 
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), SearchQueryParts{Words: true}, false)
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, keywordListDepthsForTest(depths), SearchQueryParts{Words: true}, false, 0)
 }
 
 func keywordListDepthsForTest(depths SearchKeywordListDepthsForTest) SearchKeywordListDepths {
@@ -305,9 +305,13 @@ func SearchBM25ReadMatchedForTest(v *searchBM25Read) **int64 { return &v.matched
 
 const SearchBM25ReadOrderForTest = searchBM25ReadOrder
 
+const SearchBM25LooseForTest = searchBM25Loose
+
 var SearchBM25ReadParamsForTest = searchBM25ReadParams
 
-var SearchBM25ReadSQLForTest = searchBM25ReadSQL
+func SearchBM25ReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchBM25Depths) (string, bool) {
+	return searchBM25ReadSQL(projects, window, kinds, missing, path, depths, 0)
+}
 
 var SearchBM25TermsScoreForTest = searchBM25TermsScore
 

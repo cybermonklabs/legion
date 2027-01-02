@@ -204,8 +204,9 @@ func searchKeywordListCounts(kinds SearchKinds, missing store.SearchIndexSet, pa
 	return path == searchBM25Wide && kinds == 0 && !missing.Has(searchBM25CountIndex) && !missing.Has(searchBM25NewestIndex)
 }
 
-func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepths, parts SearchQueryParts, liveMean bool) (read string, names bool) {
+func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepths, parts SearchQueryParts, liveMean bool, without int) (read string, names bool) {
 	p := searchBM25ReadParams(window)
+	p.without = without
 	viewer := searchParam(p.viewer)
 	label := searchBM25Label(projects)
 	asksWords := label + ` and numnode(plainto_tsquery('english', $1)) > 0 and `
@@ -215,7 +216,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 		if missing.Has(searchBM25NewestIndex) {
 			return "", false
 		}
-		read = `select list, kind, id, written_at, false as open, null::bigint as matched
+		read = `select list, kind, id, written_at, false as open, null::bigint as matched, ` + searchBM25Loose + `
   from (` + searchBM25NewestSQL(p, kinds, label, filters, searchBM25FiltersOn(projects, kinds, p, searchBM25NewestCommentVector(viewer))) + `) lists
  ` + SearchKeywordListReadOrder
 		if kinds == 0 {
@@ -274,7 +275,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 			}
 			tests := asksWords + searchKeywordListHeld(kind) + kindFilters
 			if conditions {
-				ctes, tests = append(ctes, searchConditionRowsMatches(kind, depths.Looked)), searchConditionRowsTests(kind, tests)
+				ctes, tests = append(ctes, searchConditionRowsMatches(kind, depths.Looked, searchBM25Without(p))), searchConditionRowsTests(kind, tests)+searchBM25Without(p)
 			}
 			if path == searchBM25Author {
 				ctes = append(ctes, searchBM25AuthorMatches(kind, anyWord, kindFilters, author, searchParam(p.must), SearchKeywordListMatches+1))
@@ -327,7 +328,7 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 		matched = fmt.Sprintf("least(coalesce(max(matched) over (), 0)%s, %d)::bigint", projectedCount, searchTotalCap+1)
 	}
 	return "with " + strings.Join(ctes, ",\n     ") + `
-select list, kind, id, written_at, open, ` + matched + ` as matched
+select list, kind, id, written_at, open, ` + matched + ` as matched, ` + searchBM25Loose + `
   from (` + searchKeywordListRanked(searchKeywordListBest(searchKeywordListCandidates(from), projected, among, rows, depths.KindRows, from.Guesses), titles, searchBM25TitleNameOfRow(p), live, from.Guesses) + `) lists
  ` + SearchKeywordListReadOrder, len(titles) > 0
 }
@@ -532,7 +533,7 @@ func (p SearchParameters) keywordListCounted(ctx context.Context, tx pgx.Tx, eng
 		return "", nil
 	}
 	if p.liveMean {
-		statement, _ = p.keywordListRead(path, searchKeywordListCountedDepths, engine.parts())
+		statement, _ = p.keywordListRead(path, searchKeywordListCountedDepths, engine.parts(), 0)
 		return statement, nil
 	}
 	return p.statements().keywordListCounted[p.projectScope()], nil
@@ -603,47 +604,60 @@ func keywordListArguments(ctx context.Context, tx pgx.Tx, parameters SearchParam
 	return append(arguments, found.kinds, found.items), cmp.Or(authored, found.matched), err
 }
 
-func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, path searchBM25Path, statement string, names bool, until time.Time) (searchBM25Read, error) {
+func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, path searchBM25Path, statement string, names bool, until time.Time) (searchBM25Read, searchPick, error) {
 	arguments, matched, err := keywordListArguments(ctx, tx, parameters, read.engine, path, names, read.matched, until)
 	if err != nil {
-		return searchBM25Read{path: read.path}, err
+		return searchBM25Read{path: read.path}, nil, err
 	}
 	read.matched = matched
 	depths := parameters.keywordListDepths()
 	counts := searchKeywordListCounts(parameters.Kinds.candidateKinds(), parameters.missingIndexes, path)
 	counted, err := parameters.keywordListCounted(ctx, tx, read.engine, path, until)
 	if err != nil {
-		return searchBM25Read{path: read.path}, err
+		return searchBM25Read{path: read.path}, nil, err
 	}
 	if counted != "" {
 		statement, depths = counted, searchKeywordListCountedDepths
 		read.matched = new(int64(searchTotalCap + 1))
 	}
-	for {
-		rows, err := tx.Query(ctx, statement, arguments...)
-		if err != nil {
-			return searchBM25Read{path: read.path}, err
+	pick := func(ctx context.Context, tx pgx.Tx, statement string, arguments []any, without int) (searchBM25Read, error) {
+		deeper := depths
+		for {
+			rows, err := tx.Query(ctx, statement, arguments...)
+			if err != nil {
+				return searchBM25Read{path: read.path}, err
+			}
+			answered, open, err := scanKeywordList(rows, read.engine)
+			if err != nil {
+				return searchBM25Read{path: read.path}, err
+			}
+			answered.path = read.path
+			switch {
+			case read.matched != nil:
+				answered.matched = read.matched
+			case counts && len(answered.ids) == 0:
+				answered.matched = new(int64)
+			}
+			if !open {
+				return answered, nil
+			}
+			if err := setSearchRemainingBound(ctx, tx, parameters, until, 0); err != nil {
+				return searchBM25Read{path: read.path}, err
+			}
+			deeper = deeper.Deeper()
+			statement, _ = parameters.keywordListRead(path, deeper, read.engine.parts(), without)
 		}
-		answered, open, err := scanKeywordList(rows, read.engine)
-		if err != nil {
-			return searchBM25Read{path: read.path}, err
-		}
-		answered.path = read.path
-		switch {
-		case read.matched != nil:
-			answered.matched = read.matched
-		case counts && len(answered.ids) == 0:
-			answered.matched = new(int64)
-		}
-		if !open {
-			return answered, nil
-		}
-		if err := setSearchRemainingBound(ctx, tx, parameters, until, 0); err != nil {
-			return searchBM25Read{path: read.path}, err
-		}
-		depths = depths.Deeper()
-		statement, _ = parameters.keywordListRead(path, depths, read.engine.parts())
 	}
+	again := func(ctx context.Context, tx pgx.Tx, dropped searchDropped) (searchBM25Read, error) {
+		without := len(arguments)
+		first, _ := parameters.keywordListRead(path, depths, read.engine.parts(), without)
+		if counted != "" && !parameters.liveMean {
+			first, _ = searchKeywordListReadSQL(parameters.projectScope(), searchSince, parameters.Kinds.candidateKinds(), parameters.missingIndexes, searchBM25Wide, depths, SearchWordsAlone, false, without)
+		}
+		return pick(ctx, tx, first, dropped.after(arguments), without)
+	}
+	answered, err := pick(ctx, tx, statement, arguments, 0)
+	return answered, again, err
 }
 
 func scanKeywordList(rows pgx.Rows, engine searchEngine) (read searchBM25Read, open bool, err error) {
@@ -652,13 +666,13 @@ func scanKeywordList(rows pgx.Rows, engine searchEngine) (read searchBM25Read, o
 	for rows.Next() {
 		var list, kind, id string
 		var written time.Time
-		var deeper bool
-		if err := rows.Scan(&list, &kind, &id, &written, &deeper, &read.matched); err != nil {
+		var deeper, loose bool
+		if err := rows.Scan(&list, &kind, &id, &written, &deeper, &read.matched, &loose); err != nil {
 			return searchBM25Read{}, false, err
 		}
 		open = open || deeper
 		read.lists, read.kinds, read.ids = append(read.lists, list), append(read.kinds, kind), append(read.ids, id)
-		read.written = append(read.written, written)
+		read.written, read.loose = append(read.written, written), append(read.loose, loose)
 	}
 	if err := rows.Err(); err != nil {
 		return searchBM25Read{}, false, err
@@ -666,13 +680,13 @@ func scanKeywordList(rows pgx.Rows, engine searchEngine) (read searchBM25Read, o
 	return read, open, nil
 }
 
-func (p SearchParameters) keywordListRead(path searchBM25Path, depths SearchKeywordListDepths, parts SearchQueryParts) (read string, names bool) {
+func (p SearchParameters) keywordListRead(path searchBM25Path, depths SearchKeywordListDepths, parts SearchQueryParts, without int) (read string, names bool) {
 	window := searchSince
 	if p.Until != nil {
 		window = searchUntil
 	}
 	depths.Looked = cmp.Or(p.lookedRows, depths.Looked)
-	return searchKeywordListReadSQL(p.projectScope(), window, p.Kinds.candidateKinds(), p.missingIndexes, path, depths, parts, p.liveMean)
+	return searchKeywordListReadSQL(p.projectScope(), window, p.Kinds.candidateKinds(), p.missingIndexes, path, depths, parts, p.liveMean, without)
 }
 
 func searchPageCut(lists SearchKeywordLists) string {

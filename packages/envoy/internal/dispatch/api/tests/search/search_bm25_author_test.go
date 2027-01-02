@@ -187,7 +187,7 @@ func TestTheAuthorReadAnswersTheNarrowReadsCandidates(t *testing.T) {
 
 func bm25ScoredRows(t *testing.T, ctx context.Context, database *store.Store, read string, path searchkit.SearchBM25PathForTest, parameters searchkit.SearchParameters) []string {
 	t.Helper()
-	const columns = "select list, kind, id, written_at\n"
+	const columns = "select list, kind, id, written_at, " + searchkit.SearchBM25LooseForTest + "\n"
 	if strings.Count(read, columns) != 1 {
 		t.Fatalf("the bm25 read selects %q %d times, want once, so its scores cannot be read", columns, strings.Count(read, columns))
 	}

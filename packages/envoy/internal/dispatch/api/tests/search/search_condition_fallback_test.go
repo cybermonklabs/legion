@@ -39,7 +39,7 @@ func fallbackParagraph(phrase string) string {
 		`" in the margin of the ferry ledger, so check what the keeper wrote before the pilot boat leaves.`
 }
 
-const searchBM25ReadMark = "select list, kind, id, written_at\n  from ("
+const searchBM25ReadMark = "select list, kind, id, written_at, " + searchkit.SearchBM25LooseForTest + "\n  from ("
 
 type fallbackWorld struct {
 	handler                   http.Handler
