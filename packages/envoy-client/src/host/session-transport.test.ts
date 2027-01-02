@@ -1354,6 +1354,21 @@ describe("a role that is taken by force", () => {
     await desk.transport.close();
   });
 
+  test("moves with the epoch of a holder of whom nobody can say whether it runs", async () => {
+    const world = new World();
+    const desk = new Desk(world);
+    desk.saysHolder = () => ({
+      result: "unavailable",
+      retry_after_ms: 120_000,
+      holder_epoch: desk.epoch,
+    });
+    await desk.start();
+    await desk.transport.native()?.takeRole(ROLE);
+    await world.settle();
+    expect([desk.holder, world.read]).toEqual([SESSION, []]);
+    await desk.transport.close();
+  });
+
   test("stays where it is without one, and the agent reads who has it", async () => {
     const world = new World();
     const desk = new Desk(world);

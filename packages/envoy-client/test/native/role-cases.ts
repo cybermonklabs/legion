@@ -1,5 +1,5 @@
 import { afterEach, expect } from "bun:test";
-import { encodeRoleClaimAnswer } from "@legion/contracts/envoy-native";
+import { encodeRoleClaimAnswer, encodeRoleLeaseRead } from "@legion/contracts/envoy-native";
 import { Bench, OTHER_SESSION, SESSION } from "./role-bench";
 
 export const THIRD_SESSION = `${SESSION.slice(0, -2)}98`;
@@ -28,8 +28,14 @@ export const losses = (heard: readonly string[]) => heard.filter((word) => word.
 export const again = (list: readonly string[]) => list.map((name) => `${name}, maybe again`);
 export const epochOf = (bench: Bench, role = "reviewer") => bench.service.role(role).epoch;
 export const holdOf = (bench: Bench) => bench.service.role("reviewer").hold;
-export const told = (seconds: number) => ({
-  answer: { raw: `{"protocol":1,"result":"unavailable","retry_after_ms":${seconds * 1_000}}` },
+export const told = (seconds: number, epoch?: bigint) => ({
+  answer: {
+    raw: encodeRoleLeaseRead({
+      result: "unavailable",
+      retry_after_ms: seconds * 1_000,
+      ...(epoch === undefined ? {} : { holder_epoch: epoch }),
+    }),
+  },
 });
 export const isFree = (bench: Bench) => holdOf(bench) === undefined;
 export const isKept = (bench: Bench) => holdOf(bench)?.handedBack === false;

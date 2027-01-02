@@ -148,7 +148,7 @@ export interface SessionTransport
 }
 
 const epochOf = (holder: RoleHolder): bigint | undefined =>
-  holder !== "not-known" && holder.result === "lease" ? holder.holder_epoch : undefined;
+  holder !== "not-known" && "holder_epoch" in holder ? holder.holder_epoch : undefined;
 
 async function beforeAbort(work: Promise<void>, signal: AbortSignal): Promise<void> {
   const aborted = Promise.withResolvers<never>();

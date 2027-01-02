@@ -36,6 +36,10 @@ export const END_MARGIN_MS = 10_000;
 
 export type Definite<T> = Exclude<T, RoleCallUnavailable>;
 
+export type ReadPutOff = Extract<RoleLeaseRead, { readonly result: "unavailable" }>;
+
+export type RoleHolder = Definite<RoleLeaseRead> | Required<ReadPutOff> | "not-known";
+
 export type LeaseCall =
   | {
       readonly verb: "claim";
@@ -522,7 +526,8 @@ function claimDue(lease: Lease, now: number): Due | undefined {
   if (!mayClaim(lease) || (word.isAnswered && claim === undefined)) return undefined;
   const last = previous === undefined || wasHeld ? {} : { previous };
   const at = claim?.at ?? now;
-  if (word.isAnswered || word.kind === "want") {
+  const isOwn = word.seen !== undefined && word.seen === epochOf(lease);
+  if (word.isAnswered || word.kind === "want" || isOwn) {
     return { call: { verb: "claim", mode: "soft", ...last }, at };
   }
   if (word.seen !== undefined) {
@@ -671,13 +676,7 @@ function streakWith({ claim, streak }: Lease, now: number): Streak {
   return claim?.isCounted ? { ...streak, at: now } : streak;
 }
 
-export function putOff(
-  lease: Lease,
-  call: number,
-  ms: number,
-  now: number,
-  random: () => number
-): Lease {
+function rested(lease: Lease, call: number, ms: number, now: number, random: () => number): Lease {
   const verb = verbOf(lease, call);
   if (verb === undefined) return lease;
   const others = <T extends { readonly call: number }>(sent: readonly T[]) =>
@@ -694,6 +693,30 @@ export function putOff(
     rests: { ...lease.rests, [verb]: Math.max(lease.rests[verb], wait.until) },
     waits: { ...lease.waits, [verb]: wait },
   };
+}
+
+export function putOff(
+  before: Lease,
+  call: number,
+  { retry_after_ms, holder_epoch: epoch }: ReadPutOff,
+  now: number,
+  random: () => number
+): Lease {
+  const read = before.reads.find((one) => one.call === call);
+  const next = rested(before, call, retry_after_ms, now, random);
+  if (read === undefined || epoch === undefined) return next;
+  const { question } = next.looks;
+  const isReplied = question !== undefined && call > question;
+  const lease = isReplied ? { ...next, looks: { ...next.looks, question: undefined } } : next;
+  const { word } = lease;
+  const isOfWish = !word.isAnswered && call > word.after;
+  const isOlder = epoch < lease.newest;
+  if (!isOfWish || (isOlder && read.then.newest !== lease.newest)) return lease;
+  const wish = { ...lease, word: { ...word, isByForce: false, isForced: false } };
+  if (word.isLeftToKnown || !isBlind(lease)) return wish;
+  const own = epochOf(lease);
+  if (hasClaimOfWord(lease) || epoch === own || (isOlder && own !== undefined)) return softly(wish);
+  return { ...wish, word: { ...wish.word, seen: epoch } };
 }
 
 function answered(lease: Lease, call: number, verb: LeaseVerb): Lease {
@@ -840,6 +863,10 @@ function claimAnew(lease: Lease, now: number, random: () => number): Lease {
   const { claim, claims } = lease;
   const isOut = claims.some((one) => claim !== undefined && one.call > claim.after);
   return claimSoon(isOut ? { ...lease, claim: undefined } : lease, now, random);
+}
+
+function hasClaimOfWord({ word, claims }: Lease): boolean {
+  return claims.some((claim) => claim.call > word.after);
 }
 
 function isFirstOfWord({ word, lastClaim }: Lease): boolean {
@@ -1036,9 +1063,9 @@ export function readAnswered(
 
 function forcedAgain(lease: Lease, { known, epoch }: Answer): Lease {
   const { word } = lease;
-  if (known.kind === "nobody" && epoch !== undefined && word.isForced) return softly(lease);
-  const isFree = known.kind === "nobody" && epoch === undefined && lease.known.kind !== "other";
-  return isFree && word.isByForce && !word.isAnswered ? softly(lease, true) : lease;
+  if (known.kind !== "nobody" || word.isAnswered) return lease;
+  if (epoch !== undefined) return word.isForced ? softly(lease) : lease;
+  return word.isByForce && lease.known.kind !== "other" ? softly(lease, true) : lease;
 }
 
 function withoutOldRelease(lease: Lease, call: number, { known, epoch }: Answer): Lease {
@@ -1081,7 +1108,7 @@ function looked(
   if (known.kind === "nobody" && (epoch !== undefined || lease.known.kind === "nobody")) {
     const isForced = epoch === undefined;
     if (isForced && !isFirstOfWord(lease)) return claimAnew(softly(lease, isForced), now, random);
-    if (lease.claims.some((claim) => claim.call > word.after)) return softly(lease);
+    if (hasClaimOfWord(lease)) return softly(lease);
     if (!claimsNow(lease, now)) return lease;
     return isForced
       ? softly(lease, isForced)
