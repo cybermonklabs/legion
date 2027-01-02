@@ -144,14 +144,15 @@ _MARK_LAUNCH = [
 
 # These four tests were one test, which ran a scratch Dispatch and a daemon through about forty steps. In a
 # shard of daemon_test, beside the shard's other tests, it took 64.5 s and 73.1 s in Full CI run 53281334596,
-# over the 60 s that a case may take. Each part of it now starts its own daemon and scratch Dispatch, and the
-# four run in this part of their own, without the shard's other tests. Each case keeps the 60 s cap.
-_BLOCKED_SCRATCH_DISPATCH = [
-    "TestARootWaitingOnAnOpenIssueStartsAtItsCloseAlone",
-    "TestBlockedIssuesAreNotStartedAgainstScratchDispatch",
-    "TestChildrenHeldOnAnIssueOutsideTheirTreeWaitForItThroughTheTreesCloseAndReopen",
-    "TestChildrenHeldOnAnOpenIssueStartAtItsCloseThroughDispatch",
-]
+# over the 60 s that a case may take. Each of the four starts its own daemon and scratch Dispatch. With all
+# four side by side in one part, each took 67 to 83 s on a loaded build pod, so each has a part of its own.
+# Each case keeps the 60 s cap.
+_BLOCKED_SCRATCH_DISPATCH = {
+    "daemon_blocked_open_issue_children_test": "TestChildrenHeldOnAnOpenIssueStartAtItsCloseThroughDispatch",
+    "daemon_blocked_outside_tree_children_test": "TestChildrenHeldOnAnIssueOutsideTheirTreeWaitForItThroughTheTreesCloseAndReopen",
+    "daemon_blocked_root_alone_test": "TestARootWaitingOnAnOpenIssueStartsAtItsCloseAlone",
+    "daemon_blocked_scratch_dispatch_test": "TestBlockedIssuesAreNotStartedAgainstScratchDispatch",
+}
 
 # Each of these tests runs a daemon, a Dispatch server and workers for one task after another (the custom
 # roles tests, one such rig for each of at most three cases, side by side), and two together do not fit one
@@ -202,7 +203,7 @@ PART_TESTS = (
     + _POD_UPDATE_ORDERS
     + _DELIVERED_END_TIMEOUT
     + _MARK_LAUNCH
-    + _BLOCKED_SCRATCH_DISPATCH
+    + sorted(_BLOCKED_SCRATCH_DISPATCH.values())
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
@@ -678,21 +679,22 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
-    go_test_part(
-        name = "daemon_blocked_scratch_dispatch_test",
-        size = "medium",
-        of = "daemon_test",
-        args = [
-            "-test.run",
-            anchored(_BLOCKED_SCRATCH_DISPATCH),
-        ],
-        deadline = 120,
-        shared = True,
-        tools = [
-            "jj",
-            "tmux",
-        ],
-    )
+    for name, test in _BLOCKED_SCRATCH_DISPATCH.items():
+        go_test_part(
+            name = name,
+            size = "medium",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([test]),
+            ],
+            deadline = 120,
+            shared = True,
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
 
     for name, test in _ATTESTATION.items():
         go_test_part(

@@ -49,6 +49,9 @@
 //packages/daemon/internal/config:config_test_shard_1	medium	moderate	-	//packages/daemon/internal/config:config_test
 //packages/daemon/internal/corerun/workflowcore:workflowcore_test	medium	moderate	-
 //packages/daemon/internal/corerun:corerun_test	medium	moderate	-
+//packages/daemon/internal/daemon:daemon_blocked_open_issue_children_test	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test_shard_108
+//packages/daemon/internal/daemon:daemon_blocked_outside_tree_children_test	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test_shard_107
+//packages/daemon/internal/daemon:daemon_blocked_root_alone_test	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test_shard_106
 //packages/daemon/internal/daemon:daemon_blocked_scratch_dispatch_test	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test_shard_109
 //packages/daemon/internal/daemon:daemon_delivered_end_timeout_test	medium	moderate	120	//packages/daemon/internal/daemon:daemon_test_shard_112
 //packages/daemon/internal/daemon:daemon_kept_property_test	medium	moderate	120
@@ -66,9 +69,6 @@
 //packages/daemon/internal/daemon:daemon_test_shard_103	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_104	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_105	medium	moderate	120
-//packages/daemon/internal/daemon:daemon_test_shard_106	medium	moderate	120
-//packages/daemon/internal/daemon:daemon_test_shard_107	medium	moderate	120
-//packages/daemon/internal/daemon:daemon_test_shard_108	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_11	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_12	medium	moderate	120
 //packages/daemon/internal/daemon:daemon_test_shard_13	medium	moderate	120
