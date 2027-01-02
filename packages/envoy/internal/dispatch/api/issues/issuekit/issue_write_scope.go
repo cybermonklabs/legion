@@ -22,7 +22,7 @@ type issueWriteScope interface {
 	lockOwners(ctx context.Context, tx pgx.Tx, key string, chain issueOwnerChain, named []string) ([]string, error)
 	judgeParentStatus(ctx context.Context, tx pgx.Tx, plan IssueWritePlan, caller core.ProjectTie) error
 	prepareReopenAbove(ctx context.Context, tx pgx.Tx, above *reopenAbove) error
-	movedRankOrders(ctx context.Context, tx pgx.Tx, write RankWrite, moves bool) ([]string, error)
+	movedRankOrders(ctx context.Context, tx pgx.Tx, locked []string, write RankWrite, moves bool) ([]string, error)
 	eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string, writer model.Actor) ([]model.Event, error)
 	lockEventOwners(ctx context.Context, tx pgx.Tx, owners []model.Event) error
 	refuseUnlockedStop(key string, recipients []string) error
@@ -95,12 +95,20 @@ func (lone *loneIssueWrite) judgeParentStatus(ctx context.Context, tx pgx.Tx, pl
 
 func (*loneIssueWrite) prepareReopenAbove(context.Context, pgx.Tx, *reopenAbove) error { return nil }
 
-func (*loneIssueWrite) movedRankOrders(ctx context.Context, tx pgx.Tx, write RankWrite, moves bool) ([]string, error) {
+func (lone *loneIssueWrite) movedRankOrders(ctx context.Context, tx pgx.Tx, locked []string, write RankWrite, moves bool) ([]string, error) {
 	if !moves {
 		return nil, nil
 	}
 	projects, err := rankProjectsOf(ctx, tx, write)
-	return projects.moved, err
+	if err != nil {
+		return nil, err
+	}
+	for _, project := range projects.Moved {
+		if !slices.Contains(locked, project) {
+			return nil, lone.server.WriteConflict(ctx, "it can move the delivery order of a project that it did not lock", "project", project)
+		}
+	}
+	return projects.Moved, nil
 }
 
 func (*loneIssueWrite) eligibilityNotices(ctx context.Context, tx pgx.Tx, blockers []string, writer model.Actor) ([]model.Event, error) {
@@ -172,7 +180,7 @@ func (joined *IssueWriteTransaction) prepareReopenAbove(ctx context.Context, tx 
 	return Of(joined.Server).prepareReopenAboveComments(ctx, tx, above)
 }
 
-func (joined *IssueWriteTransaction) movedRankOrders(_ context.Context, _ pgx.Tx, write RankWrite, moves bool) ([]string, error) {
+func (joined *IssueWriteTransaction) movedRankOrders(_ context.Context, _ pgx.Tx, _ []string, write RankWrite, moves bool) ([]string, error) {
 	joined.RankWrite.add(write)
 	joined.RankMoves = joined.RankMoves || moves
 	return nil, nil

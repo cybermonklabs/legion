@@ -27,16 +27,18 @@ func (w *RankWrite) add(other RankWrite) {
 	w.Seeds, w.Enters = append(w.Seeds, other.Seeds...), append(w.Enters, other.Enters...)
 }
 
-type rankProjects struct {
-	all   []string
-	moved []string
+// RankProjects are the projects of the issues that a write can give another place: All of them, and
+// Moved, those whose order the write can move.
+type RankProjects struct {
+	All   []string
+	Moved []string
 }
 
-func rankProjectsOf(ctx context.Context, q core.Queryer, write RankWrite) (rankProjects, error) {
+func rankProjectsOf(ctx context.Context, q core.Queryer, write RankWrite) (RankProjects, error) {
 	if len(write.Seeds) == 0 {
-		return rankProjects{}, nil
+		return RankProjects{}, nil
 	}
-	var projects rankProjects
+	var projects RankProjects
 	err := store.AsOwnerIn(ctx, q, store.OwnerFindsMovedRankOrders, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
 		with recursive reached(key) as (
@@ -52,10 +54,10 @@ func rankProjectsOf(ctx context.Context, q core.Queryer, write RankWrite) (rankP
 			from affected a cross join lateral (select project_key, key, status from issues where key = a.key offset 0) i group by i.project_key
 		)
 		select coalesce(array_agg(key order by key), '{}'), coalesce(array_agg(key order by key) filter (where moved), '{}') from projects
-	`, write.Seeds, write.Enters, deliveryrank.UnorderedStatuses).Scan(&projects.all, &projects.moved)
+	`, write.Seeds, write.Enters, deliveryrank.UnorderedStatuses).Scan(&projects.All, &projects.Moved)
 	})
 	if err != nil {
-		return rankProjects{}, fmt.Errorf("read the projects whose delivery-rank order %v can move: %w", write.Seeds, err)
+		return RankProjects{}, fmt.Errorf("read the projects whose delivery-rank order %v can move: %w", write.Seeds, err)
 	}
 	return projects, nil
 }
@@ -68,31 +70,30 @@ func rankOrderOwners(projects []string, actor model.Actor) []model.Event {
 	return owners
 }
 
-// LockRankProjects locks the projects of the issues that the write can give another place, and returns
-// those of them whose order it can move, as LockRankOrders does. It belongs in an opening
-// (store.BeginInTurn): it gives no lock back before the transaction ends, also that of a project that
-// a link took out meanwhile.
-func (s *Server) LockRankProjects(ctx context.Context, tx pgx.Tx, write RankWrite) ([]string, error) {
+// LockRankProjects locks the projects of the issues that the write can give another place, as
+// LockRankOrders does. It belongs in an opening (store.BeginInTurn): it gives no lock back before the
+// transaction ends, also that of a project that a link took out meanwhile.
+func (s *Server) LockRankProjects(ctx context.Context, tx pgx.Tx, write RankWrite) (RankProjects, error) {
 	projects, err := rankProjectsOf(ctx, tx, write)
-	if err != nil || len(projects.all) == 0 {
-		return nil, err
+	if err != nil || len(projects.All) == 0 {
+		return RankProjects{}, err
 	}
 	for range ParentLockAttempts {
-		owners := make([]store.Owner, len(projects.all))
-		for index, project := range projects.all {
+		owners := make([]store.Owner, len(projects.All))
+		for index, project := range projects.All {
 			owners[index] = store.ProjectOwner(project)
 		}
 		if err := store.LockOwners(ctx, tx, owners...); err != nil {
-			return nil, err
+			return RankProjects{}, err
 		}
 		held, err := rankProjectsOf(ctx, tx, write)
-		if err != nil || slices.Equal(projects.all, held.all) {
-			return held.moved, err
+		if err != nil || slices.Equal(projects.All, held.All) {
+			return held, err
 		}
 		projects = held
 	}
-	return nil, s.WriteConflict(ctx, "the projects whose delivery order it moves changed at each attempt",
-		"projects", projects.all, "attempts", ParentLockAttempts)
+	return RankProjects{}, s.WriteConflict(ctx, "the projects whose delivery order it moves changed at each attempt",
+		"projects", projects.All, "attempts", ParentLockAttempts)
 }
 
 // LockRankOrders locks the projects of the issues that the write can give another place: its seeds,
@@ -114,7 +115,7 @@ func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, write RankWrite,
 		if err != nil {
 			return nil, err
 		}
-		if err := s.Deps.Events.LockOwners(ctx, attempt, rankOrderOwners(projects.all, actor)...); err != nil {
+		if err := s.Deps.Events.LockOwners(ctx, attempt, rankOrderOwners(projects.All, actor)...); err != nil {
 			_ = attempt.Rollback(ctx)
 			return nil, err
 		}
@@ -123,8 +124,8 @@ func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, write RankWrite,
 			_ = attempt.Rollback(ctx)
 			return nil, err
 		}
-		if slices.Equal(projects.all, held.all) {
-			return held.moved, attempt.Commit(ctx)
+		if slices.Equal(projects.All, held.All) {
+			return held.Moved, attempt.Commit(ctx)
 		}
 		if err := attempt.Rollback(ctx); err != nil {
 			return nil, err
@@ -132,7 +133,7 @@ func (s *Server) LockRankOrders(ctx context.Context, tx pgx.Tx, write RankWrite,
 		projects = held
 	}
 	return nil, s.WriteConflict(ctx, "the projects whose delivery order it moves changed at each attempt",
-		"projects", projects.all, "attempts", ParentLockAttempts)
+		"projects", projects.All, "attempts", ParentLockAttempts)
 }
 
 // QueueRankOrderChanges stages the projects whose delivery order the write can move. The commit

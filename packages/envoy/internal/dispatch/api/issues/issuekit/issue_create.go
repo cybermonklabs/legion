@@ -662,9 +662,11 @@ func (s *Server) openIssueCreate(
 			return opened, err
 		}
 	}
-	if opened.movedOrders, err = s.LockRankProjects(ctx, tx, RankWrite{Seeds: blockers}); err != nil {
+	ranks, err := s.LockRankProjects(ctx, tx, RankWrite{Seeds: blockers})
+	if err != nil {
 		return opened, err
 	}
+	opened.movedOrders = ranks.Moved
 	if err := store.LockOwnerAndRead(ctx, tx, store.ProjectOwner(input.Project), `
 		select next_number, gen_random_uuid()::text from projects where key = $1
 	`, []any{input.Project}, &opened.number, &opened.artifactID); err != nil {

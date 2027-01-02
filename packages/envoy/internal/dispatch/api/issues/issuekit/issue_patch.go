@@ -453,11 +453,12 @@ type issueWriteLocks struct {
 }
 
 type issueWriteOwners struct {
-	move       PriorityMove
-	inheriting []refs.IssueDescendant
-	named      []string
-	chain      []string
-	feed       core.ControllerFeed
+	move         PriorityMove
+	inheriting   []refs.IssueDescendant
+	named        []string
+	chain        []string
+	rankProjects []string
+	feed         core.ControllerFeed
 }
 
 type issueWriteFound struct {
@@ -781,7 +782,7 @@ func (w *issueWrite) lockRest(ctx context.Context) error {
 	if err := docs.ClaimIssueDocuments(ctx, tx, changesAsks...); err != nil {
 		return err
 	}
-	if statusChanged || input.Rank != nil || w.locks.restoresRank || read.PriorityProvided || read.Waits.Provided || read.ChangesBlockers || parentChanged {
+	if statusChanged || reopens || input.Rank != nil || w.locks.restoresRank || read.PriorityProvided || read.Waits.Provided || read.ChangesBlockers || parentChanged {
 		seeds := slices.Concat([]string{key}, before.BlockedBy, read.Targets.Targets, w.locks.rankPlan.Owners)
 		if reopens {
 			seeds = append(seeds, w.owners.chain...)
@@ -789,9 +790,11 @@ func (w *issueWrite) lockRest(ctx context.Context) error {
 		for _, below := range w.owners.inheriting {
 			seeds = append(seeds, below.Key)
 		}
-		if _, err := w.server.LockRankProjects(ctx, tx, RankWrite{Seeds: seeds}); err != nil {
+		locked, err := w.server.LockRankProjects(ctx, tx, RankWrite{Seeds: seeds})
+		if err != nil {
 			return err
 		}
+		w.owners.rankProjects = locked.All
 	}
 	var feed core.ControllerFeed
 	if read.Closes {
@@ -1116,7 +1119,7 @@ func (w *issueWrite) prepareRest(ctx context.Context) (*IssueWriteResult, error)
 		for _, descendant := range w.owners.inheriting {
 			write.Seeds = append(write.Seeds, descendant.Key)
 		}
-		if w.prepared.movedOrders, err = w.scope.movedRankOrders(ctx, tx, write, movesOrder); err != nil {
+		if w.prepared.movedOrders, err = w.scope.movedRankOrders(ctx, tx, w.owners.rankProjects, write, movesOrder); err != nil {
 			return nil, err
 		}
 	}
