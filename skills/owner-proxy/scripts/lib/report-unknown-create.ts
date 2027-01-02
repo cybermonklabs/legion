@@ -78,7 +78,9 @@ export async function reportUnknownDispatchCreate(
             candidate.key === row.key &&
             candidate.scope === row.scope
         )?.receipt;
-        const post = await savedFailurePost(pinned, row.key);
+        const post = await savedFailurePost(pinned, row.key, "comments", {
+          followSavedDestination: true,
+        });
         const notice = {
           destination: pinned,
           scope: row.scope,
@@ -194,7 +196,8 @@ export async function retryDeferredUnknownCreateNotices(config: ReportConfig): P
       continue;
     const destination = savedDestination(config, scope);
     if (!destination) continue;
-    if (!(await savedFailurePost(destination, key))) continue;
+    if (!(await savedFailurePost(destination, key, "comments", { followSavedDestination: true })))
+      continue;
     const saved = { destination, scope, key, body };
     try {
       await sendSavedUnknownNotice(config, journal, saved);

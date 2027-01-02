@@ -1,8 +1,8 @@
 import { basename } from "node:path";
+import { artifactPostDestination } from "./dispatch-artifact-route.ts";
 import {
   DispatchDestinationRefused,
   finalDispatchCommentDestination,
-  legacyDispatchCommentDestination,
 } from "./dispatch-keyed-command.ts";
 import { assertReportDestination } from "./report-destination.ts";
 import { appendRunReport } from "./run-report-file.ts";
@@ -86,31 +86,6 @@ export function checkProcessCommand(cmd: readonly string[]): void {
   throw new Error(`Unsupported owner proxy subprocess: ${executable}`);
 }
 
-const ISSUE_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
-const LEGACY_ARTIFACT_PATH = /^\/api\/v[12]\/(issues|projects)\/([^/?]+)\/artifacts$/;
-
-export function finalCreateDestination(
-  path: string | undefined,
-  body: string | undefined
-): string | undefined {
-  const [route, query] = path?.split("?", 2) ?? [];
-  if (route === "/api/v2/artifacts") {
-    const params = new URLSearchParams(query);
-    const issue = params.get("issue");
-    if (params.size === 1 && issue && ISSUE_KEY.test(issue)) return `dispatch://${issue}`;
-  }
-  return finalDispatchCommentDestination(path, body);
-}
-
-export function legacyCreateDestination(path: string): string | undefined {
-  const comment = legacyDispatchCommentDestination(path);
-  if (comment) return comment;
-  const artifact = LEGACY_ARTIFACT_PATH.exec(path);
-  if (artifact?.[1] === "issues" && ISSUE_KEY.test(artifact[2])) return `dispatch://${artifact[2]}`;
-  if (artifact?.[1] === "projects" && /^[A-Z][A-Z0-9]*$/.test(artifact[2]))
-    return `dispatch://${artifact[2]}`;
-}
-
 export function dispatchVisibleDestination(
   cmd: readonly string[],
   stdin?: string
@@ -130,12 +105,11 @@ export function dispatchVisibleDestination(
   const method = option(args, "--method")?.toUpperCase() ?? "GET";
   if (subcommand === "api" && (method === "GET" || method === "HEAD")) return;
   const path = option(args, "--path");
-  if (subcommand === "api" && method === "POST") {
-    if (path === "/api/v1/markdown/round-trip" || path === "/api/v2/markdown-round-trips") return;
-    const destination = finalCreateDestination(
-      path,
-      option(args, "--body-file") === "-" ? stdin : undefined
-    );
+  if (subcommand === "api" && method === "POST" && path) {
+    if (path === "/api/v2/markdown-round-trips") return;
+    const body = option(args, "--body-file") === "-" ? stdin : undefined;
+    const destination =
+      finalDispatchCommentDestination(path, body) ?? artifactPostDestination(path, body);
     if (destination) return destination;
   }
   return (

@@ -215,6 +215,146 @@ test.each([
   });
 });
 
+test("the keyed ask route retains the flat 201 reply and exact request on equal-key repeat", async () => {
+  const path = "/api/v2/asks";
+  const reply = { id: "00000000-0000-4000-8000-000000000007", question: "Proceed?" };
+  const body =
+    '{ "issue": "LAB-4", "question": "Proceed?", "options": [{ "label": "Yes" }], "actor": { "kind": "session", "id": "socket-session" } }\n';
+  await fixture({ reply }, async ({ post, requests, hooks }) => {
+    for (const expected of [["GET"], ["GET", "POST", "GET"]]) {
+      expect(
+        await post({
+          path,
+          key,
+          body,
+          async beforeSpawn() {
+            const sent = (await readFile(requests, "utf8")).trimEnd().split("\n");
+            expect(sent.map((line) => JSON.parse(line).method)).toEqual(expected);
+            await appendFile(hooks, "ask started\n");
+          },
+        })
+      ).toEqual({ status: 201, body: reply });
+    }
+    const posts = (await readFile(requests, "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .filter((entry) => entry.method === "POST");
+    expect(posts).toHaveLength(2);
+    for (const entry of posts) expect(entry).toMatchObject({ path, key, body });
+    expect(posts[1].hooks).toBe("factory\nask started\nfactory\nask started\n");
+  });
+});
+
+test("the ask gate refuses neighbors, invalid owners and oversized choices before spawning", async () => {
+  const path = "/api/v2/asks";
+  const neighbor = "/api/v2/issues/LAB-4/asks";
+  const old = "/api/v1/issues/LAB-4/asks";
+  const body = { issue: "LAB-4", question: "Proceed?" };
+  await fixture(
+    { legacyPaths: [neighbor, old, `${path}?dry_run=true`] },
+    async ({ post, socketLog }) => {
+      for (const form of [
+        { path: neighbor, body },
+        { path: old, body },
+        { path: "/api/v2/artifacts/00000000-0000-4000-8000-000000000008/approval-requests", body },
+        { path: `${path}?dry_run=true`, body },
+        { path, body: { question: "Proceed?" } },
+        { path, body: { ...body, artifact: "00000000-0000-4000-8000-000000000008" } },
+        {
+          path,
+          body: {
+            ...body,
+            options: Array.from({ length: 9 }, (_, index) => ({ label: String(index) })),
+          },
+        },
+        { path, body: { kind: "question", question: "Proceed?", asked_of: "owner@example.test" } },
+      ]) {
+        await expect(post({ key, ...form })).rejects.toThrow("Unsupported");
+      }
+      expect(existsSync(socketLog)).toBe(false);
+    }
+  );
+});
+
+test("an ask naming a different session stops after login and before the durable start", async () => {
+  await fixture({}, async ({ post, requests }) => {
+    let starts = 0;
+    await expect(
+      post({
+        path: "/api/v2/asks",
+        key,
+        body: {
+          issue: "LAB-4",
+          question: "Proceed?",
+          actor: { kind: "session", id: "other-session" },
+        },
+        async beforeSpawn() {
+          starts++;
+        },
+      })
+    ).rejects.toThrow("no HTTP reply");
+    expect(starts).toBe(0);
+    const sent = (await readFile(requests, "utf8")).trimEnd().split("\n");
+    expect(sent.map((line) => JSON.parse(line).method)).toEqual(["GET"]);
+  });
+});
+
+test.each([
+  ["session:fixture-session", 201, { id: "attempt-2" }],
+  ["role%3aowner-proxy", 422, { code: "KEY_REUSED", error: "Fixture refusal" }],
+] as const)("a keyed delivery attempt preserves %s on the wire", async (target, status, reply) => {
+  const colon = target.startsWith("role") ? "%3A" : ":";
+  const path = `/api/v2/deliveries/11111111-1111-4111-8111-111111111111${colon}${target}/attempts`;
+  const body = '{ "delivery": "aside", "actor": { "kind": "session", "id": "socket-session" } }\n';
+  await fixture({ status, reply }, async ({ post, hooks, requests }) => {
+    expect(
+      await post({
+        path,
+        key,
+        body,
+        async beforeSpawn() {
+          const sent = (await readFile(requests, "utf8")).trimEnd().split("\n");
+          expect(sent.map((line) => JSON.parse(line).method)).toEqual(["GET"]);
+          await appendFile(hooks, "request\n");
+        },
+      })
+    ).toEqual({ status, body: reply, ...("code" in reply && { code: reply.code }) });
+    const sent = (await readFile(requests, "utf8"))
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(sent).toHaveLength(2);
+    expect(sent[1]).toEqual({
+      method: "POST",
+      path,
+      key,
+      body,
+      authorization: null,
+      hooks: "factory\nrequest\n",
+    });
+  });
+});
+
+test("delivery neighbors and malformed IDs cannot be added via legacyPaths", async () => {
+  const base = "/api/v2/deliveries/11111111-1111-4111-8111-111111111111";
+  const invalid = [
+    `${base}:session:s/state`,
+    `${base}:person:s/attempts`,
+    `${base}:session:/attempts`,
+    `${base}:session:a%2Fb/attempts`,
+    `${base}:role:owner-proxy/attempts?extra=1`,
+    `/api/v2/deliveries/11111111:session:s/attempts`,
+  ];
+  await fixture({ legacyPaths: invalid }, async ({ post, hooks, socketLog }) => {
+    for (const path of invalid) {
+      await expect(post({ path, key, body: { delivery: "aside" } })).rejects.toThrow("Unsupported");
+    }
+    expect(existsSync(hooks)).toBe(false);
+    expect(existsSync(socketLog)).toBe(false);
+  });
+});
+
 test.each([
   [410, "API_ROUTE_ENDED"],
   [422, "KEY_REUSED"],

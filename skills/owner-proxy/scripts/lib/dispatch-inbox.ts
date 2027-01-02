@@ -1,5 +1,10 @@
-import { type DispatchListGet, readDispatchList } from "./dispatch-list-transport.ts";
-import { asObject } from "./json.ts";
+import {
+  type DispatchListGet,
+  type DispatchListPage,
+  readDispatchList,
+  walkDispatchList,
+} from "./dispatch-list-transport.ts";
+import { asObject, isStrings } from "./json.ts";
 import { timestampMicros } from "./timestamp.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
 
@@ -138,4 +143,84 @@ export async function listWaitingAsks<T = DispatchAskRow>(
     offset += response.value.count;
   } while (offset < total);
   return { total, items: pages.flatMap(({ items }) => items), pages };
+}
+
+export interface DispatchDismissedInboxRow extends Record<string, unknown> {
+  kind: "thread";
+  type: "thread";
+  at: string;
+  labels: readonly string[];
+  thread: Record<string, unknown> & {
+    thread_id: string;
+    kind: string;
+    ref: string;
+    dismissed_at: string;
+  };
+}
+
+export interface DispatchDismissedInboxThread {
+  thread_id: string;
+  type: string;
+  node: string;
+  dismissed_at: string;
+}
+
+export interface DispatchDismissedInboxQuery {
+  asOf?: string;
+  origin?: string;
+}
+
+export interface DispatchDismissedInbox<T = DispatchDismissedInboxThread> {
+  items: readonly T[];
+  total: null;
+  pages: readonly DispatchListPage<T>[];
+}
+
+function decodeDismissedInboxRow(value: unknown): DispatchDismissedInboxRow {
+  const row = asObject(value);
+  const thread = asObject(row?.thread);
+  if (
+    row?.kind !== "thread" ||
+    row.type !== "thread" ||
+    !isStrings(row.labels) ||
+    !thread ||
+    typeof thread.thread_id !== "string" ||
+    !thread.thread_id.trim() ||
+    typeof thread.kind !== "string" ||
+    !thread.kind.trim() ||
+    typeof thread.ref !== "string" ||
+    !thread.ref.trim() ||
+    typeof thread.dismissed_at !== "string" ||
+    typeof row.at !== "string"
+  ) {
+    throw new Error("Dispatch returned an invalid dismissed inbox thread");
+  }
+  const dismissedAt = timestampMicros(thread.dismissed_at);
+  if (dismissedAt === undefined || dismissedAt !== timestampMicros(row.at))
+    throw new Error("Dispatch returned an invalid dismissed inbox time");
+  return row as DispatchDismissedInboxRow;
+}
+
+export async function readDismissedInboxThreads<T = DispatchDismissedInboxThread>(
+  get: DispatchListGet,
+  { asOf, origin }: DispatchDismissedInboxQuery,
+  options?: { decode?: (row: DispatchDismissedInboxRow, headers: Headers) => T }
+): Promise<DispatchDismissedInbox<T>> {
+  const pages: DispatchListPage<T>[] = [];
+  for await (const page of walkDispatchList(get, "/api/v2/me/inbox?state=dismissed", {}, asOf, {
+    origin,
+    validatePage(page) {
+      if (page.total !== null)
+        throw new Error("Dispatch returned an invalid dismissed inbox total");
+    },
+    decode(value, headers): T {
+      const row = decodeDismissedInboxRow(value);
+      if (options?.decode) return options.decode(row, headers);
+      const { thread_id, kind, ref, dismissed_at } = row.thread;
+      return { thread_id, type: kind, node: ref, dismissed_at } as T;
+    },
+  })) {
+    pages.push(page);
+  }
+  return { items: pages.flatMap(({ items }) => items), total: null, pages };
 }

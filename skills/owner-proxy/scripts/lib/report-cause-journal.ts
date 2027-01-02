@@ -51,7 +51,11 @@ export async function planCauseNotices(
     for (const id of notice.closureMembers ?? []) assignedClosures.set(id, notice.key);
     if (priorComplete.has(notice.key)) continue;
     const output = reportFilePath(notice.destination);
-    const comment = await savedFailurePost(notice.destination, notice.key);
+    const savedPost = () =>
+      savedFailurePost(notice.destination, notice.key, "comments", {
+        followSavedDestination: true,
+      });
+    const comment = await savedPost();
     if (output && (await hasNamedReport(output, notice.key))) {
       started.push(notice);
     } else if (comment) {
@@ -66,7 +70,7 @@ export async function planCauseNotices(
         started.push(notice);
       } else if (wakeReportSlotsRemaining(config)) {
         await resumeNotice(notice);
-        if (await savedFailurePost(notice.destination, notice.key)) reserveWakeReportSlot(config);
+        if (await savedPost()) reserveWakeReportSlot(config);
       }
     } else {
       replaced.add(notice.key);

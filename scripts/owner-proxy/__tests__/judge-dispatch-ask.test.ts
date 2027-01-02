@@ -32,9 +32,35 @@ const artifact = "843b4aec-2804-42a5-9459-c60603000003";
 const slug = "notes-md";
 const at = "2026-04-01T01:00:00Z";
 const askPath = `/api/v2/asks/${askId}`;
-const artifactPath = `/api/v1/artifacts/${artifact}`;
+const artifactPath = `/api/v2/artifacts/${artifact}`;
+const issuePath = `/api/v2/issues/${issue}`;
+const issueComments = `/api/v2/comments?issue=${issue}`;
+const artifactComments = `/api/v2/comments?artifact=${artifact}`;
 const issueRef = `dispatch://${issue}/ask/${askId}`;
 const ask = { id: askId, kind: "question", created_at: at, ref: issueRef };
+
+function commentPage(comments: readonly Record<string, unknown>[] = []) {
+  const items = comments.map((row) => ({
+    issue_key: issue,
+    artifact_id: null,
+    ask_id: null,
+    reply_to: null,
+    ...row,
+  }));
+  return { items, total: items.length, next: null };
+}
+
+function observedAt(path: string, body: unknown, cut?: string) {
+  if (cut === undefined) return body;
+  const url = new URL(path, "http://dispatch.test");
+  url.searchParams.set("as_of", cut);
+  return dispatchAsks.dispatchReadBody(`${url.pathname}${url.search}`, {
+    code: 0,
+    stdout: JSON.stringify(body),
+    stderr: `Left out at ${cut}: nothing`,
+    timedOut: false,
+  });
+}
 
 const queuedConfig = JSON.stringify({
   owner: { email: "owner@example.org", github: "fixture-owner" },
@@ -561,21 +587,22 @@ test("binds a project-document ask to the artifact ID or slug within its project
           issue_key: null,
           slug,
           name: "notes.md",
-          versions: [{ number: 2 }],
+          latest_version: 2,
         };
       case `${artifactPath}/versions/2`:
         return { number: 2, markdown: "A fact from the document." };
-      case `${artifactPath}/comments`:
-        return [];
+      case artifactComments:
+        return commentPage();
       default:
         throw new Error(`Unexpected read ${path}`);
     }
   };
   const ref = `dispatch://${project}/artifact/${artifact}/ask/${askId}`;
   expect(dispatchAskTarget(ref)).toEqual({ project, artifact, id: askId });
-  const described = await describeDispatchItem(ref, get);
+  const read = async (path: string, cut?: string) => observedAt(path, await get(path), cut);
+  const described = await describeDispatchItem(ref, read);
   expect(described).toMatchObject({ project, id: askId, item: ref });
-  expect(await dispatchFacts(described, "owner", get)).toEqual({
+  expect(await dispatchFacts(described, "owner", read)).toEqual({
     subject: "Answer the Dispatch question.",
     evidence: [
       {
@@ -586,7 +613,8 @@ test("binds a project-document ask to the artifact ID or slug within its project
   });
   const withoutHistory = async (path: string, cut?: string) => {
     const result = await get(path);
-    return path === artifactPath && cut ? { ...result, versions: [] } : result;
+    const body = path === artifactPath && cut ? { ...result, latest_version: 0 } : result;
+    return observedAt(path, body, cut);
   };
   const dated = { ...described, evidence_at: "2026-04-01T00:59:59.999Z" };
   expect(await dispatchFacts(dated, "owner", withoutHistory)).toEqual({
@@ -598,9 +626,9 @@ test("binds a project-document ask to the artifact ID or slug within its project
   for (const message of ["Dispatch returned 503", "The Dispatch command reached its time limit"]) {
     const failure = new Error(message);
     await expect(
-      dispatchFacts(dated, "owner", async (path) => {
+      dispatchFacts(dated, "owner", async (path, cut) => {
         if (path === `${artifactPath}/versions/2`) throw failure;
-        return get(path);
+        return read(path, cut);
       })
     ).rejects.toBe(failure);
   }
@@ -610,24 +638,24 @@ test("binds a project-document ask to the artifact ID or slug within its project
       path: join(state, "config.json"),
       owner: { email: "owner@example.org", github: "example-owner" },
     };
-    const read = `${artifactPath}/versions/2`;
+    const version = `${artifactPath}/versions/2`;
     const failure = new Error("Synthetic transport details must not reach the verdict");
     const factsAt = (when: string, answered = false) =>
-      dispatchFacts(dated, config.owner.email, async (path) =>
-        path === read
+      dispatchFacts(dated, config.owner.email, async (path, cut) =>
+        path === version
           ? withJudgeRead(
               config,
               dated,
-              read,
-              () => (answered ? get(path) : Promise.reject(failure)),
+              version,
+              () => (answered ? read(path, cut) : Promise.reject(failure)),
               () => new Date(when)
             )
-          : get(path)
+          : read(path, cut)
       );
     await expect(factsAt("2026-04-01T01:00:00Z")).rejects.toBe(failure);
     await expect(factsAt("2026-04-01T01:29:59Z")).rejects.toBe(failure);
     const persistent = await factsAt("2026-04-01T01:30:00Z");
-    expect(persistent.cannotRead).toContain(read);
+    expect(persistent.cannotRead).toContain(version);
     expect(persistent.cannotRead).toContain("2026-04-01T01:00:00.000Z");
     expect(persistent.cannotRead).toContain("2026-04-01T01:30:00.000Z");
     expect(persistent.cannotRead).not.toContain(failure.message);
@@ -654,7 +682,7 @@ test.each([
   "Which build should run? I would choose B because it is faster.",
 ])("withholds the entire free-text question before judgement: %s", async (question) => {
   const ref = `dispatch://${issue}/ask/${askId}`;
-  const get = async (path: string) => {
+  const get = async (path: string, cut?: string) => {
     if (path === askPath)
       return {
         ...ask,
@@ -662,9 +690,9 @@ test.each([
         question,
         options: [{ label: "A", description: "The asker recommends A instead." }, { label: "B" }],
       };
-    if (path === `/api/v1/issues/${issue}`)
-      return { key: issue, title: "Build selection", status: "active" };
-    if (path === `/api/v1/issues/${issue}/comments`) return [];
+    if (path === issuePath)
+      return observedAt(path, { key: issue, title: "Build selection", status: "active" }, cut);
+    if (path === issueComments) return observedAt(path, commentPage(), cut);
     throw new Error(`Unexpected read ${path}`);
   };
   const work = await describeDispatchItem(ref, get);
@@ -711,10 +739,14 @@ test("the parent packet reuses a previously bound ask and still checks its ident
     revision: null,
     documents: [],
   };
-  const read = async (path: string) => {
-    if (path === `/api/v1/issues/${issue}`)
-      return { key: issue, title: "Build selection", resolved_repo: "fixture/repo" };
-    if (path === `/api/v1/issues/${issue}/comments`) return [];
+  const read = async (path: string, cut?: string) => {
+    if (path === issuePath)
+      return observedAt(
+        path,
+        { key: issue, title: "Build selection", resolved_repo: "fixture/repo" },
+        cut
+      );
+    if (path === issueComments) return observedAt(path, commentPage(), cut);
     throw new Error(`The parent already read ${path}`);
   };
   const saved = { ...ask, issue_key: issue, question: "Sensitive wording" };
@@ -731,15 +763,108 @@ test("the parent packet reuses a previously bound ask and still checks its ident
 });
 
 test.each([
+  {
+    name: "the artifact belongs to the issue",
+    artifactIssue: issue,
+    returnedId: artifact,
+    included: true,
+  },
+  {
+    name: "the artifact belongs to another issue",
+    artifactIssue: `${project}-13`,
+    returnedId: artifact,
+  },
+  { name: "the artifact belongs to the project alone", artifactIssue: null, returnedId: artifact },
+  {
+    name: "Dispatch returned another artifact in the issue",
+    artifactIssue: issue,
+    returnedId: askId,
+  },
+])(
+  "issue packet binds a null-issue anchored reply when $name",
+  async ({ artifactIssue, returnedId, included }) => {
+    const cut = "2026-04-01T00:59:59.999999Z";
+    const ownerComment = {
+      issue_key: null,
+      artifact_id: artifact,
+      author: { kind: "user", id: "owner" },
+    };
+    const root = "843b4aec-2804-42a5-9459-c60603000004";
+    const reply = "843b4aec-2804-42a5-9459-c60603000005";
+    const judgedRoot = "843b4aec-2804-42a5-9459-c60603000006";
+    const judgedReply = "843b4aec-2804-42a5-9459-c60603000007";
+    const body = "Keep a copy of the deployment report.";
+    const first = commentPage([
+      { ...ownerComment, id: root, body: "Deployment record", anchor: { block_id: "deployment" } },
+      { ...ownerComment, id: judgedRoot, body: "Judged wording", ask_id: askId },
+    ]);
+    const second = commentPage([
+      { ...ownerComment, id: reply, body, reply_to: root },
+      { ...ownerComment, id: judgedReply, body: "Judged reply", reply_to: judgedRoot },
+    ]);
+    const next = `${issueComments}&page_token=second`;
+    const item = {
+      id: askId,
+      item: issueRef,
+      kind: "questions" as const,
+      issue,
+      project,
+      arrived: at,
+      revision: null,
+      documents: [],
+    };
+    const metadataCuts: (string | undefined)[] = [];
+    const read = async (path: string, asOf?: string) => {
+      if (path === issuePath) return observedAt(path, { key: issue, title: "Deployment" }, asOf);
+      if (path === issueComments)
+        return observedAt(
+          path,
+          {
+            ...first,
+            total: 4,
+            next: `${next}&as_of=${encodeURIComponent(cut)}`,
+          },
+          asOf
+        );
+      if (path === next) return observedAt(path, { ...second, total: 4 }, asOf);
+      if (path === artifactPath) {
+        metadataCuts.push(asOf);
+        return observedAt(
+          path,
+          { id: returnedId, issue_key: artifactIssue, project, kind: "doc" },
+          asOf
+        );
+      }
+      throw new Error(`Unexpected read ${path}`);
+    };
+    const facts = await dispatchFacts(item, "owner", { read, ask: { ...ask, issue_key: issue } });
+    expect(metadataCuts).toEqual([cut]);
+    if (included) {
+      expect(facts.cannotRead).toBeUndefined();
+      expect(facts.evidence.slice(1)).toEqual([
+        { link: `dispatch://${issue}/comment/${root}`, text: "Deployment record" },
+        { link: `dispatch://${issue}/comment/${reply}`, text: body },
+      ]);
+    } else {
+      expect(facts.cannotRead).toContain("outside the requested scope");
+      expect(facts.evidence.slice(1)).toEqual([]);
+    }
+  }
+);
+
+test.each([
   { name: "a different key", key: `${project}-13` },
   { name: "no key", key: undefined },
 ])("issue facts with $name cannot supply a guidance repository", async ({ key }) => {
-  const issuePath = `/api/v1/issues/${issue}`;
-  const read = async (path: string) => {
+  const read = async (path: string, cut?: string) => {
     if (path === askPath) return { ...ask, issue_key: issue };
     if (path === issuePath)
-      return { key, title: "Unbound issue facts", resolved_repo: "unrelated/repo" };
-    if (path === `${issuePath}/comments`) return [];
+      return observedAt(
+        path,
+        { key, title: "Unbound issue facts", resolved_repo: "unrelated/repo" },
+        cut
+      );
+    if (path === issueComments) return observedAt(path, commentPage(), cut);
     throw new Error(`Unexpected read ${path}`);
   };
   const item = await describeDispatchItem(`dispatch://${issue}/ask/${askId}`, read);
@@ -789,12 +914,16 @@ test.each([
           edited_at: editedAt,
           asked_of_at: askedOfAt,
         };
-      if (path === `/api/v1/issues/${issue}`)
-        return { key: issue, title: "Build selection", status: "active" };
-      if (path === `/api/v1/issues/${issue}/comments`)
-        return comments.filter(
-          (comment) => cut === undefined || Date.parse(comment.created_at) <= Date.parse(cut)
+      if (path === issuePath)
+        return observedAt(path, { key: issue, title: "Build selection", status: "active" }, cut);
+      if (path === issueComments) {
+        const page = commentPage(
+          comments.filter(
+            (comment) => cut === undefined || Date.parse(comment.created_at) <= Date.parse(cut)
+          )
         );
+        return observedAt(path, page, cut);
+      }
       throw new Error(`Unexpected read ${path}`);
     };
     const work = await describeDispatchItem(ref, get);
@@ -865,13 +994,14 @@ test.each([
           edited_at: editedAt,
           asked_of_at: askedOfAt,
         };
-      if (path === `/api/v1/issues/${issue}`)
-        return { key: issue, title: "Build selection", status: "active" };
-      if (path === `/api/v1/issues/${issue}/comments`) {
+      if (path === issuePath)
+        return observedAt(path, { key: issue, title: "Build selection", status: "active" }, cut);
+      if (path === issueComments) {
         commentsCut = cut;
-        return comments
+        const visible = comments
           .filter((comment) => cut === undefined || comment.created_at <= cut)
           .map((comment) => ({ ...comment, author: { id: "owner" } }));
+        return observedAt(path, commentPage(visible), cut);
       }
       throw new Error(`Unexpected read ${path}`);
     };

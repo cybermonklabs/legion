@@ -5,6 +5,11 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { artifactPostDestination } from "./dispatch-artifact-route.ts";
+import {
+  dispatchDeliveryAttemptId,
+  finalCreateScope,
+  finalDispatchAskPath,
+} from "./dispatch-create-journal.ts";
 import { dispatchOwnSessionEnv } from "./dispatch-key-credential.ts";
 import { asObject } from "./json.ts";
 
@@ -87,6 +92,16 @@ export function finalDispatchCommentDestination(
     return `dispatch://${field === "reply_to" ? "comment" : field}/${value}`;
 }
 
+export function finalDispatchJournalDestination(path: string, body: string): string | undefined {
+  if (path !== finalDispatchAskPath && dispatchDeliveryAttemptId(path) === undefined) return;
+  try {
+    const request = asObject(JSON.parse(body));
+    if (request) return finalCreateScope(path, request);
+  } catch {
+    return;
+  }
+}
+
 export function legacyDispatchCommentDestination(path: string) {
   const match = /^\/api\/v[12]\/(issues|artifacts)\/([^/?]+)\/comments$/.exec(path);
   if (match?.[1] === "issues" && issueKey.test(match[2])) return `dispatch://${match[2]}`;
@@ -129,7 +144,9 @@ function proxyAdmission(cmd: readonly string[], stdin?: string): Admission | und
   if (mode !== "post" || cmd.length !== 13 || !path || !key || !login || stdin === undefined)
     return;
   const destination =
-    finalDispatchCommentDestination(path, stdin) ?? legacyDispatchCommentDestination(path);
+    finalDispatchCommentDestination(path, stdin) ??
+    finalDispatchJournalDestination(path, stdin) ??
+    legacyDispatchCommentDestination(path);
   if (destination) return { destination, requiresVerifiedStart: true };
 }
 

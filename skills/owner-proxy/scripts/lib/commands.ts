@@ -1,5 +1,4 @@
 import { type CommandResult, collectProcess, type ProcessOptions } from "./command-process.ts";
-export { dispatchCreateKey } from "./dispatch-create-journal.ts";
 import { createDispatchKeyedRuntime } from "./dispatch-keyed-command.ts";
 import {
   checkProcessCommand,
@@ -24,6 +23,8 @@ export {
   Unreadable,
 } from "./command-answers.ts";
 export type { CommandResult } from "./command-process.ts";
+export { dispatchCreateKey } from "./dispatch-create-journal.ts";
+export { dispatchCreateStore } from "./run-report-file.ts";
 
 export const dispatchKeyedRuntime = createDispatchKeyedRuntime({
   collectProcess,

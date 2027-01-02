@@ -1,6 +1,6 @@
 import { type DispatchGet, Unreadable } from "./command-answers.ts";
 import { readMarkedEntries } from "./entry-format.ts";
-import { field, stringField } from "./json.ts";
+import { asObject, field, stringField } from "./json.ts";
 import { requireDispatchReadAnswer } from "./judge-read-failures.ts";
 
 export interface CommandText {
@@ -91,52 +91,203 @@ async function readArtifact(get: DispatchGet, path: string, name: string): Promi
   }
 }
 
-export async function readRecordDocument(
+function continuationToken(
+  next: string,
+  route: string,
+  filters: URLSearchParams
+): string | undefined {
+  if (!next.startsWith(`${route}?`) || /[#\\\s]/.test(next)) return;
+  const query = new URLSearchParams(next.slice(route.length + 1));
+  const tokens = query.getAll("page_token");
+  const limits = query.getAll("limit");
+  if (
+    tokens.length !== 1 ||
+    !tokens[0] ||
+    limits.length > 1 ||
+    (limits.length === 1 && !/^[1-9]\d*$/.test(limits[0] ?? ""))
+  ) {
+    return;
+  }
+  query.delete("page_token");
+  query.delete("limit");
+  if ([...query.keys()].length !== [...filters.keys()].length) return;
+  for (const [key, value] of filters) {
+    if (query.getAll(key).length !== 1 || query.get(key) !== value) return;
+  }
+  return tokens[0];
+}
+
+export async function readCompleteDispatchList(
+  get: DispatchGet,
+  route: string,
+  filters: URLSearchParams,
+  limit: number,
+  name: string,
+  inScope: (row: Record<string, unknown>) => boolean
+): Promise<Record<string, unknown>[]> {
+  const initial = `${route}?${filters}&limit=${limit}`;
+  let path = initial;
+  let total: number | undefined;
+  const seenTokens = new Set<string>();
+  const rows = new Map<string, Record<string, unknown>>();
+  for (;;) {
+    const page = await readArtifact(get, path, name);
+    const pageTotal = field(page, "total");
+    const items = field(page, "items");
+    const next = field(page, "next");
+    if (
+      typeof pageTotal !== "number" ||
+      !Number.isSafeInteger(pageTotal) ||
+      pageTotal < 0 ||
+      (total !== undefined && total !== pageTotal) ||
+      (!Array.isArray(items) && !(pageTotal === 0 && items === null)) ||
+      (next !== null && typeof next !== "string")
+    ) {
+      throw new Unreadable(`${name} cannot be read: ${path} answered an incomplete page`);
+    }
+    total = pageTotal;
+    for (const item of items ?? []) {
+      const row = asObject(item);
+      const id = stringField(row, "id");
+      if (!row || !id || rows.has(id) || !inScope(row)) {
+        throw new Unreadable(`${name} cannot be read: ${path} answered a foreign or duplicate row`);
+      }
+      rows.set(id, row);
+    }
+    if (next === null && rows.size === total) return [...rows.values()];
+    if (!next || rows.size >= total || !Array.isArray(items) || items.length === 0) {
+      throw new Unreadable(`${name} cannot be read: ${path} answered an incomplete page`);
+    }
+    const token = continuationToken(next, route, filters);
+    if (!token || seenTokens.has(token)) {
+      throw new Unreadable(`${name} cannot be read: ${path} answered an invalid continuation`);
+    }
+    seenTokens.add(token);
+    path = next;
+  }
+}
+
+type ArtifactScope = { issue: string } | { project: string };
+
+export function artifactCreatePath(scope: ArtifactScope): string {
+  const owner = new URLSearchParams(
+    "issue" in scope ? { issue: scope.issue } : { project: scope.project }
+  );
+  return `/api/v2/artifacts?${owner}`;
+}
+
+export function artifactCreateBody(name: string, content: string) {
+  return { name, content };
+}
+
+export function artifactCreateReceipt(
+  reply: unknown,
+  scope: ArtifactScope,
+  slug: string,
+  name: string
+): string {
+  const artifact = field(reply, "artifact");
+  const version = field(reply, "version");
+  return artifactInScope(artifact, scope) &&
+    field(artifact, "kind") === "doc" &&
+    field(artifact, "slug") === slug &&
+    field(artifact, "name") === name &&
+    field(version, "number") === 1
+    ? stringField(artifact, "id")
+    : "";
+}
+
+function artifactInScope(row: unknown, scope: ArtifactScope): boolean {
+  return (
+    field(row, "session_id") === null &&
+    ("issue" in scope
+      ? field(row, "issue_key") === scope.issue
+      : field(row, "project") === scope.project && field(row, "issue_key") === null)
+  );
+}
+
+function artifactFilters(scope: ArtifactScope, slug?: string): URLSearchParams {
+  const filters = new URLSearchParams(
+    "issue" in scope ? { issue: scope.issue } : { project: scope.project, issue: "none" }
+  );
+  if (slug !== undefined) filters.set("slug", slug);
+  return filters;
+}
+
+export function readScopedArtifacts(
+  get: DispatchGet,
+  scope: ArtifactScope,
+  name: string,
+  slug?: string
+): Promise<Record<string, unknown>[]> {
+  const filters = artifactFilters(scope, slug);
+  return readCompleteDispatchList(
+    get,
+    "/api/v2/artifacts",
+    filters,
+    slug === undefined ? 200 : 2,
+    name,
+    (row) =>
+      artifactInScope(row, scope) &&
+      !!stringField(row, "slug") &&
+      !!stringField(row, "name") &&
+      !!stringField(row, "kind") &&
+      (slug === undefined || row.slug === slug || (row.kind === "doc" && row.name === slug))
+  );
+}
+
+export async function readArtifactBySlug(
+  get: DispatchGet,
+  scope: ArtifactScope,
+  slug: string,
+  name: string
+): Promise<Record<string, unknown> | null> {
+  const rows = await readScopedArtifacts(get, scope, name, slug);
+  const items = rows.filter((row) => row.slug === slug);
+  if (items.length === 0) return null;
+  const meta = items[0];
+  if (items.length !== 1 || meta?.kind !== "doc") {
+    const path = `/api/v2/artifacts?${artifactFilters(scope, slug)}&limit=2`;
+    throw new Unreadable(`${name} cannot be read: ${path} answered no unique document`);
+  }
+  return meta;
+}
+
+export async function readScopedDocument(
+  get: DispatchGet,
+  scope: ArtifactScope,
+  slug: string,
+  name: string
+): Promise<RecordDocument | null> {
+  const meta = await readArtifactBySlug(get, scope, slug, name);
+  if (!meta) return null;
+  return readDocumentText(get, stringField(meta, "id"), name, scope, slug);
+}
+
+export function readRecordDocument(
   get: DispatchGet,
   project: string,
   slug: string,
   name: string
 ): Promise<RecordDocument | null> {
-  const query = new URLSearchParams({ issue: "none", slug, limit: "2" });
-  const metaPath = `/api/v2/projects/${encodeURIComponent(project)}/artifacts?${query}`;
-  const page = await readArtifact(get, metaPath, name);
-  const items = field(page, "items");
-  const total = field(page, "total");
-  if (field(page, "offset") !== 0)
-    throw new Unreadable(`${name} cannot be read: ${metaPath} answered an unexpected offset`);
-  if (total === 0 && items === null) return null;
-  if (
-    !Array.isArray(items) ||
-    items.length !== total ||
-    items.some((row) => stringField(row, "slug") === "")
-  ) {
-    throw new Unreadable(
-      `${name} cannot be read: ${metaPath} answered an incomplete artifact page`
-    );
-  }
-  const matches = items.filter((row) => field(row, "slug") === slug);
-  if (matches.length === 0) return null;
-  if (matches.length !== 1) {
-    throw new Unreadable(
-      `${name} cannot be read: ${metaPath} named multiple artifacts at that slug`
-    );
-  }
-  const meta = matches[0];
-  const id = stringField(meta, "id");
-  if (id === "" || field(meta, "kind") !== "doc") {
-    throw new Unreadable(`${name} cannot be read: ${metaPath} answered no document`);
-  }
-  return readDocumentText(get, id, name);
+  return readScopedDocument(get, { project }, slug, name);
 }
 
 export async function readDocumentText(
   get: DispatchGet,
   id: string,
-  name: string
+  name: string,
+  scope: ArtifactScope,
+  slug: string
 ): Promise<RecordDocument> {
   const textPath = `/api/v2/artifacts/${encodeURIComponent(id)}?include=text,blocks`;
   const text = await readArtifact(get, textPath, name);
-  if (field(text, "id") !== id || field(text, "kind") !== "doc") {
+  if (
+    field(text, "id") !== id ||
+    field(text, "kind") !== "doc" ||
+    field(text, "slug") !== slug ||
+    !artifactInScope(text, scope)
+  ) {
     throw new Unreadable(`${name} cannot be read: ${textPath} answered no matching document`);
   }
   const markdown = field(text, "markdown");

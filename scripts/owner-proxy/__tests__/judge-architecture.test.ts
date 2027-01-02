@@ -114,39 +114,53 @@ function approvedSpecRoutes() {
   const createdAt = "2026-05-13T12:00:00.000Z";
   const routes = [
     [
-      "/api/v1/projects/PILOT/artifacts/spec-md",
+      "/api/v2/artifacts?project=PILOT&issue=none&slug=spec-md",
       {
-        id: spec.artifact,
-        kind: "doc",
-        project: "PILOT",
-        issue_key: null,
-        slug: "spec-md",
-        name: "spec.md",
-        versions: [{ number: 1, created_at: createdAt }],
+        items: [
+          {
+            id: spec.artifact,
+            kind: "doc",
+            project: "PILOT",
+            issue_key: null,
+            slug: "spec-md",
+            name: "spec.md",
+            latest_version: 1,
+          },
+        ],
+        total: 1,
+        next: null,
       },
     ],
     [
-      `/api/v1/artifacts/${spec.artifact}/events?order=desc&limit=100`,
-      [
-        {
-          seq: 1,
-          type: "artifact.approved",
-          created_at: "2026-05-14T12:00:00.000Z",
-          payload: {
+      `/api/v2/events?artifact=${spec.artifact}&sort=-id&limit=100`,
+      {
+        items: [
+          {
+            id: 101,
+            seq: 1,
+            type: "artifact.approved",
+            created_at: changedAt,
             artifact_id: spec.artifact,
-            version: 1,
             actor: { kind: "user", id: owner.email },
-            kind: "person",
-            carries_version: null,
+            payload: {
+              artifact_id: spec.artifact,
+              version: 1,
+              actor: { kind: "user", id: owner.email },
+              kind: "person",
+              carries_version: null,
+            },
           },
-        },
-      ],
+        ],
+        next: null,
+      },
     ],
     [
-      `/api/v1/artifacts/${spec.artifact}/versions/1?blocks=true`,
+      `/api/v2/artifacts/${spec.artifact}?version=1&include=text,blocks`,
       {
-        number: 1,
-        created_at: createdAt,
+        id: spec.artifact,
+        kind: "doc",
+        version: 1,
+        selected_version: { number: 1, created_at: createdAt },
         markdown: spec.markdown,
         blocks: [],
       },
@@ -156,7 +170,8 @@ function approvedSpecRoutes() {
   return routes
     .map(([path, response]) => {
       const dated = `${path}${path.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(cutoff)}`;
-      return `${shellQuote(dated)}) printf '%s\\n' ${shellQuote(JSON.stringify(response))} ;;`;
+      return `${shellQuote(dated)}) printf '%s\\n' ${shellQuote(`Left out at ${cutoff}: nothing`)} >&2
+    printf '%s\\n' ${shellQuote(JSON.stringify(response))} ;;`;
     })
     .join("\n");
 }

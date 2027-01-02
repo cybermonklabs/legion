@@ -8,19 +8,25 @@ import {
   bindSessionArtifactActor,
   type CreateBody,
   type CreateObservation,
+  canonicalDispatchCreatePath,
   createBodyKind,
   type DispatchCreateStore,
   type DispatchCreateSuccessor,
   finalCreateScope,
+  finalDispatchAskPath,
   isDispatchCreateLogin,
   isDispatchCreatePath,
+  isFinalArtifactUploadPath,
   isFinalArtifactWritePath,
   isFinalCreatePath,
   isPreviousCreatePath,
+  isRetiredCreateObservation,
   keyRetentionMs,
   matchesRetiredCreateRoute,
   noticeIssue,
+  prepareArtifactSupersession,
   priorReportArtifactCreates,
+  type RetiredDispatchHandoff,
   readDispatchCreatePaths,
   replacementDispatchCreateKey,
   savedDispatchCreateKeys,
@@ -32,6 +38,7 @@ import {
   decodeDispatchCreateOutcome,
   type LegacyDispatchCreateResult,
 } from "./dispatch-create-outcome.ts";
+import { requireDispatchKeySession } from "./dispatch-key-credential.ts";
 import { DispatchDestinationRefused, type KeyedCommandResult } from "./dispatch-keyed-command.ts";
 import type { DispatchKeyedPostAnswer } from "./dispatch-keyed-post.ts";
 import { asObject, stringField } from "./json.ts";
@@ -72,7 +79,11 @@ export function withDispatchCreateLock<T>(
   run: () => Promise<T>,
   store: DispatchCreateStore
 ): Promise<T> {
-  const identity = JSON.stringify([process.env.DISPATCH_URL ?? "", path, key]);
+  const identity = JSON.stringify([
+    process.env.DISPATCH_URL ?? "",
+    canonicalDispatchCreatePath(path),
+    key,
+  ]);
   const digest = createHash("sha256").update(identity).digest("hex");
   return store.withFile(false, run, `${store.reportPath()}.dispatch-create-locks/${digest}`);
 }
@@ -116,10 +127,11 @@ function cutoverPaths(path: string, previousPaths: readonly string[]): string[] 
 }
 
 export async function savedDispatchCreateAttempts(
-  path: string,
+  requestPath: string,
   lookup: DispatchCreateLookup | undefined,
   store: DispatchCreateStore
 ) {
+  const path = canonicalDispatchCreatePath(requestPath);
   const previousPaths = lookup && cutoverPaths(path, lookup.previousPaths);
   const journal = createJournalPath(store);
   if (!existsSync(journal)) return;
@@ -190,6 +202,7 @@ export interface DispatchCreateAttempt {
   login?: string;
   keyHeld: boolean;
   started: boolean;
+  firstPostAt?: number;
   replayable: boolean;
   expired: boolean;
   refusal?: string;
@@ -204,14 +217,16 @@ export interface DispatchCreateAttempt {
 }
 
 export async function dispatchCreateAttempt(
-  path: string,
+  requestPath: string,
   key: string,
   proposed: CreateBody,
-  endpoint = path,
+  endpoint = requestPath,
   _refreshUnstartedComment = false,
   credential: string | { login: string | undefined; keyed: false; session?: string } | undefined,
-  store: DispatchCreateStore
-): Promise<DispatchCreateAttempt> {
+  store: DispatchCreateStore,
+  readRetired = false
+) {
+  const path = canonicalDispatchCreatePath(requestPath);
   if (!isDispatchCreatePath(path) || !key) throw new Error("Invalid Dispatch create path or key");
   const origin = process.env.DISPATCH_URL ?? "";
   const journal = createJournalPath(store);
@@ -225,22 +240,32 @@ export async function dispatchCreateAttempt(
   if (login !== undefined && !isDispatchCreateLogin(login)) {
     throw new Error("A verified Dispatch create login is required");
   }
-  if (final && endpoint !== path) throw new Error("Invalid final Dispatch create endpoint");
+  if (final && canonicalDispatchCreatePath(endpoint) !== path)
+    throw new Error("Invalid final Dispatch create endpoint");
   if (final) finalCreateScope(path, proposed);
   async function read() {
     return store.withFile(
       true,
       async (file) => {
         const state = (await attemptsByKey(file, origin, path, store)).get(key);
-        if (state?.supersededBy) throw new Error("The Dispatch create was superseded");
-        if (
+        if (state?.supersededBy && !(state.handoffTo && readRetired))
+          throw new Error("The Dispatch create was superseded");
+        const preparedLogin = state?.firstPostAt === undefined ? state?.login : undefined;
+        const canRebind =
+          unkeyed &&
+          credential.session !== undefined &&
+          isDispatchCreateLogin(login) &&
           state?.firstPostAt === undefined &&
-          state?.login &&
+          !state?.confirmed;
+        if (
+          preparedLogin !== undefined &&
           login !== undefined &&
-          state.login !== login
+          preparedLogin !== login &&
+          !canRebind
         )
           throw new Error("The Dispatch create login differs from the prepared login");
-        if (state?.handoffTo) throw new Error("The Dispatch create moved to a final route");
+        if (state?.handoffTo && !readRetired)
+          throw new Error("The Dispatch create moved to a final route");
         if (!final && state?.firstPostAt === undefined && !state?.confirmed)
           throw new Error("A new Dispatch create requires its final path");
         if (state?.request && (state.request.keyed === false) !== unkeyed)
@@ -278,13 +303,16 @@ export async function dispatchCreateAttempt(
         ) {
           throw new Error("The Dispatch create destination differs from the saved request");
         }
-        if (!request || session !== savedSession) {
+        const boundLogin = preparedLogin !== undefined && canRebind ? login : preparedLogin;
+        if (boundLogin !== undefined && canRebind) requireDispatchKeySession(boundLogin, session);
+        if (!request || session !== savedSession || boundLogin !== preparedLogin) {
           const record = {
             type: request ? "dispatch_create_replanned" : "dispatch_create_attempt",
             ...identity,
             session,
             requestKey,
             keyed: unkeyed ? false : undefined,
+            login: boundLogin,
             body,
           };
           await file.writeFile(`${JSON.stringify(record)}\n`);
@@ -296,11 +324,15 @@ export async function dispatchCreateAttempt(
           body,
           firstPostAt: state?.firstPostAt,
           endpoint: state?.firstPostAt === undefined ? endpoint : (state.endpoint ?? path),
-          login: state?.firstPostAt === undefined ? (state?.login ?? login) : state.login,
+          login: state?.firstPostAt === undefined ? (boundLogin ?? login) : state.login,
           keyHeld: state?.keyHeld ?? false,
+          askInFlight: state?.askInFlight ?? false,
           refusal: state?.refusal,
           committed: state?.committed ?? false,
           confirmed: state?.confirmed ?? false,
+          handoffFrom: state?.handoffFrom,
+          handoffStarted: state?.handoffStarted,
+          retiredHandoff: state?.retiredHandoff,
         };
       },
       journal
@@ -311,13 +343,22 @@ export async function dispatchCreateAttempt(
       true,
       async (file) => {
         const state = (await attemptsByKey(file, origin, path, store)).get(key);
-        if (state?.supersededBy) throw new Error("The Dispatch create was superseded");
-        if (state?.handoffTo) throw new Error("The Dispatch create moved to a final route");
+        const readingRetired = state?.handoffTo && isRetiredCreateObservation(record.type);
+        if (state?.supersededBy && !readingRetired)
+          throw new Error("The Dispatch create was superseded");
+        if (state?.handoffTo && !readingRetired)
+          throw new Error("The Dispatch create moved to a final route");
+        if (record.type === "dispatch_create_handoff_absent") {
+          if (!state?.handoffTo)
+            throw new Error("Only a retired Dispatch create can prove absence");
+          if (state.handoffAbsent) return;
+        }
         if (state?.confirmed) return;
         if (record.type !== "dispatch_create_confirmed" && (state?.refusal || state?.committed))
           return;
         if (record.type === "dispatch_create_unknown" && state?.unknown) return;
         if (record.type === "dispatch_create_key_held" && state?.keyHeld) return;
+        if (record.type === "dispatch_create_ask_in_flight" && state?.askInFlight) return;
         if (
           !state?.request ||
           (record.type !== "dispatch_create_confirmed" && state.firstPostAt === undefined)
@@ -338,15 +379,21 @@ export async function dispatchCreateAttempt(
     actor: { kind: "session" as const, id: saved.session },
     login: saved.login,
     keyHeld: saved.keyHeld,
+    askInFlight: saved.askInFlight,
+    firstPostAt: saved.firstPostAt,
     started: saved.firstPostAt !== undefined,
     replayable: isDispatchCreateReplayable(saved.firstPostAt),
     expired: isDispatchCreateExpired(saved.firstPostAt),
     refusal: saved.refusal,
     committed: saved.committed,
     confirmed: saved.confirmed,
+    handoffFrom: saved.handoffFrom,
+    handoffStarted: saved.handoffStarted,
+    retiredHandoff: saved.retiredHandoff,
     async beforeSpawn() {
       if (final && !isDispatchCreateLogin(login))
         throw new Error("A verified Dispatch create login is required");
+      if (path === finalDispatchAskPath && login) requireDispatchKeySession(login, saved.session);
       await store.withFile(
         true,
         async (file) => {
@@ -357,6 +404,7 @@ export async function dispatchCreateAttempt(
           if (state?.committed)
             throw new Error("Dispatch already committed the create without a receipt");
           if (state?.keyHeld) throw new Error("The held Dispatch create key requires history");
+          if (state?.askInFlight) throw new Error("The in-flight Dispatch ask requires history");
           if (state?.refusal) throw new DispatchCreateRefused(state.refusal);
           if (!state?.request) throw new Error("Missing saved Dispatch create request");
           if (
@@ -379,7 +427,12 @@ export async function dispatchCreateAttempt(
             }
           } else if (state.login !== undefined && state.login !== login) {
             throw new Error("The Dispatch create login differs from the prepared login");
-          } else {
+          }
+          const prior = state.retiredHandoff?.source;
+          if (prior && (!prior.handoffAbsent || prior.confirmed))
+            throw new Error("The retired Dispatch route requires authoritative absence");
+          const startingHandoff = state.handoffFrom !== undefined && !state.handoffStarted;
+          if (state.firstPostAt === undefined || startingHandoff) {
             if (!final) throw new Error("A new Dispatch create requires its final path");
             const record = {
               type: "dispatch_create_started",
@@ -400,9 +453,49 @@ export async function dispatchCreateAttempt(
     recordCommitted: () => recordOutcome({ type: "dispatch_create_committed" }),
     recordKeyHeld: () =>
       recordOutcome({ type: "dispatch_create_key_held", status: 422, code: "KEY_REUSED" }),
+    recordAskInFlight: () =>
+      recordOutcome({ type: "dispatch_create_ask_in_flight", status: 409, code: "KEY_IN_FLIGHT" }),
     recordConfirmed: () => recordOutcome({ type: "dispatch_create_confirmed" }),
     recordUnknown: () => recordOutcome({ type: "dispatch_create_unknown" }),
+    recordHandoffAbsence: () => recordOutcome({ type: "dispatch_create_handoff_absent" }),
   };
+}
+
+async function reconcileRetiredDispatchHandoff(
+  { key, source }: RetiredDispatchHandoff,
+  readReceipt: DispatchCreateRecovery["readReceipt"],
+  readConfirmed: boolean,
+  store: DispatchCreateStore
+) {
+  if (source.confirmed && !readConfirmed) return { status: "confirmed" } as const;
+  if (source.handoffAbsent && !source.confirmed) return;
+  if (!source.request) throw new Error("The retired Dispatch create has no saved request");
+  const prior = await dispatchCreateAttempt(
+    source.path,
+    key,
+    source.request.body as CreateBody,
+    undefined,
+    false,
+    undefined,
+    store,
+    true
+  );
+  const receipt = await readReceipt(prior);
+  if (receipt) {
+    await prior.recordConfirmed();
+    return { status: "sent", receipt, endpoint: prior.endpoint } as const;
+  }
+  if (receipt === "" && !prior.confirmed) {
+    await prior.recordHandoffAbsence();
+    return;
+  }
+  if (!prior.confirmed) await prior.recordUnknown();
+  return {
+    status: "unknown",
+    committed: prior.confirmed,
+    detail: "The retired Dispatch route requires authoritative history",
+    endpoint: prior.endpoint,
+  } as const;
 }
 
 export interface DispatchCreateRecovery {
@@ -439,7 +532,12 @@ type RecoveredCreate =
 
 export async function supersedeDispatchCreate(
   previous: DispatchCreateSuccessor & { previousPaths?: readonly string[] },
-  next: DispatchCreateSuccessor & { body: CreateBody; login: string; session?: string },
+  next: DispatchCreateSuccessor & {
+    body: CreateBody;
+    login: string;
+    session?: string;
+    keyed?: false;
+  },
   readReceipt: (attempt: DispatchCreateAttempt) => Promise<string | null>,
   store: DispatchCreateStore
 ): Promise<
@@ -450,20 +548,26 @@ export async function supersedeDispatchCreate(
   const successor = { path: next.path, logicalKey: next.logicalKey };
   const body = structuredClone(next.body);
   const login = next.login;
+  const unkeyed = next.keyed === false;
+  const subject = unkeyed ? "artifact" : "notice";
   if (
-    path !== "/api/v2/comments" ||
+    (unkeyed ? !isFinalArtifactUploadPath(path) : path !== "/api/v2/comments") ||
+    (!unkeyed && next.keyed !== undefined) ||
     successor.path !== path ||
     !logicalKey ||
     !successor.logicalKey ||
     logicalKey === successor.logicalKey ||
     !isDispatchCreateLogin(login)
   ) {
-    throw new Error("Dispatch notice supersession requires distinct final notice identities");
+    throw new Error(
+      `Dispatch ${subject} supersession requires distinct final ${subject} identities`
+    );
   }
-  const issue = noticeIssue(successor.path, body);
-  if (!issue) throw new Error("Dispatch notice supersession requires an issue comment");
+  const issue = unkeyed ? undefined : noticeIssue(successor.path, body);
+  if (!unkeyed && !issue) throw new Error("Dispatch notice supersession requires an issue comment");
   const previousPaths = cutoverPaths(path, previous.previousPaths ?? []);
   const session = next.session ?? proxySession();
+  if (unkeyed) requireDispatchKeySession(login, session);
   const origin = process.env.DISPATCH_URL ?? "";
 
   return withDispatchCreateLocks(
@@ -483,12 +587,16 @@ export async function supersedeDispatchCreate(
         if (
           supersededBy.path !== successor.path ||
           supersededBy.logicalKey !== successor.logicalKey ||
-          prepared?.login !== login ||
-          prepared.request?.session !== session ||
-          JSON.stringify(prepared.request.body) !== JSON.stringify(body)
+          !prepared?.request ||
+          (prepared.request.keyed === false) !== unkeyed ||
+          (!unkeyed &&
+            (prepared.login !== login ||
+              prepared.request.session !== session ||
+              JSON.stringify(prepared.request.body) !== JSON.stringify(body)))
         ) {
-          throw new Error("The Dispatch notice already has a different supersession");
+          throw new Error(`The Dispatch ${subject} already has a different supersession`);
         }
+        if (unkeyed) prepareArtifactSupersession(path, prepared.request.body, path, body, session);
         return { status: "prepared", next: successor };
       }
       if (
@@ -496,12 +604,21 @@ export async function supersedeDispatchCreate(
         state.request.keyed === false ||
         !isDispatchCreateExpired(state.firstPostAt)
       ) {
-        throw new Error("The saved Dispatch notice key must be at least 24 hours old");
+        throw new Error(
+          unkeyed
+            ? "The saved Dispatch artifact must be a keyed upload at least 24 hours old"
+            : "The saved Dispatch notice key must be at least 24 hours old"
+        );
       }
       const endpoint = state.endpoint ?? state.path;
-      const oldIssue = noticeIssue(endpoint, state.request.body);
-      if (!oldIssue || oldIssue === issue)
-        throw new Error("Dispatch notice supersession requires a different saved issue");
+      const preparedBody = unkeyed
+        ? prepareArtifactSupersession(endpoint, state.request.body, path, body, session)
+        : body;
+      if (!unkeyed) {
+        const oldIssue = noticeIssue(endpoint, state.request.body);
+        if (!oldIssue || oldIssue === issue)
+          throw new Error("Dispatch notice supersession requires a different saved issue");
+      }
 
       const attempt = await dispatchCreateAttempt(
         state.path,
@@ -512,15 +629,25 @@ export async function supersedeDispatchCreate(
         undefined,
         store
       );
+      if (state.retiredHandoff) {
+        const earlier = await reconcileRetiredDispatchHandoff(
+          state.retiredHandoff,
+          readReceipt,
+          true,
+          store
+        );
+        if (earlier?.status === "sent") return earlier;
+        if (earlier)
+          throw new Error(`Dispatch history does not prove the saved ${subject} is absent`);
+      }
       const receipt = await readReceipt(attempt);
       if (receipt) {
         await attempt.recordConfirmed();
         return { status: "sent", receipt, endpoint };
       }
       if (receipt !== "" || attempt.confirmed || attempt.committed || attempt.refusal)
-        throw new Error("Dispatch history does not prove the saved notice is absent");
+        throw new Error(`Dispatch history does not prove the saved ${subject} is absent`);
 
-      const requestKey = randomUUID();
       await store.withFile(
         true,
         (file) =>
@@ -534,7 +661,9 @@ export async function supersedeDispatchCreate(
               previousKey: key,
               previousEndpoint: endpoint,
               at: Date.now(),
-              next: { ...successor, body, session, login, requestKey },
+              next: unkeyed
+                ? { ...successor, body: preparedBody, session, login, keyed: false }
+                : { ...successor, body: preparedBody, session, login, requestKey: randomUUID() },
             },
             store
           ),
@@ -547,12 +676,13 @@ export async function supersedeDispatchCreate(
 }
 
 export async function recoverDispatchCreate(
-  path: string,
+  wirePath: string,
   logicalKey: string,
   body: CreateBody,
   recovery: DispatchCreateRecovery,
   store: DispatchCreateStore
 ): Promise<RecoveredCreate> {
+  const path = canonicalDispatchCreatePath(wirePath);
   if (!isDispatchCreatePath(path) || !logicalKey)
     throw new Error("Invalid Dispatch create path or key");
   const { cutover, post, login, postUnkeyedArtifact, verifySession } = recovery;
@@ -585,7 +715,7 @@ export async function recoverDispatchCreate(
       requestPath,
       key,
       request,
-      endpoint,
+      endpoint ?? (requestPath === path ? wirePath : requestPath),
       refreshUnstartedComment,
       unkeyed ? { login, keyed: false, session } : login,
       store
@@ -696,9 +826,20 @@ export async function recoverDispatchCreate(
     const state = saved?.get(resumeKey);
     const supersededBy = saved?.get(logicalKey)?.supersededBy ?? state?.supersededBy;
     if (supersededBy) return { status: "superseded", next: supersededBy };
-    if (unkeyed) return runSessionArtifact(saved);
+    if (unkeyed) {
+      if (state?.retiredHandoff && !state.confirmed && !state.committed && !state.refusal) {
+        const earlier = await reconcileRetiredDispatchHandoff(
+          state.retiredHandoff,
+          recovery.readReceipt,
+          recovery.readConfirmed ?? false,
+          store
+        );
+        if (earlier) return earlier;
+      }
+      return runSessionArtifact(saved);
+    }
     let requestPath = state?.path ?? path;
-    let routeHandedOff = state?.handoffFrom !== undefined;
+    let newHandoff = false;
     const initial = state?.firstPostAt === undefined && !state?.confirmed;
     if (initial && (!final || !hasTransport || recovery.reconcileOnly))
       return { status: "pending", detail: "The saved create has not started" };
@@ -706,21 +847,37 @@ export async function recoverDispatchCreate(
     let attempt = await load(resumeKey, body, undefined, false, requestPath);
     for (;;) {
       if (attempt.confirmed && !recovery.readConfirmed) return { status: "confirmed" };
-      if (attempt.started || attempt.confirmed) {
+      const startingHandoff = attempt.handoffFrom !== undefined && !attempt.handoffStarted;
+      if (attempt.retiredHandoff && !attempt.committed) {
+        const earlier = await reconcileRetiredDispatchHandoff(
+          attempt.retiredHandoff,
+          recovery.readReceipt,
+          recovery.readConfirmed ?? false,
+          store
+        );
+        if (earlier) return earlier;
+      }
+      if (
+        (attempt.started || attempt.confirmed) &&
+        !(newHandoff && kind !== "approval" && attempt.replayable)
+      ) {
         const allowSameKeyReplay =
           final &&
           hasTransport &&
           kind !== "approval" &&
           !attempt.keyHeld &&
+          !attempt.askInFlight &&
           attempt.replayable &&
           attempt.login !== undefined &&
           attempt.login === login;
         const found = await readReceipt(attempt, undefined, allowSameKeyReplay);
         if (found.status !== "missing" && found.status !== "unreadable") return found;
+        if (attempt.askInFlight)
+          return { status: "pending", detail: "Dispatch is still processing the ask" };
         if (!hasTransport) return { status: "pending", detail: "The saved create is absent" };
         if (
           found.status === "missing" &&
-          (attempt.expired || (attempt.keyHeld && routeHandedOff && attempt.login === login))
+          (attempt.expired || (attempt.keyHeld && attempt.handoffFrom && attempt.login === login))
         ) {
           if (!final || recovery.reconcileOnly) {
             await attempt.recordUnknown();
@@ -743,7 +900,6 @@ export async function recoverDispatchCreate(
           attempt = await load(key, request);
           attemptId = key;
           requestPath = path;
-          routeHandedOff = false;
         } else if (attempt.keyHeld) {
           return { status: "pending", detail: "Dispatch still holds the saved create key" };
         } else if (final && (attempt.login === undefined || attempt.login !== login)) {
@@ -764,8 +920,14 @@ export async function recoverDispatchCreate(
           };
         }
       }
+      newHandoff = false;
       if (!hasTransport || (kind === "approval" && !final))
         return { status: "pending", detail: "The saved create cannot be sent on this route" };
+      if (startingHandoff && attempt.handoffFrom && recovery.reconcileOnly)
+        return {
+          status: "pending",
+          detail: "The retired Dispatch create is only being reconciled",
+        };
       if (
         attemptId !== logicalKey &&
         !attempt.started &&
@@ -782,7 +944,7 @@ export async function recoverDispatchCreate(
           throw new Error(result.dispatchRefusal.reason);
         return decodeDispatchCreateOutcome(result);
       };
-      let outcome = await send(attempt);
+      const outcome = await send(attempt);
       if (
         outcome.status === "route_ended" &&
         cutover &&
@@ -808,10 +970,9 @@ export async function recoverDispatchCreate(
           createJournalPath(store)
         );
         requestPath = path;
-        routeHandedOff = true;
+        newHandoff = true;
         attempt = await load(attemptId, finalBody);
-        if (kind === "approval" || !attempt.replayable) continue;
-        outcome = await send(attempt);
+        continue;
       }
       if (outcome.status === "key_held") {
         attempt = await load(attemptId, attempt.body as CreateBody, undefined, false, requestPath);
@@ -824,8 +985,13 @@ export async function recoverDispatchCreate(
         await attempt.recordRefusal(outcome.code);
         throw new DispatchCreateRefused(outcome.code);
       }
-      if (outcome.status === "in_flight")
-        return { status: "pending", detail: "Dispatch is still processing the create" };
+      if (outcome.status === "in_flight") {
+        if (path !== finalDispatchAskPath)
+          return { status: "pending", detail: "Dispatch is still processing the create" };
+        await attempt.recordAskInFlight();
+        attempt = await load(attemptId, attempt.body as CreateBody, undefined, false, requestPath);
+        continue;
+      }
       if (
         outcome.status === "created" ||
         outcome.status === "replayed" ||
@@ -833,7 +999,9 @@ export async function recoverDispatchCreate(
       ) {
         await attempt.recordCommitted();
         if ("receipt" in outcome) {
-          const receipt = recovery.directReceipt?.(outcome.receipt, attempt);
+          const receipt =
+            recovery.directReceipt?.(outcome.receipt, attempt) ??
+            (path === finalDispatchAskPath ? stringField(outcome.receipt, "id") : "");
           if (receipt) return { status: "sent", receipt, endpoint: attempt.endpoint };
         }
       }

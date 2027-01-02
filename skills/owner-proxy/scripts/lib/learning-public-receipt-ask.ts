@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { askPath } from "./dispatch-ask.ts";
+import { readScopedEvents } from "./dispatch-scoped-events.ts";
 import { asObject, isStrings } from "./json.ts";
 import { editLabel, isLearningApprovalQuestion } from "./learning-public-receipt-format.ts";
 
@@ -34,20 +35,18 @@ export function nativeTime(value: unknown) {
   if (match?.[0] === value) return `${match[1]}.${(match[2] ?? "").padEnd(9, "0")}Z`;
 }
 
-export async function* nativeEvents(read: PublicLearningRead, root: string, after = 0) {
-  const limit = 100;
-  for (;;) {
-    const page = await read(`${root}/events?after=${after}&order=asc&limit=${limit}`);
-    if (!Array.isArray(page) || page.length > limit)
-      throw new Error("Dispatch event page is unreadable");
-    for (const value of page) {
-      const event = nativeEvent(value);
-      if (event.seq <= after)
-        throw new Error("Dispatch returned events out of issue or artifact order");
-      after = event.seq;
-      yield event;
-    }
-    if (page.length < limit) return;
+export async function* nativeEvents(
+  read: PublicLearningRead,
+  scope: { issue: string } | { artifact: string },
+  afterSeq?: number
+) {
+  let previous = afterSeq ?? 0;
+  for await (const row of readScopedEvents(read, scope, { limit: 100, afterSeq })) {
+    const event = nativeEvent(row);
+    if (event.seq <= previous)
+      throw new Error("Dispatch returned events out of issue or artifact order");
+    previous = event.seq;
+    yield event;
   }
 }
 
@@ -86,14 +85,24 @@ export async function learningAnswerHistory(
   askId: string,
   issue: string,
   owner: string,
-  openingId: number,
+  opening: { id: number; seq: number; openedAt: string },
   current: unknown,
   choices: ReadonlySet<string>,
   sameAsk: (payload: Record<string, unknown>) => boolean
 ) {
-  const latest = learningAnswer(current, choices);
-  if (!latest || latest.user !== owner || latest.act !== null) return;
+  const openedAt = nativeTime(opening.openedAt);
+  const snapshot = learningAnswer(current, choices);
+  if (
+    !openedAt ||
+    !positiveInteger(opening.id) ||
+    !positiveInteger(opening.seq) ||
+    !snapshot ||
+    snapshot.user !== owner ||
+    snapshot.act !== null
+  )
+    return;
   const history: { id: number; answer: LearningAnswer; direct: boolean }[] = [];
+  let previousSeq = opening.seq;
   for await (const event of events) {
     if (event.type !== "ask.answered") continue;
     const payload = asObject(event.payload);
@@ -104,10 +113,13 @@ export async function learningAnswerHistory(
     if (
       event.issue_key !== issue ||
       event.artifact_id !== null ||
-      event.id <= (prior?.id ?? openingId) ||
+      event.id <= (prior?.id ?? opening.id) ||
+      !positiveInteger(event.seq) ||
+      event.seq <= previousSeq ||
       !sameAsk(payload) ||
       !answer ||
       answer.user !== owner ||
+      answer.orderAt < openedAt ||
       actor?.kind !== "user" ||
       actor.id !== answer.user ||
       !isDeepStrictEqual(answer.act, actor.act ?? null) ||
@@ -117,10 +129,15 @@ export async function learningAnswerHistory(
         : payload.previous_answer != null)
     )
       return;
+    previousSeq = event.seq;
     history.push({ id: event.id, answer, direct: directOwner(actor, owner) });
   }
-  const last = history.at(-1);
-  if (last?.direct && isDeepStrictEqual(last.answer, latest)) return history;
+  const latest = history.at(-1);
+  if (!latest?.direct) return;
+  if (isDeepStrictEqual(latest.answer, snapshot))
+    return { kind: "current", latest, history } as const;
+  if (history.some(({ answer, direct }) => direct && isDeepStrictEqual(answer, snapshot)))
+    return { kind: "advanced" } as const;
 }
 
 function askOptions(value: unknown) {
@@ -190,10 +207,9 @@ export async function provePublicLearningChoice(
   )
     return;
 
-  const root = `/api/v1/issues/${issue}`;
-  const opened = await read(`${root}/events?ids=${ask.opened_event_id}`);
-  if (!Array.isArray(opened) || opened.length !== 1) return;
-  const opening = nativeEvent(opened[0]);
+  const opened = asObject(await read(`/api/v2/events?ids=${ask.opened_event_id}`));
+  if (!Array.isArray(opened?.items) || opened.next !== null || opened.items.length !== 1) return;
+  const opening = nativeEvent(opened.items[0]);
   const openedAt = nativeTime(opening.created_at);
   function sameAsk(payload: Record<string, unknown>) {
     return (
@@ -218,19 +234,19 @@ export async function provePublicLearningChoice(
   )
     return;
 
-  const history = await learningAnswerHistory(
-    nativeEvents(read, root, opening.seq),
+  const proof = await learningAnswerHistory(
+    nativeEvents(read, { issue }, opening.seq),
     askId,
     issue,
     owner,
-    opening.id,
+    { id: opening.id, seq: opening.seq, openedAt },
     answer,
     new Set(options.map(({ label }) => label)),
     sameAsk
   );
-  if (!history || history[0].answer.orderAt < openedAt) return;
+  if (proof?.kind !== "current") return;
   let selection: LearningAnswer | undefined;
-  for (const entry of history) {
+  for (const entry of proof.history) {
     if (!entry.answer.selected.includes(label)) selection = undefined;
     else if (entry.direct && selection === undefined) selection = entry.answer;
   }

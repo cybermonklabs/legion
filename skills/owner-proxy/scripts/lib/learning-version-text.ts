@@ -1,3 +1,4 @@
+import { requireDispatchCut } from "./dispatch-ask.ts";
 import { asObject, stringField } from "./json.ts";
 import { timestampMicros } from "./timestamp.ts";
 
@@ -11,7 +12,13 @@ export async function readVisibleVersionBlocks(
   number: number,
   immutable?: unknown
 ) {
-  const root = `/api/v1/artifacts/${artifact}`;
+  const root = `/api/v2/artifacts/${artifact}`;
+  const metadata = asObject(await read(root));
+  const createdAt = stringField(metadata, "created_at");
+  const createdTime = timestampMicros(createdAt);
+  if (metadata?.id !== artifact || createdTime === undefined) {
+    throw new VersionTextMismatch(`Dispatch did not identify when ${artifact} became visible`);
+  }
   const version = asObject(immutable ?? (await read(`${root}/versions/${number}`)));
   const versionAt = stringField(version, "created_at");
   const versionTime = timestampMicros(versionAt);
@@ -24,24 +31,22 @@ export async function readVisibleVersionBlocks(
       `Dispatch did not return immutable version ${number} of ${artifact}`
     );
   }
-  let cut = versionAt;
-  if (number === 1) {
-    const metadata = asObject(await read(root));
-    const createdAt = stringField(metadata, "created_at");
-    const createdTime = timestampMicros(createdAt);
-    if (metadata?.id !== artifact || createdTime === undefined) {
-      throw new VersionTextMismatch(`Dispatch did not identify when ${artifact} became visible`);
-    }
-    if (createdTime > versionTime) cut = createdAt;
-  }
-  const path = `${root}/text?blocks=true&as_of=${encodeURIComponent(cut)}`;
-  const text = asObject(await read(path));
-  if (text?.version !== number || text.markdown !== version.markdown) {
+  const cut = number === 1 && createdTime > versionTime ? createdAt : versionAt;
+  const path = `${root}?include=text,blocks&as_of=${encodeURIComponent(cut)}`;
+  const answer = await read(path);
+  requireDispatchCut(answer, cut, path);
+  const text = asObject(answer);
+  if (
+    text?.id !== artifact ||
+    text.version !== number ||
+    text.markdown !== version.markdown ||
+    !Array.isArray(text.blocks)
+  ) {
     throw new VersionTextMismatch(
       `Dispatch did not return the exact blocks of version ${number} of ${artifact}`
     );
   }
-  if (text.unsettled === true)
+  if (text.unsettled !== false)
     throw new Error(`Dispatch has not settled the blocks of version ${number} of ${artifact}`);
   return { text, cut };
 }

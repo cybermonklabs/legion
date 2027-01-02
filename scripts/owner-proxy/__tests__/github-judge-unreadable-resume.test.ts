@@ -2,14 +2,35 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { cliDispatchListGet } from "../../../skills/owner-proxy/scripts/lib/dispatch-list-transport.ts";
 import { hashVerdict, newEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import type { JudgeVerdict } from "../../../skills/owner-proxy/scripts/lib/judge-stages.ts";
 import type { JudgeJob } from "../../../skills/owner-proxy/scripts/lib/judge-work.ts";
 import { openLedger } from "../../../skills/owner-proxy/scripts/lib/ledger.ts";
+import { readProjectRepositories } from "../../../skills/owner-proxy/scripts/lib/lifecycle-projects.ts";
 import { requestBinding } from "../../../skills/owner-proxy/scripts/lib/request-binding.ts";
 
 const lib = join(import.meta.dir, "../../../skills/owner-proxy/scripts/lib");
 const repository = "example/service";
+const dispatchProjects = `#!/bin/sh
+[ "$#" = 3 ] && [ "$*" = 'api --path /api/v2/projects?limit=200' ] || exit 97
+printf '%s\\n' '{"items":[{"key":"EXAMPLE","default_repository":"${repository}"}],"next":null,"total":1}'
+`;
+
+test("the GitHub resume project fixture serves the final project list", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "github-judge-projects-"));
+  try {
+    await writeFile(join(directory, "dispatch"), dispatchProjects, { mode: 0o700 });
+    const get = cliDispatchListGet({
+      timeoutMs: 4_500,
+      env: { ...process.env, PATH: `${directory}:${process.env.PATH}` },
+    });
+    expect(await readProjectRepositories(get)).toEqual({ EXAMPLE: repository });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
 const item = `https://github.com/${repository}/actions/runs/40#environment-5`;
 const judgedJob = {
   job_id: 850,
@@ -115,14 +136,7 @@ test.each(["facts.json", "argument.json"] as const)(
             },
           })
         ),
-        writeFile(
-          join(directory, "dispatch"),
-          `#!/bin/sh
-[ "$#" = 3 ] && [ "$*" = 'api --path /api/v1/projects' ] || exit 97
-printf '%s\\n' '[{"key":"EXAMPLE","default_repo":"${repository}"}]'
-`,
-          { mode: 0o700 }
-        ),
+        writeFile(join(directory, "dispatch"), dispatchProjects, { mode: 0o700 }),
         writeFile(
           launcher,
           `#!/bin/sh

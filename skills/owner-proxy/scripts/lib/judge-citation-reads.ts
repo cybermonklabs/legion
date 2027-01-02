@@ -1,19 +1,15 @@
 import { lstatSync, readFileSync } from "node:fs";
 import { rename, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
-import { type CommandResult, captureCommand, dispatchApiAnswer } from "./commands.ts";
+import { type CommandResult, captureCommand } from "./commands.ts";
 import type { ProxyConfig } from "./config.ts";
-import { askIdFromPath, dispatchReadBody } from "./dispatch-ask.ts";
+import { dispatchReadBody } from "./dispatch-ask.ts";
 import { asObject, field, stringField } from "./json.ts";
 import { githubRepositoryFromOrigin } from "./judge-architecture.ts";
 import { gitObject } from "./judge-architecture-source.ts";
 import { resolveInstructionDecisions } from "./judge-instruction-decisions.ts";
 import type { InstructionScope } from "./judge-instructions.ts";
-import {
-  requireDispatchReadAnswer,
-  UnreadableJudgeFact,
-  withJudgeRead,
-} from "./judge-read-failures.ts";
+import { UnreadableJudgeFact, withJudgeRead } from "./judge-read-failures.ts";
 import { evidenceList } from "./judge-reader-tools.ts";
 import type { Evidence } from "./judge-stages.ts";
 import type { JudgeWork } from "./judge-work.ts";
@@ -215,9 +211,24 @@ export function instructionDecisionRead(config: ProxyConfig, work: JudgeWork, as
     ownerEmail: config.owner.email,
     asOf,
     async readDispatch(path: string, cut?: string) {
-      const target = cut
-        ? `${path}${path.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(cut)}`
-        : path;
+      const { pathname, searchParams } = new URL(path, "http://localhost");
+      const explicit = searchParams.getAll("as_of");
+      const expected = cut ?? asOf;
+      if (
+        (cut !== undefined &&
+          asOf !== undefined &&
+          timestampMicros(cut) !== timestampMicros(asOf)) ||
+        (expected !== undefined && timestampMicros(expected) === undefined) ||
+        explicit.length > 1 ||
+        (explicit.length === 1 &&
+          (timestampMicros(explicit[0]) === undefined ||
+            (expected !== undefined && timestampMicros(explicit[0]) !== timestampMicros(expected))))
+      )
+        throw new UnreadableJudgeFact(`The cited decision read has a different cutoff at ${path}`);
+      const target =
+        expected !== undefined && explicit.length === 0
+          ? `${path}${path.includes("?") ? "&" : "?"}as_of=${encodeURIComponent(expected)}`
+          : path;
       return withJudgeRead(
         config,
         work,
@@ -226,23 +237,13 @@ export function instructionDecisionRead(config: ProxyConfig, work: JudgeWork, as
           const result = await captureCommand(["dispatch", "api", "--path", target], {
             timeoutMs: 30_000,
           });
-          if (cut && askIdFromPath(path)) return dispatchReadBody(target, result);
-          const body = requireDispatchReadAnswer(
-            path,
-            dispatchApiAnswer(result.code, result.stdout, result.stderr)
-          );
-          if (cut && path.startsWith("/api/v2/comments/")) {
-            const acknowledgements = [...result.stderr.matchAll(/^Left out at (\S+): /gm)];
-            const requested = timestampMicros(cut);
-            if (
-              acknowledgements.length !== 1 ||
-              requested === undefined ||
-              timestampMicros(acknowledgements[0]?.[1]) !== requested
-            )
-              throw new UnreadableJudgeFact(
-                `Dispatch did not acknowledge the requested cutoff for ${path}`
-              );
-          }
+          const body = dispatchReadBody(target, result);
+          if (
+            pathname.startsWith("/api/v2/comments/") &&
+            (expected !== undefined || explicit.length > 0) &&
+            result.stderr.match(/^Left out at \S+: /gm)?.length !== 1
+          )
+            throw new UnreadableJudgeFact(`Dispatch returned multiple cutoff receipts for ${path}`);
           return body;
         },
         () => new Date(),

@@ -69,20 +69,34 @@ function qualifier(qualification: DecisionQualification | undefined, cut: string
     if (Array.isArray(value)) return value.map((row) => eligible(row) ?? { withheld: true });
     const record = asObject(value);
     if (!record) return value;
+    const history = typeof record.by_person === "boolean" && typeof record.created_at === "string";
+    const directAnswer =
+      history &&
+      record.type === "answer" &&
+      record.by_person === true &&
+      field(record.actor, "kind") === "user"
+        ? {
+            user: field(record.actor, "id"),
+            at: record.created_at,
+            selected: record.selected,
+            text: record.text,
+          }
+        : undefined;
     const answer =
       asObject(record.answer ?? field(record.ask, "answer")) ??
-      (typeof record.user === "string" && typeof record.at === "string" ? record : undefined);
+      (typeof record.user === "string" && typeof record.at === "string" ? record : directAnswer);
     if (
       record.act != null ||
       field(record.actor, "act") != null ||
-      answer?.act != null ||
+      record.through_token === true ||
+      field(answer, "act") != null ||
       field(record.review, "act") != null
     )
       return;
     const id = askId(record);
-    const dated = stringField(answer, "at");
+    const dated = history ? stringField(record, "created_at") : stringField(answer, "at");
     if (dated && !withinCut(dated, cut)) return;
-    if (id && qualification?.unreadable && (answer || record.kind === "ask")) return;
+    if (id && qualification?.unreadable && (history || answer || record.kind === "ask")) return;
     if (
       id &&
       generated.has(id) &&

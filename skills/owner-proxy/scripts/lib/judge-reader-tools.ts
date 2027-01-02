@@ -5,10 +5,17 @@ import {
   decisionReadAnswer,
   decisionReadHistoryKey,
   decisionReadPath,
+  hasArtifactText,
+  identityPath,
   issueAskList,
+  ownerAnswerHistory,
   requiredDecisionRead,
 } from "./decision-read-answer.ts";
-import { withoutAskSearchSnippets, withoutCurrentAsk } from "./decision-read-evidence.ts";
+import {
+  decisionComments,
+  withoutAskSearchSnippets,
+  withoutCurrentAsk,
+} from "./decision-read-evidence.ts";
 import { type DecisionQualification, filterDecisionRead } from "./decision-read-qualification.ts";
 import { askIdFromPath, dispatchGet, dispatchOmissions, listIssueAsks } from "./dispatch-ask.ts";
 import { asObject, field, stringField } from "./json.ts";
@@ -33,8 +40,6 @@ export { decisionReadPath } from "./decision-read-answer.ts";
 export const DECISION_READ_FAILURE_FILE = "decision-read-failure.json";
 export const LINKED_PRINCIPLE_READS_FILE = "linked-principle-reads.jsonl";
 export const DECISION_READ_PHASE = "decision support ";
-
-const identityPath = "/api/v1/whoami";
 
 export function recordDecisionReadFailure(directory: string, error: unknown): boolean {
   const unreadable =
@@ -431,31 +436,56 @@ export default function readerTools(host: ReaderHost): void {
   }
   register(
     "decision_dispatch_read",
-    "Read at the fixed cutoff. Use /api/v2/asks/<ID> for one ask, /api/v2/asks?issue=<KEY>&state=all for all asks on an issue, /api/v1/issues/<KEY> for an issue, /api/v1/search/results?q=... for search, and the history routes in the skill. A status of unknown gives the reason a read could not be verified at the cutoff. When left_out is present, those fields were unavailable at the cutoff.",
+    "Read Dispatch at the fixed cutoff. Use /api/v2/issues/<KEY>, /api/v2/asks/<ID>, /api/v2/asks?issue=<KEY>&state=all, /api/v2/comments?issue=<KEY> or ?artifact=<ID>, /api/v2/comments/<ID>, /api/v2/artifacts?issue=<KEY> or ?project=<PROJECT>&issue=none, /api/v2/artifacts/<ID>?include=text (add version=<N> for one version), and /api/v2/search?q=.... For the caller's own decisions use /api/v2/answers after checking decision_identity. Use /api/v2/comments to find earlier replies. Read each list's items and follow next when present. A status of unknown gives the reason a read failed at the cutoff. When left_out is present, those fields were unavailable at the cutoff.",
     ["path"],
     async ({ path }) => {
       if (!path) throw new Error("Name the Dispatch API path");
       const datedPath = decisionReadPath(path, cut);
-      const { pathname } = new URL(datedPath, "http://localhost");
+      const url = new URL(datedPath, "http://localhost");
+      const { pathname, searchParams } = url;
+      if (askId && pathname === "/api/v2/answers" && searchParams.get("ask") === askId)
+        return { withheld: true };
+      if (ownerAnswerHistory(url)) {
+        const caller = await readDispatch(identityPath);
+        if (stringField(caller, "person").toLowerCase() !== owner.toLowerCase())
+          return { withheld: true };
+      }
       const [, , , resource, id, subresource, version] = pathname.split("/");
-      const spec =
-        resource === "artifacts" && subresource === "versions" && id ? specs.get(id) : undefined;
-      if (spec !== undefined && (!spec || spec.number !== Number(version)))
-        return { withheld: true, ...(spec && { approved_version: spec.number }) };
+      const spec = resource === "artifacts" && id ? specs.get(id) : undefined;
+      const selected = subresource === "versions" ? version : searchParams.get("version");
+      const includesText =
+        subresource === "versions" ||
+        searchParams
+          .getAll("include")
+          .some((value) => value.split(",").some((part) => part === "text" || part === "blocks"));
+      if (spec !== undefined && (selected != null || includesText)) {
+        if (!spec || spec.number !== Number(selected))
+          return { withheld: true, ...(spec && { approved_version: spec.number }) };
+      }
       const answer = await readDispatch(datedPath);
       if (askId && askIdFromPath(pathname) === askId) return { withheld: true };
       let evidence = answer;
-      if (spec && field(answer, "number") === spec.number) evidence = spec;
+      if (spec && (subresource === "versions" || hasArtifactText(searchParams))) evidence = spec;
       else if (specs.size) evidence = withoutSpecText(answer, specs);
-      if (qualification) evidence = filterDecisionRead(evidence, qualification, cut);
+      if (qualification || resource === "answers")
+        evidence = filterDecisionRead(evidence, qualification, cut);
+      if (resource === "comments") {
+        evidence = await decisionComments(
+          evidence,
+          searchParams.get("issue"),
+          askId,
+          (id) => readDispatch(decisionReadPath(`/api/v2/comments/${id}`, cut)),
+          (id) => readDispatch(decisionReadPath(`/api/v2/artifacts/${id}`, cut))
+        );
+      }
       if (askId) {
         if (resource === "search")
           evidence = await withoutAskSearchSnippets(evidence, askId, (id) =>
-            readDispatch(decisionReadPath(`/api/v1/comments/${id}`, cut))
+            readDispatch(decisionReadPath(`/api/v2/comments/${id}`, cut))
           );
-        if (dispatchFailure) throw dispatchFailure;
         evidence = withoutCurrentAsk(evidence, askId) ?? { withheld: true };
       }
+      if (dispatchFailure) throw dispatchFailure;
       const leftOut = dispatchOmissions(answer);
       return leftOut.length && field(evidence, "withheld") !== true
         ? { evidence, left_out: leftOut }

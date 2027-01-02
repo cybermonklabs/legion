@@ -3,6 +3,11 @@ import { writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { effectiveMode, type Principles, type ProxyConfig } from "./config.ts";
 import { dispatchGet, UnreadableDispatchFact } from "./dispatch-ask.ts";
+import {
+  artifactSlugPath,
+  readArtifactBySlug,
+  readDispatchRows,
+} from "./dispatch-item-evidence.ts";
 import type { ProxyEntry } from "./entry.ts";
 import {
   type InstructionSeal,
@@ -47,7 +52,7 @@ async function documentPrinciples(source: string, cut?: string, track?: TrackGui
     const run = async () => decode(await dispatchGet(path, cut));
     return track ? track(`principles ${source} ${path}`, run) : run();
   };
-  const root = issue ? `/api/v1/issues/${issue}` : `/api/v1/projects/${project}`;
+  const root = `/api/v2/issues/${issue}`;
   const identity = reference && decodeURIComponent(reference);
   const id = identity
     ? artifactId.test(identity)
@@ -58,27 +63,35 @@ async function documentPrinciples(source: string, cut?: string, track?: TrackGui
         return field(answer, "key") === issue && artifactId.test(primary) ? primary : invalid(root);
       });
   const metadata = id
-    ? `/api/v1/artifacts/${id}`
-    : `${root}/artifacts/${encodeURIComponent(identity ?? "")}`;
-  const artifact = await read(metadata, (answer) => {
+    ? `/api/v2/artifacts/${id}`
+    : artifactSlugPath(project, issue, identity ?? "");
+  const loadArtifact = async () => {
+    const answer = id
+      ? await dispatchGet(metadata, cut)
+      : await readArtifactBySlug(project, issue, identity ?? "", dispatchGet, cut);
     const actual = stringField(answer, "id");
     if (
       !artifactId.test(actual) ||
       field(answer, "issue_key") !== issue ||
       field(answer, "project") !== project ||
-      (id
-        ? actual !== id
-        : field(answer, "slug") !== identity && field(answer, "name") !== identity)
+      (id !== undefined && actual !== id)
     )
       return invalid(metadata);
     return actual;
-  });
-  const path = `/api/v1/artifacts/${artifact}/${pinned ? `versions/${pinned}` : "text"}`;
+  };
+  const artifact = await (track
+    ? track(`principles ${source} ${metadata}`, loadArtifact)
+    : loadArtifact());
+  const detail = `/api/v2/artifacts/${artifact}`;
+  const path = pinned ? `${detail}/versions/${pinned}` : `${detail}?include=text,blocks`;
   return read(path, (answer) => {
     const text = stringField(answer, "markdown");
-    const version = field(answer, pinned ? "number" : "version");
+    const number = field(answer, pinned ? "number" : "version");
+    const version =
+      !pinned && number === undefined && field(answer, "latest_version") === null ? null : number;
     if (
       !text.trim() ||
+      (!pinned && (field(answer, "id") !== artifact || field(answer, "kind") !== "doc")) ||
       (version !== null &&
         (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1)) ||
       (pinned && version !== Number(pinned))
@@ -119,7 +132,7 @@ export async function principlesApprovalReason(
   for (const artifact of artifacts) {
     if (!artifactId.test(artifact))
       throw new UnreadableDispatchFact("The approval request has an unreadable artifact ID");
-    const path = `/api/v1/artifacts/${artifact}`;
+    const path = `/api/v2/artifacts/${artifact}`;
     const match = await track(`principles approval source ${path}`, async () => {
       const answer = await dispatchGet(path, cut);
       const project = stringField(answer, "project");
@@ -188,13 +201,13 @@ export async function readProjectRepository(
   work?: JudgeWork
 ): Promise<string | undefined> {
   const read = async () => {
-    const rows = await dispatchGet("/api/v1/projects");
-    const matches = Array.isArray(rows) ? rows.filter((row) => field(row, "key") === project) : [];
+    const rows = await readDispatchRows("/api/v2/projects", "key", dispatchGet);
+    const matches = rows.filter((row) => row.key === project);
     if (matches.length !== 1)
       throw new UnreadableDispatchFact(
         `Dispatch returned no matching repository mapping for ${project}`
       );
-    const repo = field(matches[0], "default_repo");
+    const repo = field(matches[0], "default_repository");
     if (repo == null) return undefined;
     if (typeof repo !== "string" || !repo.trim())
       throw new UnreadableDispatchFact(

@@ -50,7 +50,8 @@ export type ReportConfig = Pick<
   | "report_notice_items"
   | "report_notice_units"
   | "report_part_items"
-> & { report_to?: string };
+> &
+  Partial<Pick<ProxyConfig, "credentials">> & { report_to?: string };
 
 export interface ReportDelivery {
   channel: "comment";

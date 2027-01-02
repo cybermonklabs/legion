@@ -1,5 +1,6 @@
 import { withoutAskBlocks } from "./decision-read-evidence.ts";
 import { askPath, dispatchGet, readAsk, UnreadableDispatchFact } from "./dispatch-ask.ts";
+import { outsideAskThread, readDispatchItemComments } from "./dispatch-item-evidence.ts";
 import {
   type DispatchItem,
   decisionEvidenceCut,
@@ -41,7 +42,7 @@ async function readDocument(
   cut: string | undefined,
   get: typeof dispatchGet
 ) {
-  const path = `/api/v1/artifacts/${document.artifact_id}/versions/${document.version}`;
+  const path = `/api/v2/artifacts/${document.artifact_id}/versions/${document.version}`;
   const value = await get(path, cut);
   const text = field(value, "markdown");
   if (field(value, "number") !== document.version || typeof text !== "string" || !text.trim()) {
@@ -75,27 +76,22 @@ export async function dispatchFacts(
     const { ask, document } = await readAsk(work, read, documentCut, work.arrived);
     const scope = work.issue ?? work.project;
     const link = `dispatch://${scope}${document ? `/artifact/${stringField(document, "slug")}` : ""}`;
-    const path = document
-      ? `/api/v1/artifacts/${stringField(document, "id")}`
-      : `/api/v1/issues/${work.issue}`;
+    const artifact = stringField(document, "id");
     const documents = [...work.documents];
     if (document && work.kind === "questions") {
-      const versions = field(document, "versions");
       const anchor = field(field(ask, "anchor"), "version");
-      const current = Array.isArray(versions)
-        ? Math.max(0, ...versions.map((version) => Number(field(version, "number")) || 0))
-        : 0;
-      const version = typeof anchor === "number" ? anchor : current;
-      if (!Number.isSafeInteger(version) || version < 1)
+      const version = anchor ?? field(document, "latest_version");
+      if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1)
         throw new UnreadableDispatchFact(
           "Cannot read the version of the question's project document"
         );
       documents.push({
-        artifact_id: stringField(document, "id"),
+        artifact_id: artifact,
         name: stringField(document, "name"),
         version,
       });
     } else if (!document) {
+      const path = `/api/v2/issues/${work.issue}`;
       const issue = await get(path, cut);
       if (stringField(issue, "key") !== work.issue)
         throw new UnreadableDispatchFact(`Dispatch returned no matching issue at ${path}`);
@@ -108,15 +104,8 @@ export async function dispatchFacts(
     for (const item of documents) {
       evidence.push(await readDocument(item, scope, documentCut, get));
     }
-    const comments = `${path}/comments`;
-    const result = await get(comments, cut);
-    if (!Array.isArray(result)) {
-      throw new UnreadableDispatchFact(
-        `Dispatch returned no readable comments list at ${comments}`
-      );
-    }
-    for (const comment of result) {
-      if (field(comment, "ask_id") === work.id) continue;
+    const result = await readDispatchItemComments({ issue: work.issue, artifact }, get, cut);
+    for (const comment of outsideAskThread(result, work.id)) {
       if (stringField(field(comment, "author"), "id").toLowerCase() !== owner.toLowerCase())
         continue;
       const text = stringField(comment, "body");

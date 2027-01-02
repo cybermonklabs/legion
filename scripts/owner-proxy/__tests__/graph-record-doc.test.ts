@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { Unreadable } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import { newEntry, renderEntry } from "../../../skills/owner-proxy/scripts/lib/entry.ts";
 import {
+  artifactCreateReceipt,
   type RecordDeps,
   recordName,
   recordSlug,
@@ -208,12 +209,16 @@ test("an accepted send whose entry does not read back is reported, never counted
 test("a read Dispatch answers with no route is unreadable, never a document to make", async () => {
   const docs = new DispatchDocuments();
   const deps = depsOf(docs);
-  const route = "NO_ROUTE: no route for GET /api/v2/projects/REC/artifacts";
-  deps.dispatchGet = async () => ({ status: 404, body: { error: route } });
+  const route = "NO_ROUTE: no route for GET /api/v2/artifacts";
+  const seen: string[] = [];
+  deps.dispatchGet = async (path) => {
+    seen.push(path);
+    return { status: 404, body: { error: route } };
+  };
   const read = await readDayRecord(deps.dispatchGet, "REC", DAY).catch((e: unknown) => e);
   expect(read).toBeInstanceOf(Unreadable);
   const why = (read as Unreadable).message;
-  const path = `/api/v2/projects/REC/artifacts?issue=none&slug=${SLUG}&limit=2`;
+  const path = `/api/v2/artifacts?project=REC&issue=none&slug=${SLUG}&limit=2`;
   expect(why).toContain(NAME);
   expect(why.replace(path, "").replace(route, "")).toContain("REC");
   expect(why).toContain(path);
@@ -226,6 +231,7 @@ test("a read Dispatch answers with no route is unreadable, never a document to m
     reason: why,
   });
   expect(docs.calls).toEqual([]);
+  expect(seen).toEqual([path, path]);
 });
 
 test("a document with no section of the kind gets its heading with the first entry", async () => {
@@ -301,21 +307,40 @@ test.each([
     const sent: string[] = [];
     const deps: RecordDeps = {
       dispatchGet: async (path) => {
-        if (path === `/api/v2/projects/REC/artifacts?issue=none&slug=${SLUG}&limit=2`) {
+        if (path === `/api/v2/artifacts?project=REC&issue=none&slug=${SLUG}&limit=2`) {
           return {
             status: 200,
             body: {
-              items: [{ id: "doc-1", kind: "doc", slug: SLUG }],
+              items: [
+                {
+                  id: "doc-1",
+                  kind: "doc",
+                  slug: SLUG,
+                  name: NAME,
+                  project: "REC",
+                  issue_key: null,
+                  session_id: null,
+                },
+              ],
               total: 1,
-              offset: 0,
-              limit: 2,
+              next: null,
             },
           };
         }
         if (path === "/api/v2/artifacts/doc-1?include=text,blocks") {
           return {
             status: 200,
-            body: { id: "doc-1", kind: "doc", markdown, token: "sha256:t", blocks },
+            body: {
+              id: "doc-1",
+              kind: "doc",
+              project: "REC",
+              issue_key: null,
+              session_id: null,
+              slug: SLUG,
+              markdown,
+              token: "sha256:t",
+              blocks,
+            },
           };
         }
         return { status: 404, body: { error: "NOT_FOUND: not found" } };
@@ -415,7 +440,7 @@ test("an artifact under the day's slug whose kind is not doc is not read as the 
     NAME,
     `# Owner proxy record ${DAY}\n\n## graph_items\n\n${renderGraphEntry(LISTED)}`
   );
-  const metaPath = `/api/v2/projects/REC/artifacts?issue=none&slug=${SLUG}&limit=2`;
+  const metaPath = `/api/v2/artifacts?project=REC&issue=none&slug=${SLUG}&limit=2`;
   const kinded = (kind: string): RecordDeps => {
     const deps = depsOf(docs);
     const get = deps.dispatchGet;
@@ -446,41 +471,119 @@ test("an artifact under the day's slug whose kind is not doc is not read as the 
   });
 });
 
+const recordPath = `/api/v2/artifacts?project=REC&issue=none&slug=${SLUG}&limit=2`;
+const artifactRow = {
+  id: "record",
+  slug: SLUG,
+  name: NAME,
+  kind: "doc",
+  project: "REC",
+  issue_key: null,
+  session_id: null,
+};
+const filenameTwin = { ...artifactRow, id: "twin", slug: `${SLUG}-2`, name: SLUG };
+
+test("an upload receipt must name the expected owner, document and first version", () => {
+  const reply = { artifact: artifactRow, version: { number: 1 } };
+  expect(artifactCreateReceipt(reply, { project: "REC" }, SLUG, NAME)).toBe("record");
+  expect(artifactCreateReceipt(reply, { project: "OTHER" }, SLUG, NAME)).toBe("");
+  expect(artifactCreateReceipt(reply, { issue: "REC-1" }, SLUG, NAME)).toBe("");
+  expect(
+    artifactCreateReceipt({ ...reply, artifact: filenameTwin }, { project: "REC" }, SLUG, NAME)
+  ).toBe("");
+  expect(
+    artifactCreateReceipt({ ...reply, version: { number: 2 } }, { project: "REC" }, SLUG, NAME)
+  ).toBe("");
+});
+
 test.each([
-  ["retired record", [{ id: "record", slug: SLUG, kind: "doc", retired: true }], true],
+  ["retired record", [{ ...artifactRow, retired: true }], true],
+  ["file-name twin before the exact slug", [filenameTwin, artifactRow], true],
+  ["file-name twin alone", [filenameTwin], false],
+] as const)(
+  "the final scoped list selects only the exact slug with a %s",
+  async (_, items, found) => {
+    const paths: string[] = [];
+    const record = await readDayRecord(
+      async (path) => {
+        paths.push(path);
+        if (path === recordPath) {
+          return { status: 200, body: { items, total: items.length, next: null } };
+        }
+        expect(path).toBe("/api/v2/artifacts/record?include=text,blocks");
+        return {
+          status: 200,
+          body: {
+            id: "record",
+            kind: "doc",
+            project: "REC",
+            issue_key: null,
+            session_id: null,
+            slug: SLUG,
+            retired: items.some((item) => "retired" in item && item.retired),
+            markdown: `# Owner proxy record ${DAY}\n\n## graph_items\n\n${renderGraphEntry(LISTED)}`,
+            token: "sha256:fixture",
+            blocks: [],
+          },
+        };
+      },
+      "REC",
+      DAY
+    );
+    expect(record).toEqual(found ? { entries: [LISTED], bad: [] } : null);
+    expect(paths).toHaveLength(found ? 2 : 1);
+  }
+);
+
+test.each([
+  ["foreign project", { items: [{ ...artifactRow, project: "OTHER" }], total: 1, next: null }],
+  ["linked issue", { items: [{ ...artifactRow, issue_key: "REC-1" }], total: 1, next: null }],
   [
-    "file-name twin before the exact slug",
-    [
-      { id: "twin", slug: `${SLUG}-2`, name: SLUG, kind: "doc" },
-      { id: "record", slug: SLUG, kind: "doc" },
-    ],
-    true,
+    "unrelated slug and name",
+    { items: [{ ...artifactRow, slug: `${SLUG}-2`, name: "other.md" }], total: 1, next: null },
   ],
-  ["file-name twin alone", [{ id: "twin", slug: `${SLUG}-2`, name: SLUG, kind: "doc" }], false],
-] as const)("the record lookup reads only the exact slug with a %s", async (_, items, found) => {
-  const paths: string[] = [];
-  const record = await readDayRecord(
-    async (path) => {
-      paths.push(path);
-      if (path === `/api/v2/projects/REC/artifacts?issue=none&slug=${SLUG}&limit=2`) {
-        return { status: 200, body: { items, total: items.length, limit: 2, offset: 0 } };
-      }
-      expect(path).toBe("/api/v2/artifacts/record?include=text,blocks");
-      return {
-        status: 200,
-        body: {
-          id: "record",
-          kind: "doc",
-          retired: items.some((item) => "retired" in item && item.retired),
-          markdown: `# Owner proxy record ${DAY}\n\n## graph_items\n\n${renderGraphEntry(LISTED)}`,
-          token: "sha256:fixture",
-          blocks: [],
-        },
-      };
+  ["incomplete page", { items: [], total: 1, next: null }],
+  ["missing continuation", { items: [], total: 0 }],
+  [
+    "foreign continuation",
+    {
+      items: [artifactRow],
+      total: 2,
+      next: "/api/v2/artifacts?project=OTHER&issue=none&page_token=next",
     },
-    "REC",
-    DAY
-  );
-  expect(record).toEqual(found ? { entries: [LISTED], bad: [] } : null);
-  expect(paths).toHaveLength(found ? 2 : 1);
+  ],
+  [
+    "two documents at the slug",
+    { items: [artifactRow, { ...artifactRow, id: "second" }], total: 2, next: null },
+  ],
+] as const)("a %s fails the document read without creating a replacement", async (_, body) => {
+  const docs = new DispatchDocuments();
+  const deps = depsOf(docs);
+  const paths: string[] = [];
+  deps.dispatchGet = async (path) => {
+    paths.push(path);
+    return { status: 200, body };
+  };
+  expect(await appendRecordEntry(deps, "REC", LISTED)).toMatchObject({
+    ok: false,
+    sends: 0,
+    reason: expect.stringContaining(recordPath),
+  });
+  expect(paths).toEqual([recordPath]);
+  expect(docs.calls).toEqual([]);
+});
+
+test("an artifact create refusal never sends a second create", async () => {
+  const docs = new DispatchDocuments();
+  const deps = depsOf(docs);
+  deps.dispatchArtifact = async (project, name) => {
+    docs.calls.push(`create ${project} ${name}`);
+    return { ok: false, text: "PRECONDITION_REQUIRED: an existing document needs its token" };
+  };
+  expect(await appendRecordEntry(deps, "REC", LISTED)).toMatchObject({
+    ok: false,
+    sends: 0,
+    reason: expect.stringContaining("PRECONDITION_REQUIRED"),
+  });
+  expect(docs.calls).toEqual([`create REC ${NAME}`]);
 });

@@ -8,7 +8,10 @@ import {
   savedDispatchCreateAttempts,
   supersedeDispatchCreate,
 } from "../../../skills/owner-proxy/scripts/lib/dispatch-create-attempt.ts";
-import { replacementDispatchCreateKey } from "../../../skills/owner-proxy/scripts/lib/dispatch-create-journal.ts";
+import {
+  finalCreateScope,
+  replacementDispatchCreateKey,
+} from "../../../skills/owner-proxy/scripts/lib/dispatch-create-journal.ts";
 import { matchesDispatchCreateActor } from "../../../skills/owner-proxy/scripts/lib/dispatch-create-outcome.ts";
 import { requireDispatchKeySession } from "../../../skills/owner-proxy/scripts/lib/dispatch-key-credential.ts";
 import {
@@ -146,6 +149,314 @@ function recover(recovery: Parameters<typeof recoverDispatchCreate>[3]) {
     store
   );
 }
+
+test.each([
+  [null, ["old POST", "old history"], { status: "unknown", endpoint: previousPath }],
+  [
+    "old-comment",
+    ["old POST", "old history"],
+    { status: "sent", endpoint: previousPath, receipt: "old-comment" },
+  ],
+  ["", ["old POST", "old history", "final POST"], { status: "sent", endpoint: finalPath }],
+] as const)(
+  "a 410 checks old-address history before a final send when history is %j",
+  async (receipt, expected, outcome) => {
+    const savedEndpoint = "/api/v1/issues/LAB-9/comments";
+    await seedPrevious({ endpoint: savedEndpoint });
+    const order: string[] = [];
+    const transport = watchPosts((attempt) => {
+      const old = attempt.endpoint === savedEndpoint;
+      order.push(old ? "old POST" : "final POST");
+      return old ? routeEnded : created;
+    });
+    expect(
+      await recover({
+        ...transport,
+        directReceipt,
+        async readReceipt(attempt) {
+          expect(transmission(attempt)).toEqual(priorTransmission);
+          if (!transport.sent.length) return null;
+          order.push("old history");
+          return receipt;
+        },
+      })
+    ).toMatchObject(outcome);
+    expect(order).toEqual([...expected]);
+  }
+);
+
+async function seedHandoff(oldRoute: string, age?: number) {
+  await seedPrevious({ endpoint: oldRoute, age });
+  const saved = await Bun.file(journal).text();
+  const handoff = {
+    type: "dispatch_create_handoff",
+    origin,
+    path: finalPath,
+    key,
+    previousPath,
+    previousEndpoint: oldRoute,
+    status: 410,
+    code: oldRoute === previousPath ? "API_V1_ENDED" : "API_ROUTE_ENDED",
+    login,
+    requestKey: key,
+    body: finalBody,
+  };
+  await writeFile(journal, `${saved}${JSON.stringify(handoff)}\n`);
+}
+
+test("reopening an existing handoff reads the exact old POST before it can send", async () => {
+  const oldRoute = "/api/v2/issues/LAB-9/comments";
+  await seedHandoff(oldRoute);
+  const transport = watchPosts(() => created);
+  const reads: Transmission[] = [];
+  const recovery = {
+    ...transport,
+    directReceipt,
+    async readReceipt(attempt: DispatchCreateAttempt) {
+      reads.push(transmission(attempt));
+      return attempt.endpoint === oldRoute ? null : "";
+    },
+  };
+  expect(await recover(recovery)).toMatchObject({ status: "unknown", endpoint: oldRoute });
+  expect(reads).toEqual([{ ...priorTransmission, endpoint: oldRoute }]);
+  expect(transport.sent).toEqual([]);
+  expect(
+    await recover({
+      ...recovery,
+      async readReceipt(attempt) {
+        expect(transmission(attempt)).toEqual({ ...priorTransmission, endpoint: oldRoute });
+        return "old-comment";
+      },
+    })
+  ).toEqual({ status: "sent", endpoint: oldRoute, receipt: "old-comment" });
+  expect(await recover(recovery)).toEqual({ status: "confirmed" });
+  expect(transport.sent).toEqual([]);
+});
+
+test("a retired report artifact can retry its saved address without starting a handoff write", async () => {
+  const oldPath = "/api/v1/issues/LAB-9/artifacts";
+  const path = "/api/v2/artifacts?issue=LAB-9";
+  const body = { name: "report.md", content: "# Saved report\n" };
+  await seedPrevious({ path: oldPath, body });
+  const transport = watchPosts((attempt) => (attempt.endpoint === oldPath ? routeEnded : created));
+  const recovery = {
+    ...transport,
+    login,
+    verifySession,
+    directReceipt,
+    reconcileOnly: true,
+    cutover: { previousPaths: [oldPath], finalBody: () => body },
+    readReceipt: absent,
+  };
+  expect(await recoverDispatchCreate(path, key, body, recovery, store)).toMatchObject({
+    status: "pending",
+  });
+  expect(await recoverDispatchCreate(path, key, body, recovery, store)).toMatchObject({
+    status: "pending",
+  });
+  expect(transport.sent).toEqual([{ endpoint: oldPath, key, body, actor: originalActor }]);
+});
+
+test("a redelivery reads its exact saved attempt before replay through a colon alias", async () => {
+  const id = "00000000-0000-4000-8000-000000000009";
+  const path = `/api/v2/deliveries/${id}%3asession%3Afixture-session/attempts`;
+  const alias = `/api/v2/deliveries/${id}:session:fixture-session/attempts`;
+  const body = { delivery: "aside", actor: { kind: "session", id: originalActor } };
+  const transport = watchPosts(() => inFlight);
+  const verified: string[] = [];
+  const recovery = {
+    login,
+    async verifySession(id: string) {
+      verified.push(id);
+    },
+    readReceipt: absent,
+  };
+  expect(
+    await recoverDispatchCreate(path, key, body, { ...transport, ...recovery }, store)
+  ).toMatchObject({
+    status: "pending",
+  });
+  const sent = { endpoint: path, key: uuidKey, body, actor: originalActor };
+  expect(transport.sent).toEqual([sent]);
+  const retry = watchPosts(() => inFlight);
+  const later = { delivery: "steer" };
+  expect(
+    await recoverDispatchCreate(
+      alias,
+      key,
+      later,
+      {
+        ...retry,
+        ...recovery,
+        async readReceipt(attempt) {
+          expect(retry.sent).toEqual([]);
+          expect(transmission(attempt)).toEqual(transport.sent[0]);
+          return null;
+        },
+      },
+      store
+    )
+  ).toMatchObject({ status: "pending" });
+  expect(retry.sent).toEqual(transport.sent);
+  const found = watchPosts(() => created);
+  expect(
+    await recoverDispatchCreate(
+      alias,
+      key,
+      later,
+      {
+        ...found,
+        ...recovery,
+        async readReceipt(attempt) {
+          expect(transmission(attempt)).toEqual(transport.sent[0]);
+          return "delivery-attempt-2";
+        },
+      },
+      store
+    )
+  ).toEqual({ status: "sent", endpoint: path, receipt: "delivery-attempt-2" });
+  expect(found.sent).toEqual([]);
+  expect(verified).toEqual([originalActor, originalActor]);
+  const saved = await savedDispatchCreateAttempts(alias, undefined, store);
+  expect(saved?.get(key)).toMatchObject({ path: alias, endpoint: path, confirmed: true });
+  expect(finalCreateScope(path, body)).toBe(
+    "dispatch://delivery/00000000-0000-4000-8000-000000000009:session:fixture-session"
+  );
+  expect(finalCreateScope(alias, body)).toBe(finalCreateScope(path, body));
+  expect(() => finalCreateScope(alias, previousBody)).toThrow(
+    "Invalid final Dispatch create destination"
+  );
+});
+
+const askPath = "/api/v2/asks";
+const askId = "00000000-0000-4000-8000-000000000017";
+const savedAsk = {
+  artifact: "00000000-0000-4000-8000-000000000019",
+  question: "Which revision should we use?",
+  options: [
+    { label: "Recorded", description: "Use the version from the saved record." },
+    { label: "New", description: "Use the new version." },
+    ...Array.from({ length: 6 }, (_, index) => ({ label: `Revision ${index + 1}` })),
+  ],
+  multiple: false,
+  urgency: "med",
+  asked_of: "owner@example.test",
+  actor: { kind: "session" as const, id: originalActor },
+};
+
+test("a final ask recovers the flat 201 ID and replays its original options after restart", async () => {
+  const legacyPath = "/api/v1/issues/LAB-9/asks";
+  const legacy = { kind: "question", question: "Old question", asked_of: "owner@example.test" };
+  await seedPrevious({ path: legacyPath, body: legacy });
+  expect(
+    (await savedDispatchCreateAttempts(legacyPath, undefined, store))?.get(key)?.request?.body
+  ).toEqual(legacy);
+  expect(finalCreateScope(askPath, savedAsk)).toBe(`dispatch://artifact/${savedAsk.artifact}`);
+  expect(() => finalCreateScope(askPath, legacy)).toThrow(
+    "Invalid final Dispatch create destination"
+  );
+  expect(() => finalCreateScope(askPath, previousBody)).toThrow(
+    "Invalid final Dispatch create destination"
+  );
+  const first = watchPosts(() => {
+    throw new Error("ask response lost");
+  });
+  const recovery = { login, verifySession, readReceipt: absent };
+  await expect(
+    recoverDispatchCreate(askPath, key, savedAsk, { ...first, ...recovery }, store)
+  ).rejects.toThrow("ask response lost");
+  const replay = watchPosts(() => ({
+    status: 201,
+    body: { id: askId, question: savedAsk.question },
+  }));
+  expect(
+    await recoverDispatchCreate(
+      askPath,
+      key,
+      { ...savedAsk, question: "Later proposal?", options: [{ label: "Different" }] },
+      {
+        ...replay,
+        ...recovery,
+        async readReceipt(attempt) {
+          expect(transmission(attempt)).toEqual(first.sent[0]);
+          expect(attempt.firstPostAt).toEqual(expect.any(Number));
+          return null;
+        },
+      },
+      store
+    )
+  ).toEqual({ status: "sent", receipt: askId, endpoint: askPath });
+  expect(replay.sent).toEqual(first.sent);
+  expect(replay.sent[0]).toEqual({
+    endpoint: askPath,
+    key: uuidKey,
+    body: savedAsk,
+    actor: originalActor,
+  });
+});
+
+test.each([inFlight, keyReused])(
+  "an ask's $code reads the saved actor, body and start before deciding whether to send",
+  async (response) => {
+    const initial = watchPosts(() => response);
+    const startedAt = Date.now();
+    let firstRead = false;
+    expect(
+      await recoverDispatchCreate(
+        askPath,
+        key,
+        savedAsk,
+        {
+          ...initial,
+          login,
+          verifySession,
+          async readReceipt(attempt) {
+            firstRead = true;
+            expect(transmission(attempt)).toEqual(initial.sent[0]);
+            expect(attempt.firstPostAt).toBeGreaterThanOrEqual(startedAt);
+            return "";
+          },
+        },
+        store
+      )
+    ).toMatchObject({ status: "pending" });
+    expect(firstRead).toBe(true);
+
+    if (response === inFlight) {
+      const aged = (await Bun.file(journal).text())
+        .trimEnd()
+        .split("\n")
+        .map((line) => {
+          const row = JSON.parse(line);
+          if (row.type === "dispatch_create_started") row.at = Date.now() - 25 * hour;
+          return `${JSON.stringify(row)}\n`;
+        });
+      await writeFile(journal, aged.join(""));
+    }
+    const cold = watchPosts(() => created);
+    const later = { ...savedAsk, question: "Later proposal?", options: [{ label: "Different" }] };
+    for (const receipt of ["", askId]) {
+      const result = await recoverDispatchCreate(
+        askPath,
+        key,
+        later,
+        {
+          ...cold,
+          login,
+          verifySession,
+          async readReceipt(attempt) {
+            expect(transmission(attempt)).toEqual(initial.sent[0]);
+            return receipt;
+          },
+        },
+        store
+      );
+      expect(result).toMatchObject(receipt ? { status: "sent", receipt } : { status: "pending" });
+    }
+    expect(initial.sent).toHaveLength(1);
+    expect(cold.sent).toEqual([]);
+  }
+);
 
 test("the saved route serves a replay with the original key, body and actor", async () => {
   const savedEndpoint = "/api/v1/issues/LAB-8/comments";
@@ -285,6 +596,7 @@ test("after 422 on a handed-off key, authoritative absence permits a fresh final
   expect(order).toEqual([
     `history ${previousPath}`,
     previousPath,
+    `history ${previousPath}`,
     finalPath,
     `history ${finalPath}`,
     "fresh final key",
@@ -1012,7 +1324,7 @@ test("an explicitly declared legacy approval route requires another history read
   ).toMatchObject({ status: "sent", endpoint });
   const sent = { endpoint: path, key, body, actor: originalActor };
   expect(transport.sent).toEqual([sent, { ...sent, endpoint }]);
-  expect(reads).toEqual([path, endpoint]);
+  expect(reads).toEqual([path, path, endpoint]);
 });
 
 test.each(["", null])(
@@ -1135,6 +1447,135 @@ const newNotice = {
   session: currentActor,
 };
 const successor = { path: newNotice.path, logicalKey: newNotice.logicalKey };
+
+test.each(["old-comment", ""])(
+  "a prepared successor checks the original address before using %j",
+  async (receipt) => {
+    await seedHandoff(previousPath, 24 * hour);
+    const saved = await Bun.file(journal).text();
+    const prepared = {
+      type: "dispatch_create_superseded",
+      origin,
+      path: finalPath,
+      key,
+      previousPaths: [previousPath],
+      previousPath: finalPath,
+      previousKey: key,
+      previousEndpoint: finalPath,
+      at: Date.now(),
+      next: { ...newNotice, requestKey: "00000000-0000-4000-8000-000000000017" },
+    };
+    await writeFile(journal, `${saved}${JSON.stringify(prepared)}\n`);
+    const transport = watchPosts(() => created);
+    const run = (receipt: string | null) =>
+      recoverDispatchCreate(
+        finalPath,
+        newNotice.logicalKey,
+        newNotice.body,
+        {
+          ...transport,
+          login: newNotice.login,
+          verifySession,
+          directReceipt,
+          async readReceipt(attempt) {
+            expect(transmission(attempt)).toEqual(priorTransmission);
+            return receipt;
+          },
+        },
+        store
+      );
+    expect(await run(null)).toMatchObject({ status: "unknown", endpoint: previousPath });
+    expect(transport.sent).toEqual([]);
+    if (receipt) {
+      expect(await run(receipt)).toEqual({ status: "sent", receipt, endpoint: previousPath });
+      expect(await run(null)).toEqual({ status: "confirmed" });
+      expect(transport.sent).toEqual([]);
+    } else {
+      expect(await run(receipt)).toEqual({
+        status: "sent",
+        receipt: "comment-9",
+        endpoint: finalPath,
+      });
+      expect(transport.sent).toEqual([
+        {
+          endpoint: finalPath,
+          key: prepared.next.requestKey,
+          body: newNotice.body,
+          actor: currentActor,
+        },
+      ]);
+    }
+  }
+);
+
+test("a started legacy replacement still reconciles an unproved handoff", async () => {
+  await seedHandoff(previousPath, 24 * hour);
+  const saved = await Bun.file(journal).text();
+  const replacement = {
+    origin,
+    path: finalPath,
+    key: replacementDispatchCreateKey(finalPath, key),
+  };
+  const rows = [
+    {
+      ...replacement,
+      type: "dispatch_create_attempt",
+      session: currentActor,
+      requestKey: "00000000-0000-4000-8000-000000000018",
+      body: finalBody,
+    },
+    {
+      ...replacement,
+      type: "dispatch_create_started",
+      at: Date.now(),
+      endpoint: finalPath,
+      login,
+    },
+  ];
+  await writeFile(journal, saved + rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+  const transport = watchPosts(() => created);
+  const reads: Transmission[] = [];
+  expect(
+    await recover({
+      ...transport,
+      directReceipt,
+      async readReceipt(attempt) {
+        reads.push(transmission(attempt));
+        return attempt.endpoint === previousPath ? null : "";
+      },
+    })
+  ).toMatchObject({ status: "unknown", endpoint: previousPath });
+  expect(reads).toEqual([priorTransmission]);
+  expect(transport.sent).toEqual([]);
+});
+
+test("notice supersession cannot skip the retired address behind an expired handoff", async () => {
+  await seedHandoff(previousPath, 24 * hour);
+  const reads: Transmission[] = [];
+  await expect(
+    supersedeDispatchCreate(
+      oldNotice,
+      newNotice,
+      async (attempt) => {
+        reads.push(transmission(attempt));
+        return attempt.endpoint === previousPath ? null : "";
+      },
+      store
+    )
+  ).rejects.toThrow("history does not prove");
+  expect(reads).toEqual([priorTransmission]);
+  expect(
+    await supersedeDispatchCreate(
+      oldNotice,
+      newNotice,
+      async (attempt) => {
+        expect(transmission(attempt)).toEqual(priorTransmission);
+        return "original-notice";
+      },
+      store
+    )
+  ).toEqual({ status: "sent", receipt: "original-notice", endpoint: previousPath });
+});
 
 test("expired notice supersession survives a restart before the verified successor POST", async () => {
   await seedPrevious({ age: 24 * hour });
@@ -1530,4 +1971,273 @@ test("read-only reconciliation finds the old receipt behind an unstarted replace
     )
   ).toMatchObject({ status: "sent", receipt: "original-version" });
   expect(events.filter((event) => event.startsWith("send:"))).toEqual([`send:${originalActor}`]);
+});
+
+const ledgerPath = "/api/v2/artifacts?project=LAB";
+const priorLedgerPath = "/api/v1/projects/LAB/artifacts";
+const ledger = { name: "2027-01-01.md", content: "# 2027-01-01\r\n" };
+const savedLedger = {
+  ...ledger,
+  summary: "The original ledger",
+  precondition: { document: `sha256:${"c".repeat(64)}` },
+  actor: { kind: "session", id: originalActor },
+};
+const oldLedger = { path: ledgerPath, logicalKey: key, previousPaths: [priorLedgerPath] };
+const sessionLogin = (session: string) =>
+  JSON.stringify({ kind: "agent", person: "fixture-person", session, service: null });
+const nextLedger = {
+  path: ledgerPath,
+  logicalKey: "fixture:unkeyed-ledger",
+  keyed: false as const,
+  body: ledger,
+  login: sessionLogin(currentActor),
+  session: currentActor,
+};
+const ledgerSuccessor = { path: ledgerPath, logicalKey: nextLedger.logicalKey };
+
+test("artifact supersession preserves the upload and rebinds the unstarted successor after restart", async () => {
+  await seedPrevious({ path: priorLedgerPath, body: savedLedger, age: 24 * hour });
+  const oldReads: Transmission[] = [];
+  const result = await supersedeDispatchCreate(
+    oldLedger,
+    nextLedger,
+    async (attempt) => {
+      oldReads.push(transmission(attempt));
+      return "";
+    },
+    store
+  );
+  expect(result).toEqual({ status: "prepared", next: ledgerSuccessor });
+  expect(oldReads).toEqual([
+    { endpoint: priorLedgerPath, key, body: savedLedger, actor: originalActor },
+  ]);
+  const rows = (await Bun.file(journal).text())
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(rows.map(({ type }) => type)).toEqual([
+    "dispatch_create_attempt",
+    "dispatch_create_started",
+    "dispatch_create_superseded",
+  ]);
+  expect(rows[2].next).not.toHaveProperty("requestKey");
+  const old = (await savedDispatchCreateAttempts(ledgerPath, oldLedger, store))?.get(key);
+  expect(old).toMatchObject({
+    supersededBy: ledgerSuccessor,
+    request: { session: originalActor, body: savedLedger },
+  });
+  expect(old?.request?.keyed).toBeUndefined();
+  const prepared = (await savedDispatchCreateAttempts(ledgerPath, undefined, store))?.get(
+    nextLedger.logicalKey
+  );
+  expect(prepared).toMatchObject({
+    login: nextLedger.login,
+    request: {
+      session: currentActor,
+      keyed: false,
+      body: { ...savedLedger, actor: { kind: "session", id: currentActor } },
+    },
+  });
+  expect(prepared?.request?.requestKey).toBeUndefined();
+  expect(prepared?.firstPostAt).toBeUndefined();
+
+  const nextSession = "00000000-0000-4000-8000-000000000003";
+  const nextLogin = sessionLogin(nextSession);
+  const lateReader = async () => {
+    throw new Error("superseded keyed attempt must stay closed");
+  };
+  expect(
+    await supersedeDispatchCreate(
+      oldLedger,
+      { ...nextLedger, session: nextSession, login: nextLogin },
+      lateReader,
+      store
+    )
+  ).toEqual(result);
+  expect(
+    await recoverDispatchCreate(priorLedgerPath, key, ledger, { readReceipt: lateReader }, store)
+  ).toEqual({ status: "superseded", next: ledgerSuccessor });
+  const wrongTransport = watchPosts(() => created);
+  await expect(
+    recoverDispatchCreate(
+      ledgerPath,
+      nextLedger.logicalKey,
+      ledger,
+      {
+        ...wrongTransport,
+        login: nextLedger.login,
+        verifySession,
+        readReceipt: absent,
+      },
+      store
+    )
+  ).rejects.toThrow(/key mode/);
+  expect(wrongTransport.sent).toEqual([]);
+
+  process.env.OMP_SESSION_ID = nextSession;
+  const events: string[] = [];
+  expect(
+    await recoverDispatchCreate(
+      ledgerPath,
+      nextLedger.logicalKey,
+      ledger,
+      {
+        keyed: false,
+        login: nextLogin,
+        async verifySession(session) {
+          requireDispatchKeySession(nextLogin, session);
+          events.push("verify");
+        },
+        async postUnkeyedArtifact(attempt) {
+          expect(attempt).not.toHaveProperty("key");
+          expect(attempt.started).toBe(false);
+          expect(attempt.login).toBe(nextLogin);
+          expect(attempt.body).toEqual({
+            ...savedLedger,
+            actor: { kind: "session", id: nextSession },
+          });
+          await attempt.beforeSpawn();
+          events.push("post");
+          return {
+            kind: "readback_required",
+            command: { code: 0, stdout: "", stderr: "", timedOut: false },
+          };
+        },
+        async readReceipt(attempt) {
+          expect(attempt.actor.id).toBe(nextSession);
+          events.push("read");
+          return "ledger-version";
+        },
+      },
+      store
+    )
+  ).toMatchObject({ status: "sent", receipt: "ledger-version" });
+  expect(events).toEqual(["verify", "post", "read"]);
+});
+
+test.each([
+  { age: 23 * hour, receipt: "", reason: /24 hours/ },
+  { age: 24 * hour, receipt: null, reason: /history/ },
+  { age: 24 * hour, receipt: "old-version", reason: undefined },
+])(
+  "artifact supersession requires expired, absent old history ($receipt)",
+  async ({ age, receipt, reason }) => {
+    await seedPrevious({ path: ledgerPath, endpoint: ledgerPath, body: savedLedger, age });
+    const before = await Bun.file(journal).text();
+    let reads = 0;
+    const result = supersedeDispatchCreate(
+      oldLedger,
+      nextLedger,
+      async (attempt) => {
+        expect(attempt.actor.id).toBe(originalActor);
+        expect(attempt.body).toEqual(savedLedger);
+        reads++;
+        return receipt;
+      },
+      store
+    );
+    if (reason) {
+      await expect(result).rejects.toThrow(reason);
+      expect(await Bun.file(journal).text()).toBe(before);
+    } else {
+      expect(await result).toEqual({ status: "sent", receipt, endpoint: ledgerPath });
+      expect(
+        (await savedDispatchCreateAttempts(ledgerPath, oldLedger, store))?.get(key)?.confirmed
+      ).toBe(true);
+    }
+    expect(reads).toBe(age < 24 * hour ? 0 : 1);
+    expect(
+      (await savedDispatchCreateAttempts(ledgerPath, undefined, store))?.has(nextLedger.logicalKey)
+    ).not.toBe(true);
+  }
+);
+
+test.each([
+  { label: "name", body: { ...ledger, name: "another.md" } },
+  { label: "heading", body: { ...ledger, content: "# Another heading\n" } },
+  { label: "summary", body: { ...ledger, summary: "A changed summary" } },
+  { label: "token", body: { ...ledger, precondition: { document: "new-token" } } },
+  { label: "issue", path: "/api/v2/artifacts?issue=LAB-9" },
+  { label: "project", path: "/api/v2/artifacts?project=OTHER" },
+])("artifact supersession refuses a changed $label without writing", async ({ body, path }) => {
+  await seedPrevious({ path: priorLedgerPath, body: savedLedger, age: 24 * hour });
+  const before = await Bun.file(journal).text();
+  await expect(
+    supersedeDispatchCreate(
+      oldLedger,
+      { ...nextLedger, body: body ?? ledger, path: path ?? ledgerPath },
+      async () => {
+        throw new Error("unexpected history lookup");
+      },
+      store
+    )
+  ).rejects.toThrow(/supersession/);
+  expect(await Bun.file(journal).text()).toBe(before);
+});
+
+test("artifact supersession refuses to change the mode of a previously unkeyed upload", async () => {
+  const identity = { origin, path: ledgerPath, key };
+  const rows = [
+    {
+      ...identity,
+      type: "dispatch_create_attempt",
+      session: originalActor,
+      keyed: false,
+      body: savedLedger,
+    },
+    {
+      ...identity,
+      type: "dispatch_create_started",
+      endpoint: ledgerPath,
+      at: Date.now() - 24 * hour,
+      keyed: false,
+      login,
+    },
+  ];
+  const before = rows.map((row) => `${JSON.stringify(row)}\n`).join("");
+  await writeFile(journal, before, { mode: 0o600 });
+  await expect(supersedeDispatchCreate(oldLedger, nextLedger, absent, store)).rejects.toThrow(
+    /keyed/
+  );
+  expect(await Bun.file(journal).text()).toBe(before);
+});
+
+test("artifact supersession checks the keyed upload's saved owner", async () => {
+  const otherPath = "/api/v1/projects/OTHER/artifacts";
+  await seedPrevious({ path: otherPath, body: savedLedger, age: 24 * hour });
+  const before = await Bun.file(journal).text();
+  await expect(
+    supersedeDispatchCreate(
+      { ...oldLedger, previousPaths: [otherPath] },
+      nextLedger,
+      async () => {
+        throw new Error("unexpected history lookup");
+      },
+      store
+    )
+  ).rejects.toThrow(/destination/);
+  expect(await Bun.file(journal).text()).toBe(before);
+});
+
+test("artifact supersession supports the same issue and rejects a key in the prepared row", async () => {
+  const path = "/api/v2/artifacts?issue=LAB-9";
+  const prior = "/api/v1/issues/LAB-9/artifacts";
+  await seedPrevious({ path: prior, body: ledger, age: 24 * hour });
+  expect(
+    await supersedeDispatchCreate(
+      { ...oldLedger, path, previousPaths: [prior] },
+      { ...nextLedger, path },
+      absent,
+      store
+    )
+  ).toMatchObject({ status: "prepared" });
+  const rows = (await Bun.file(journal).text())
+    .trimEnd()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  rows.at(-1).next.requestKey = "00000000-0000-4000-8000-000000000004";
+  await writeFile(journal, rows.map((row) => `${JSON.stringify(row)}\n`).join(""));
+  await expect(savedDispatchCreateAttempts(path, undefined, store)).rejects.toThrow(
+    /Invalid saved/
+  );
 });

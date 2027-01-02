@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { dispatchReadBody } from "../../../skills/owner-proxy/scripts/lib/dispatch-ask.ts";
 import {
   rereadInstructionDecisions,
   resolveInstructionDecisions,
@@ -249,10 +250,19 @@ test("a delegated comment is not one of the owner's own decisions", async () => 
 });
 
 test.each([
-  ["attests the requested cut", "Left out at 2026-05-15T12:00:00Z: nothing", true],
-  ["omits the cut", "", false],
-  ["attests a different cut", "Left out at 2026-05-15T12:00:00.000001Z: nothing", false],
-] as const)("a historical native comment read %s", async (_, warning, verified) => {
+  ["attests the requested cut", "Left out at 2026-05-15T12:00:00Z: nothing", null],
+  ["omits the cut", "", "no cutoff receipt"],
+  [
+    "attests a different cut",
+    "Left out at 2026-05-15T12:00:00.000001Z: nothing",
+    "reported omissions at a different cut",
+  ],
+  [
+    "attests two cuts",
+    "Left out at 2026-05-15T12:00:00Z: nothing\nLeft out at 2026-05-15T12:00:00.000001Z: nothing",
+    "multiple cutoff receipts",
+  ],
+] as const)("a historical native comment read %s", async (_, warning, failure) => {
   const directory = await mkdtemp(join(tmpdir(), "owner-proxy-comment-v2-"));
   const path = `/api/v2/comments/${commentId}?as_of=${encodeURIComponent(asOf)}`;
   try {
@@ -289,10 +299,10 @@ parentPort.postMessage(await rereadInstructionDecisions([${JSON.stringify(commen
         CUT_WARNING: warning,
       })
     );
-    if (verified) {
+    if (failure === null) {
       expect(await result).toEqual([{ source: commentLink, revision: expect.any(String) }]);
     } else {
-      await expect(result).rejects.toThrow("did not acknowledge the requested cutoff");
+      await expect(result).rejects.toThrow(failure);
     }
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -317,6 +327,7 @@ test("a versioned review citation binds the native owner review and detects its 
   const review = {
     id: 19,
     seq: 6,
+    issue_key: "BUILD-4",
     type: "artifact.changes_requested",
     created_at: answeredAt,
     payload: {
@@ -336,12 +347,23 @@ test("a versioned review citation binds the native owner review and detects its 
     ownerEmail: owner,
     asOf,
     readDispatch: async (path: string, cut?: string) => {
-      expect(cut).toBe(asOf);
-      if (path === "/api/v1/issues/BUILD-4/artifacts/spec-queue-md") {
-        return { id: artifact, issue_key: "BUILD-4", project: "BUILD", slug: "spec-queue-md" };
+      if (path === "/api/v2/artifacts?issue=BUILD-4&slug=spec-queue-md" && cut === asOf) {
+        const row = { id: artifact, issue_key: "BUILD-4", project: "BUILD", slug: "spec-queue-md" };
+        return { items: [row], total: 1, next: null };
       }
-      if (path === "/api/v1/issues/BUILD-4/events?order=desc&limit=100") {
-        return reviews;
+      const first = `/api/v2/events?issue=BUILD-4&sort=-id&limit=100&as_of=${encodeURIComponent(asOf)}`;
+      const next = `${first}&before=${reviews[0]?.id}`;
+      const page =
+        path === first
+          ? { items: reviews.slice(0, 1), next }
+          : path === next && { items: reviews.slice(1), next: null };
+      if (page) {
+        return dispatchReadBody(path, {
+          code: 0,
+          stdout: JSON.stringify(page),
+          stderr: `Left out at ${asOf}: nothing`,
+          timedOut: false,
+        });
       }
       throw new Error(`Unexpected review source ${path}`);
     },
@@ -376,4 +398,79 @@ test("a versioned review citation binds the native owner review and detects its 
   ];
   const reread = await rereadInstructionDecisions([link], read);
   expect(reread[0]?.revision).not.toBe(sealed[0]?.revision);
+});
+
+test("the citation adapter preserves the receipt from the exact project review event cut", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "owner-proxy-review-cut-"));
+  try {
+    const artifact = "33333333-3333-4333-8333-333333333333";
+    const source = `dispatch://BUILD/artifact/${artifact}@v2`;
+    const reason = "The restore drill is ready.";
+    const metadata = { id: artifact, issue_key: null, project: "BUILD", kind: "doc" };
+    const events = {
+      items: [
+        {
+          id: 19,
+          seq: 6,
+          artifact_id: artifact,
+          issue_key: null,
+          type: "artifact.approved",
+          created_at: answeredAt,
+          payload: {
+            artifact_id: artifact,
+            version: 2,
+            actor: { kind: "user", id: owner },
+            kind: "person",
+            reason,
+          },
+        },
+      ],
+      next: null,
+    };
+    const cut = encodeURIComponent(asOf);
+    await writeFile(
+      join(directory, "dispatch"),
+      `#!/bin/sh
+[ "$#" -eq 3 ] && [ "$1" = api ] && [ "$2" = --path ] || exit 77
+case "$3" in
+'/api/v2/artifacts/${artifact}?as_of=${cut}')
+  printf '%s\\n' '${JSON.stringify(metadata)}'
+  printf '%s\\n' 'Left out at ${asOf}: nothing' >&2 ;;
+'/api/v2/events?artifact=${artifact}&sort=-id&limit=100&as_of=${cut}')
+  printf '%s\\n' '${JSON.stringify(events)}'
+  if [ ! -e '${directory}/missing-receipt' ]; then
+    printf '%s\\n' 'Left out at ${asOf}: nothing' >&2
+  fi ;;
+*) exit 77 ;;
+esac
+`,
+      { mode: 0o700 }
+    );
+    const lib = new URL("../../../skills/owner-proxy/scripts/lib/", import.meta.url);
+    const result = await runInPrivateJudgeWorker(
+      `import { resolveVerdictCitations } from ${JSON.stringify(new URL("judge-citation-reads.ts", lib).href)};
+const { directory, asOf, owner, source, reason } = workerData;
+const config = { owner: { email: owner }, path: directory + "/config.json" };
+const work = { item: ${JSON.stringify(askLink)}, kind: "questions", project: "BUILD",
+  mode: "shadow", revision: null, arrived: asOf };
+const resolve = () => resolveVerdictCitations(
+  [{ link: source, quote: reason }],
+  { asOf, records: [{ kind: "review", link: source, quotes: [reason] }] },
+  config,
+  work
+);
+const sealed = await resolve();
+await Bun.write(directory + "/missing-receipt", "");
+const rejection = await resolve().then(() => "", (error) => error.message);
+parentPort.postMessage({ sealed, rejection });`,
+      privateJudgeEnvironment(directory, { DISPATCH_URL: "http://127.0.0.1:1" }),
+      { directory, asOf, owner, source, reason }
+    );
+    expect(result).toEqual({
+      sealed: [{ source, revision: expect.stringMatching(/^[0-9a-f]{64}$/) }],
+      rejection: expect.stringContaining("no cutoff receipt"),
+    });
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

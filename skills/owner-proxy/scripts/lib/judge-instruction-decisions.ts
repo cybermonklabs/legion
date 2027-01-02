@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 import { askPath, dispatchOmissions } from "./dispatch-ask.ts";
+import { readArtifactBySlug } from "./dispatch-item-evidence.ts";
+import { readScopedEvents } from "./dispatch-scoped-events.ts";
 import { asObject, field, isStrings, stringField } from "./json.ts";
 import { UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { timestampMicros } from "./timestamp.ts";
@@ -59,7 +61,7 @@ async function verifyAnchor(
   if (!artifact) return;
   const id = stringField(row, "artifact_id");
   if (!documentId.test(id)) throw unreadable(source, "the response has no artifact identity");
-  const metadata = asObject(await read.readDispatch(`/api/v1/artifacts/${id}`, read.asOf));
+  const metadata = asObject(await read.readDispatch(`/api/v2/artifacts/${id}`, read.asOf));
   if (
     metadata?.id !== id ||
     metadata.project !== project ||
@@ -143,11 +145,9 @@ async function reviewParts(
   const issue = issueNumber ? project + issueNumber : null;
   const version = Number(requestedVersion);
   if (!Number.isSafeInteger(version)) throw unreadable(source, "invalid review version");
-  const root = issue ? `/api/v1/issues/${issue}` : `/api/v1/projects/${project}`;
-  const metadataPath = documentId.test(document)
-    ? `/api/v1/artifacts/${document}`
-    : `${root}/artifacts/${document}`;
-  const metadata = asObject(await read.readDispatch(metadataPath, read.asOf));
+  const metadata = documentId.test(document)
+    ? asObject(await read.readDispatch(`/api/v2/artifacts/${document}`, read.asOf))
+    : await readArtifactBySlug(project, issue, document, read.readDispatch, read.asOf);
   const artifact = stringField(metadata, "id");
   if (
     !documentId.test(artifact) ||
@@ -157,56 +157,37 @@ async function reviewParts(
   )
     throw unreadable(source, "no matching native review document");
 
-  const log = `/api/v1/${issue ? `issues/${issue}` : `artifacts/${artifact}`}/events`;
-  let before: number | undefined;
-  for (;;) {
-    const path = `${log}?order=desc&limit=${pageSize}${before === undefined ? "" : `&before=${before}`}`;
-    const page = await read.readDispatch(path, read.asOf);
-    if (!Array.isArray(page) || page.length > pageSize)
-      throw unreadable(source, "the native review event page is unreadable");
-    let last = before ?? Infinity;
-    for (const value of page) {
-      const event = asObject(value);
-      if (
-        typeof event?.seq !== "number" ||
-        !Number.isSafeInteger(event.seq) ||
-        event.seq < 1 ||
-        event.seq >= last ||
-        typeof event.type !== "string"
-      )
-        throw unreadable(source, "the review event sequence is unreadable");
-      last = event.seq;
-      if (event.type !== "artifact.approved" && event.type !== "artifact.changes_requested")
-        continue;
-      const payload = asObject(event.payload);
-      if (payload?.artifact_id !== artifact || payload.version !== version) continue;
-      const actor = asObject(payload.actor);
-      if (
-        payload.kind !== "person" ||
-        payload.carries_version != null ||
-        actor?.kind !== "user" ||
-        actor.act != null ||
-        !fromOwner(actor.id, read)
-      )
-        continue;
-      if (
-        typeof event.id !== "number" ||
-        !Number.isSafeInteger(event.id) ||
-        event.id < 1 ||
-        !readableDate(event.created_at, cutoff) ||
-        (payload.reason != null && typeof payload.reason !== "string")
-      )
-        throw unreadable(source, "the native owner review was unreadable");
-      const state = event.type.slice("artifact.".length);
-      const reason = typeof payload.reason === "string" ? payload.reason : "";
-      return {
-        words: [state, reason].filter(Boolean),
-        version: [artifact, version, event.id, event.created_at, state, reason, actor.act],
-      };
-    }
-    if (page.length < pageSize) throw unreadable(source, "no native owner review of that version");
-    before = last;
+  const scope = issue ? { issue } : { artifact };
+  for await (const event of readScopedEvents((path) => read.readDispatch(path), scope, {
+    at: read.asOf,
+    descending: true,
+    limit: pageSize,
+  })) {
+    if (event.type !== "artifact.approved" && event.type !== "artifact.changes_requested") continue;
+    const payload = asObject(event.payload);
+    if (payload?.artifact_id !== artifact || payload.version !== version) continue;
+    const actor = asObject(payload.actor);
+    if (
+      payload.kind !== "person" ||
+      payload.carries_version != null ||
+      actor?.kind !== "user" ||
+      actor.act != null ||
+      !fromOwner(actor.id, read)
+    )
+      continue;
+    if (
+      !readableDate(event.created_at, cutoff) ||
+      (payload.reason != null && typeof payload.reason !== "string")
+    )
+      throw unreadable(source, "the native owner review was unreadable");
+    const state = event.type.slice("artifact.".length);
+    const reason = typeof payload.reason === "string" ? payload.reason : "";
+    return {
+      words: [state, reason].filter(Boolean),
+      version: [artifact, version, event.id, event.created_at, state, reason, actor.act],
+    };
   }
+  throw unreadable(source, "no native owner review of that version");
 }
 
 async function nativeParts(

@@ -1,3 +1,9 @@
+import { basename } from "node:path";
+import {
+  dispatchKeyCredentialFingerprint,
+  isolatedReportOrigin,
+} from "../../../../skills/owner-proxy/scripts/lib/dispatch-key-credential.ts";
+
 async function dispatchApi(
   argv: readonly string[],
   origin: string | undefined,
@@ -63,21 +69,75 @@ function outputStream(output: Promise<string>): ReadableStream<Uint8Array> {
   });
 }
 
+async function keyedWorker(
+  argv: readonly string[],
+  broker: boolean,
+  env: NodeJS.ProcessEnv,
+  readInput: () => Promise<string>,
+  signal: AbortSignal
+) {
+  const origin = isolatedReportOrigin(env);
+  const owner = broker ? argv[1] : undefined;
+  const login = dispatchKeyCredentialFingerprint(
+    broker
+      ? { kind: "user", person: owner, session: null, service: null }
+      : { kind: "agent", person: null, session: env.OMP_SESSION_ID, service: null },
+    broker ? env.OWNER_PROXY_DISPATCH_GRANT_ALIAS : undefined
+  );
+  const [mode, path, key, expected] = broker
+    ? [argv[2] === "login" ? "login" : "post", argv[2], argv[3], argv[5]]
+    : argv.slice(2);
+  const failed = (message: string) => ({ code: 86, stdout: "", stderr: `${message}\n` });
+  if (!origin || (broker && argv[0] !== origin)) return failed("Expected the attested origin");
+  if (mode === "login") return { code: 0, stdout: JSON.stringify(login), stderr: "" };
+  const socket = env.OWNER_PROXY_KEYED_START_SOCKET;
+  if (mode !== "post" || !path?.startsWith("/api/v2/") || !key || expected !== login || !socket) {
+    return failed("Expected the final path, same login, supplied key and start socket");
+  }
+  const started = await fetch("http://localhost/start", { unix: socket, method: "POST", signal });
+  if (started.status !== 204) return failed("The saved start was not acknowledged");
+  const reply = await fetch(origin + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Idempotency-Key": key },
+    body: await readInput(),
+    signal,
+  });
+  const body = await reply.json();
+  return {
+    code: 0,
+    stdout: JSON.stringify({
+      status: reply.status,
+      code: body?.code,
+      body,
+      headers: { "idempotency-replayed": reply.headers.get("Idempotency-Replayed") },
+    }),
+    stderr: "",
+  };
+}
+
 export function installWakeProbeDispatchTransport(): void {
   const spawn = Bun.spawn;
   Bun.spawn = ((...args: unknown[]) => {
     const options = args[0] as DispatchSpawnOptions | undefined;
-    if (options?.cmd?.[0] !== "dispatch" || options.cmd[1] !== "api") {
+    const command = options?.cmd;
+    if (!command) return Reflect.apply(spawn, Bun, args);
+    const [bin, mode] = command;
+    const separator = command.indexOf("--");
+    const worker = separator < 0 ? undefined : basename(command[separator + 2] ?? "");
+    const proxy = bin === "dispatch" && mode === "proxy" && worker === "dispatch-keyed-post.ts";
+    const broker = bin === "agent-secrets" && worker === "dispatch-keyed-artifact.ts";
+    if (!proxy && !broker && !(bin === "dispatch" && mode === "api")) {
       return Reflect.apply(spawn, Bun, args);
     }
     const abort = new AbortController();
-    const { stdin } = options;
-    const result = dispatchApi(
-      options.cmd.slice(1),
-      (options.env ?? process.env).DISPATCH_URL,
-      () => (stdin instanceof Blob ? stdin.text() : Promise.resolve("")),
-      abort.signal
-    );
+    const env = options.env ?? process.env;
+    const readInput = () =>
+      options.stdin instanceof Blob ? options.stdin.text() : Promise.resolve(options.stdin ?? "");
+    const result = (
+      proxy || broker
+        ? keyedWorker(command.slice(separator + 3), broker, env, readInput, abort.signal)
+        : dispatchApi(command.slice(1), env.DISPATCH_URL, readInput, abort.signal)
+    ).catch((error: unknown) => ({ code: 86, stdout: "", stderr: `${error}\n` }));
     return {
       exited: result.then(({ code }) => code),
       stdout: outputStream(result.then(({ stdout }) => stdout)),

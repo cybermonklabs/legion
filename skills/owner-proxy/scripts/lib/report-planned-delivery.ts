@@ -53,7 +53,12 @@ export async function flushWakeReports(
       if (!reportFilePath(config.report_to)) {
         for (const { failure, previous, retryOf } of queue.savedReplays.values()) {
           try {
-            if (!(await savedFailurePost(previous.destination, previous.deliveryKey))) continue;
+            if (
+              !(await savedFailurePost(previous.destination, previous.deliveryKey, "comments", {
+                followSavedDestination: true,
+              }))
+            )
+              continue;
             await sendWakeReport(state, failure, previous, retryOf);
           } catch (error) {
             if (error instanceof WakeDeadlineExceeded) throw error;

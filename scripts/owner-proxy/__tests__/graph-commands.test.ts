@@ -11,6 +11,7 @@ import {
   ghAnswer,
 } from "../../../skills/owner-proxy/scripts/lib/commands.ts";
 import type { ProxyConfig } from "../../../skills/owner-proxy/scripts/lib/config.ts";
+import { dispatchVisibleDestination } from "../../../skills/owner-proxy/scripts/lib/dispatch-visible-write.ts";
 import {
   JudgeReadHttpAnswer,
   JudgeReadHttpFailure,
@@ -29,6 +30,14 @@ test("gh api --include gives its status and JSON body, after any line a wrapper 
 
 test("gh output with no status line is a failure, never an empty answer", () => {
   expect(ghAnswer("", 0).status).toBe(500);
+});
+test("only the final Markdown inspection POST is classified as read-only", () => {
+  const command = (path: string) => ["dispatch", "api", "--path", path, "--method", "POST"];
+  expect(dispatchVisibleDestination(command("/api/v2/markdown-round-trips"))).toBeUndefined();
+  expect(dispatchVisibleDestination(command("/api/v1/markdown/round-trip"))).toBe(
+    "/api/v1/markdown/round-trip"
+  );
+  expect(dispatchVisibleDestination(command("/api/v2/comments"))).toBe("/api/v2/comments");
 });
 
 test("dispatch api uses a native stderr status or treats the failure as an unanswered read", () => {
@@ -119,7 +128,9 @@ test("a record document read with a null success body does not establish absence
       "owner-proxy-record-2026-12-10-md",
       "owner-proxy-record-2026-12-10.md"
     )
-  ).rejects.toThrow("answered an unexpected offset");
+  ).rejects.toThrow(
+    "/api/v2/artifacts?project=REC&issue=none&slug=owner-proxy-record-2026-12-10-md&limit=2 answered an incomplete page"
+  );
 });
 
 test("dispatch api output that is not JSON is a failure, never a crash", () => {

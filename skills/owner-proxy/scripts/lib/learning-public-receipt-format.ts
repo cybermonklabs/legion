@@ -28,7 +28,7 @@ const proposalPattern = new RegExp(
   `^dispatch://(${issuePattern})/artifact/([\\w.-]+)@v([1-9]\\d*)$`
 );
 const proposalDownloadPattern = new RegExp(
-  `^/api/v1/artifacts/(${uuidPattern})/versions/([1-9]\\d*)\\?download=true$`
+  `^/api/v[12]/artifacts/(${uuidPattern})/versions/([1-9]\\d*)\\?download=true$`
 );
 const approvalQuestion = new RegExp(
   `^Which project spec edits do you approve for \\d{4}-\\d{2}-\\d{2}\\? Select every edit to apply\\.\\n\\nOwner proxy request key: ${keyPattern}$`
@@ -55,7 +55,7 @@ export function isLearningApprovalQuestion(value: unknown): value is string {
 }
 
 export function publicLearningProposalRef(id: string, version: number) {
-  return `/api/v1/artifacts/${id}/versions/${version}?download=true`;
+  return `/api/v2/artifacts/${id}/versions/${version}?download=true`;
 }
 
 export function encodePublicLearningOption(edit: PublicLearningEdit, proposalRef?: string) {

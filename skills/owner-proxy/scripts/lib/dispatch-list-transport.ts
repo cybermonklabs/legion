@@ -1,7 +1,7 @@
 import { fileURLToPath } from "node:url";
 import { captureCommand, dispatchApiAnswer } from "./commands.ts";
-import { requireDispatchReadAnswer, UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { asObject, stringField } from "./json.ts";
+import { requireDispatchReadAnswer, UnreadableJudgeFact } from "./judge-read-failures.ts";
 import { isolatedReportOrigin } from "./report-destination.ts";
 import { timestampMicros } from "./timestamp.ts";
 import { checkWakeDeadline, WakeDeadlineExceeded } from "./wake-deadline.ts";
@@ -16,6 +16,7 @@ export type DispatchListGet = (path: string, asOf?: string) => Promise<DispatchL
 export type DispatchProofScope = {
   issue?: string;
   artifact?: string;
+  ask?: string;
   project?: readonly string[];
   waitingOn?: string;
   ids?: readonly number[];
@@ -192,8 +193,7 @@ async function readBrokerList(origin: string, owner: string, path: string, asOf?
   const identity = await get(new URL(identityPath, base));
   if (!identity.ok) return { kind: "http", identity: true, status: identity.status };
   const login = parseDispatchCredentialLogin(await identity.json());
-  if (login !== owner.trim().toLowerCase())
-    return { kind: "different_owner" };
+  if (login !== owner.trim().toLowerCase()) return { kind: "different_owner" };
   const response = await get(url);
   if (!response.ok) return { kind: "http", status: response.status };
   return {
@@ -237,5 +237,135 @@ export async function readDispatchList<T>(
   } catch (error) {
     if (error instanceof WakeDeadlineExceeded) throw error;
     throw new DispatchListReadError(path, scope, asOf, error);
+  }
+}
+
+export interface DispatchListPage<T> {
+  items: readonly T[];
+  next: string | null;
+  path: string;
+  headers: Headers;
+}
+
+export interface DispatchListWalk<T> {
+  decode: (row: unknown, headers: Headers) => T;
+  seen?: Set<string>;
+  origin?: string;
+  validatePage?: (page: Record<string, unknown>) => void;
+}
+
+const relativeListOrigin = "https://dispatch.invalid";
+
+function listOrigin(value: string): string {
+  const url = URL.parse(value);
+  if (
+    !url ||
+    (url.protocol !== "https:" && url.protocol !== "http:") ||
+    url.username ||
+    url.password ||
+    url.pathname !== "/" ||
+    value.includes("?") ||
+    value.includes("#")
+  ) {
+    throw new Error("Dispatch list requires a configured HTTP(S) origin");
+  }
+  return url.origin;
+}
+
+function relativeListPath(link: string, origin?: string): string {
+  if (/^\/(?![/\\])/.test(link)) return link;
+  const path = /^https?:\/\/[^/\\?#]+(\/.*)$/i.exec(link)?.[1];
+  const url = URL.parse(link);
+  if (!path || origin === undefined || url?.origin !== origin || url.username || url.password)
+    throw new Error("Dispatch returned a list continuation outside the configured origin");
+  return path;
+}
+
+function listPathFilters(path: string, asOf: string | undefined) {
+  const url = URL.parse(path, relativeListOrigin);
+  if (
+    !/^\/(?![/\\])/.test(path) ||
+    !url ||
+    url.origin !== relativeListOrigin ||
+    url.pathname !== path.split("?", 1)[0] ||
+    path.includes("#") ||
+    /[\n\r\t]/.test(path)
+  ) {
+    throw new Error("Dispatch list requires a relative route without a fragment");
+  }
+
+  const filters = url.searchParams;
+  if (filters.has("offset")) throw new Error("Dispatch list does not support offset");
+  const [cut, repeatedCut] = filters.getAll("as_of");
+  if (repeatedCut !== undefined || (cut !== undefined && !sameCut(asOf, cut)))
+    throw new Error("Dispatch list path does not match the requested historical cutoff");
+  filters.delete("as_of");
+  for (const key of ["cursor", "after", "before", "after_seq"]) {
+    const [position, repeatedPosition] = filters.getAll(key);
+    if (position === "" || repeatedPosition !== undefined)
+      throw new Error(`Dispatch list has an ambiguous ${key} position`);
+    filters.delete(key);
+  }
+  filters.sort();
+  return { route: url.pathname, filters: filters.toString() };
+}
+
+export async function* walkDispatchList<T>(
+  get: DispatchListGet,
+  firstPath: string,
+  scope: DispatchProofScope,
+  asOf: string | undefined,
+  { decode, seen = new Set<string>(), origin, validatePage }: DispatchListWalk<T>
+): AsyncIterable<DispatchListPage<T>> {
+  let first: ReturnType<typeof listPathFilters>;
+  let expectedOrigin: string | undefined;
+  try {
+    first = listPathFilters(firstPath, asOf);
+    expectedOrigin = origin === undefined ? undefined : listOrigin(origin);
+  } catch (error) {
+    throw new DispatchListReadError(firstPath, scope, asOf, error);
+  }
+
+  let path: string | null = firstPath;
+  while (path !== null) {
+    const requestPath: string = path;
+    if (seen.has(requestPath))
+      throw new DispatchListReadError(
+        requestPath,
+        scope,
+        asOf,
+        new Error("Dispatch list repeated a request path")
+      );
+    const { value, headers } = await readDispatchList(
+      get,
+      requestPath,
+      scope,
+      asOf,
+      (body, headers) => {
+        const page = asObject(body);
+        if (!page || !Array.isArray(page.items) || Object.hasOwn(page, "offset"))
+          throw new Error("Dispatch returned an invalid list page");
+        const { items, next: link } = page;
+        if (link !== null && typeof link !== "string")
+          throw new Error("Dispatch returned an invalid list continuation");
+        const next = link === null ? null : relativeListPath(link, expectedOrigin);
+        if (next !== null) {
+          const following = listPathFilters(next, asOf);
+          if (
+            following.route !== first.route ||
+            following.filters !== first.filters ||
+            next === requestPath ||
+            seen.has(next)
+          ) {
+            throw new Error("Dispatch returned an invalid list continuation for the request");
+          }
+        }
+        validatePage?.(page);
+        return { items: items.map((row: unknown) => decode(row, headers)), next };
+      }
+    );
+    seen.add(requestPath);
+    yield { ...value, path: requestPath, headers };
+    path = value.next;
   }
 }
