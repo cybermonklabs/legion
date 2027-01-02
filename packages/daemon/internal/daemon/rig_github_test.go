@@ -19,6 +19,7 @@ type rigGitHubCore struct {
 	refs       map[string]string
 	repository string
 	requests   *rigGitHubRequests
+	exactMints bool
 }
 
 type rigGitHubRequests struct {
@@ -122,9 +123,26 @@ func (g *rigGitHubCore) installation(w http.ResponseWriter, _ *http.Request) {
 	g.write(w, http.StatusOK, g.installationAnswer())
 }
 
-func (g *rigGitHubCore) accessToken(w http.ResponseWriter, _ *http.Request) {
+func (g *rigGitHubCore) accessToken(w http.ResponseWriter, r *http.Request) {
+	expires := time.Now().Add(time.Hour).UTC().Format(time.RFC3339)
+	var asked struct {
+		Permissions   map[string]string `json:"permissions"`
+		RepositoryIDs []int64           `json:"repository_ids"`
+	}
+	g.mu.Lock()
+	exact := g.exactMints
+	g.mu.Unlock()
+	if exact && json.NewDecoder(r.Body).Decode(&asked) == nil && len(asked.Permissions) != 0 {
+		repository := map[string]any{"full_name": g.repository}
+		if len(asked.RepositoryIDs) == 1 {
+			repository["id"] = asked.RepositoryIDs[0]
+		}
+		g.write(w, http.StatusCreated, map[string]any{"token": doneByChecksAppToken, "expires_at": expires,
+			"permissions": asked.Permissions, "repository_selection": "selected", "repositories": []any{repository}})
+		return
+	}
 	g.write(w, http.StatusCreated, map[string]any{
-		"token": doneByChecksAppToken, "expires_at": time.Now().Add(time.Hour).UTC().Format(time.RFC3339), "permissions": doneByChecksPermissions(),
+		"token": doneByChecksAppToken, "expires_at": expires, "permissions": doneByChecksPermissions(),
 	})
 }
 

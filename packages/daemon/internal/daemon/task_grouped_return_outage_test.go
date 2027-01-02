@@ -501,6 +501,9 @@ func prepareGroupedReturnWith(t *testing.T, options groupedReturnOptions, dispat
 			listener = startIdleRigListener(t, r.cfg.NatsURLs[0], "grouped-return", "ENVOY_WEBHOOKS=github",
 				"ENVOY_GITHUB_WEBHOOK_SECRET="+findingWebhookSecret, "ENVOY_REVIEWER_APP_ID=1")
 			r.cfg.EnvoyURL = listener.url
+			r.githubApp.mu.Lock()
+			r.githubApp.exactMints = true
+			r.githubApp.mu.Unlock()
 		}
 	}
 	r, client := newConfiguredAttestationRig(t, configure, env...)
