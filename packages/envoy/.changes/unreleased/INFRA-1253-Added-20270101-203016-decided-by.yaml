@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  In the Spec of the conversation tree, each statement has the decisions that led to it beside it: the answered
+  question or the post above it, and each question or post that it names as its reason. In the Conversation,
+  one small line under a statement stands for each such decision that it does not already stand under. `f` on a
+  row now reaches these lines and a check's Serves link too, after the links in the row's words.
+time: 2027-01-01T20:30:16Z
+custom:
+  Issue: INFRA-1253

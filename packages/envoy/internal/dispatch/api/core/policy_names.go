@@ -243,6 +243,8 @@ const (
 	//go:fix inline
 	DelegationCommentReplyForAPI = DelegationCommentReply
 	//go:fix inline
+	DelegationDirectReplyForAPI = DelegationDirectReply
+	//go:fix inline
 	DelegationIssueMessageForAPI = DelegationIssueMessage
 	//go:fix inline
 	DelegationMessageReplyForAPI = DelegationMessageReply
