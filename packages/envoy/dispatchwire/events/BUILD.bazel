@@ -2,7 +2,10 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "events",
-    srcs = ["github.go"],
+    srcs = [
+        "github.go",
+        "issue.go",
+    ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/events",
     visibility = ["//visibility:public"],
 )

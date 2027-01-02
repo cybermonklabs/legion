@@ -1,12 +1,10 @@
 package displaymodel
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import (
+	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
+)
 
-type TextAskWithTrees struct {
-	model.TextAsk
-	SelectedTrees []DisplayTree `json:"selected_trees,omitempty"`
-	AnswerTree    DisplayTree   `json:"answer_tree,omitempty"`
-}
+type TextAskWithTrees = wiredoc.TextAskWithTrees[DisplayTree]
 
 func TextAsksWithTrees(asks []model.TextAsk) []TextAskWithTrees {
 	if asks == nil {

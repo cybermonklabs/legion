@@ -1,6 +1,7 @@
 package model
 
 import (
+	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
 	"encoding/json"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -39,24 +40,7 @@ func RoleOfDocumentSlug(slug string) string {
 // owner's row lock orders its events as they commit, so Seq places the review
 // among them where At, its transaction's start, cannot. Seq orders; Version, not
 // Seq, says which version the review covers.
-type ArtifactApproval struct {
-	State               string                `json:"state"`
-	LatestVersion       int                   `json:"latest_version"`
-	Version             *int                  `json:"version,omitempty"`
-	By                  *Actor                `json:"by,omitempty"`
-	At                  *string               `json:"at,omitempty"`
-	Seq                 *int64                `json:"seq,omitempty"`
-	Reason              *string               `json:"reason,omitempty"`
-	AskID               *string               `json:"ask_id,omitempty"`
-	ContentSHA256       *string               `json:"content_sha256,omitempty"`
-	ContentSHA256Source *string               `json:"content_sha256_source,omitempty"`
-	RequestedBy         *Actor                `json:"requested_by,omitempty"`
-	WaitingOn           string                `json:"waiting_on,omitempty"`
-	Kind                string                `json:"kind,omitempty"`
-	CarriesVersion      *int                  `json:"carries_version"`
-	Documents           []AskApprovalDocument `json:"documents,omitempty"`
-	DocumentsUnknown    bool                  `json:"-"`
-}
+type ArtifactApproval = wiredoc.ArtifactApproval[Actor, AskApprovalDocument]
 
 // ArtifactReviewEventPayload is the payload of artifact.approved and
 // artifact.changes_requested: the review pinned to its version, and the approval
@@ -170,16 +154,7 @@ type ArtifactHumanEditedEventPayload struct {
 // attributes off. AnsweredBy (the answerer's login as the node's person holds it), AnsweredAt (RFC
 // 3339), Selected (empty where no option was chosen) and Answer (absent where the answer has no
 // words) are present on an answered ask alone.
-type TextAsk struct {
-	BlockID            string    `json:"block_id"`
-	State              string    `json:"state,omitempty" closedset:"ask_state,v1"`
-	AnsweredBy         string    `json:"answered_by,omitempty"`
-	AnsweredAt         string    `json:"answered_at,omitempty"`
-	Selected           *[]string `json:"selected,omitempty"`
-	Answer             *string   `json:"answer,omitempty"`
-	CopiedFrom         string    `json:"copied_from,omitempty"`
-	CopiedFromDocument string    `json:"copied_from_document,omitempty"`
-}
+type TextAsk = wiredoc.TextAsk
 
 // BlockTable is a table block's rows in child order, the header row first, as GET
 // /api/v1/artifacts/{id}/blocks, and /api/v2's document reads under include=blocks, list them

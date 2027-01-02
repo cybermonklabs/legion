@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "dispatchdaemon",
+    srcs = [
+        "client.go",
+        "deps.go",
+        "input.go",
+        "issue_close.go",
+        "plan_register.go",
+        "task_take.go",
+        "transport.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchdaemon",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/internal/contracts/keyshape",
+        "//packages/envoy/internal/dpopproof",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "dispatchdaemon_test",
+    size = "small",
+    srcs = [
+        "fixture_test.go",
+        "issue_close_test.go",
+        "plan_register_test.go",
+        "task_take_test.go",
+        "transport_test.go",
+    ],
+    embed = [":dispatchdaemon"],
+    deps = [
+        "//packages/envoy/requestproof",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+    ],
+)

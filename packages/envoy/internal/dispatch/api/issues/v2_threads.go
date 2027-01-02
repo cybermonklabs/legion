@@ -1,6 +1,7 @@
 package issues
 
 import (
+	wirelegion "github.com/sjawhar/envoy/dispatchwire/legion"
 	"context"
 	"fmt"
 	"net/http"
@@ -27,18 +28,9 @@ var (
 
 var v2HandoffList = routing.ListBounds{}
 
-type issueHandoffsV2Query struct {
-	core.PageQuery `dispatch:"private"`
-	Phase          string            `query:"phase"`
-	Include        []string          `query:"include,comma" enum:"body" renders:"body"`
-	Sort           routing.QuerySort `query:"sort" enum:"created_at,version" default:"-created_at"`
-}
+type issueHandoffsV2Query = wirelegion.IssueHandoffsV2Query[routing.QuerySort]
 
-type handoffV2 struct {
-	model.HandoffSummary
-	Body       *string                             `json:"body,omitempty"`
-	FieldTrees map[string]displaymodel.DisplayTree `json:"field_trees,omitempty"`
-}
+type handoffV2 wirelegion.HandoffV2[model.Actor, displaymodel.DisplayTree]
 
 type CreateHandoffV2Input struct {
 	Actor       *model.Actor `json:"actor"`

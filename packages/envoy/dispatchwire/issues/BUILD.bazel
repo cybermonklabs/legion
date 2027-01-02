@@ -3,10 +3,17 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "issues",
     srcs = [
+        "artifact_lookup.go",
         "delivery_rank.go",
+        "document_lookup.go",
+        "issue_read.go",
         "patch.go",
         "state.go",
     ],
     importpath = "github.com/sjawhar/envoy/dispatchwire/issues",
     visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/legion",
+    ],
 )

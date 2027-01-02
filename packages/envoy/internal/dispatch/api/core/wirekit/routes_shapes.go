@@ -6,7 +6,10 @@
 // structs: it reads each key with `r.URL.Query().Get` or `.Has`, which differ on an absent key.
 package wirekit
 
-import "github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/dispatchwire"
+)
 
 type RouteShape struct {
 	Status             int
@@ -28,9 +31,7 @@ type RouteShape struct {
 	TaggedAtV1         string
 }
 
-type AsOfQuery struct {
-	AsOf string `query:"as_of"`
-}
+type AsOfQuery = dispatchwire.AsOfQuery
 
 type EventListQuery struct {
 	After        int    `query:"after"`

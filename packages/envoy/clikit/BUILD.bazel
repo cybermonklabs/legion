@@ -33,6 +33,7 @@ go_test(
     srcs = [
         "color_linux_test.go",
         "completion_test.go",
+        "declaration_launcher_test.go",
         "output_test.go",
         "program_test.go",
         "removedcheck_test.go",
@@ -40,8 +41,8 @@ go_test(
         "settings_testhooks_test.go",
         "version_test.go",
     ],
+    embed = [":clikit"],
     deps = [
-        ":clikit",
         "@com_github_spf13_cobra//:cobra",
     ] + select({
         "@rules_go//go/platform:android": [

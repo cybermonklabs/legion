@@ -1,11 +1,11 @@
 package displaymodel
 
-import "github.com/sjawhar/envoy/internal/dispatch/model"
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
+)
 
-type ArtifactApprovalWithTree struct {
-	model.ArtifactApproval
-	ReasonTree DisplayTree `json:"reason_tree,omitempty"`
-}
+type ArtifactApprovalWithTree = wiredoc.ArtifactApprovalWithTree[model.Actor, model.AskApprovalDocument, DisplayTree]
 
 type ApprovalGateLine struct {
 	Step       string                    `json:"step,omitempty"`

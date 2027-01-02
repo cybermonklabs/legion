@@ -28,6 +28,7 @@ import (
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/cirecord"
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -548,7 +549,7 @@ func (r *workerTakeoverRig) stageOwedWork() pgx.Tx {
 	`).Scan(&nodeless); err != nil {
 		r.t.Fatalf("write a document with no node, as an older build does: %v", err)
 	}
-	r.appendEvent(tx, "TAKE-1", "artifact.created", model.ArtifactCreatedEventPayload{Artifact: model.Artifact{ID: nodeless}})
+	r.appendEvent(tx, "TAKE-1", "artifact.created", model.ArtifactCreatedEventPayload{Artifact: model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: nodeless}}})
 	seedDuePush(func(query string, args ...any) { r.exec(tx, query, args...) }, "TPUSH", r.pushDevice)
 	return tx
 }

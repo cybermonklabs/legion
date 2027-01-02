@@ -16,9 +16,7 @@ type TaskWaitClient interface {
 }
 
 func (c *HTTPClient) DeclareTaskWait(ctx context.Context, issue, id string, input report.TaskWaitDeclaration) (report.TaskWait, error) {
-	return c.writeTaskWait(ctx, issue, id, "", struct {
-		Wait report.TaskWaitDeclaration `json:"task_wait"`
-	}{input})
+	return c.writeTaskWait(ctx, issue, id, "", report.WorkflowWaitRequest{TaskWait: &input})
 }
 
 // DeclareTaskWaitBody sends the body of the wait with this ID as SubmitRunReportBody sends a report. The ID is the

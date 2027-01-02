@@ -12,9 +12,13 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/cipheroauth",
+        "//packages/envoy/dispatchwire/documents",
         "//packages/envoy/dispatchwire/events",
+        "//packages/envoy/dispatchwire/issues",
+        "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/posts",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/dispatchwire/search",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/text",

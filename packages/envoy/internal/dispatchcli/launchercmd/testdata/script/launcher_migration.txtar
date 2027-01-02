@@ -1,0 +1,20 @@
+dispatch-exit 2 start-task
+stderr 'dispatch task start'
+dispatch-exit 2 declare-wait --body '{}'
+stderr 'dispatch task wait'
+dispatch-exit 2 plan-register DSP-1/plan@v3
+stderr 'dispatch plan register REF@vN'
+dispatch-exit 2 request-close DSP-3 --reason done
+stderr 'dispatch issue close KEY --reason TEXT'
+dispatch-exit 2 task take --task build --issue DSP-2
+stderr 'dispatch task take TASK --issue KEY'
+env ENVOY_LAUNCHER_SOCKET=
+dispatch-exit 1 report --body '{}'
+stderr '^dispatch report: not in a managed session \(ENVOY_LAUNCHER_SOCKET is not set\)$'
+! stdout .
+env ENVOY_LAUNCHER_SOCKET=$TEST_SOCKET
+dispatch-exit 2 report --task build
+stderr 'Unknown flag --task'
+fixture-counts 0 0 0 0 0
+fixture-saved 0
+! exists operations.log

@@ -1,6 +1,7 @@
 package search
 
 import (
+	wiresearch "github.com/sjawhar/envoy/dispatchwire/search"
 	"net/http"
 	"slices"
 
@@ -16,9 +17,7 @@ var (
 	excludeIssueInvalidRefusal = apicode.Refusal{Condition: apicode.ExcludeIssueInvalid, Code: apicode.ExcludeIssueInput}
 )
 
-type relatedSearchV2Query struct {
-	Include []string `query:"include,comma" enum:"other_projects"`
-}
+type relatedSearchV2Query = wiresearch.RelatedQuery
 
 func (s *Server) postRelatedSearchV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireProjectV2(w, r, r.PathValue("key")) {
