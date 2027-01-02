@@ -108,6 +108,7 @@ This package has no `AGENTS.md`.
 
 - A session's outages (`src/host/session-outage.ts`): one memory of who told that no messages arrive, for each session of a program and for both paths.
   A silence is told by the path controller, by the library's heartbeat or by the library's mail.
+  The library counts a message that waits for the agent behind a long tool call as silent mail, so the host tells no silent mail while the harness has one (`isHanded`), and tells it after the last of them where it still stands.
   The agent reads one line when the first of them tells it, and that messages arrive again once each has told its end: a heartbeat can be answered while the session's mail still stands still.
   The session's record names an outage before its line shows, and the end after that shows, so a program that resumes the session tells an end that is still owed: for the session's own mail, and for a role once it holds that role again.
   The line of an end carries the id of its outage, and a program that resumes the session first looks in the conversation for the ends that the record still owes, so a kill between the line and its save repeats nothing.

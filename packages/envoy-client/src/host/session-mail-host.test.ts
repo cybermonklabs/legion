@@ -793,6 +793,49 @@ describe("what the agent reads on native", () => {
     ]);
   });
 
+  test.each([
+    { waits: "a message", items: [message("m-1", "first")], isOver: true },
+    { waits: "a line about lost messages", items: [gap()], isOver: true },
+    {
+      waits: "the last of two messages",
+      items: [message("m-1", "first"), message("m-2", "second")],
+      isOver: false,
+    },
+  ])(
+    "while $waits waits for the agent no silence is told, and it is over after that: $isOver",
+    async ({ items, isOver }) => {
+      const world = new World();
+      world.isBusy = true;
+      const process = await world.start();
+      const { host } = process.mail;
+      if (isOver) process.onAnswer = () => host.tellSession({ kind: "mail-answers" });
+      const keys = items.map((item) => process.give(item));
+      await world.pass(2 * MINUTE);
+      host.tellSession({ kind: "mail-silent", since: T0 });
+      await world.becomeFree();
+      expect(keys.map((key) => process.answerTo(key))).toEqual(items.map(() => "handled"));
+      expect(world.read.slice(items.length)).toEqual(
+        isOver
+          ? []
+          : [`Messages may not have reached this session since ${NOON}. It tries again by itself.`]
+      );
+      expect(world.read.length).toBeGreaterThanOrEqual(items.length);
+    }
+  );
+
+  test("a silence is told while a person's message waits for Dispatch", async () => {
+    const world = new World();
+    world.accept = noWord;
+    const process = await world.start();
+    process.give(personsMessage("m-1", "look"));
+    await world.settle();
+    process.mail.host.tellSession({ kind: "mail-silent", since: T0 });
+    await world.settle();
+    expect(world.read).toEqual([
+      `Messages may not have reached this session since ${NOON}. It tries again by itself.`,
+    ]);
+  });
+
   test("messages arrive again when the session's mail moves, and not when only the connection is back", async () => {
     const world = new World();
     const {
