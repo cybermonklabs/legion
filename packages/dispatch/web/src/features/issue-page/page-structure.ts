@@ -1,5 +1,12 @@
 import { pageQuietText } from "../../theme/shell-classes";
 
+export {
+  AUTHOR_TEXT_ATTRIBUTE,
+  authorText,
+  PAGE_CHROME_ATTRIBUTE,
+  pageChrome,
+} from "./page-marks";
+
 export function freeze<T>(value: T): T {
   for (const held of Object.values(value as Record<string, unknown>)) {
     if (typeof held === "object" && held !== null) {
@@ -8,18 +15,6 @@ export function freeze<T>(value: T): T {
   }
   return Object.freeze(value);
 }
-
-export const PAGE_CHROME_ATTRIBUTE = "data-page-chrome";
-
-export const AUTHOR_TEXT_ATTRIBUTE = "data-author-text";
-
-export const pageChrome: Readonly<Record<string, string>> = freeze({
-  [PAGE_CHROME_ATTRIBUTE]: "",
-});
-
-export const authorText: Readonly<Record<string, string>> = freeze({
-  [AUTHOR_TEXT_ATTRIBUTE]: "",
-});
 
 export const pressLine =
   "xl:any-pointer-coarse:flex xl:any-pointer-coarse:min-h-11 xl:any-pointer-coarse:items-center";

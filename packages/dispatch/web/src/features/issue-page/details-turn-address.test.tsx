@@ -2,12 +2,14 @@ import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import type { Actor, Comment, MessageRead } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { http } from "msw";
 import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { settle } from "../../__tests__/fake-clock";
 import { nextFrame } from "../../__tests__/frames";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { answerRequests } from "../../__tests__/network";
 import { statesOf } from "../../__tests__/registry-states";
 import { ApiError, api } from "../../api/client";
 import { AuthGate } from "../../app";
@@ -18,6 +20,7 @@ import { issueDetails } from "./issue-read-fixtures";
 import "./IssuePage";
 import "./NewIssueFrame";
 import "../margin/Margin";
+import { conversationPage } from "../conversation-tree/tree-fixtures";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { DETAILS_ATTRIBUTE } from "./details-attribute";
 import { KeepNewIssuePage } from "./new-page-parameter";
@@ -106,6 +109,7 @@ function Where(): ReactNode {
 
 function drawAt(at: string): { readonly landings: (id: string) => number } {
   const landed: Element[] = [];
+  answerRequests(http.get("/api/v2/issues/:key/tree", () => Response.json(conversationPage([]))));
   restores.push(
     ...stubReads(),
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),

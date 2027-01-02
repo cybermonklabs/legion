@@ -47,10 +47,10 @@ const shellHandlers: RequestHandler[] = [
     Response.json({ code: "ADMIN_REQUIRED", error: "Administrator required" }, { status: 403 })
   ),
   http.get("/api/v1/agents", () => Response.json([])),
-  http.get("/api/v1/agents/states", () =>
+  http.get("/api/v2/agents/states", () =>
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
   ),
-  http.get("/api/v1/agents/pods", () =>
+  http.get("/api/v2/agents/pods", () =>
     Response.json({ items: [], limit: 100, offset: 0, total: 0 })
   ),
   http.get("/api/v1/projects", () => Response.json([])),
@@ -63,7 +63,7 @@ const shellHandlers: RequestHandler[] = [
   ),
   http.get("/api/v1/credential-requests", () => Response.json({ pending: [] })),
   http.get("/api/v1/projects/:key/asks/waiting-count", () => Response.json({ count: 0 })),
-  http.get("/api/v1/me/asks/by-session", () => Response.json({ sessions: [] })),
+  http.get("/api/v2/me/asks/by-session", () => Response.json({ sessions: [] })),
   http.get("/api/v1/me/agents/state", () => Response.json({})),
   http.get("/api/v1/me/state", () => Response.json({})),
   http.get("/api/v2/issues/:key", ({ request, params }) => {

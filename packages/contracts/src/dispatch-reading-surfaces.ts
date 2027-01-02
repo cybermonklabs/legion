@@ -91,6 +91,9 @@ export type DispatchReadingSurface =
   | "issue-page-history-handoff-body"
   | "issue-page-history-handoff-data"
   | "issue-page-history-block"
+  | "timeline-task-name"
+  | "timeline-output-name"
+  | "timeline-child-title"
   | "document-page-title"
   | "agent-artifact-page-title"
   | "write-label";
@@ -487,6 +490,45 @@ export const DISPATCH_READING_SURFACES: readonly DispatchReadingSurfaceRow[] = [
     record: true,
     rendered: false,
     surface: "issue-page-history-block",
+  },
+  {
+    cannotCarry: {
+      forms: ["question-id"],
+      why: "The timeline reads no document's questions, so a `#id` in a task's name names nothing and is drawn as written.",
+    },
+    files: [
+      "packages/dispatch/web/src/features/issue-page/timeline/task-names.tsx",
+      "packages/dispatch/web/src/features/issue-page/timeline/TimelineRows.tsx",
+    ],
+    proof: {
+      file: "packages/dispatch/web/src/features/issue-page/timeline/Timeline.test.tsx",
+      test: "a task's name is the first sentence of its line as plain words, in its row and the words of the tasks that wait for it, with the whole line as its title",
+    },
+    reach:
+      '/issues/<ISSUE>/plan, the timeline at the top of Plan, and with the new issue page on, the Timeline: a task\'s name in its row, the task that its "waits for", "Waits for:", "Starts when" and "no date" lines name, and each task in a child issue\'s list of tasks',
+    reason: `The timeline names a task by the first sentence of the label its read sends (\`GET /api/v2/issues/{key}?include=timeline\`), the first line of the task's words, read through this projection for the issue that holds the task, and gives the whole projected line as the name's title; the lines of other tasks that name it, and a child issue's list of tasks, use the same name. ${PLAIN_WORDS_REASON}`,
+    record: true,
+    rendered: false,
+    surface: "timeline-task-name",
+  },
+  {
+    files: ["packages/dispatch/web/src/features/issue-page/timeline/TimelineRows.tsx"],
+    reach:
+      "/issues/<ISSUE>/plan, the timeline at the top of Plan, and with the new issue page on, the Timeline: a pull request's number and title, and a document's name, on its mark and in a row's links",
+    reason:
+      "A pull request is no record of this Dispatch: its title is the one line GitHub holds, which the timeline read sends as it is stored. A document is named by its name, a one-line field its writer fills in. Each is shown as the characters it is, as a title is.",
+    record: false,
+    rendered: false,
+    surface: "timeline-output-name",
+  },
+  {
+    files: ["packages/dispatch/web/src/features/issue-page/timeline/TimelineRows.tsx"],
+    reach:
+      "/issues/<ISSUE>/plan, the timeline at the top of Plan, and with the new issue page on, the Timeline: a child issue's row",
+    reason: `${NO_MARKUP_REASON} A child issue's row in the timeline is named by its title, which is that one line, as the title bar's is (\`issue-page-title\`).`,
+    record: false,
+    rendered: false,
+    surface: "timeline-child-title",
   },
   {
     files: [

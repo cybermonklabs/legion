@@ -39,7 +39,7 @@ import {
   putIssueState,
 } from "./api";
 import { clicksDelivered } from "./board-drag";
-import { lowestContrast } from "./contrast";
+import { contrastOf } from "./contrast";
 import { setDefaultFont } from "./default-font";
 import { connectedDot, documentEditor } from "./editor";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
@@ -1320,7 +1320,7 @@ test("a timed-out Stop hands focus to Delivery mode when the workspace turn ends
   );
   const answer = Promise.withResolvers<void>();
   const interrupts: unknown[] = [];
-  await page.route(`**/api/v1/agents/${first.id}/interrupts`, async (route) => {
+  await page.route(`**/api/v2/agents/${first.id}/interrupts`, async (route) => {
     if (route.request().method() !== "POST") return route.continue();
     interrupts.push(route.request().postDataJSON());
     await answer.promise;
@@ -2077,9 +2077,9 @@ test("the names of the open agents are readable in the column and in the sheet, 
         ["under the pointer", name],
       ] as const) {
         await pointed.hover();
-        const { least, read } = await lowestContrast(list, "a");
-        expect(read, `the names in ${place}`).toBe(1);
-        expect.soft(least, `${place}, ${colorScheme}, ${at}`).toBeGreaterThanOrEqual(4.5);
+        expect
+          .soft(await contrastOf(name), `${place}, ${colorScheme}, ${at}`)
+          .toBeGreaterThanOrEqual(4.5);
       }
     }
   };

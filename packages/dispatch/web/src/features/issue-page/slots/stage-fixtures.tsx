@@ -10,6 +10,7 @@ import { ReferenceNamesProvider } from "../../refs/reference-names";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { decisionsRead } from "../issue-read-fixtures";
 import { FollowingReaderActsProvider } from "../reader-acts";
+import { timelineRead } from "../timeline/timeline-fixture";
 
 const NO_NAVIGATION: Navigator = {
   createHref: (to) => (typeof to === "string" ? to : createPath(to)),
@@ -78,5 +79,7 @@ export function stubReads({ results = true } = {}): { mockRestore(): void }[] {
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getReferenceTargets").mockResolvedValue({ targets: [] }),
     spyOn(api, "listSteps").mockResolvedValue({ issue: KEY, tasks: [] }),
+    spyOn(api, "getIssueTimeline").mockResolvedValue(timelineRead()),
+    spyOn(api, "getIssueMilestones").mockResolvedValue([]),
   ];
 }

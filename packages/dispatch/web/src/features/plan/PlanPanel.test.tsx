@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
@@ -9,6 +9,8 @@ import type { Artifact, ArtifactBlock, IssueDetails, IssueSteps } from "../../ap
 import { issueDetails } from "../issue-page/issue-read-fixtures";
 import { EMPTY_STATE_LINES, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../issue-page/page-words";
 import { FollowingReaderActsProvider } from "../issue-page/reader-acts";
+import { timelineRead, timelineTask } from "../issue-page/timeline/timeline-fixture";
+import { TIMELINE_WORDS } from "../issue-page/timeline/timeline-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { useKeymapScope } from "../shell/keymap";
@@ -118,6 +120,10 @@ function renderPanel({
     targets: refs.map((ref) => ({ gone: false, kind: "block", name: TASK_WORDS[ref] ?? "", ref })),
   }));
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(runs);
+  const timeline = spyOn(api, "getIssueTimeline").mockResolvedValue(
+    timelineRead([timelineTask("t0"), timelineTask("t1")])
+  );
+  const milestones = spyOn(api, "getIssueMilestones").mockResolvedValue([]);
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -139,6 +145,8 @@ function renderPanel({
     getArtifactBlocks.mockRestore();
     names.mockRestore();
     listSteps.mockRestore();
+    timeline.mockRestore();
+    milestones.mockRestore();
   };
   return { getArtifactBlocks };
 }
@@ -155,22 +163,22 @@ function stepRows(): HTMLElement[] {
 test("a bare /plan draws the chart under one switch named Plan, and Tasks draws the steps after what they need, with nothing under either", async () => {
   const user = userEvent.setup();
   renderPanel();
-  const chart = await screen.findByRole("tree");
+  const chart = await screen.findByRole("region", { name: TIMELINE_WORDS.chart });
   expect(screen.getByRole("group", { name: PRESET_NAMES.plan })).toBeDefined();
   expect(pressed(PLAN_WORDS.chart)).toBe("true");
   expect(pressed(PLAN_WORDS.tasks)).toBe("false");
   await waitFor(() =>
     expect(
-      [...chart.querySelectorAll("[data-plan-bar-row]")].map((row) =>
-        row.getAttribute("data-node-id")
+      [...chart.querySelectorAll("[data-timeline-task]")].map((row) =>
+        row.getAttribute("data-timeline-task")
       )
-    ).toEqual(["plan-md#b-t0", "plan-md#b-t1", "old"])
+    ).toEqual(["t0", "t1"])
   );
   expect(document.querySelector("[data-plan-steps]")).toBeNull();
 
   await user.click(screen.getByRole("button", { name: PLAN_WORDS.tasks }));
   expect(pressed(PLAN_WORDS.tasks)).toBe("true");
-  expect(document.querySelector("[data-plan-chart]")).toBeNull();
+  expect(document.querySelector("[data-timeline]")).toBeNull();
   await waitFor(() =>
     expect(
       stepRows().map(
@@ -226,7 +234,7 @@ test("?q= that keeps no task says so in the chart and in the steps", async () =>
   const user = userEvent.setup();
   renderPanel({ path: "/issues/CORE-1/plan?q=NOTHING-HOLDS-THIS" });
   expect(await screen.findByText(EMPTY_STATE_LINES.no_match)).toBeDefined();
-  expect(document.querySelector("[data-plan-bar-row]")).toBeNull();
+  expect(document.querySelector("[data-timeline]")).toBeNull();
   await user.click(screen.getByRole("button", { name: PLAN_WORDS.tasks }));
   expect(screen.getByText(EMPTY_STATE_LINES.no_match)).toBeDefined();
   expect(stepRows()).toEqual([]);
@@ -237,10 +245,10 @@ test("?q= keeps the tasks that hold its words, at the places the whole plan give
   renderPanel({ path: "/issues/CORE-1/plan?q=panel" });
   await waitFor(() =>
     expect(
-      [...document.querySelectorAll("[data-plan-bar-row]")].map((row) =>
-        row.getAttribute("data-node-id")
+      [...document.querySelectorAll("[data-timeline-task]")].map((row) =>
+        row.getAttribute("data-timeline-task")
       )
-    ).toEqual(["plan-md#b-t1"])
+    ).toEqual(["t1"])
   );
   await user.click(screen.getByRole("button", { name: PLAN_WORDS.tasks }));
   expect(stepRows().map((row) => row.getAttribute("data-plan-task"))).toEqual(["t1"]);
@@ -262,20 +270,4 @@ test("a refused first read of the plan's blocks says so with Retry, and draws no
   await userEvent.setup().click(screen.getByRole("button", { name: "Retry" }));
   await waitFor(() => expect(pressed(PLAN_WORDS.chart)).toBe("true"));
   expect(screen.queryByText(STATE_LINES.plan_unreadable)).toBeNull();
-});
-
-test("Enter on a task's row of the chart opens the task in the plan document", async () => {
-  const user = userEvent.setup();
-  renderPanel();
-  const chart = await screen.findByRole("tree");
-  const row = await waitFor(() => {
-    const found = chart.querySelector<HTMLElement>('[data-node-id="plan-md#b-t1"]');
-    expect(found).not.toBeNull();
-    return found as HTMLElement;
-  });
-  act(() => row.focus());
-  await user.keyboard("{Enter}");
-  await waitFor(() =>
-    expect(screen.getByTestId("address").textContent).toBe("/issues/CORE-1/artifacts/plan-md#b-t1")
-  );
 });

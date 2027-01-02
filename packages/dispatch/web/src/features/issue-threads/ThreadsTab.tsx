@@ -55,11 +55,11 @@ import { ALL_GROUP_KEY } from "../inbox/grouping";
 import { HeadActsContext } from "../inbox/head-acts";
 import {
   InboxAskWrites,
-  inboxRowFacts,
   useAskWritesOut,
   useListSendHold,
   useOpenAskClosed,
-} from "../inbox/Inbox";
+} from "../inbox/InboxAskWrites";
+import { inboxRowFacts } from "../inbox/inbox-list-pane";
 import { type InboxListRow, rowDocumentAddress, rowId, rowLastActivityAt } from "../inbox/list-row";
 import { ROW_SNOOZE_SELECTOR } from "../inbox/SnoozeControl";
 import { type InboxSection, sectionOf } from "../inbox/sections";
@@ -67,7 +67,7 @@ import { isSnoozed } from "../inbox/snooze";
 import { ThreadPane } from "../inbox/ThreadPane";
 import { ThreadShortRow } from "../inbox/ThreadShortRow";
 import { landingTurnOf, TurnLanding } from "../inbox/turn-landing";
-import { stateForIssue } from "../issue/pins";
+import { conversationItemId, stateForIssue } from "../issue/pins";
 import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { buildIssuePath, THREADS_TAB } from "../refs/page-routes";
 import { isEditableTarget, type KeyBinding } from "../shell/keymap";
@@ -81,7 +81,7 @@ import { HandoffShortRow } from "./HandoffShortRow";
 import { handoffRowId, handoffTitle, type ThreadsRow, threadsRowId } from "./handoff-rows";
 import { useHeldThread } from "./held-thread";
 import type { IssueOfThreads, IssuePriorities } from "./issue-thread-rows";
-import { ConversationPin, NewThreadPane, useThreadActions } from "./ThreadActions";
+import { NewThreadPane, usePin, useThreadActions } from "./ThreadActions";
 import { ThreadsControls } from "./ThreadsControls";
 import { threadsItemQuery } from "./threads-item-query";
 import { shownThreads, type ThreadsView, threadsSearch, threadsViewOf } from "./threads-view";
@@ -536,12 +536,13 @@ function ThreadsOfIssue({
   const openedRow = opened?.kind === "row" ? opened.row : undefined;
   const openedThread = openedRow === undefined ? undefined : inboxThreadRow(openedRow);
   const openedAsk = openedThread?.kind === "ask" ? openedThread.thread_id : undefined;
+  const [pinned, togglePin] = usePin(
+    issueKey,
+    openedAsk === undefined ? undefined : conversationItemId("ask", openedAsk)
+  );
   const headActs = useCallback(
-    (threadId: string, onMenuPress?: () => void) =>
-      threadId === openedAsk ? (
-        <ConversationPin id={threadId} issueKey={issueKey} kind="ask" onMenuPress={onMenuPress} />
-      ) : null,
-    [issueKey, openedAsk]
+    (threadId: string) => (threadId === openedAsk ? { pinned, toggle: togglePin } : null),
+    [openedAsk, pinned, togglePin]
   );
   const openedHandoff = opened?.kind === "handoff" ? opened.handoff : undefined;
   const [composing, setComposing] = useState(false);

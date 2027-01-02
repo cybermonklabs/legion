@@ -23,7 +23,7 @@ export function composerForm(page: Page): Locator {
   return composer(page).locator("[data-issue-composer]:visible");
 }
 
-function composerField(page: Page): Locator {
+export function composerField(page: Page): Locator {
   return composer(page).locator("textarea:visible");
 }
 

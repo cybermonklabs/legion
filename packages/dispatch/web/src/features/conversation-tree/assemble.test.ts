@@ -22,6 +22,7 @@ import type { ConversationNode } from "./conversation-wire";
 import { rowIdOf } from "./row-id";
 import { AGENT, answered, IDS, KEY, READER, sampleNodes, treeNode } from "./tree-fixtures";
 import { keepStanding } from "./tree-standing";
+import { crumbWords } from "./tree-zoom";
 
 const Q1 = rowIdOf("ask", IDS.q1);
 const ANSWER = answerRowId(Q1);
@@ -772,6 +773,23 @@ test("a first line longer than its room is cut at a word, with an ellipsis and n
 test("a first line with one short word before a long run without spaces keeps the start of that run", () => {
   const line = `更新 ${"数据库迁移完成以后所有的读取都会经过新的索引".repeat(6)}`;
   expect(firstLineIn(assembleTree([]), worded(line))).toBe(`${line.slice(0, 79)}…`);
+});
+
+test("a crumb whose first word ends past a quarter of its room keeps the start of the long run after it", () => {
+  const lines = [
+    `Deployment ${"数据库迁移完成以后所有的读取都会经过新的索引".repeat(4)}`,
+    `Deployment ${"😀".repeat(40)}`,
+    "Synchronize packages/dispatch/web/src/features/conversation-tree/views/assemble-and-render-conversation.ts",
+  ];
+  for (const text of lines) {
+    const nodes = sampleNodes().map((node) =>
+      node.id === IDS.post ? { ...node, text, text_tree: displayTree(text) } : node
+    );
+    const words = crumbWords(assembleTree(nodes), POST);
+    expect(words.endsWith("…")).toBe(true);
+    expect(text.startsWith(words.slice(0, -1))).toBe(true);
+    expect(words.length).toBeGreaterThanOrEqual(39);
+  }
 });
 
 test("the map's words are a root's first sentence to 80 characters and a sub entry's to 60; an answer with no words reads as the options it chose", () => {

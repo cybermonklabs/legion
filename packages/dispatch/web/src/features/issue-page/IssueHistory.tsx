@@ -271,6 +271,7 @@ export function IssueHistory({
         : undefined;
   if (pageFailure !== heldFailure) setHeldFailure(pageFailure);
   const nextPageFailed = pageFailure !== undefined;
+  const moreReads = pressReads && !nextPageFailed;
   const readFailed = log.isError || nextPageFailed;
   const stopped = (nextPageFailed && !log.isFetchingNextPage) || (log.isError && !log.isFetching);
   const firstFill = end === undefined && !asked && short && !stopped;
@@ -621,15 +622,14 @@ export function IssueHistory({
               const control = event.currentTarget;
               if (document.activeElement === control && pressed.held()?.control !== control) {
                 pressed.start(
-                  { before: heldParts(), control, kind: "more", reads: pressReads },
+                  { before: heldParts(), control, kind: "more", reads: moreReads },
                   (node) => control.contains(node)
                 );
               }
               keepEntryBeside("under");
-              if (pressReads) {
-                setAsked(true);
-                readOlderPage();
-              } else {
+              setAsked(moreReads);
+              if (moreReads) readOlderPage();
+              else {
                 setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
               }
             }}

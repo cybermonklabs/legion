@@ -10,15 +10,14 @@ import {
   useRef,
   useState,
 } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 
 import { roleDocument } from "../../api/issue-cache";
-import { issueStepsQuery } from "../../api/queries";
+import { issueMilestonesQuery, issueStepsQuery } from "../../api/queries";
 import type { IssueDetails, IssueSteps, ReferenceTarget } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { estimateWords } from "../../lib/estimate";
-import { planOrder } from "../../lib/plan-order";
 import { pageHairBorder, textMutedOnCanvas } from "../../theme/classes";
 import { pageMutedText, pressClearance } from "../../theme/shell-classes";
 import { PageButton } from "../issue-page/PageButton";
@@ -31,16 +30,9 @@ import {
   STATE_LINES,
 } from "../issue-page/page-words";
 import { landOnRow } from "../issue-page/plan-filter/chart-landing";
-import { GanttChart, type GanttChartProps } from "../issue-page/plan-filter/GanttChart";
-import { useMinute } from "../issue-page/plan-filter/gantt-clock";
-import {
-  DEFAULT_TASK,
-  type PlanTaskReads,
-  planTaskRows,
-} from "../issue-page/plan-filter/gantt-rows";
-import { type GanttEntry, type GanttRow, planChart } from "../issue-page/plan-filter/plan-order";
 import { useFollowingReaderActs } from "../issue-page/reader-acts";
 import { blockNodeId } from "../issue-page/statement-rules";
+import { Timeline } from "../issue-page/timeline/Timeline";
 import { buildIssuePath } from "../refs/page-routes";
 import { parseNodeReference, referenceHref } from "../refs/routes";
 import { StepReadNotice, TaskSection } from "../steps/StepsTab";
@@ -53,8 +45,9 @@ import { type PlanTask, planTaskKey, taskNeeds } from "./plan-tasks";
 import { useRunsFold } from "./runs-fold";
 
 type Targets = ReadonlyMap<string, ReferenceTarget>;
-type ChartNode = PlanTaskReads["tasks"][number];
 type PlanView = "chart" | "steps";
+
+const DEFAULT_TASK = "default";
 
 const TASK_BLOCK = /^dispatch:\/\/([^/]+)\/artifact\/([^/#@]+)(?:@[^#]*)?#b-(.+)$/;
 
@@ -73,18 +66,9 @@ function useTaskWords(task: PlanTask, targets: Targets): string {
   return task.words ?? (target === undefined ? "" : (words ?? ""));
 }
 
-function TaskWords({
-  inChart,
-  task,
-  targets,
-}: {
-  inChart: boolean;
-  task: PlanTask;
-  targets: Targets;
-}): ReactNode {
+function TaskWords({ task, targets }: { task: PlanTask; targets: Targets }): ReactNode {
   const words = useTaskWords(task, targets);
   const href = taskHref(task);
-  if (inChart) return <span {...authorText}>{words}</span>;
   return href === undefined ? (
     <span className="min-w-0 break-words" data-node-words="" {...authorText}>
       {words}
@@ -101,15 +85,7 @@ function TaskWords({
   );
 }
 
-function TaskLink({
-  inChart,
-  task,
-  targets,
-}: {
-  inChart: boolean;
-  task: PlanTask;
-  targets: Targets;
-}): ReactNode {
+function TaskLink({ task, targets }: { task: PlanTask; targets: Targets }): ReactNode {
   const words = useTaskWords(task, targets);
   const href = taskHref(task);
   return href === undefined ? (
@@ -119,7 +95,6 @@ function TaskLink({
   ) : (
     <Link
       className={`dispatch-inline-link min-w-0 break-words underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
-      {...(inChart ? { tabIndex: -1 } : {})}
       to={href}
       {...authorText}
     >
@@ -129,11 +104,9 @@ function TaskLink({
 }
 
 function CycleLine({
-  inChart,
   tasks,
   targets,
 }: {
-  inChart: boolean;
   tasks: readonly PlanTask[];
   targets: Targets;
 }): ReactNode {
@@ -144,7 +117,7 @@ function CycleLine({
     >
       <span {...pageChrome}>{PLAN_WORDS.cycle}</span>
       {tasks.map((task) => (
-        <TaskLink inChart={inChart} key={planTaskKey(task)} task={task} targets={targets} />
+        <TaskLink key={planTaskKey(task)} task={task} targets={targets} />
       ))}
     </p>
   );
@@ -201,11 +174,9 @@ function TaskFacts({
 }
 
 function Serve({
-  inChart,
   reference,
   target,
 }: {
-  inChart: boolean;
   reference: string;
   target: ReferenceTarget | undefined;
 }): ReactNode {
@@ -221,7 +192,6 @@ function Serve({
     <span className={`relative ${SERVE_LOOK}`} data-plan-serve="">
       <Link
         className="dispatch-inline-link after:absolute after:-inset-px after:content-['']"
-        {...(inChart ? { tabIndex: -1 } : {})}
         to={href}
         {...authorText}
       >
@@ -231,15 +201,7 @@ function Serve({
   );
 }
 
-function TaskServes({
-  inChart,
-  task,
-  targets,
-}: {
-  inChart: boolean;
-  task: PlanTask;
-  targets: Targets;
-}): ReactNode {
+function TaskServes({ task, targets }: { task: PlanTask; targets: Targets }): ReactNode {
   const seen = new Map<string, number>();
   return task.serves
     .filter((reference) => !isRequirementNodeAddress(reference))
@@ -248,7 +210,6 @@ function TaskServes({
       seen.set(reference, before + 1);
       return (
         <Serve
-          inChart={inChart}
           key={before === 0 ? reference : `${before} ${reference}`}
           reference={reference}
           target={targets.get(reference)}
@@ -335,23 +296,6 @@ function TaskRuns({
   );
 }
 
-function PlanGantt({
-  due,
-  entries,
-  ...chart
-}: Omit<GanttChartProps, "layout"> & {
-  readonly due: string | undefined;
-  readonly entries: readonly GanttEntry[];
-}): ReactNode {
-  const now = useMinute();
-  const { timeZone } = chart;
-  const layout = useMemo(
-    () => planChart(entries, { due, now, ticks: 12, timeZone }),
-    [due, entries, now, timeZone]
-  );
-  return <GanttChart {...chart} layout={layout} />;
-}
-
 function useRunsRead(issueKey: string, active: boolean): UseQueryResult<IssueSteps> {
   const runs = useQuery({ ...issueStepsQuery(issueKey), enabled: false, retry: false });
   useStepsCatchUp(issueKey, active, "once-if-unread");
@@ -378,7 +322,6 @@ export default function PlanPanel({
   const plan = roleDocument(issue, "plan");
   const steps = usePlanSteps(issue.key, plan, active);
   const runs = useRunsRead(issue.key, active);
-  const navigate = useNavigate();
   const acts = useFollowingReaderActs();
   const { hash, key: arrival, pathname, search, state } = useLocation();
   const addressed = new URLSearchParams(search).get("task") || undefined;
@@ -395,41 +338,20 @@ export default function PlanPanel({
     [slug]
   );
   const needsOf = useMemo(() => taskNeeds(all), [all]);
-  const ownByRow = useMemo(() => new Map(own.map((task) => [keyOf(task), task])), [keyOf, own]);
-  const nodes = useMemo(
+  const order = useMemo(
     () =>
-      own.map(
-        (task): ChartNode => ({
-          alsoUnder: [],
-          children: [],
-          chips: (needsOf.get(planTaskKey(task)) ?? []).map((needed) => ({
-            answered: false,
-            gone: false,
-            localNeedId: keyOf(needed),
-            ref: needed.reference,
-          })),
-          facts: [],
-          gaps: [],
-          held: 0,
-          id: keyOf(task),
-          question: false,
-          replaced: false,
-          text: task.words ?? targets.get(task.reference)?.name ?? "",
-          transcluded: false,
-          type: "plan_task",
-          waiting: false,
-        })
-      ),
-    [keyOf, needsOf, own, targets]
+      steps.entries
+        .flatMap((entry) => (entry.kind === "row" ? [entry.row] : entry.rows))
+        .flatMap((task) => (task.child === undefined ? [task.id] : [])),
+    [steps.entries]
   );
-  const chartEntries = useMemo(
+  const only = useMemo(
     () =>
-      planOrder(
-        planTaskRows({ blocks: blocks.data, issue, steps: runs.data, tasks: nodes })
-      ) as readonly GanttEntry[],
-    [blocks.data, issue, nodes, runs.data]
+      kept === undefined
+        ? undefined
+        : new Set(own.flatMap((task) => (kept.has(planTaskKey(task)) ? [task.id] : []))),
+    [kept, own]
   );
-  const timeZone = useMemo(() => new Intl.DateTimeFormat().resolvedOptions().timeZone, []);
 
   const ownIds = useMemo(() => new Set(own.map((task) => task.id)), [own]);
   const { cardRuns, otherTasks } = useMemo(
@@ -478,13 +400,7 @@ export default function PlanPanel({
     task === target && (addressed !== undefined || fromSteps) ? arrival : undefined;
 
   const keptTask = (task: PlanTask): boolean => kept === undefined || kept.has(planTaskKey(task));
-  const draws = (key: string): boolean => {
-    const task = ownByRow.get(key);
-    return task === undefined ? kept === undefined : keptTask(task);
-  };
-  const chartDraws = chartEntries.some((entry) =>
-    entry.kind === "row" ? draws(entry.row.key) : entry.rows.some((row) => draws(row.key))
-  );
+  const chartDraws = only === undefined || only.size > 0;
   const orderedTasks = steps.entries.flatMap((entry) =>
     entry.kind === "row" ? [entry.row] : entry.rows
   );
@@ -498,57 +414,17 @@ export default function PlanPanel({
 
   const blocksHeld = plan === undefined || blocks.data !== undefined;
   const waiting = !blocksHeld || steps.pending;
-  const hasRows = all.length > 0 || chartEntries.length > 0;
+  const hasTasks = all.length > 0 || legionRows.length > 0;
+  const milestones = useQuery({
+    ...issueMilestonesQuery(issue.key),
+    enabled: active && !waiting && !hasTasks,
+  });
+  const hasRows = hasTasks || (milestones.data?.length ?? 0) > 0;
+  const milestonesAnswered = hasTasks || milestones.data !== undefined || milestones.isError;
   const runsAnswered = runs.data !== undefined || runs.isError;
-  const empty = !waiting && !hasRows && runsAnswered;
+  const empty = !waiting && !hasRows && runsAnswered && milestonesAnswered;
   const runsAgain = runs.isFetching && runs.data !== undefined;
   const drawsViews = !waiting && hasRows;
-
-  const enterRow = (key: string): void => {
-    const task = ownByRow.get(key);
-    const href = task === undefined ? undefined : taskHref(task);
-    if (href !== undefined) navigate(href);
-  };
-  const rowMarks = (key: string): Readonly<Record<string, string>> => ({
-    "data-node-id": key,
-    "data-node-row": "",
-    ...(ownByRow.has(key) ? { "data-node-type": "plan_task" } : {}),
-  });
-  const chartPart: GanttChartProps["children"] = (part) => {
-    if (part.kind === "cycle") {
-      return (
-        <CycleLine
-          inChart
-          tasks={part.rows.flatMap((row) => ownByRow.get(row.key) ?? [])}
-          targets={targets}
-        />
-      );
-    }
-    const task = ownByRow.get(part.row.key);
-    switch (part.kind) {
-      case "facts":
-        return task === undefined ? (
-          <EstimateWords minutes={part.row.estimate} />
-        ) : (
-          <TaskFacts
-            keyOf={keyOf}
-            minutes={part.row.estimate}
-            needs={needsOf.get(planTaskKey(task)) ?? []}
-            targets={targets}
-          />
-        );
-      case "label":
-        return task === undefined ? (
-          <LegionLabel row={part.row} />
-        ) : (
-          <TaskWords inChart task={task} targets={targets} />
-        );
-      case "third":
-        return task === undefined ? null : <TaskServes inChart task={task} targets={targets} />;
-      default:
-        return part satisfies never;
-    }
-  };
 
   const noMatch = (
     <p className={`py-1 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
@@ -557,26 +433,17 @@ export default function PlanPanel({
   );
   const chartView = chartDraws ? (
     <>
-      <PlanGantt
-        draws={draws}
-        due={issue.due_date ?? undefined}
-        entries={chartEntries}
-        heading={PLAN_WORDS.steps}
+      <Timeline
         holdsEscape={false}
-        land={landing ? revealed : undefined}
-        onEnterRow={enterRow}
-        onFocusRow={() => {}}
-        onLand={(row, key) => {
-          setTaken(key);
+        issueKey={issue.key}
+        land={landing ? revealedTask?.id : undefined}
+        onLand={(row) => {
+          setTaken(revealed);
           landOnRow(row, landingHold, acts.current?.signal);
         }}
-        reveal={revealed}
-        rowMarks={rowMarks}
-        thirdHeading={PLAN_WORDS.serves}
-        timeZone={timeZone}
-      >
-        {chartPart}
-      </PlanGantt>
+        only={only}
+        order={order}
+      />
       {runsAgain ? (
         <LoadingLine className="mt-2 text-sm" {...pageChrome}>
           {ANSWER_LINES.steps_loading}
@@ -598,12 +465,7 @@ export default function PlanPanel({
           </p>
         )}
         {cycles.map((tasks) => (
-          <CycleLine
-            inChart={false}
-            key={tasks.map(planTaskKey).join(" ")}
-            tasks={tasks}
-            targets={targets}
-          />
+          <CycleLine key={tasks.map(planTaskKey).join(" ")} tasks={tasks} targets={targets} />
         ))}
         <ol className="flex min-w-0 flex-col gap-4" data-plan-steps="">
           {listed.map((task) => (
@@ -647,7 +509,7 @@ export default function PlanPanel({
       data-plan-body=""
     >
       {plan !== undefined && blocks.failed ? (
-        <div className="mb-2.5" data-plan-unreadable="plan">
+        <div className="mb-3" data-plan-unreadable="plan">
           <QueryError
             failure={blocks.errorUpdateCount}
             message={STATE_LINES.plan_unreadable}
@@ -692,7 +554,7 @@ export default function PlanPanel({
   );
 }
 
-function LegionLabel({ row }: { row: Pick<GanttRow, "key" | "label"> }): ReactNode {
+function LegionLabel({ row }: { row: { key: string; label: string } }): ReactNode {
   return row.key === DEFAULT_TASK ? (
     <span {...pageChrome}>{PLAN_WORDS.legion_run}</span>
   ) : (
@@ -735,7 +597,7 @@ function StepRow({
             {task.child}
           </Link>
         )}
-        <TaskWords inChart={false} task={task} targets={targets} />
+        <TaskWords task={task} targets={targets} />
       </p>
       <p
         className={`flex min-w-0 flex-wrap items-baseline gap-x-2 text-sm ${pageMutedText}`}
@@ -745,7 +607,7 @@ function StepRow({
       </p>
       {task.serves.length === 0 ? null : (
         <p className="flex min-w-0 flex-wrap gap-2">
-          <TaskServes inChart={false} task={task} targets={targets} />
+          <TaskServes task={task} targets={targets} />
         </p>
       )}
       {task.child === undefined ? (

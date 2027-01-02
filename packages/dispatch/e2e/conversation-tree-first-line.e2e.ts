@@ -72,3 +72,68 @@ test("tree-first-line at 1440 px: a Contents entry whose first line is longer th
     )
     .toHaveText(`${cited.key} ${SAID}`);
 });
+
+const ENDS = [
+  ["prod/us-east/rollout", "prod/us-west/rollout"],
+  ["prod/us-east/rollouts", "prod/us-west/rollouts"],
+  ["/productionreadiness", "/acceptancereadiness"],
+  ["数据库迁移完成以后所有的读取都会经过新的", "索引在下一次发布时删除而不影响任何查询也不"],
+] as const;
+
+// SLOW(>=2s): eight posts, two widths, a page load and a zoom for each post.
+test("tree-first-line-apart: two posts whose long names differ near the limit keep what tells them apart above the row that is zoomed, at 1280 and 390 px", async ({
+  page,
+}) => {
+  const key = (await createIssue({ project: PROJECT, title: "Names that look alike" })).key;
+  const pairs: { readonly end: string; readonly id: string }[][] = [];
+  for (const ends of ENDS) {
+    const pair: { readonly end: string; readonly id: string }[] = [];
+    for (const end of ends) {
+      const body = `Deployment checklist ${end}`;
+      const under = `dispatch://${key}`;
+      pair.push({ end, id: await send(`/api/v2/issues/${key}/comments`, { body, under }) });
+    }
+    pairs.push(pair);
+  }
+  const tree = page.getByTestId("tree-tab");
+  for (const size of [
+    { height: 900, width: 1280 },
+    { height: 844, width: 390 },
+  ]) {
+    await page.setViewportSize(size);
+    for (const pair of pairs) {
+      const drawn: string[] = [];
+      for (const { end, id } of pair) {
+        await page.goto(`/issues/${key}/conversation?conversation=tree`);
+        const row = tree.locator(`[data-tree-row="comment/${id}"]`);
+        await expect(row).toBeVisible();
+        await row.focus();
+        await page.keyboard.press(".");
+        await expect(tree.locator("[data-tree-row]")).toHaveCount(1);
+        const here = page
+          .getByRole("navigation", { name: "Where this zoom stands" })
+          .locator("[data-tree-crumb-here]");
+        await expect(here).toContainText("Deployment checklist");
+        const seen = await here.evaluate((crumb) => {
+          const range = document.createRange();
+          const words = document.createTreeWalker(crumb, NodeFilter.SHOW_TEXT).nextNode();
+          if (words === null) return "";
+          const edge = crumb.getBoundingClientRect().right;
+          const text = words.textContent ?? "";
+          let end = 0;
+          for (let at = 1; at <= text.length; at += 1) {
+            range.setStart(words, at - 1);
+            range.setEnd(words, at);
+            if (range.getBoundingClientRect().right <= edge + 0.5) end = at;
+          }
+          return text.slice(0, end);
+        });
+        expect
+          .soft(seen, `${size.width} px: the start of "${end}" is not drawn`)
+          .toContain(end.slice(0, 7));
+        drawn.push(seen);
+      }
+      expect.soft(drawn[0], `${size.width} px: both posts are drawn alike`).not.toBe(drawn[1]);
+    }
+  }
+});
