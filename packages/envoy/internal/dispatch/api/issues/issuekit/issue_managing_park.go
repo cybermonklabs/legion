@@ -57,7 +57,7 @@ func requireManagingParentPark(ctx context.Context, q core.Queryer, step core.Is
 	if err == nil {
 		switch {
 		case reparented && !moved:
-			return childResumeRefusal(step, "The child's parent changed after the child moved to backlog.")
+			return childResumeRefusal(step, "The child's parent changed after the child was stopped.")
 		case role == personParkRole || (actorKind == "user" && moved):
 			return childResumeRefusal(step, "A person stopped this child.")
 		case role == controllerStatusRole:
@@ -72,12 +72,12 @@ func requireManagingParentPark(ctx context.Context, q core.Queryer, step core.Is
 				return childResumeRefusal(step, "The child's parent changed after the child moved to backlog.")
 			}
 			if actorID != session {
-				return childResumeRefusal(step, "Another session moved this child to backlog.")
+				return childResumeRefusal(step, "Another session stopped this child by moving it to backlog.")
 			}
 			return nil
 		}
 	}
-	return childResumeRefusal(step, "Dispatch cannot verify who moved this child to backlog.")
+	return childResumeRefusal(step, "Dispatch cannot verify who stopped this child.")
 }
 
 func childResumeRefusal(step core.IssueWriteStep, reason string) error {

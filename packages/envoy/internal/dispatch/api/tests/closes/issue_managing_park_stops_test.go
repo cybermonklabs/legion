@@ -595,7 +595,7 @@ func TestManagingArchitectCascadeParkKeepsItsProvenance(t *testing.T) {
 				includeChildren            bool
 			}{
 				{"same architect resumes its cascade", "in_progress", "", true},
-				{"another managing session cannot resume the notice", "backlog", "another session moved this child to backlog", true},
+				{"another managing session cannot resume the notice", "backlog", "another session stopped this child", true},
 				{"a later person stop supersedes the cascade", "in_progress", "ancestor stopped this child", true},
 				{"same architect parks a descendant that stayed active", "in_progress", "", false},
 			} {
@@ -621,7 +621,7 @@ func TestManagingArchitectCascadeParkKeepsItsProvenance(t *testing.T) {
 
 					writer := architect
 					switch scenario.refusal {
-					case "another session moved this child to backlog":
+					case "another session stopped this child":
 						rig.PublishRoles(t, root, testserver.ArchitectOf(successor))
 						writer = rig.ProvenSession(t, successor)
 					case "ancestor stopped this child":
@@ -712,9 +712,9 @@ func TestAnArchitectCannotMaskAnEarlierParkByAnotherWriter(t *testing.T) {
 			original := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 			const nextSession = "ses-architect-after-an-earlier-park"
 			for _, scenario := range []struct{ name, reason string }{
-				{"inherited park", "another session moved this child to backlog. the stop came from an ancestor"},
-				{"direct park", "another session moved this child to backlog"},
-				{"unknown actor", "cannot verify who moved this child"},
+				{"inherited park", "another session stopped this child by moving an ancestor to backlog"},
+				{"direct park", "another session stopped this child by moving it to backlog"},
+				{"unknown actor", "cannot verify who stopped this child"},
 			} {
 				t.Run(scenario.name, func(t *testing.T) {
 					root := rig.Issue(t, []string{"legion"}, "", "in_progress")

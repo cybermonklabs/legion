@@ -238,7 +238,7 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credent
 			return err
 		})
 		if err != nil {
-			s.logRequestFailure(r, err, "api: read whether a child at done runs again at a first step", "issue", issue)
+			s.logRequestFailure(r, err, "api: read whether a child at Legion's done phase runs again at a first step", "issue", issue)
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read whether %s runs again at a first step", issue))
 			return 0, nil, false
 		}

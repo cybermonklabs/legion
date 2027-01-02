@@ -65,7 +65,7 @@ func RestoreParkedTaskEndsAtBoot(ctx context.Context, pool *Pool) ([]ParkedTaskE
 		return nil, err
 	}
 	var restored []ParkedTaskEnd
-	err = TransactScoped(ctx, pool, "put back the task ends a rollback parked", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
+	err = TransactScoped(ctx, pool, "put back the task ends a rollback set aside", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		restored = nil
 		// The barrier holds legion.apply_fact. A read of pg_class under this statement's snapshot
 		// sees a drop that another boot committed while this one waited for that lock.

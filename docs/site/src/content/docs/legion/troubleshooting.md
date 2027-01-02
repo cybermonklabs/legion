@@ -758,8 +758,9 @@ which the list says:
   The daemon keeps the decision under the issue it was made on, so the architect it is owed to is
   the one of the tree that issue stands in now: a child handed over into a tree of its own, an
   orphaned child, a queued root adopted into a live tree, and a member of a closed tree or of a
-  tree out of the workflow that a release adopts (such a member with every issue of that tree
-  beneath it) each take what was decided on them with them. It is kept until the one start or catch-up that
+  tree whose root stays in `backlog` or `icebox` past its linger that a release adopts (such a
+  member with every issue of that tree beneath it) each take what was decided on them with them.
+  It is kept until the one start or catch-up that
   names it has told an architect of that tree — a catch-up at its publish, a start's task at the
   moment the turn that takes it starts — and one that reaches no architect hands it to a fresh
   catch-up of that tree's current architect (`outbox start finished without giving its claim the
@@ -1578,7 +1579,7 @@ From the managing architect's proven session, run `dispatch issue-update --issue
 The child stays open and its tasks stay in the plan.
 When the work meets the close requirements, request verified close with `close_root`.
 If the entire unfinished child is no longer needed, the current managing architect can request a reasoned cancellation in Dispatch once the child has no open children.
-A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to move the root to `backlog` or `icebox`.
+A root's architect that fails at its acceptance is started again the same way, with a `worker-died` notice on the root; where it fails at each start for a cause that stays, that notice asks whether to move the root to `backlog`.
 
 To cancel a task, remove it from the selected task-form plan's next version and call `register_plan` with that version and the removed task's ID and reason in `cancellations`.
 The new version can have no tasks, and the issue still owes its existing verification checks.
