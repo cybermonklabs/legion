@@ -32,8 +32,8 @@ func snoozeExec(t *testing.T, database *store.Store, statement string, args ...a
 	}
 }
 
-// seedSnoozedQuestions stores four questions. Bob has an unread part in the first one, and no part in the others. The
-// last one stands on a document of the project.
+// seedSnoozedQuestions stores four questions. Bob has an unread part in the first one, which they dismissed, and no part
+// in the others. The last one stands on a document of the project.
 func seedSnoozedQuestions(t *testing.T, database *store.Store) {
 	t.Helper()
 	snoozeExec(t, database, `insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice')`)
@@ -44,6 +44,7 @@ func seedSnoozedQuestions(t *testing.T, database *store.Store) {
 	snoozeExec(t, database, `insert into asks (id, artifact_id, author, question) values ($1, $2, '{"kind":"session","id":"s1"}', 'Whose?')`, snoozedOnPaper, snoozedPaper)
 	snoozeExec(t, database, `insert into comments (issue_key, ask_id, author, body) values ('CORE-1', $1, '{"kind":"user","id":"bob"}', 'Mine?')`, snoozedWithPart)
 	snoozeExec(t, database, `insert into comments (issue_key, ask_id, author, body) values ('CORE-1', $1, '{"kind":"session","id":"s1"}', 'Yours.')`, snoozedWithPart)
+	snoozeExec(t, database, `update user_threads set dismissed_at = '2030-02-03T04:05:06Z' where login = 'bob'`)
 }
 
 func bobsThreadRows(t *testing.T, database *store.Store) map[string]map[string]any {
@@ -71,8 +72,8 @@ func TestSnoozesMoveIntoThreads(t *testing.T) {
 		snoozeExec(t, database, `insert into user_ask_snooze (login, ask_id, snoozed_until) values ('bob', $1, $2::timestamptz)`, question, at)
 	}
 	before := bobsThreadRows(t, database)
-	if len(before) != 1 || before[snoozedWithPart]["unread"] != true {
-		t.Fatalf("before the migration bob's rows are %v, want one unread row on %s", before, snoozedWithPart)
+	if part := before[snoozedWithPart]; len(before) != 1 || part["unread"] != true || part["dismissed_at"] == nil {
+		t.Fatalf("before the migration bob's rows are %v, want one unread and dismissed row on %s", before, snoozedWithPart)
 	}
 
 	if err := storetest.MigrateThrough(t.Context(), database, snoozesInThreadsVersion); err != nil {

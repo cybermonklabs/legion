@@ -186,51 +186,71 @@ func TestUnsnooze(t *testing.T) {
 
 func TestTheEndOfASnoozeWaitsForAMentionAndLeavesItsPart(t *testing.T) {
 	t.Parallel()
-	database := openQuestions(t)
-	ctx := t.Context()
-	inProject(t, database, func(tx pgx.Tx, lock store.OwnerLock) error {
-		_, _, err := Snooze(ctx, tx, lock, "CORE", "carol", onIssue, store.IssueOwner("CORE-1"), firstSnooze)
-		return err
-	})
-	mention, err := database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = mention.Rollback(context.Background()) })
-	post := Enrolment{
-		Thread: "'" + onIssue + "'::uuid", Kind: "'ask'", IssueKey: "'CORE-1'", ArtifactID: "null::uuid",
-		At: "timestamptz '2031-01-01 00:00:00+00'", Write: "'c0000000-0000-4000-8000-000000000001'::uuid",
-	}
-	if _, err := mention.Exec(ctx, EnrolSQL("(values ('carol', 'CORE')) reached(login, project_key)", post)); err != nil {
-		t.Fatal(err)
-	}
-
-	type answer struct {
-		ended bool
-		err   error
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		var ended bool
-		err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			lock, err := store.HoldOwner(ctx, tx, store.ProjectOwner("CORE"))
-			if err == nil {
-				ended, err = Unsnooze(ctx, tx, lock, "CORE", "carol", onIssue)
+	const olderEnd = `delete from user_ask_snooze where login = $1 and ask_id = $2`
+	for name, end := range map[string]struct {
+		waiting string
+		run     func(context.Context, pgx.Tx, store.OwnerLock) (bool, error)
+	}{
+		"this build": {takeBackAlone, func(ctx context.Context, tx pgx.Tx, lock store.OwnerLock) (bool, error) {
+			return Unsnooze(ctx, tx, lock, "CORE", "carol", onIssue)
+		}},
+		"the build before": {olderEnd, func(ctx context.Context, tx pgx.Tx, _ store.OwnerLock) (bool, error) {
+			changed, err := tx.Exec(ctx, olderEnd, "carol", onIssue)
+			return changed.RowsAffected() > 0, err
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := openQuestions(t)
+			ctx := t.Context()
+			inProject(t, database, func(tx pgx.Tx, lock store.OwnerLock) error {
+				_, _, err := Snooze(ctx, tx, lock, "CORE", "carol", onIssue, store.IssueOwner("CORE-1"), firstSnooze)
+				return err
+			})
+			mention, err := database.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
 			}
-			return err
+			t.Cleanup(func() { _ = mention.Rollback(context.Background()) })
+			post := Enrolment{
+				Thread: "'" + onIssue + "'::uuid", Kind: "'ask'", IssueKey: "'CORE-1'", ArtifactID: "null::uuid",
+				At: "timestamptz '2031-01-01 00:00:00+00'", Write: "'c0000000-0000-4000-8000-000000000001'::uuid",
+			}
+			if _, err := mention.Exec(ctx, EnrolSQL("(values ('carol', 'CORE')) reached(login, project_key)", post)); err != nil {
+				t.Fatal(err)
+			}
+
+			type answer struct {
+				ended bool
+				err   error
+			}
+			answered := make(chan answer, 1)
+			go func() {
+				var ended bool
+				err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+					lock, err := store.HoldOwner(ctx, tx, store.ProjectOwner("CORE"))
+					if err == nil {
+						ended, err = end.run(ctx, tx, lock)
+					}
+					return err
+				})
+				answered <- answer{ended, err}
+			}()
+			storetest.WaitForStatementBehindBeforeAnswer(t, database, mention, end.waiting, "the end of the snooze", answered)
+			if err := mention.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if got := <-answered; got.err != nil || !got.ended {
+				t.Fatalf("the end of the snooze behind the mention answered %t, %v, want true", got.ended, got.err)
+			}
+			row := rowOf(t, database, "carol", onIssue)
+			if row == nil || row["snoozed_until"] != nil || row["unread"] != true || row["last_reply_id"] != "c0000000-0000-4000-8000-000000000001" {
+				t.Errorf("after the end of the snooze carol's row is %v, want the unread part of the mention and no snooze", row)
+			}
+			if apart := storetest.SnoozesApart(t, database); len(apart) != 0 {
+				t.Errorf("after the end of the snooze these snoozes differ: %v", apart)
+			}
 		})
-		answered <- answer{ended, err}
-	}()
-	storetest.WaitForStatementBehindBeforeAnswer(t, database, mention, takeBackAlone, "the end of the snooze", answered)
-	if err := mention.Commit(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := <-answered; got.err != nil || !got.ended {
-		t.Fatalf("the end of the snooze behind the mention answered %t, %v, want true", got.ended, got.err)
-	}
-	row := rowOf(t, database, "carol", onIssue)
-	if row == nil || row["snoozed_until"] != nil || row["unread"] != true || row["last_reply_id"] != "c0000000-0000-4000-8000-000000000001" {
-		t.Errorf("after the end of the snooze carol's row is %v, want the unread part of the mention and no snooze", row)
 	}
 }
 

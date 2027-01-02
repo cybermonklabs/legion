@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -178,6 +179,45 @@ func TestNoReadOfAgentMarksGoesThroughAListForEachAgent(t *testing.T) {
 	require("their agent for the public project", rig.agentOf(t, seenReader, countsPublicProject))
 	if len(planned) != 3 {
 		t.Errorf("three readers are answered by %d statements, want each by their own", len(planned))
+	}
+}
+
+func TestPinsAndSnoozesStandWithoutTheirEarlierPlaces(t *testing.T) {
+	t.Parallel()
+	rig := newSeenRig(t)
+	issue := rig.issue(t, countsPublicProject)
+	ask := rig.ask(t, "issues/"+issue, "Who lights it?", "alice")
+	for _, statement := range []string{
+		`drop function user_threads_snooze_states_old, user_ask_snooze_moves_to_threads cascade`,
+		`drop table user_ask_snooze`,
+		`alter table user_issue_state drop column dismissed cascade`,
+	} {
+		apitest.SeedExec(t, rig.database, "drop an earlier place of a mark", statement)
+	}
+	const until = "2126-01-07T00:00:00Z"
+	for _, write := range []struct {
+		method, path string
+		body         map[string]any
+		pins, asks   []string
+	}{
+		{http.MethodPut, "/api/v1/me/issues/" + issue + "/state", map[string]any{"dismissed": []string{"event:7"}}, []string{"event:7"}, nil},
+		{http.MethodPatch, "/api/v2/me/marks/issue/" + issue, map[string]any{"pinned": true}, []string{"event:7"}, nil},
+		{http.MethodPatch, "/api/v2/me/marks/issue/" + issue, map[string]any{"pinned_items": []string{"event:8"}}, []string{"event:8"}, nil},
+		{http.MethodPatch, "/api/v2/me/marks/ask/" + ask, map[string]any{"snoozed_until": until}, []string{"event:8"},
+			[]string{`{"kind":"ask","id":"` + ask + `","snoozed_until":"` + until + `"}`}},
+		{http.MethodPatch, "/api/v2/me/marks/ask/" + ask, map[string]any{"snoozed_until": nil}, []string{"event:8"}, nil},
+	} {
+		call := fmt.Sprint(write.method, " ", write.path, " ", write.body)
+		apitest.WantStatus(t, call, rig.send(t, write.method, write.path, write.body), http.StatusOK)
+		state := apitest.DecodeBody[map[string]model.UserIssueState](t, apitest.WantStatus(t, "GET /api/v1/me/state",
+			rig.send(t, http.MethodGet, "/api/v1/me/state", nil), http.StatusOK))
+		if pins := state[issue].Dismissed; !slices.Equal(pins, write.pins) {
+			t.Errorf("after %s the pins are %q, want %q", call, pins, write.pins)
+		}
+		asks, _ := marksListed(t, func(method, path string, body any) *httptest.ResponseRecorder { return rig.send(t, method, path, body) }, "kind=ask")
+		if !slices.Equal(asks, write.asks) {
+			t.Errorf("after %s the snoozes are %q, want %q", call, asks, write.asks)
+		}
 	}
 }
 
