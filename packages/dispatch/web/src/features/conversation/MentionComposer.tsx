@@ -40,11 +40,6 @@ import { beginNamedPress, registerNamedWrite } from "../../lib/browser-timings";
 import { TIMING_ACTION, TIMING_MARK } from "../../lib/timing-contract";
 import { usePressCapture } from "../../lib/usePressCapture";
 import { quoteAccentBorder, quoteBodyText } from "../../theme/classes";
-import {
-  calloutWarningBg,
-  calloutWarningBorder,
-  calloutWarningText,
-} from "../../theme/shell-classes";
 import { useReplySent } from "../ask-body/held-foot";
 import { INBOX_NOT_REFRESHED } from "../inbox/inbox-read-back";
 import { useInboxComposerHold, useSendFormRef } from "../inbox/send-form-landing";
@@ -132,6 +127,7 @@ import {
 import { composeRequest, sentRequestOf } from "./composer-request";
 import { resolveDeletedReply, resolveSubmitReason } from "./composer-send-reason";
 import { CONFLICT_READ_FAILED, EDIT_READ_FAILED, OFFER_REFUSAL } from "./composer-words";
+import { ComposerDiscardQuestion } from "./DiscardDraftPrompt";
 import { draftSource, useDraftPills } from "./draft-pills";
 import { type HeldSend, heldText } from "./held-sends";
 import { KeptDraftOffers } from "./KeptDraftOffers";
@@ -166,47 +162,6 @@ export function canSubmitComposer(
   pendingUploads: number
 ): boolean {
   return refusal === undefined && !isSaving && pendingUploads === 0;
-}
-
-export function DiscardDraftPrompt({
-  onDiscard,
-  onKeep,
-}: {
-  onDiscard: () => void;
-  onKeep: () => void;
-}): ReactNode {
-  return (
-    <div
-      className={`flex items-center gap-3 rounded-lg border p-2 text-sm ${calloutWarningBorder} ${calloutWarningBg} ${calloutWarningText}`}
-      role="alert"
-    >
-      <span>Discard draft?</span>
-      <Button onClick={onDiscard} variant="link-danger">
-        Discard
-      </Button>
-      <Button onClick={onKeep} variant="link">
-        Keep
-      </Button>
-    </div>
-  );
-}
-
-function ComposerDiscardQuestion({
-  confirming,
-  onDiscard,
-  onKeep,
-  palette,
-}: {
-  readonly confirming: boolean;
-  readonly onDiscard: () => void;
-  readonly onKeep: () => void;
-  readonly palette: keyof typeof TONES;
-}): ReactNode {
-  return confirming ? (
-    <PaletteScope name={palette === "page" ? "page" : null}>
-      <DiscardDraftPrompt onDiscard={onDiscard} onKeep={onKeep} />
-    </PaletteScope>
-  ) : null;
 }
 
 function ComposerSendHint({
