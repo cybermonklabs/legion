@@ -29,7 +29,9 @@ var directPostEventArms = map[string]string{
      and t.created_at >= since and t.created_at <= through`,
 }
 
-var entriesBeforeDirectPosts = map[string]RowSecurityTable{}
+var entriesBeforeDirectPosts = map[string]RowSecurityTable{
+	"comment_thread_follows": {Class: RowSecurityProject, Parents: from{commentOf("comment_id")}},
+}
 
 func keepEntryBeforeDirectPosts(name string, table RowSecurityTable) {
 	entriesBeforeDirectPosts[name] = table
