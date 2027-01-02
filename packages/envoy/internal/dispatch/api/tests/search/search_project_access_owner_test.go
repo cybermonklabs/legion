@@ -69,10 +69,8 @@ func TestPastTimeSearchAppliesTheConversationFilesOwnerRule(t *testing.T) {
 		values ('ask_part', $1, 'the spare key', md5($1), md5($1), $2, $3::vector, now(), array['b1'])`,
 		refs.ItemAsk.WindowOwnerKey(ask)+"#c1", identity, embed.Literal(apitest.QueryVector()))
 	apitest.SeedExec(t, database, "the vector of the project's issue", `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
-		values ('issue', $1, 'Home notes', md5($1), md5($1), $2, $3::vector, now())
-		on conflict (kind, id) do update set embedding = excluded.embedding, model = excluded.model,
-			embedded_hash = embeddings.content_hash, embedded_at = excluded.embedded_at`, home, identity, embed.Literal(apitest.QueryVector()))
+		update embeddings_with_vectors set embedding = $3::vector, model = $2, embedded_hash = content_hash, embedded_at = now()
+		where kind = 'issue' and id = $1`, home, identity, embed.Literal(apitest.QueryVector()))
 	seeded, err := database.Pool.Exec(ctx, `
 		insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, spec_artifact_id, spec_version, search)
 		select 'issue', i.key, i.project_key, e.id, e.seq, e.created_at, i.title, 'event', s.id,
