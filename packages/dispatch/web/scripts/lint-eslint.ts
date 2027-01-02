@@ -21,6 +21,17 @@ export function shareOf(files: readonly string[], index: number, total: number):
   return ordered.slice(cut(index), cut(index + 1));
 }
 
+type List = Record<string, Record<string, { count: number }>>;
+
+export function grownRules(before: List, after: List): string[] {
+  const countOf = (list: List, rule: string) =>
+    Object.values(list).reduce((sum, rules) => sum + (rules[rule]?.count ?? 0), 0);
+  const rules = new Set(Object.values(after).flatMap(Object.keys));
+  return [...rules]
+    .filter((rule) => countOf(after, rule) > countOf(before, rule))
+    .map((rule) => `${rule}: ${countOf(before, rule)} -> ${countOf(after, rule)}`);
+}
+
 function lint(files: readonly string[], options: readonly string[] = []): number {
   const { exitCode } = Bun.spawnSync(
     [
@@ -46,14 +57,21 @@ function lint(files: readonly string[], options: readonly string[] = []): number
 function writeSuppressions(files: readonly string[], all: readonly string[]): number {
   const path = join(ROOT, SUPPRESSIONS);
   const before = readFileSync(path, "utf8");
-  const kept = Object.entries(JSON.parse(before)).filter(
+  const listed: List = JSON.parse(before);
+  const kept = Object.entries(listed).filter(
     ([file]) => all.includes(file) && !files.includes(file)
   );
   writeFileSync(path, JSON.stringify(Object.fromEntries(kept)));
   const status = lint(files, ["--suppress-all"]);
-  const listed: unknown = JSON.parse(readFileSync(path, "utf8"));
-  writeFileSync(path, status === 0 ? `${JSON.stringify(listed, null, 2)}\n` : before);
-  return status;
+  const written: List = JSON.parse(readFileSync(path, "utf8"));
+  const grown = grownRules(listed, written);
+  const good = status === 0 && grown.length === 0;
+  writeFileSync(path, good ? `${JSON.stringify(written, null, 2)}\n` : before);
+  if (grown.length > 0) {
+    console.error(`${SUPPRESSIONS} only gets shorter, so it stays as it was. Repair what is new:`);
+    for (const rule of grown) console.error(`  ${rule}`);
+  }
+  return good ? 0 : status || 1;
 }
 
 function main(args: readonly string[]): number {
