@@ -1241,6 +1241,8 @@ function runAsController(words: string[]) {
       settings.map((each) => [each.replace(/=.*/s, ""), each.replace(/^[^=]*=/, "")])
     );
     if (env.LEGION_CONTROLLER !== "1" || !env.LEGION_BOOT_TOKEN_FILE) continue;
+    // The boot token is in the role's private directory, which only its own mount namespace shows.
+    env.LEGION_BOOT_TOKEN_FILE = `/proc/${pid}/root${env.LEGION_BOOT_TOKEN_FILE}`;
     const order = ["sh", "-c", 'exec legion controller "$@"', "sh", ...words];
     const { exitCode, stdout, stderr } = Bun.spawnSync(order, { env, stdin: "ignore" });
     process.stdout.write(stdout);

@@ -110,6 +110,11 @@ collect() {
       kind_k_within 120 -n legion exec "$pod" -- sh -c 'find /legion /home/legion /tmp -type f \( -path "*/mcp-logs-*" -o -path "*/claude/debug/*" -o -path "*/.claude/debug/*" -o -path "*/claude/projects/*" \) 2>/dev/null | tar -czf - -T - 2>/dev/null' >"$evidence/claude-${pod##*/}.tgz" 2>>"$evidence/claude-logs.err" || true
     done
   fi
+  # The launcher's record of each agent's turns, which says what an agent started anew was to be told.
+  for pod in $(kind_k_within 60 -n legion get pods -l legion.dev/project -o name); do
+    kind_k_within 120 -n legion exec "$pod" -- sh -c 'find /legion -type f -path "*journal*" -size -2048k 2>/dev/null | tar -czf - -T - 2>/dev/null' \
+      >"$evidence/journal-${pod##*/}.tgz" 2>/dev/null || true
+  done
   kind_k_within 60 -n kube-system logs deployment/coredns --tail=200 >"$evidence/dns.log" 2>&1 || true
   kind_broker_logs "$evidence/broker.log"
   if [ -s "$work/addresses.json" ]; then cp -r "$(jq -r .directory "$work/addresses.json")/logs" "$evidence/services" 2>/dev/null || true; fi
