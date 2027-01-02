@@ -2707,6 +2707,14 @@ export class DispatchClient {
     return { checks, issue: shown, verification_artifact_id };
   }
 
+  async issueCheckWords(issue: string): Promise<readonly CheckV2[]> {
+    return this.#everyRow<CheckV2>(
+      ["api", "v2", "issues", await this.#resolveIssue(issue), "checks"],
+      ({ block_id }) => block_id,
+      { results: "standing", comparisons: "none" }
+    );
+  }
+
   async recordDeploy(input: DeployInput): Promise<WithWriteRecipients<{ deploy: Deploy }>> {
     const { write_recipients, ...deploy } = await this.#write<WithWriteRecipients<Deploy>>(
       "POST",

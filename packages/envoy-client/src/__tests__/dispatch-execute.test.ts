@@ -74,7 +74,11 @@ import { followedAsk } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
 import { renderSessionAnswersList } from "../session-answers";
 import { ToolInputError } from "../tool-input-errors";
-import { type ChecksBody, checksPageBody } from "./dispatch-command-surface-responses";
+import {
+  type ChecksBody,
+  checksPageBody,
+  issueResultsBody,
+} from "./dispatch-command-surface-responses";
 import { fakeSearchResponse } from "./fake-search-response";
 import { executeDispatchTool as executeTool } from "./whoami-stand-in";
 
@@ -96,6 +100,18 @@ function response(body: unknown, status = 200): Response {
     status,
     headers: { "Content-Type": "application/json" },
   });
+}
+
+function answeringChecks(
+  fetchImpl: (url: RequestInfo | URL, init?: RequestInit) => Promise<Response>
+): (url: RequestInfo | URL, init?: RequestInit) => Promise<Response> {
+  return async (url, init) => {
+    const { pathname } = new URL(String(url));
+    if ((init?.method ?? "GET") !== "GET") return fetchImpl(url, init);
+    if (pathname.endsWith("/checks")) return response(checksPageBody(issueResultsBody()));
+    const issue = pathname.match(/^\/api\/v2\/issues\/([^/]+)$/)?.[1];
+    return issue === undefined ? fetchImpl(url, init) : response({ key: issue, parent: null });
+  };
 }
 
 function agentStates(...rows: readonly Partial<AgentStateRow>[]): Response {
@@ -11575,7 +11591,7 @@ describe("executeDispatchTool", () => {
         env: {},
         sessionId: "session-one",
         exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
+        fetchImpl: answeringChecks(fetchImpl) as typeof fetch,
       })
     ).rejects.toThrow(
       `CHECK_CONTENDED: ${refusal}; the check moved twice while this result was being written, and nothing was recorded: run the same dispatch result command again`
@@ -11629,7 +11645,7 @@ describe("executeDispatchTool", () => {
         env: {},
         sessionId: answer.session === "" ? "session-one" : answer.session,
         exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
+        fetchImpl: answeringChecks(fetchImpl) as typeof fetch,
       });
       expect(asked).toContain("POST /api/v2/issues/DSP-42/results");
       return result.text;

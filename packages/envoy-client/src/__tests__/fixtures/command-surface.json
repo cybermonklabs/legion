@@ -3549,6 +3549,26 @@
       },
       "requests": [
         {
+          "method": "GET",
+          "path": "/api/v2/issues/DSP-1/checks?comparisons=none&limit=200&offset=0&results=standing",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/DSP-1?exclude=artifacts",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        },
+        {
           "method": "POST",
           "path": "/api/v2/issues/DSP-1/results",
           "headers": {

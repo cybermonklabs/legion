@@ -173,6 +173,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
       receiptId: "00000000-0000-4000-8000-000000000003",
     }),
   issueResults: (client) => client.issueResults("DSP-1", undefined, AT),
+  issueCheckWords: (client) => client.issueCheckWords("DSP-1"),
   retractResult: (client) =>
     client.retractResult("result-1", { reason: "The run read a stale build.", actor }),
   recordDeploy: (client) =>

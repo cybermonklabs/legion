@@ -16,6 +16,7 @@ import {
   stringArg,
 } from "./context";
 import { dispatchAnswered, refusalWithCode } from "./failures";
+import { jointPass } from "./joint-result";
 import { withWriteRecipients } from "./results";
 import { specCheckResultCommand, specCheckResultsCommand } from "./spec-check-results";
 
@@ -62,16 +63,26 @@ export async function resultCommand(context: CommandContext): Promise<DispatchTo
     commit: stringArg(args, "commit"),
     ...defined("screenshots", optionalStringArray(args, "screenshots")),
   };
+  const joint =
+    carriedFrom === undefined &&
+    context.input.dryRun !== true &&
+    stringArg(args, "verdict") === "pass"
+      ? await jointPass(context, issue, target.check, target.commit)
+      : undefined;
+  const observed = [optionalString(args, "observed"), joint?.observed].filter(
+    (part) => part !== undefined
+  );
   const request =
     carriedFrom === undefined
       ? {
           kind: "fresh" as const,
           input: {
             ...target,
+            ...defined("check", joint?.check),
             verdict: stringArg(args, "verdict") as "pass" | "fail",
             ...defined("surface", optionalString(args, "surface")),
             ...defined("run", optionalString(args, "run")),
-            ...defined("observed", optionalString(args, "observed")),
+            ...defined("observed", observed.length === 0 ? undefined : observed.join("\n\n")),
             ...defined("negative_control", optionalString(args, "negative_control")),
             ...defined("failed", optionalNumber(args, "failed")),
             ...defined("skipped", optionalNumber(args, "skipped")),

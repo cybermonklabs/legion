@@ -59,6 +59,7 @@ import { forgetShownPictures } from "../dispatch-picture-tools";
 import { formatDispatchWarning } from "../dispatch-warning";
 import { type DeviceOf, envoyConfigPath, readEnvoyConfig } from "../envoy-config";
 import { shellQuote } from "../shell-quote";
+import { checksPageBody, issueResultsBody } from "./dispatch-command-surface-responses";
 import { asksWhoami, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 interface Recorded {
@@ -404,6 +405,9 @@ const server = Bun.serve({
     if (pathname === "/api/v1/issues/DSP-1/artifacts" && request.method === "GET") {
       requests.push({ method: request.method, path: pathname, body: undefined });
       return Response.json(issueArtifacts);
+    }
+    if (pathname === "/api/v2/issues/DSP-1/checks" && request.method === "GET") {
+      return Response.json(checksPageBody(issueResultsBody()));
     }
     const text = await request.text();
     const body = text === "" ? undefined : JSON.parse(text);
@@ -1579,12 +1583,14 @@ describe("the dispatch CLI", () => {
     expect({ code: dry.code, stderr: dry.stderr }).toEqual({ code: 0, stderr: unsent });
 
     expect(requests.map((request) => `${request.method} ${request.path}`)).toEqual([
+      "GET /api/v2/issues/DSP-1",
       "POST /api/v2/issues/DSP-1/results",
+      "GET /api/v2/issues/DSP-1",
       "POST /api/v2/issues/DSP-1/results",
       "POST /api/v2/issues/DSP-1/results/dry-run",
     ]);
     const { issue: _, ...fields } = RESULT_ARGS;
-    for (const request of requests) {
+    for (const request of requests.filter(({ method }) => method === "POST")) {
       expect(request.body, request.path).toMatchObject(fields);
       expect(request.body, request.path).not.toHaveProperty("role");
     }
