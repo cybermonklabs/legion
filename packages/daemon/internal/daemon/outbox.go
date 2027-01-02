@@ -2513,7 +2513,17 @@ func (r *outbox) assigneeMessage(ctx context.Context, row record.OutboxRow, payl
 		}
 		return nil
 	}
-	return fmt.Errorf("outbox row %d asks for an assignee message on %s that is no project upgrade question, and the daemon sends no other", row.ID, row.Issue)
+	// The daemon asks a person through a Dispatch ask: the issue's question waits on its accountable
+	// person, its assignee or else the project's default assignee.
+	client, ok := r.dispatch.(dispatch.IssueQuestionWriter)
+	if !ok {
+		return fmt.Errorf("the Dispatch client cannot open a question for the assignee of %s", row.Issue)
+	}
+	key := "legion-merge-read-upgrade-20261228153512-" + strings.ToLower(row.Issue)
+	if err := client.PostIssueQuestion(ctx, row.Issue, payload.Body, key); err != nil {
+		return fmt.Errorf("post the new-work upgrade question for %s: %w", row.Issue, err)
+	}
+	return nil
 }
 
 func messageKey(project string, row int64) string {

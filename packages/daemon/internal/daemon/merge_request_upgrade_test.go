@@ -61,42 +61,35 @@ func TestUnreadNewWorkRequestsReachTheAccountablePeopleAfterUpgrade(t *testing.T
 	runner.dispatch = dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
 	runMergeRequestUpgrade(t, st, runner)
 	for _, tc := range []struct{ person, issue string }{{assignee, assigned}, {"smoke", fallback}} {
-		var inbox struct {
+		var asks struct {
 			Items []struct {
-				Kind   string `json:"kind"`
-				Unread bool   `json:"unread"`
-				Thread string `json:"thread_id"`
-				Issue  struct {
+				ID       string `json:"id"`
+				Question string `json:"question"`
+				Issue    *struct {
 					Key string `json:"key"`
 				} `json:"issue"`
 			} `json:"items"`
 		}
-		readMergeUpgradeJSON(t, board, http.MethodGet, "/api/v2/me/threads?state=unread", nil, &inbox, tc.person)
+		testwait.WithinPolling(t, 3*time.Second, testwait.Poll, tc.person+" to have an open new-work upgrade question", func() bool {
+			readMergeUpgradeJSON(t, board, http.MethodGet, "/api/v2/asks?waiting_on=me&project=LEGION", nil, &asks, tc.person)
+			return len(asks.Items) > 0
+		})
 		var received []string
-		for _, row := range inbox.Items {
-			if row.Kind != "message" || !row.Unread {
+		for _, ask := range asks.Items {
+			if ask.Issue == nil || ask.Issue.Key != tc.issue {
+				t.Errorf("%s was asked an unexpected upgrade question: %+v", tc.person, ask)
 				continue
 			}
-			if row.Issue.Key != tc.issue {
-				t.Errorf("%s received an unexpected upgrade message on %s", tc.person, row.Issue.Key)
-				continue
-			}
-			received = append(received, row.Thread)
+			received = append(received, ask.Question)
 		}
-		if len(received) != 1 || received[0] == "" {
-			t.Errorf("%s has %d unread upgrade messages on %s, want one", tc.person, len(received), tc.issue)
+		if len(received) != 1 {
+			t.Errorf("%s has %d open upgrade questions on %s, want one", tc.person, len(received), tc.issue)
 			continue
 		}
-		var post struct {
-			Message struct {
-				Body string `json:"body"`
-			} `json:"message"`
-		}
-		readMergeUpgradeJSON(t, board, http.MethodGet, "/api/v1/issues/"+tc.issue+"/messages/"+received[0], nil, &post, tc.person)
-		body := strings.ToLower(post.Message.Body)
+		body := strings.ToLower(received[0])
 		if !strings.Contains(body, "original requester could not be identified") || !strings.Contains(body, "upgrade") ||
 			strings.Contains(body, "historical-person") || strings.Contains(body, "legacy private request") {
-			t.Errorf("the unread question on %s did not explain the missing requester without exposing the old request: %q", tc.issue, body)
+			t.Errorf("the question on %s did not explain the missing requester without exposing the old request: %q", tc.issue, body)
 		}
 	}
 	if topics := listener.attemptedTopics(); len(topics) != 0 {
