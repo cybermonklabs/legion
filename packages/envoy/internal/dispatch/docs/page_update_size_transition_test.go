@@ -152,7 +152,7 @@ func TestAPartThatLandsBesideAnotherMessageKeepsItsOwnGrowth(t *testing.T) {
 // A page that lost one frame goes on sending, so very many messages can wait for that frame. One
 // message's arrival, landing or refusal holds the document's lock, and must not cost more for the others.
 func TestALandingAndARefusalCostTheSameBesideManyWaitingMessages(t *testing.T) {
-	// Not parallel: testing.AllocsPerRun counts what the whole process allocates (runtime.MemStats),
+	// Not parallel: testing.AllocsPerRun counts what the whole process allocates (runtime.MemStats).
 	const few, many = 100, 1000
 	state := stateOfText(t, textOfBytes(strings.Repeat("a", 1_000_000)+"\n\n", pmdoc.MaxDocumentBytes-few/2))
 	first := copyPageDocument(t, state, 1130)

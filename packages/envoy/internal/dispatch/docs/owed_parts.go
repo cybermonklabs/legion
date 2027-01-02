@@ -201,7 +201,7 @@ func (r *roomRendering) framePart(origin any, view *crdt.ApplyView) (part crdt.F
 
 func (r *roomRendering) judgePart(view *crdt.ApplyView, message *waitingMessage) error {
 	ids := insertedIDsOf(view)
-	if ids.IsEmpty() {
+	if ids.IsEmpty() && r.messages.bound.none() {
 		return nil
 	}
 	r.messages.mu.Lock()
@@ -357,12 +357,12 @@ func (r *roomRendering) refusedBy(items []crdt.ID, message *waitingMessage) []*w
 	return refused
 }
 
-func (r *roomRendering) waitingRanges() [][]guardedRange {
+func (r *roomRendering) waitingEdits() []repeatedEdit {
 	r.messages.mu.Lock()
 	defer r.messages.mu.Unlock()
-	waiting := make([][]guardedRange, len(r.messages.waiting))
+	waiting := make([]repeatedEdit, len(r.messages.waiting))
 	for index, message := range r.messages.waiting {
-		waiting[index] = slices.Clone(message.ranges)
+		waiting[index] = repeatedEdit{ranges: slices.Clone(message.ranges), deletes: slices.Clone(message.deletes)}
 	}
 	return waiting
 }

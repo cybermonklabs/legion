@@ -647,7 +647,7 @@ func mergeGuardedParts(parts []guardedPart) (guardedPart, error) {
 			}
 			known := &merged.messages[at]
 			known.ranges = guardedRangesOf(idsForRanges(slices.Concat(known.ranges, message.ranges)))
-			known.owed = slices.Concat(known.owed, message.owed)
+			known.owed = guardedRangesOf(idsForRanges(slices.Concat(known.owed, message.owed)))
 		}
 	}
 	slices.SortFunc(merged.messages, func(a, b waitingMessage) int {
