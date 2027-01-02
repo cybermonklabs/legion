@@ -9,9 +9,9 @@
  			s.WriteHandlerError(w, r, refusal)
  			return
  		}
---- a/packages/envoy/internal/dispatch/api/core/server.go
-+++ b/packages/envoy/internal/dispatch/api/core/server.go
-@@ -1396,7 +1396,7 @@
+--- a/packages/envoy/internal/dispatch/api/core/acting_person.go
++++ b/packages/envoy/internal/dispatch/api/core/acting_person.go
+@@ -80,7 +80,7 @@
  	if !ok {
  		return model.Actor{}, ErrNoAdmittedCaller
  	}

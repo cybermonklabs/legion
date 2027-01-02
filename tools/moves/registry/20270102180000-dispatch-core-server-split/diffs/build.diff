@@ -1,0 +1,44 @@
+diff --git a/packages/envoy/internal/dispatch/api/core/BUILD.bazel b/packages/envoy/internal/dispatch/api/core/BUILD.bazel
+index 7f2c475c6a668f6c06450adf2e87825b1a8e18bb..f9256cd3b1cb5e65ee310094680f2412207fec7f 100644
+--- a/packages/envoy/internal/dispatch/api/core/BUILD.bazel
++++ b/packages/envoy/internal/dispatch/api/core/BUILD.bazel
+@@ -20,6 +20,7 @@ exports_files(
+ go_library(
+     name = "core",
+     srcs = [
++        "acting_person.go",
+         "actor_origins.go",
+         "agent_interrupts.go",
+         "agent_stream.go",
+@@ -56,6 +57,7 @@ go_library(
+         "bridge_shared_testhooks.go",
+         "broker_token.go",
+         "caller_header.go",
++        "caller_identity.go",
+         "check_in_clock_nohooks.go",
+         "check_in_clock_testhooks.go",
+         "check_ins.go",
+@@ -173,6 +175,7 @@ go_library(
+         "issue_status_rights.go",
+         "issue_visibility.go",
+         "item_blocks.go",
++        "json_bodies.go",
+         "kept_refusal_replay.go",
+         "label_input.go",
+         "later_read.go",
+@@ -181,6 +184,7 @@ go_library(
+         "legion_issue.go",
+         "legion_outage.go",
+         "legion_outage_close.go",
++        "limited_tokens.go",
+         "line_feeds.go",
+         "list_answers.go",
+         "list_page.go",
+@@ -193,6 +197,7 @@ go_library(
+         "live_subscriptions.go",
+         "maintenance.go",
+         "me_inbox.go",
++        "meaning_slots.go",
+         "members.go",
+         "merge_bot.go",
+         "merge_bot_first_readiness.go",

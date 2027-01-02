@@ -1363,7 +1363,7 @@ When `dispatch_token_file` holds one of the deployment's shared agent tokens
 (`DISPATCH_AGENT_TOKEN`), Dispatch matches the bearer against them (`MatchesSharedAgentToken`,
 `packages/envoy/internal/dispatch/auth/agent_token.go`) and reads no person, no service and no
 project from it. Whatever the bearer, the acting session is the one the request body names
-(`BearerSessionActor`, `packages/envoy/internal/dispatch/api/core/server.go`). Dispatch takes any other
+(`BearerSessionActor`, `packages/envoy/internal/dispatch/api/core/caller_identity.go`). Dispatch takes any other
 bearer as a service token or a personal token (`OptionalActor`, the same file), and every Claude
 Code pane's session then carries that token's service or owner as well. A personal token acts for its owner,
 so Dispatch refuses it the routes only the daemon writes (a step record, its rating, its
@@ -1372,7 +1372,7 @@ experiment and its commits, a plan, an issue's role holders) whatever session th
 them with its own traded token, never with the file's. Nor may a personal token name a session
 that now acts for another person: when a secrets-broker token proves a session, Dispatch records whose it is
 (`session_owners`), and a request that names one in its body's `actor`, its `session` parameter or,
-under the person scope, a follower or subscriber route's path is `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `server.go`). The owner's own
+under the person scope, a follower or subscriber route's path is `403 ACTOR_SESSION_MISMATCH` (`refuseSessionOfAnotherPerson`, `caller_identity.go`). The owner's own
 token names it from any machine. No personal token may name a Legion daemon's session, its owner's included.
 The shared token and a service token name no person, so this rule
 does not judge them. `dispatch whoami` in a Claude Code pane tells a shared

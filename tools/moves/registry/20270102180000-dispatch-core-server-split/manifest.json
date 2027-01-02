@@ -1,0 +1,59 @@
+{
+  "id": "20270102180000-dispatch-core-server-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/api/core/server.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/api/core/acting_person.go",
+    "packages/envoy/internal/dispatch/api/core/caller_identity.go",
+    "packages/envoy/internal/dispatch/api/core/json_bodies.go",
+    "packages/envoy/internal/dispatch/api/core/limited_tokens.go",
+    "packages/envoy/internal/dispatch/api/core/meaning_slots.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/api/core/server.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/api/core/server.go"
+  ],
+  "reads": [
+    "packages/envoy/internal/dispatch/api/core/server.go",
+    "packages/envoy/internal/dispatch/api/core/BUILD.bazel",
+    "docs/deployment.md",
+    "packages/envoy/scripts/approve/dispatch-without-approve-only-refusal.patch",
+    "scripts/e2e/docs/multi-repo-acceptance.md",
+    "scripts/e2e/docs/results-many-heads.md",
+    "scripts/e2e/testdata/issue-create-clients-mint-authority.patch",
+    "scripts/e2e/testdata/issue-create-clients-read-only.patch"
+  ],
+  "writes": [
+    "packages/envoy/internal/dispatch/api/core/server.go",
+    "packages/envoy/internal/dispatch/api/core/acting_person.go",
+    "packages/envoy/internal/dispatch/api/core/caller_identity.go",
+    "packages/envoy/internal/dispatch/api/core/json_bodies.go",
+    "packages/envoy/internal/dispatch/api/core/limited_tokens.go",
+    "packages/envoy/internal/dispatch/api/core/meaning_slots.go",
+    "packages/envoy/internal/dispatch/api/core/BUILD.bazel",
+    "docs/deployment.md",
+    "packages/envoy/scripts/approve/dispatch-without-approve-only-refusal.patch",
+    "scripts/e2e/docs/multi-repo-acceptance.md",
+    "scripts/e2e/docs/results-many-heads.md",
+    "scripts/e2e/testdata/issue-create-clients-mint-authority.patch",
+    "scripts/e2e/testdata/issue-create-clients-read-only.patch"
+  ],
+  "patches": ["diffs/build.diff", "diffs/references.diff"],
+  "patches_base": "aeb5d83dd1721d5bb48fe03e4f6d2ebb1a21d047"
+}
