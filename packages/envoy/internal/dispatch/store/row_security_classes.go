@@ -352,6 +352,7 @@ var RowSecurityClasses = RowSecurityList{
 	"doc_settlements_pending":              {Class: RowSecurityServer, Holds: "a document whose settlement is owed, and who last edited it", Requests: true},
 	"document_scope_questions":             {Class: RowSecurityServer, Holds: "a document, and the asks that its questions lead to", Surface: "content"},
 	"document_version_totals":              {Class: RowSecurityServer, Holds: "a document, and the hash of its text", Requests: true},
+	"document_words":                       {Class: RowSecurityServer, Holds: "the words of a document, and the number that document_search knows the document by"},
 	"dpop_proofs":                          {Class: RowSecurityServer, Holds: "a request's URL"},
 	"event_delivery_publications":          {Class: RowSecurityServer, Holds: "each published event of a person's words, with the times of its write and of its publication", Requests: true},
 	"event_delivery_queue":                 {Class: RowSecurityServer, Holds: "each event that waits for its publication, with the issue, the document or the project that owns it", Requests: true},

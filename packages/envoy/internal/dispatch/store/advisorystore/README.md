@@ -73,6 +73,8 @@ With `spec-terms` first, a version write under a spec root would take its root's
 One writer takes them the other way: a PATCH that reopens an issue under the parent-status rule.
 It first holds the owner lock of the same issue on the same key as a writer that takes them in the published order, so the two take turns there.
 
+`document-words` comes after `document-room`: the trigger of a removed version waits for it while the removal holds the document's room, and the step that stores a document's rows only tries it.
+
 `person-nodes-session` and then `person-nodes-person` come after `priority-members` and `command-bar-item`, which other deferred triggers take, because the deferred trigger that takes them, `person_nodes_settle`, runs behind every other deferred trigger of a commit.
 The triggers that tell it what a write changed are themselves deferred, and they only insert a note.
 No trigger asks for another lock after them, and PostgreSQL's own lock for the notifications of a commit comes last of all, held by a transaction that waits for nothing more.
@@ -114,6 +116,7 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `issue-rank`
 - `project-copies`
 - `document-room`
+- `document-words`
 - `spec-terms`
 - `priority-rank`
 - `slack-channels`

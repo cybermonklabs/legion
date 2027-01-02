@@ -1836,6 +1836,41 @@ A statement whose wait for a lock ends on another connection runs on that helper
 Send a statement's savepoint and `statement_timeout` in round trips before its batch, because pgx parses every new statement of a batch before it runs the first, and PostgreSQL takes a statement's locks as it parses it.
 End the savepoint of a failed statement with `store.RollbackAndRelease`, because in one batch PostgreSQL refuses the release before the rollback runs.
 
+## Document words
+
+`document_words` holds a row for each word of a document's newest version, with the places of the word there.
+A search that needs the places of a few words in thousands of documents can then read the rows of those words alone, where `document_search.search` gives it the whole word list of each document.
+No search reads the table yet.
+
+- The rows of a document share a number, `no`, which `document_search.words_no` names.
+  `document_search.words_version` names the version that the rows were made from.
+  They count only while `words_version` is the document's newest version, `number`.
+  So a save needs to change nothing: it moves `number`, and the rows are out of use until the background step has made them those of the new version.
+
+- A document keeps its number, and the step writes only the rows of the words whose places or weights changed (`StoreDocumentWords`).
+  The index is sorted by word and then by number, so a new row takes the room of an old one.
+  With a new number for each version, every new row would go to the end of its word, and the room of the old rows would stay empty.
+
+- The table is closed to requests, because a row does not say whose document it belongs to.
+
+- The step and the triggers find the rows of a version by its stored words (`versions.SearchOf`).
+  A row that they miss stays under the document's number, and a search finds the document by a word that it no longer has.
+  So where the stored words of a version change, the trigger `artifact_versions_changed_words` first deletes the rows by the old words.
+  A migration that makes the words of every stored version anew empties `document_words`, `words_no` and `words_version` first, in the same transaction, because the trigger would delete the rows one document at a time.
+  The first fill then starts again.
+
+- `StoreDocumentWords` and the function of the two triggers, `document_words_remove`, are the two writers.
+  Both hold the document's own advisory lock, `document-words`: the step tries it and stops where another transaction has it, and the trigger waits for it.
+  Without the lock, a step that is still open while the document is removed would leave rows that belong to no document.
+
+- The index `document_words_word` is not unique and holds `places`, because a search is fast only while it reads the index alone.
+  A row holds at most 64 places, and a word with more has several rows, so that an entry stays below the 2,704 bytes that a B-tree takes.
+  PostgreSQL reads the index alone only where the table was vacuumed since its last change, so the table is vacuumed after one row in a hundred was written or removed.
+
+- `words_no` and `words_version` have no index.
+  `words_version` changes with each version, and `words_no` with the first rows of a document.
+  An index would take each of these writes out of its page, and each would then write the document's whole word list into `document_search_vector` again.
+
 ## Event delivery state
 
 `event_delivery_state` owns `published_at`, `attempt_count`, `next_attempt_at`, `published_destinations`, `publish_error`, `refused_destinations`, `owed_keys` and `owed_seq`.
