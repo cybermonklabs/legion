@@ -21,7 +21,8 @@ export const TOPIC_CONTROLS: readonly Control[] = [
         "tell(isEnding ? state : heard(state, word), told, newRemovals(told, word.taken_off), word, sent)",
       ],
     ],
-    expects: /^removals: the host never hears that the service took/,
+    expects:
+      /^(?:removals: the host never hears that the service took|removals: a list calls a topic saved whose removal the host has not saved)/,
   },
   {
     name: "73 a heartbeat's removal counts while a list adds the topic",
@@ -44,8 +45,8 @@ export const TOPIC_CONTROLS: readonly Control[] = [
     edits: [
       [
         "follows.ts",
-        "    saved: new Map([...state.saved].filter(([topic, notice]) => isOwed(topic, notice))),\n",
-        "    saved: new Map([\n      ...[...state.saved].filter(([topic, notice]) => isOwed(topic, notice)),\n      ...removals.map(({ topic }) => [topic, removal.notice] as const),\n    ]),\n",
+        "      ...namedAgain.map(([topic, { notice }]) => [topic, notice] as const),\n",
+        "      ...namedAgain.map(([topic, { notice }]) => [topic, notice] as const),\n      ...removals.map(({ topic }) => [topic, removal.notice] as const),\n",
       ],
     ],
     expects: /^removals: a list calls a topic saved/,
@@ -122,11 +123,7 @@ export const TOPIC_CONTROLS: readonly Control[] = [
   {
     name: "81 the list is compared with the one from before the follows were gone",
     edits: [
-      [
-        "list-answer.ts",
-        "  if (lostList?.isGone) return lostList.cameBy === stay ? [] : undefined;\n",
-        "",
-      ],
+      ["list-answer.ts", "  if (lostList?.isGone && lostList.cameBy === stay) return [];\n", ""],
       [
         "session-news.ts",
         "(topic) => !news.followsGone && !removed.has(topic)",

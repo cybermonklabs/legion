@@ -28,14 +28,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveIssues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/github/githubtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -122,7 +124,6 @@ func NewDriveRigOn(t *testing.T, raw *store.Store, keys apitest.DriveKeys, sampl
 		EnvoyURL:              DriveListener(t, "["+strings.Join(sessions, ",")+"]", interests),
 		MergeWindowRepos:      windowRepos,
 		MergeWindowQueueCaps:  windowCaps,
-		DashboardAssets:       HoldingSourceMap(apitest.DriveSourceMap),
 		CiStamps:              StampedCIStamps{},
 	})
 	world.Rows = GetRowsOf(ServedRoutes(world.Rig.Served))
@@ -214,30 +215,10 @@ func (w *DriveWorld) checkMachineTokens(t *testing.T) {
 	}
 }
 
-func (w *DriveWorld) startPersonalPair(t *testing.T) {
-	t.Helper()
-	for _, statement := range []struct {
-		text string
-		args []any
-	}{
-		{`update agent_read_tokens set last_used_at = null where owner = $1`, []any{apitest.DrivePerson}},
-		{`update agent_tokens set last_used_at = now() + make_interval(secs => $2) where owner = $1`, []any{apitest.DrivePerson, apitest.RunLeft(t).Seconds()}},
-	} {
-		if _, err := w.Raw.Pool.Exec(context.Background(), statement.text, statement.args...); err != nil {
-			t.Fatalf("set the last use of %s's personal tokens (%s): %v", apitest.DrivePerson, statement.text, err)
-		}
-	}
-	w.Entries.Advance(identity.IdentityCacheTTL)
-}
-
 func (w *DriveWorld) expireLinkedAccount(t *testing.T) {
 	t.Helper()
 	apitest.LinkGitHubAccount(t, w.Raw, apitest.DrivePerson, apitest.DrivePrincipal, "replaced-access-token-not-a-secret", apitest.DriveRefreshToken)
-	expired, err := w.Raw.Pool.Exec(context.Background(), `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'
-		where issuer = $1 and subject = $2`, apitest.DrivePrincipal.Issuer, apitest.DrivePrincipal.Subject)
-	if err != nil || expired.RowsAffected() != 1 {
-		t.Fatalf("expire the access token of %s's linked GitHub account: %d rows (%v)", apitest.DrivePerson, expired.RowsAffected(), err)
-	}
+	githubtest.ExpireAccessToken(t, w.Raw.Pool, apitest.DrivePrincipal.Issuer, apitest.DrivePrincipal.Subject)
 }
 
 func (w *DriveWorld) As(t *testing.T, login, method, target string, body any, want int) *httptest.ResponseRecorder {
@@ -272,22 +253,22 @@ func IdOf(t *testing.T, what string, response *httptest.ResponseRecorder) string
 
 func (w *DriveWorld) SeedReportReads(t *testing.T) {
 	t.Helper()
-	issue := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+	issue := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.DriveProject, "title": "The drive reads an accepted step report", "force": true,
 	}, http.StatusCreated))
-	w.reportRead = seedStepReportForWorker(t, w.Rig, issue.Key, `{"summary":"The step report belongs to the machine login."}`, apitest.DriveSession,
+	w.reportRead = seedStepReportForWorker(t, w.Rig, issue.Key, `{"summary":"The step report belongs to the **machine** login."}`, apitest.DriveSession,
 		TourCaller{Token: w.Writer, Broker: w.Caller})
 	w.Values["reportIssue"], w.Values["reportRun"], w.Values["reportReceipt"] = issue.Key, w.reportRead.Run, w.reportRead.ID
 }
 
-func TaskReportReadRig(t *testing.T, broker *BrokerTokenRig, issue string) TaskWorkflowRig {
+func taskReportReadRig(t *testing.T, broker *BrokerTokenRig, issue string) TaskWorkflowRig {
 	t.Helper()
 	tour := &RouteTour{Handler: broker.Handler, BrokerTokens: broker.Broker}
 	return TaskWorkflowRig{RouteTour: tour, Issue: apitest.TourIssue{Key: issue},
 		Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue), nil).As}
 }
 
-func SeedTaskLaunchRead(t *testing.T, rig TaskWorkflowRig, worker TourCaller) (run, binding string) {
+func seedTaskLaunchRead(t *testing.T, rig TaskWorkflowRig, worker TourCaller) (run, binding string) {
 	t.Helper()
 	rig.SetPlan(t, map[string]any{"id": apitest.ReadProbeTask, "role": "implementer"})
 	team := uuid.NewString()
@@ -296,9 +277,9 @@ func SeedTaskLaunchRead(t *testing.T, rig TaskWorkflowRig, worker TourCaller) (r
 	return run, binding
 }
 
-func SeedTaskReportRead(t *testing.T, rig TaskWorkflowRig, worker TourCaller) report.Receipt {
+func seedTaskReportRead(t *testing.T, rig TaskWorkflowRig, worker TourCaller) report.Receipt {
 	t.Helper()
-	run, binding := SeedTaskLaunchRead(t, rig, worker)
+	run, binding := seedTaskLaunchRead(t, rig, worker)
 	facts := report.Facts{Summary: "Work for the read audits", Commit: apitest.TaskWorkflowHead, Body: `{"summary":"The task report belongs to the confirmed launch."}`}
 	receipt := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "seed a report for the confirmed launch",
 		rig.Submit(t, run, binding, worker, facts), http.StatusOK))
@@ -312,23 +293,23 @@ func SeedTaskReportRead(t *testing.T, rig TaskWorkflowRig, worker TourCaller) re
 
 func (w *DriveWorld) SeedWorkflowReads(t *testing.T) {
 	t.Helper()
-	created := w.As(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+	created := w.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.DriveProject, "title": "The drive reads a task workflow", "force": true,
 	}, http.StatusCreated)
 	issue := apitest.DecodeBody[apitest.TourIssue](t, created)
-	rig := TaskReportReadRig(t, w.Rig, issue.Key)
+	rig := taskReportReadRig(t, w.Rig, issue.Key)
 	worker := TourCaller{Token: apitest.DriveSession, Broker: w.Caller}
 	answer := apitest.LiveNamedToken(w.Caller.Jkt)
 	answer.Session, answer.Person, answer.Projects = apitest.DriveSession, apitest.DrivePerson, []string{apitest.DriveProject}
 	rig.BrokerSays(worker.Token, answer)
-	w.taskReportRead = SeedTaskReportRead(t, rig, worker)
+	w.taskReportRead = seedTaskReportRead(t, rig, worker)
 	w.Values["workflowIssue"], w.Values["workflowRun"], w.Values["workflowReceipt"] = issue.Key, w.taskReportRead.Run, w.taskReportRead.ID
 
-	live := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v1/issues", map[string]any{
+	live := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": apitest.DriveProject, "title": "The drive reads an eligible task launch", "force": true,
 	}, http.StatusCreated))
 	liveRig := TaskWorkflowRig{RouteTour: rig.RouteTour, Issue: live, Daemon: rig.Daemon}
-	liveRun, _ := SeedTaskLaunchRead(t, liveRig, worker)
+	liveRun, _ := seedTaskLaunchRead(t, liveRig, worker)
 	w.Values["liveLaunchIssue"], w.Values["liveLaunchRun"] = live.Key, liveRun
 }
 
@@ -382,27 +363,29 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	for _, key := range []string{project, related} {
 		w.As(t, alice, http.MethodPost, "/api/v1/projects", map[string]any{"key": key, "name": "The " + key + " project"}, http.StatusCreated)
 	}
-	w.As(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/default-repository", map[string]any{"repo": repo}, http.StatusOK)
-	w.As(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/default-assignee", map[string]any{"assignee": ada}, http.StatusOK)
-	w.As(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/architecture-sources/legion/arch", map[string]any{"branch": "main"}, http.StatusOK)
-	w.As(t, alice, http.MethodPost, "/api/v1/projects/"+project+"/architecture-sources/legion/arch/sync", nil, http.StatusOK)
+	w.As(t, alice, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_repository": repo}, http.StatusOK)
+	w.As(t, alice, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_assignee": ada}, http.StatusOK)
+	PutSource(t, w.Rig.Handler, project, "legion/arch", "main")
+	if synced := SyncSource(t, w.Rig.Handler, project, "legion/arch"); synced.LastError != nil {
+		t.Fatalf("seed the architecture of %s: %s, want no last_error", project, *synced.LastError)
+	}
 
 	daemon := httptest.NewServer(http.NotFoundHandler())
 	testcleanup.Add(t, daemon.Close)
 	w.As(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/legion/daemon", map[string]any{"state_url": daemon.URL}, http.StatusOK)
 
-	issue := apitest.DecodeBody[model.Issue](t, w.As(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
+	issue := apitest.DecodeBody[model.Issue](t, w.As(t, alice, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": "The drive reads every row", "spec": strings.Replace(apitest.DriveSpec, "#r1}", "#r1"+suffix+"}", 1),
 	}, http.StatusCreated))
 	w.Values["issue"] = issue.Key
 	w.Values["issueRef"] = url.QueryEscape("dispatch://" + issue.Key)
 	w.Values["spec"] = issue.PrimaryArtifactID
 	w.Values["specRef"] = url.QueryEscape("dispatch://" + issue.Key + "/spec")
-	w.As(t, alice, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"route": "session:" + session, "assignee": ada}, http.StatusOK)
-	w.As(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
+	w.As(t, alice, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"route": "session:" + session, "assignee": ada}, http.StatusOK)
+	w.As(t, alice, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": "A child the drive issue holds", "parent": issue.Key,
 	}, http.StatusCreated)
-	finished := apitest.DecodeBody[model.Issue](t, w.As(t, alice, http.MethodPost, "/api/v1/issues", map[string]any{
+	finished := apitest.DecodeBody[model.Issue](t, w.As(t, alice, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": "Finished work with a plan",
 	}, http.StatusCreated)).Key
 	daemonActor := apitest.DaemonSessionOf(project)
@@ -421,7 +404,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 		map[string]any{"body": `{"plan":"handed on"}`}, http.StatusCreated)
 	w.Values["handoff"] = IdOf(t, "handoff", handoff)
 	if published := apitest.PutRoleHoldersAs(t, w.Rig.Handler, issue.Key, map[string]any{
-		"holders": []apiMoveIssues.IssueRoleHolderForTest{{Role: "implementer", Session: session}}, "actor": daemonActor,
+		"holders": []apiissues.IssueRoleHolderForTest{{Role: "implementer", Session: session}}, "actor": daemonActor,
 	}); published.Code != http.StatusOK {
 		t.Fatalf("publish the drive issue's role holders: status=%d body=%s", published.Code, published.Body.String())
 	}
@@ -521,7 +504,7 @@ func (w *DriveWorld) SeedSample(t *testing.T, i int) {
 	w.Values["priority"] = apitest.CreateTestPriority(t, w.Rig.Handler, map[string]any{
 		"id": "drive-every-row" + suffix, "title": "Drive every row", "description": "Every read row is driven.", "owner": alice,
 	}, alice).ID
-	w.As(t, alice, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"advances": []string{w.Values["priority"]}}, http.StatusOK)
+	w.As(t, alice, http.MethodPatch, "/api/v2/issues/"+issue.Key, map[string]any{"advances": []string{w.Values["priority"]}}, http.StatusOK)
 
 	w.As(t, alice, http.MethodPut, "/api/v1/projects/"+project+"/spec-sources/"+apitest.DriveSpecRepo, map[string]any{"branch": "main"}, http.StatusOK)
 
@@ -613,14 +596,23 @@ func (w *DriveWorld) SeedWrites(t *testing.T) {
 		t.Fatalf("encode the writer's actor: %v", err)
 	}
 	var going string
-	if err := w.Raw.Pool.QueryRow(context.Background(), `
+	facts.Row(t, w.Raw.Pool, &going, `
 		insert into going_requests (author, project, words, created_at, ends_at)
 		values ($1::jsonb, '', 'what happened to the pod?', now() - interval '2 minutes', now() - interval '90 seconds')
 		returning id::text
-	`, author).Scan(&going); err != nil {
-		t.Fatalf("write a going run past its deadline: %v", err)
-	}
+	`, author)
 	w.Values["going"] = going
+	w.SeedAgentTask(t, apitest.DriveSession)
+	w.Values["taskSession"] = apitest.DriveSession
+}
+
+// SeedAgentTask gives a session a launch of a new issue's task, whose text it has not read.
+func (w *DriveWorld) SeedAgentTask(t *testing.T, session string) {
+	t.Helper()
+	issue := apitest.DecodeBody[apitest.TourIssue](t, w.As(t, "alice", http.MethodPost, "/api/v2/issues", map[string]any{
+		"project": apitest.DriveProject, "title": "A worker's task for " + session, "force": true,
+	}, http.StatusCreated))
+	SeedAgentTask(t, taskReportReadRig(t, w.Rig, issue.Key).RouteTour, issue, session)
 }
 
 func (w *DriveWorld) staleRoster(t *testing.T) {

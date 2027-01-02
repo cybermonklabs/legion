@@ -584,7 +584,7 @@ func TestTheRelaySendsAFollowedTopicTheDurablePathAlsoReads(t *testing.T) {
 		t.Fatalf("the fan-out recorded the message for %s, which it never sent it", relayed)
 	}
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrames(t, standIn.receive(t, 1), item)
 	rig.noneThroughMarker(t, standIn, relayed)
 }
@@ -634,7 +634,7 @@ func TestTheFanoutSkipsAMessageOnAFollowedTopicAsAnEchoOfTheSessionThatPublished
 		t.Fatalf("the fan-out logged %d echoes, want one naming %s:\n%s", len(echoes), sender, rig.harness.logs.String())
 	}
 
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrames(t, standIn.receive(t, 1), item)
 	rig.noneThroughMarker(t, standIn, other)
 }

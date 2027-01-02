@@ -20,7 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from dispatch_read import (DispatchRefused, DispatchUnanswered, NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION,
-                           SEARCH_USER_AGENT, _ProxyConnection)
+                           SEARCH_USER_AGENT, _ProxyConnection, read_bearer)
 from quality_output import (OutputRefused, PublicOutput, choice, commit as checked_commit, fields, message, phrase,
                             token as public_token)
 from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, jsonl_object_lines, read_set,
@@ -48,6 +48,9 @@ _PIPELINE = r"[a-f0-9]{8,64}"
 SEARCH_RECORD_STORE_TIMEOUT_S = 30.0
 MISSING_RECORD = ("an answered search has no search record 30 s after the last search; no file was written: run "
                   "this mode again, and keep the other mode's files while /healthz names the same commit")
+SEARCH_COVERAGE = "/api/v2/search-coverage"
+NOT_EVERY_PROJECT = ("Dispatch answers the search coverage only to a credential that sees every project, and this "
+                     "credential does not: give one that does")
 RECORDS_PAGE = 500
 _CLOCK_MARGIN = timedelta(minutes=1)
 
@@ -333,8 +336,6 @@ def _read_baseline(path, *, query_set=None):
 def check_search_query(qid, text, filters):
     if not qid:
         raise RunRefused("set: query id is empty")
-    if not isinstance(text, str) or not isinstance(filters, dict):
-        raise RunRefused(f"query {qid}: expected text and filters")
     unknown = filters.keys() - SEARCH_FILTERS.keys()
     if unknown:
         raise RunRefused(f"query {qid}: unknown filter {', '.join(sorted(unknown))}")
@@ -351,38 +352,11 @@ def check_search_query(qid, text, filters):
 
 
 def _run_input(path, *, half="all", set_issue=REFERENCE_SET_ISSUE):
-    if half not in HALF_CHOICES:
-        raise RunRefused("half: expected all or tuning")
-    data = Path(path).read_bytes()
-    rows = iter(_gzip_rows(io.BytesIO(data), "set"))
-    meta = next(rows, (0, {}))[1].get("meta")
-    version = meta.get("version") if isinstance(meta, dict) else None
-    if type(version) is not int or version < 1:
-        raise RunRefused("set header: expected a positive integer meta.version")
-    canonical = any(name in meta for name in ("judge_model", "judge_prompt", "grades", "held_out_rule", "class_rule",
-                                             "frozen_at", "based_on"))
-    if not canonical:
-        rows = list(rows)
-        canonical = any(any(name in row for name in ("held_out", "part", "class", "context")) for _, row in rows)
-    if canonical:
-        query_set = select_half(read_set(data, set_issue), half)
-        queries = [(query.id, query.text, query.filters) for query in query_set.queries]
-        for qid, text, filters in queries:
-            check_search_query(qid, text, filters)
-        return query_set.version, queries
-    if half != "all":
-        raise RunRefused("half tuning requires a canonical set with authoritative held_out selection")
-
-    queries = []
-    seen = set()
-    for number, row in rows:
-        qid, text, filters = row.get("id"), row.get("text"), row.get("filters")
-        if not isinstance(qid, str) or not qid or qid in seen:
-            raise RunRefused(f"set line {number}: expected a unique query id")
+    query_set = select_half(read_set(Path(path).read_bytes(), set_issue), half)
+    queries = [(query.id, query.text, query.filters) for query in query_set.queries]
+    for qid, text, filters in queries:
         check_search_query(qid, text, filters)
-        seen.add(qid)
-        queries.append((qid, text, filters))
-    return version, queries
+    return query_set.version, queries
 
 
 def _wall():
@@ -507,17 +481,12 @@ def search_token(base_url, bearer_file, label, source):
 
 def read_search_token(path, label):
     try:
-        token = Path(path).read_text(encoding="utf-8").strip()
+        return read_bearer(path)
     except (OSError, UnicodeError) as error:
         raise with_diagnostics(RunRefused(f"{label}: cannot read bearer file {path}"),
                                Diagnostic(label, "cannot read bearer file")) from error
-    if not token:
-        reason = "bearer file is empty"
-        raise with_diagnostics(RunRefused(f"{label}: {reason}"), Diagnostic(label, reason))
-    if not all("!" <= character <= "~" for character in token):
-        reason = "invalid bearer file contents"
-        raise with_diagnostics(RunRefused(f"{label}: {reason}"), Diagnostic(label, reason))
-    return token
+    except ValueError as error:
+        raise with_diagnostics(RunRefused(f"{label}: {error}"), Diagnostic(label, str(error))) from None
 
 
 def _check_output(path):
@@ -586,7 +555,7 @@ def server_address(url):
 def run_start(run):
     """When the run began, or None if its header names no time with a zone."""
     try:
-        at = _parse_time(run.header["started_at"])
+        at = parse_time(run.header["started_at"])
     except (KeyError, AttributeError, ValueError):
         return None
     return at if at.tzinfo is not None else None
@@ -617,7 +586,8 @@ def _rfc3339(at):
     return at.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def _parse_time(text):
+def parse_time(text):
+    """The time that text names in ISO 8601, where a final Z stands for UTC."""
     return datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
@@ -634,22 +604,32 @@ def _same_answers(without, with_header):
 class ProductionChecks:
     """The reads around a run with --commit, and the refusals they decide.
 
-    Before the first search and directly after the last the run reads /healthz. Dispatch stores a
-    search's record after its answer, and gives up after SearchRecordStoreTimeout, 30 s, so the run
-    reads the records once, SEARCH_RECORD_STORE_TIMEOUT_S after the last search. Then it reads the
-    coverage route, and saves all of it. It refuses a run when a /healthz read names another commit
-    than --commit, when an answered search has no record, when its searches carry more than one
-    pipeline_version, or when an item has lacked a current vector since before the first search.
+    Before the first search the run reads the search coverage, which Dispatch answers only to a
+    credential that sees every project, and then /healthz. Once any project is private, Dispatch
+    lists the record of a search that names no project only to such a credential or to the session
+    that made the search, so another credential would be refused only after the last search.
+    Directly after the last search the run reads /healthz again. Dispatch stores a search's record
+    after its answer, and gives up after SearchRecordStoreTimeout, 30 s, so the run reads the
+    records once, SEARCH_RECORD_STORE_TIMEOUT_S after the last search. Then it reads the coverage
+    route again, and saves the /healthz reads and this last coverage read. It refuses a run when a
+    /healthz read names another commit than --commit, when an answered search has no record, when
+    its searches carry more than one pipeline_version, or when an item may have lacked a current
+    vector since before the first search. Dispatch gives that age in whole seconds rounded down,
+    so the run counts it from the moment it asked, one second longer.
     """
 
     def __init__(self, commit, *, marks=(), paired=None):
         self.commit, self.marks, self.paired = checked_commit(commit), tuple(marks), paired
         self.client, self.commits = None, {}
 
-    def _read(self, path, problem):
+    def _read(self, path, problem, *, not_found=None):
         try:
             answer = self.client.get(path)
-        except (DispatchRefused, DispatchUnanswered, OSError, ValueError) as error:
+        except DispatchRefused as error:
+            if not_found is not None and error.status == 404 and error.code == "NOT_FOUND":
+                raise refused("run", not_found) from error
+            raise refused("run", problem) from error
+        except (DispatchUnanswered, OSError, ValueError) as error:
             raise refused("run", problem) from error
         if not isinstance(answer, dict):
             raise refused("run", problem)
@@ -661,8 +641,12 @@ class ProductionChecks:
         if not isinstance(commit, str) or commit.lower() != self.commit.lower():
             raise refused("run", "/healthz names another commit than --commit")
 
+    def _coverage(self):
+        return self._read(SEARCH_COVERAGE, "cannot read the search coverage", not_found=NOT_EVERY_PROJECT)
+
     def before(self, client):
         self.client = client
+        self._coverage()
         self._healthz("before")
 
     def _attach_records(self, runs):
@@ -672,7 +656,7 @@ class ProductionChecks:
             search_id = request.get("search_id")
             if search_id:
                 wanted[search_id] = request
-        self._read_records(wanted, _parse_time(runs[0].header["started_at"]))
+        self._read_records(wanted, parse_time(runs[0].header["started_at"]))
 
     def _read_records(self, wanted, start):
         query = {"from": _rfc3339(start - _CLOCK_MARGIN), "to": _rfc3339(_wall() + _CLOCK_MARGIN),
@@ -692,7 +676,8 @@ class ProductionChecks:
         self._healthz("after")
         time.sleep(SEARCH_RECORD_STORE_TIMEOUT_S)
         self._attach_records(runs)
-        coverage = self._read("/api/v2/search-coverage", "cannot read the search coverage")
+        asked_at = _wall()
+        coverage = self._coverage()
         read_at = _wall()
         total = coverage.get("total")
         if not isinstance(total, dict) or "oldest_lacking_seconds" not in total:
@@ -718,8 +703,8 @@ class ProductionChecks:
                     raise with_diagnostics(RunRefused(f"run: query {line['id']}: {MISSING_RECORD}"),
                                            Diagnostic("run", MISSING_RECORD, row=row,
                                                       query_id=worker_query_marker(line["id"])))
-        if oldest is not None and read_at - timedelta(seconds=oldest) < run_start(runs[0]):
-            raise refused("run", "an item has lacked a current vector since before the first search")
+        if oldest is not None and asked_at - timedelta(seconds=oldest + 1) < run_start(runs[0]):
+            raise refused("run", "an item may have lacked a current vector since before the first search")
 
     def _print(self, runs, identity, failed):
         out = PublicOutput(print)

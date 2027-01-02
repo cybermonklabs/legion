@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -41,9 +42,9 @@ const (
 
 	presenceSubjects = "$KV." + native.PresenceBucket + "."
 
-	presenceUnwrittenLine = "listener could not write a session's presence record; if this lasts, check that the bucket exists and that this user may write it"
+	presenceUnwrittenLine = "listener does not know that a session's presence record is written; if this lasts, check that the bucket exists and that this user may write it"
 	presenceWritesLine    = "listener writes presence records again"
-	presenceUnstoppedLine = "listener could not delete a stopped process's presence record; the process reads as live until the record ages"
+	presenceUnstoppedLine = "listener does not know that a stopped process's presence record is deleted; while the record stands, the process reads as live until the record ages"
 )
 
 type presenceHookClock struct {
@@ -441,7 +442,7 @@ func presenceRowOutage(t *testing.T) {
 		}
 	}
 	unread := newEdgeRepositories("http://broker.example", listenerBrokerAccount(edgeAccountToken), rig.projects, newEdgeWithheldCounter(metrics.New()), logging.New("test"))
-	unread.client = &http.Client{Transport: edgeBrokerTransport(func(*http.Request) (*http.Response, error) { return nil, errors.New("the broker is down") })}
+	unread.client = &http.Client{Transport: roundtrip.Func(func(*http.Request) (*http.Response, error) { return nil, errors.New("the broker is down") })}
 	rig.deps.repositories = unread
 	for _, c := range cases {
 		conflicts := entries.conflicts.Load()
@@ -652,8 +653,18 @@ func TestTheListenerProgramWritesAndDeletesPresence(t *testing.T) {
 	}
 	records := &presenceRecords{js: js}
 	records.makeBucket(t)
-	listener := startListenerProcess(t, heldRequestWaitListenerBinary(t), url, "presence-program")
+	binary := heldRequestWaitListenerBinary(t)
+	beside := startListenerProcess(t, binary, url, "presence-beside", bus.NoSessionConsumerGrantEnvVar+"=true")
+	beside.WaitForOutput(t, recordNotWrittenLine)
+	if entry, err := records.kv.Get(native.ListenersKey); !errors.Is(err, natsgo.ErrKeyNotFound) {
+		t.Fatalf("beside Dispatch the program wrote the listeners' record %+v (%v), want none", entry, err)
+	}
+	listener := startListenerProcess(t, binary, url, "presence-program")
 	listener.WaitForOutput(t, readyLine)
+	testwait.Eventually(t, "the program to write the listeners' record with no session", func() bool {
+		_, err := records.kv.Get(native.ListenersKey)
+		return err == nil
+	})
 	_, scrape := callListener(t, listener.port, http.MethodGet, "/metrics", "")
 	for _, outcome := range []string{presenceWritten, presenceFailed, presenceUnkeyable} {
 		if want := presenceWritesMetric + `{outcome="` + outcome + `"} 0`; !strings.Contains(scrape, want) {

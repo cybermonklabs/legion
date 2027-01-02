@@ -17,6 +17,7 @@ type mailCore struct {
 
 	awaitsRoles bool
 	hadPage     bool
+	readSince   uint64
 	lastHandled *native.SessionHandled
 }
 
@@ -35,6 +36,7 @@ type mailSave struct {
 
 func newMailCore(list *follows, box *inbox, lost *coverage) *mailCore {
 	c := &mailCore{list: list, box: box, lost: lost}
+	box.isReplaced = list.names.has
 	c.settles()
 	return c
 }
@@ -56,6 +58,8 @@ func (c *mailCore) disconnect() {
 	c.settles()
 }
 
+func (c *mailCore) settled() uint64 { return c.list.settled + c.box.settled }
+
 func (c *mailCore) stops() { c.box.ending = true }
 
 func (c *mailCore) ends(until time.Time, pause time.Duration) {
@@ -64,15 +68,26 @@ func (c *mailCore) ends(until time.Time, pause time.Duration) {
 	c.settles()
 }
 
-func (c *mailCore) isBusy() bool {
+func (c *mailCore) takesOver(ids []string) {
+	c.box.takesOver(ids)
+	c.list.awaitsIDs = false
+}
+
+func (c *mailCore) onlySignsIn() bool {
+	return c.list.handsOver && !c.awaitsRoles && c.list.mail().awaitsList && !c.owes()
+}
+
+func (c *mailCore) isBusy() bool { return c.list.mail().awaitsList || c.owes() }
+
+func (c *mailCore) owes() bool {
 	m := c.list.mail()
 	switch {
-	case c.box.count(open) > 0, m.awaitsList:
+	case c.box.count(open) > 0 && !c.list.handsOver:
 		return true
-	case m.hasEnded, m.cannotRead && c.box.reading == noReading:
+	case m.hasEnded, m.cannotRead && !c.box.isAnyRead():
 		return false
 	}
-	return c.box.owes()
+	return c.box.owes() || !m.cannotRead && c.box.awaitsPage()
 }
 
 func (c *mailCore) beatGoes(now time.Time) {
@@ -82,7 +97,7 @@ func (c *mailCore) beatGoes(now time.Time) {
 
 func (c *mailCore) settles() {
 	m := c.list.mail()
-	c.box.slept, c.box.answerGaps, c.box.listDue = m.slept, m.answerGaps, m.listDue
+	c.box.slept, c.box.answerGaps, c.box.listDue, c.box.waitsUntil = m.slept, m.answerGaps, m.listDue, m.ownWaitsUntil
 	c.box.ending = c.box.ending || m.isEnding
 	if m.signedIn {
 		c.box.opens(m.sign, m.first)
@@ -99,6 +114,9 @@ func (c *mailCore) listed(number uint64, a *native.SessionCallAnswer[native.Sess
 		switch r := a.Result; r.Status {
 		case native.SessionListStatusStored:
 			c.lost.isStored(c.list.answers, r.List.SessionListBase, c.projects, now)
+			if anyIsTaken(r.Replaced) {
+				c.box.awaitsOthers()
+			}
 		case native.SessionListStatusChanged:
 			c.lost.isChanged(c.list.answers, r.List.SessionListBase, r.Lacks, c.projects, r.ContextID == c.context, now)
 		case native.SessionListStatusNoList:
@@ -131,6 +149,9 @@ func (c *mailCore) paged(number uint64, a *native.SessionCallAnswer[native.Sessi
 		c.list.mailHasNoList(now)
 	case a.Refusal == nil:
 		c.list.mailCame()
+		if c.readSince == c.list.answers {
+			c.list.pageNames(a.Result.LogID)
+		}
 		if !c.hadPage {
 			c.hadPage, c.lastHandled = true, a.Result.HostHandled
 		}
@@ -184,6 +205,9 @@ func (c *mailCore) next(now time.Time) mailDue {
 	c.settles()
 	if !c.list.mail().hasEnded {
 		due.box = c.box.next(now)
+	}
+	if due.box.mail != nil {
+		c.readSince = c.list.answers
 	}
 	due.lastHandled, c.lastHandled = c.lastHandled, nil
 	return due

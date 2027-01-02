@@ -143,6 +143,12 @@ const orders = [
     start: "a late first page beside a newer try",
     order: "mail is answered → receipt is answered → mail gets its late answer → all is healed",
   },
+  {
+    name: "rule 11: the next receipt goes at once after the answer to an older try of the one before, though the newest try has an answer that cannot be read",
+    start: "a whole list beside all else",
+    order:
+      "list is refused as malformed → receipt hears of the mailbox that it names → all is healed",
+  },
 ];
 
 for (const { name, start, order } of orders) {

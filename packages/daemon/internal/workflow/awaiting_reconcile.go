@@ -597,8 +597,8 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 		fmt.Fprintf(&task, " Your %s is approved %s and the design gate is open: %s, so act on it as on design-approved.",
 			document, approvedAtWords(*gate), DesignApprovedWake)
 	case !armed:
-		fmt.Fprintf(&task, " The design gate is closed at version %d, as no registration of that version has opened it: when the %s is ready, "+
-			"register it at its current version, which opens the gate with no approval.", gate.LatestVersion, document)
+		fmt.Fprintf(&task, " The design gate is off, so it holds nothing at version %d, and there is nothing to register: Dispatch reads the %s itself.",
+			gate.LatestVersion, document)
 	case pending:
 		fmt.Fprintf(&task, " Your %s step is closed at version %d. It waits on approval request %s of version %d of %s. "+
 			"A person's approval of that version opens the step. Do not request approval of your own %s.",
@@ -652,7 +652,7 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 		fmt.Fprintf(&task, " Still with the person: %s. Hand each one back once you have done what the answer asks — a reply in its thread that "+
 			"leaves the turn with the person", strings.Join(still, ", "))
 		if armed && gateClosed && !pending {
-			task.WriteString(", or request approval again and register that version with register_gate")
+			task.WriteString(", or request approval again")
 		}
 		task.WriteString(" — or close it if you no longer need it.")
 		if request || armed && gateClosed && !pending {
@@ -668,11 +668,10 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 	case pending && armed:
 		task.WriteString(" The daemon tells you when the step opens or its wait ends. Continue.")
 	case gateClosed && armed && endedByBasis:
-		fmt.Fprintf(&task, " Read that document before you register the %s step again. You can register the step on a later version of that document, "+
-			"with register_gate's basis. Or you can request approval of your own %s and register that version with register_gate. "+
-			"A request you hand to the person starts your next wait. Then end your turn.", step, document)
+		fmt.Fprintf(&task, " Read that document. Then you can request approval of your own %s. "+
+			"A request you hand to the person starts your next wait. Then end your turn.", document)
 	case gateClosed && armed:
-		fmt.Fprintf(&task, " When the %s is ready, hand the request back to the person: request approval again and register that version with register_gate", document)
+		fmt.Fprintf(&task, " When the %s is ready, hand the request back to the person: request approval again", document)
 		if requestOpen {
 			task.WriteString(", or answer in the request's thread")
 		}

@@ -4,6 +4,7 @@ title: CI intake
 
 A Dispatch process whose roles include `worker` reads CI copies from `ENVOY_CI_COPIES` through the `dispatch-ci` durable consumer, the listener's receipt of each copy from `ENVOY_CI_RECEIPTS` through `dispatch-ci-receipts`, and Dispatch's repair messages on GitHub's lane from `ENVOY_NOTIFICATIONS` through `dispatch-ci-notifications`.
 The copies cover GitHub workflow jobs, workflow runs, check runs, check suites, commit statuses, merge groups, and pull requests that enter or leave a merge queue (`enqueued`, `dequeued`).
+A copy holds only the members of its kind's body that the intake reads, which is the shape the intake decodes (`githubbody`'s CI copy shapes; the listener stores `githubbody.ProjectCICopy` of the body).
 Check runs, check suites, workflow runs, commit statuses and workflow jobs update Dispatch's CI record; a workflow job keeps its latest state in `ci_workflow_jobs`, one row a job, never deleted.
 A build that adds a handler replays the rows of its kind that an earlier build parked as `no_handler`, and the intake replays the rows it parked as `lock_conflict` (below) the same way.
 Undecodable or poison messages are parked with their payload and error and are not replayed automatically.
@@ -23,6 +24,7 @@ An empty fetch waits at most 5 seconds (`ciFetchWait`) and a fetch that brings m
 Each try runs in the intake's loop before its next fetch, so a live delivery waits for it as long as the try takes, once in 30 seconds at most.
 
 Each batch the intake applies, and each batch of parked rows a later build replays, marks owed the check states of every issue that holds an open pull request at a head whose served facts the batch changed, in the batch's own transaction (`check_states_owe_commit`, through `cievents.MarkOwed`).
+Such a mark says that a CI fact alone set it (`check_states_owed.ci`), and the settler drops it unread where none of the issue's `before_merge` checks rests on CI.
 So the check states settler reads that head's record again once the batch commits, and reads it committed;
 a batch that changes nothing a reader serves marks nothing.
 These events need every open head read again with no fact of a head, and each marks every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`), all but the last in the write's own transaction:
@@ -54,7 +56,9 @@ The record keeps the newest status of each context at a commit (`ci_commit_statu
 It keeps no creator: nothing reads one.
 A newer status replaces the row whole.
 Only statuses from the webhook of the listener's App reach the lane.
-A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while its last message came before the greatest `gap_to` of the recorded lane gaps; any later message of the context clears that, an older status delivered again or a repair or backfill answer included.
+A status context reads as an incomplete read (`unread`, never a pass) while its last message was a marker with no later status of it, and, at an open pull request's current head or a merge-group head (a `merge_group` workflow run stored in the last 30 days), while nothing proves it since the greatest `gap_to` of the recorded lane gaps.
+A newer status that comes after the gap proves it, by a delivery or by a repair or backfill answer whose read began after the gap; at an open pull request's current head each such answer that holds a status of the context proves it.
+A failed answer, one with no status of the context, a marker, the same status delivered again and an older one prove nothing.
 
 The intake runs the copy, receipt and repair consumers each under a hold and a position of its own, and only one Dispatch process holds each hold at a time.
 The hub's topology declares `dispatch-ci` on `ENVOY_CI_COPIES` and `dispatch-ci-receipts` on `ENVOY_CI_RECEIPTS` (`topology.Declared`), and the intake only binds them: it refuses one that is missing or whose filter is not its stream's whole subject space.
@@ -68,7 +72,7 @@ The intake creates `dispatch-ci-notifications` to deliver every repair answer th
 If it is missing after Dispatch has recorded its position on the same stream epoch, it is recreated from the next fetched sequence, or the stream's first sequence when that is later.
 With no recorded position, or on a stream created later than the recorded epoch, it starts with every repair answer the stream holds.
 An answer of NATS whose last sequence is before the position, or whose stream was created earlier than the recorded epoch, can be an old one, and the intake settles it as [the GitHub intake](/legion/dispatch/server/background-loops/#the-github-intake) does.
-For a stream with an earlier creation time, the time of the stream's own last message decides.
+For a stream with an earlier creation time, the time of the last message that the answer itself names decides, since a read of that message would answer from the stream that exists now.
 While it asks again, the intake keeps its hold, because no other process knows of that answer.
 Where the stream did lose messages, the intake moves its position to before the stream's first message and then creates the consumer there, unless the stored position is no longer the one it decided on.
 An ERROR line names the old position and the new start.
@@ -76,17 +80,24 @@ A changed creation time of `dispatch-ci` records a gap because copies could have
 
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
+The commit that applies the message of that stored time advances it too, so a message applied shortly before its maximum age is no gap at the next check.
+It advances it no further than the oldest message that the intake still holds, and no further than what the check before it saw: NATS's time at that check, or the newest message of the batch while NATS has messages that it has not delivered.
+It leaves the time as it is while NATS waits for a message that the intake does not hold, so in doubt the intake records a gap too many and not one too few.
+A message that the intake handed back and that then reaches its maximum age is a gap at the next check, also when newer messages were applied in the meantime, and the intake then counts it as pending no longer.
 A gap is a row of `ci_event_gaps`.
 A check of `ENVOY_NOTIFICATIONS` that reads such an old answer moves no position, records no gap and marks no head, and the intake goes on.
-On the two dedicated streams an old answer still reads as a re-created stream and writes a row, because Dispatch's NATS user may not read their messages by number to tell the two apart.
+On the two dedicated streams the intake refuses an answer that names no leader, and asks again.
+An old answer of their leader still reads as a re-created stream there, because Dispatch's NATS user may not read their messages by number to tell the two apart.
+Only the check of `ENVOY_CI_COPIES` then writes a row.
 The intake closes a row it wrote for a lost prefix only at a quiet check that finds that the applied position has passed that prefix, or that the stream was re-created.
 `envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
 the intake, `envoy-dispatch ci-purge`, or an operator.
 A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.
-Each count logs one ERROR line naming its reason.
+Each count logs one ERROR line naming its reason, and the sequence at which the intake goes on as `start_seq`.
 The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest_pending_seconds` metrics show the pending count and oldest uncommitted age;
 `envoy_dispatch_ci_intake_bound` is 1 on the process that holds the intake and is bound to `dispatch-ci`.
 A process that loses the hold sets all three to 0, so the largest value across Dispatch's processes is the holder's.
+While NATS still counts the messages that wait, for example after the consumer's leader changed, the holder's `envoy_dispatch_ci_intake_lag_messages` has no value, and the largest value is then the 0 of another process.
 `envoy_dispatch_ci_intake_parked_total` counts parked messages by kind and reason, and `envoy_dispatch_ci_intake_refused_total` counts subject and duplicate refusals.
 `envoy_dispatch_ci_intake_applied_total` is Dispatch's own count of applied messages.
 
@@ -119,6 +130,7 @@ A window in which the listener's CI copies are off (the listener setting `ENVOY_
 the stream lost nothing, so no gap row records it, and none is written by hand.
 The lane's activations and suspensions record it instead ([CI lane](/legion/dispatch/server/ci-lane/)):
 suspend the lane with `envoy-dispatch ci-lane suspend` before the copies go off, and record a new activation with `envoy-dispatch ci-lane activate` once every serving replica copies again.
+The copies go on, and an activation is recorded, only from the release that [searches needs by changed commits](/legion/dispatch/server/ci-lane/#needs-by-changed-commits) on.
 While suspended, and before the first activation, the record reads no head whole;
 after an activation, a fact whose GitHub time is not more than 5 minutes past it holds its name, and its head, until a full backfill read covers the head ([CI backfill](/legion/dispatch/server/ci-backfill/)).
 Then run the full CI backfill, not its statuses-only form, more than 10 minutes after the activation:

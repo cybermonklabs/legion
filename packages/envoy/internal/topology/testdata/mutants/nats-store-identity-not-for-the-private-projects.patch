@@ -1,0 +1,16 @@
+# nats-store-identity-not-for-the-private-projects: the list of private projects counts as a store without an identity, so nobody gives it one.
+# package: ./internal/topology/
+# must fail: TestAStoresIdentity/IsMadeWithTheStoreAndKeptByTheNextApply
+# must fail: TestAStoresIdentity/IsGivenToAStoreThatHoldsNone
+--- a/packages/envoy/topology/topology.go
++++ b/packages/envoy/topology/topology.go
+@@ -406,8 +406,7 @@
+ // store made again from the one it replaced. Config does not hold the identity.
+ func (s Store) CarriesStreamID() bool {
+ 	switch s.Name() {
+-	case "KV_" + PrivateProjectsBucket,
+-		"KV_" + SessionRecordsBucket,
++	case "KV_" + SessionRecordsBucket,
+ 		"KV_" + native.FanoutBucket:
+ 		return true
+ 	}

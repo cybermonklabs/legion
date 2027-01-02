@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/logread/log.go
++++ b/packages/envoy/internal/fanout/logread/log.go
+@@ -273,7 +273,7 @@
+ 		return Info{}, err
+ 	}
+ 	info := stream.CachedInfo()
+-	if err := bus.RefuseOtherStream(r.stream, info.Config.Name); err != nil {
++	if err := bus.RefuseOtherStream(r.stream, r.stream); err != nil {
+ 		return Info{}, err
+ 	}
+ 	id := info.Config.Metadata[bus.StreamIDMetadataKey]

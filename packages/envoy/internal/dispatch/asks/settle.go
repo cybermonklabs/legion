@@ -61,10 +61,8 @@ func Recorded(state string, answer *model.AskAnswer, resolution *model.AskResolu
 }
 
 // SettleAtOnce writes a change of an ask's state at once, under the lock of the ask's row alone, and
-// appends no event. The decisions step and a seed of a test database call it, and nothing else does:
-// Settle is how the server changes a state.
-//
-// kept for one release: decisions-step
+// appends no event. A seed of a test database calls it, and no server does: Settle is how the server
+// changes a state.
 func SettleAtOnce(ctx context.Context, tx pgx.Tx, askID string, change Change) (Ask, error) {
 	held, err := readHeldAnswer(ctx, tx, askID, true)
 	if err != nil {
@@ -349,6 +347,15 @@ func answerFacts(askID string, change Change, held heldAnswer) ([]graphstore.Nod
 			}
 			value(graphstore.TupleSelected, SelectedValue(answer.Selected))
 			value(graphstore.TupleAnsweredAt, AnsweredAtValue(answer.At))
+			if answer.Act != nil {
+				act, err := json.Marshal(answer.Act)
+				if err != nil {
+					return nil, nil, fmt.Errorf("encode who acted for the answerer of ask %s: %w", askID, err)
+				}
+				value(graphstore.TupleAnswerAct, string(act))
+			} else {
+				retract(graphstore.TupleAnswerAct)
+			}
 			login := AnswererOf(*answer)
 			if login != "" {
 				nodes = append(nodes, graphstore.PersonNode(login, change.Who, change.At, change.Event))
@@ -359,6 +366,7 @@ func answerFacts(askID string, change Change, held heldAnswer) ([]graphstore.Nod
 			retract(graphstore.TupleAnswer)
 			retract(graphstore.TupleSelected)
 			retract(graphstore.TupleAnsweredAt)
+			retract(graphstore.TupleAnswerAct)
 			relate(graphstore.TupleAnsweredBy, "")
 			relate(graphstore.TupleDecidedBy, "")
 		}
@@ -412,6 +420,7 @@ type NodeAnswer struct {
 	Selected   []string
 	AnsweredAt *time.Time
 	AnsweredBy string
+	Act        *model.ActorAct
 	Resolution *model.AskResolution
 }
 
@@ -445,6 +454,12 @@ func (n *NodeAnswer) Read(kind, value string) error {
 			return fmt.Errorf("%w: answered_at holds %q, which is no time: %w", ErrNodeAnswerUnreadable, value, err)
 		}
 		n.AnsweredAt = &at
+	case graphstore.TupleAnswerAct:
+		var act model.ActorAct
+		if err := json.Unmarshal([]byte(value), &act); err != nil {
+			return fmt.Errorf("%w: answer_act holds %q, which is no act: %w", ErrNodeAnswerUnreadable, value, err)
+		}
+		n.Act = &act
 	case graphstore.TupleAnsweredBy:
 		n.AnsweredBy = value
 	case graphstore.TupleResolution:

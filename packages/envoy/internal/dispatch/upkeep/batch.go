@@ -30,13 +30,6 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 	var applied issueApplied
 	size := cmp.Or(r.markBatchSize, batchSize)
 	err := r.write(ctx, func(tx pgx.Tx) error {
-		g, err := ReadGateInTx(ctx, tx)
-		if err != nil {
-			return err
-		}
-		if !g.On {
-			return errGateChanged
-		}
 		rows, err := tx.Query(ctx, firstMarks, OwnSources, size, r.markAfter)
 		if err != nil {
 			return err
@@ -56,10 +49,13 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		selected = len(marks)
 		if selected == 0 {
 			deleted, err := deleteMarkTexts(ctx, tx)
-			if err == nil && deleted == 0 && expired.RowsAffected() == 0 {
+			if err != nil {
+				return err
+			}
+			if deleted == 0 && expired.RowsAffected() == 0 {
 				return errNoBatchWrites
 			}
-			return err
+			return requireActive(ctx, tx)
 		}
 		first, last = marks[0].id, marks[selected-1].id
 		pageEnd = last
@@ -116,12 +112,8 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 		if err := deleteMarks(ctx, tx, ids); err != nil {
 			return err
 		}
-		active, err := LockActiveState(ctx, tx)
-		if err != nil {
+		if err := requireActive(ctx, tx); err != nil {
 			return err
-		}
-		if !active {
-			return errGateChanged
 		}
 		return r.runBeforeBatchCommit(ctx)
 	})
@@ -141,6 +133,14 @@ func (r *runner) batch(ctx context.Context) (bool, error) {
 			"superseded_markdown_bytes", applied.supersededBytes, "committed_at", time.Now())
 	}
 	return progressed || full, err
+}
+
+func requireActive(ctx context.Context, tx pgx.Tx) error {
+	active, err := LockActiveState(ctx, tx)
+	if err == nil && !active {
+		return errGateChanged
+	}
+	return err
 }
 
 func sumNumericMarks(ctx context.Context, tx pgx.Tx, ids []int64, deltas map[Class]int64) (int, error) {

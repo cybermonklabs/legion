@@ -44,7 +44,7 @@ func TestARefusalLineNamesItsCode(t *testing.T) {
 		carries(t, got, `status=404`, `bytes=7`, `credential=shared-token`, `search_shape=keyword`,
 			`search_fallback=keyword`, `cut=as_of`, `web_build=build-1`, `code=NOT_FOUND`)
 		want := []string{"status", "elapsed_ms", "bytes", "db_ms", "db_calls", "db_wait_ms", "roster_wait_ms",
-			"horizon_wait_ms", "github_calls", "commit", "credential", "search_key", "search_shape", "search_fallback", "cut", "web_build", "code"}
+			"horizon_wait_ms", "github_calls", "commit", "credential", "search_key", "search_shape", "search_fallback", "cut", "web_build", "started_at", "code"}
 		if keys := memberOrder(t, got); len(keys) < len(want) || !slices.Equal(keys[len(keys)-len(want):], want) {
 			t.Errorf("access-log line %q does not end with %v", got, want)
 		}

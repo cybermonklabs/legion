@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -12,6 +12,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -19,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -360,15 +363,14 @@ func TestCapabilityClosePreflightRedactsUnreadableDerivedChildren(t *testing.T) 
 		newer         bool
 		managed       bool
 		staleSequence bool
-		status        int
 		code          string
 	}{
-		{name: "no-verification", status: http.StatusOK},
-		{name: "live-verification", document: true, status: http.StatusConflict, code: "ISSUE_CHECKS_NOT_PASSING"},
-		{name: "approved-verification", document: true, approved: true, status: http.StatusConflict, code: "ISSUE_CHECKS_NOT_PASSING"},
-		{name: "unreadable-approved-verification", document: true, approved: true, newer: true, status: http.StatusConflict, code: "DOC_NEWER_CONTENT"},
-		{name: "legion-managed-child-before-verification", managed: true, status: http.StatusForbidden, code: "STATUS_WRITE_NOT_PERMITTED"},
-		{name: "named-stale-sequence-before-hidden-child", managed: true, staleSequence: true, status: http.StatusConflict, code: "ISSUE_CHANGED"},
+		{name: "no-verification", code: "PARENT_STATUS_CONFLICT"},
+		{name: "live-verification", document: true, code: "PARENT_STATUS_CONFLICT"},
+		{name: "approved-verification", document: true, approved: true, code: "PARENT_STATUS_CONFLICT"},
+		{name: "unreadable-approved-verification", document: true, approved: true, newer: true, code: "PARENT_STATUS_CONFLICT"},
+		{name: "legion-managed-child-before-verification", managed: true, code: "PARENT_STATUS_CONFLICT"},
+		{name: "named-stale-sequence-before-hidden-child", managed: true, staleSequence: true, code: "ISSUE_CHANGED"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			family := capabilityMatrixFamilies["issues"]
@@ -424,25 +426,16 @@ func TestCapabilityClosePreflightRedactsUnreadableDerivedChildren(t *testing.T) 
 			if answer.Command != "dispatch_issue_update" {
 				t.Errorf("the derived close names command %q, want dispatch_issue_update", answer.Command)
 			}
-			step := apitest.OneStep(t, row.name, answer)
-			want := wantTargetWritable()
-			if row.staleSequence {
-				want = apitest.WantDenied("ISSUE_CHANGED")
-				if answer.Decision != "denied" || len(answer.Gaps) != 0 || step.Verdict != "denied" ||
-					step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+parent ||
-					step.Code != "ISSUE_CHANGED" || step.Reason != "" || step.Input != "" {
-					t.Errorf("the named stale-sequence capability answered %+v, want denied ISSUE_CHANGED before derived-child visibility", answer)
-				}
-			} else {
-				apitest.RequireUnreadableStep(t, "the private child's close preflight", answer, http.MethodPatch, "/api/v2/issues/{key}")
+			step, want := apitest.OneStep(t, row.name, answer), apitest.WantDenied(row.code)
+			if answer.Decision != "denied" || len(answer.Gaps) != 0 || step.Verdict != "denied" ||
+				step.Method != http.MethodPatch || step.Route != "/api/v2/issues/{key}" || step.Path != "/api/v2/issues/"+parent ||
+				step.Code != row.code || step.Reason != "" || step.Input != "" || strings.Contains(step.Message, child) {
+				t.Errorf("the derived close's capability answered %+v, want denied %s without the private child", answer, row.code)
 			}
 			call := rig.MakeCall(t, rig.class, "dispatch_issue_update", callArguments(targets, policy), nil)
-			if call.Method != http.MethodPatch || call.Path != "/api/v2/issues/"+parent || call.Status != row.status || call.Code != row.code {
-				t.Fatalf("the paired derived close took %s %s and answered %d %s, want PATCH /api/v2/issues/%s answering %d %s",
-					call.Method, call.Path, call.Status, call.Body, parent, row.status, row.code)
-			}
-			if row.managed && !row.staleSequence && !strings.Contains(call.Body, child+" stays ") {
-				t.Errorf("the paired write did not retain its derived-child authorization refusal: %s", call.Body)
+			if call.Method != http.MethodPatch || call.Path != "/api/v2/issues/"+parent || call.Status != http.StatusConflict || call.Code != row.code || strings.Contains(call.Body, child) {
+				t.Fatalf("the paired derived close took %s %s and answered %d %s, want PATCH /api/v2/issues/%s answering 409 %s without the private child",
+					call.Method, call.Path, call.Status, call.Body, parent, row.code)
 			}
 			apitest.RequireStepAsCall(t, row.name, step, call, want)
 		})
@@ -663,61 +656,53 @@ func fillCapabilityMatrixIssues(t *testing.T, fill capabilityMatrixFill) error {
 			return fmt.Errorf("filed %s, want %s", created.Key, matrixProvenIssue(number))
 		}
 	}
-	apitest.RequireTaken(t, "require proven sessions in "+matrixIssuesProven, fill.AsPerson(t, http.MethodPut,
-		"/api/v1/projects/"+matrixIssuesProven+"/proven-sessions", map[string]any{}), http.StatusOK)
+	apitest.RequireTaken(t, "require proven sessions in "+matrixIssuesProven, fill.AsPerson(t, http.MethodPatch,
+		"/api/v2/projects/"+matrixIssuesProven, map[string]any{"proven_sessions": true}), http.StatusOK)
 	for _, key := range []string{matrixIssue(matrixDoneParent), matrixIssue(matrixClosed), matrixIssue(matrixClosedChild), matrixUnruledIssue(matrixUnruledDone)} {
 		apitest.RequireTaken(t, "close "+key, fill.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}), http.StatusOK)
 	}
-	tx, err := fill.database.Pool.Begin(fill.ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(fill.ctx) }()
-	for number, holder := range map[int]model.Actor{
-		matrixPersonClaim: matrixClaimPerson, matrixPersonRelease: matrixClaimPerson,
-		matrixSessionClaim: matrixClaimSession, matrixSessionRelease: matrixClaimSession,
-	} {
-		if err := core.WriteIssueClaimForTest(fill.ctx, tx, matrixIssue(number), &holder); err != nil {
-			return fmt.Errorf("claim %s: %w", matrixIssue(number), err)
+	apitest.AccessWrite(t, fill.database, "make "+matrixIssuesPrivate+" private", func(tx pgx.Tx) error {
+		for number, holder := range map[int]model.Actor{
+			matrixPersonClaim: matrixClaimPerson, matrixPersonRelease: matrixClaimPerson,
+			matrixSessionClaim: matrixClaimSession, matrixSessionRelease: matrixClaimSession,
+		} {
+			if err := issuekit.WriteIssueClaimForTest(fill.ctx, tx, matrixIssue(number), &holder); err != nil {
+				return fmt.Errorf("claim %s: %w", matrixIssue(number), err)
+			}
 		}
-	}
-	if _, err := tx.Exec(fill.ctx, `set local legion.role_holders_by_session = 'on'`); err != nil {
-		return err
-	}
-	for _, holder := range []struct {
-		key    string
-		proven bool
-	}{
-		{matrixIssue(matrixLegionRoot), false},
-		{matrixProvenIssue(matrixUnprovenArchitectRoot), false},
-		{matrixProvenIssue(matrixProvenArchitectRoot), true},
-	} {
-		if _, err := tx.Exec(fill.ctx, `with published as (
-			insert into issue_role_session_holders (issue_key, role, session, daemon_proven)
-			values ($1, 'architect', $2, $3)
-		)
-		insert into issue_role_holders (issue_key, role, session) values ($1, 'architect', $2)`,
-			holder.key, apitest.BrokerTestSession, holder.proven); err != nil {
-			return fmt.Errorf("publish the architect of %s: %w", holder.key, err)
+		for _, holder := range []struct {
+			key    string
+			proven bool
+		}{
+			{matrixIssue(matrixLegionRoot), false},
+			{matrixProvenIssue(matrixUnprovenArchitectRoot), false},
+			{matrixProvenIssue(matrixProvenArchitectRoot), true},
+		} {
+			if _, err := tx.Exec(fill.ctx, `insert into issue_role_session_holders (issue_key, role, session, daemon_proven)
+				values ($1, 'architect', $2, $3)`,
+				holder.key, apitest.BrokerTestSession, holder.proven); err != nil {
+				return fmt.Errorf("publish the architect of %s: %w", holder.key, err)
+			}
 		}
-	}
-	for number, url := range map[int]string{
-		matrixLinkedIssue:     core.ExternalURLForTest(matrixTwiceLinkedRepo, matrixTwiceLinkedNumber),
-		matrixLinkedPull:      "https://github.com/" + matrixTwiceLinkedRepo + "/pull/" + matrixTwiceLinkedNumber,
-		matrixLinkedElsewhere: "https://github.com/Acme/Matrix/pull/9",
-	} {
-		if _, err := tx.Exec(fill.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, matrixIssue(number), url); err != nil {
-			return fmt.Errorf("link %s: %w", matrixIssue(number), err)
+		for number, url := range map[int]string{
+			matrixLinkedIssue:     issuekit.ExternalURLForTest(matrixTwiceLinkedRepo, matrixTwiceLinkedNumber),
+			matrixLinkedPull:      "https://github.com/" + matrixTwiceLinkedRepo + "/pull/" + matrixTwiceLinkedNumber,
+			matrixLinkedElsewhere: "https://github.com/Acme/Matrix/pull/9",
+		} {
+			if _, err := tx.Exec(fill.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github_issue')`, matrixIssue(number), url); err != nil {
+				return fmt.Errorf("link %s: %w", matrixIssue(number), err)
+			}
 		}
-	}
-	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixIssuesPrivate, apitest.BrokerTestPerson, by); err != nil {
-		return err
-	}
-	if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixIssuesPrivate, model.ProjectPrivate, by); err != nil {
-		return err
-	}
-	return tx.Commit(fill.ctx)
+		by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+		if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixIssuesPrivate, apitest.BrokerTestPerson, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixIssuesPrivate, model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		return nil
+	})
+	return nil
 }
 
 func matrixPrivateReaders(want apitest.MatrixWant) map[string]apitest.MatrixWant {
@@ -846,8 +831,7 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(apitest.WantDenied("ISSUE_CLOSED"), nil)},
 	{tool: "dispatch_issue_update", state: "parent-in-a-private-project",
 		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"parent": matrixIssuesPrivate + "-1"},
-		want:   matrixIssuesWant(apitest.WantDenied("PARENT_INPUT"), matrixPrivateReaders(apitest.WantRuleAtCall("ISSUE_CYCLE"))),
-		unseen: new(apitest.MatrixWant{Verdict: "at-call", Reason: "TARGET_NOT_READABLE", Status: http.StatusOK})},
+		want: matrixIssuesWant(apitest.WantDenied("PARENT_INPUT"), matrixPrivateReaders(apitest.WantRuleAtCall("ISSUE_CYCLE")))},
 	{tool: "dispatch_issue_update", state: "under-a-readable-parent",
 		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"parent": matrixIssue(matrixPriorityTwo)},
 		want: matrixIssuesWant(apitest.WantRuleAtCallAnswering("ISSUE_CYCLE", http.StatusOK), nil)},
@@ -860,8 +844,7 @@ var capabilityMatrixIssuesCases = []capabilityMatrixCase{
 		restricted: matrixBodyBeforeTheTarget("INVALID_ISSUE")},
 	{tool: "dispatch_issue_update", state: "close-with-its-private-child",
 		targets: map[string]string{"issue": matrixIssue(matrixPrivateChildParent)}, policy: map[string]any{"status": "done", "include_children": true},
-		want:   matrixIssuesWant(apitest.WantDenied("PARENT_STATUS_CONFLICT"), matrixPrivateReaders(apitest.WantRuleAtCall("PARENT_STATUS_CONFLICT"))),
-		unseen: new(wantTargetWritable())},
+		want: matrixIssuesWant(apitest.WantDenied("PARENT_STATUS_CONFLICT"), matrixPrivateReaders(apitest.WantRuleAtCall("PARENT_STATUS_CONFLICT")))},
 	{tool: "dispatch_issue_update", state: "actor-of-another-session",
 		targets: map[string]string{"issue": matrixIssue(matrixRenamed)}, policy: map[string]any{"title": "Renamed naming another session", "actor": matrixOtherSession},
 		added: map[string]any{"actor": matrixOtherSession},

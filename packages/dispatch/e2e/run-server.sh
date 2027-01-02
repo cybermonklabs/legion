@@ -12,6 +12,7 @@ case "${DISPATCH_E2E_PROCESSES:-1}" in
     if [ -z "${DISPATCH_E2E_SIGNIN:-}" ] && [ "${DISPATCH_E2E_IDENTITY:-cookie}" != iap ]; then
       : "${DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY:?DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY must give both processes of DISPATCH_E2E_PROCESSES=2 one cookie key}"
     fi
+    : "${DISPATCH_E2E_NATS_URLS:?DISPATCH_E2E_NATS_URLS must name the bus (e2e/harness-bus.ts) on which both processes of DISPATCH_E2E_PROCESSES=2 tell each other of document changes}"
     : "${DISPATCH_E2E_PORT:?DISPATCH_E2E_PORT must name the round-robin proxy (e2e/round-robin-proxy.ts) both processes of DISPATCH_E2E_PROCESSES=2 serve behind}"
     if [ -n "${DISPATCH_E2E_SERVER_URL:-}" ]; then
       echo "run-server.sh: DISPATCH_E2E_SERVER_URL names one server's front door; both processes of DISPATCH_E2E_PROCESSES=2 serve the round-robin proxy's origin" >&2
@@ -267,7 +268,7 @@ listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 
 pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
 
-pool_budget="${DISPATCH_TEST_POOL_BUDGET-36}"
+pool_budget="${DISPATCH_TEST_POOL_BUDGET-38}"
 
 delivery_reconcile_env=()
 if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then
@@ -349,6 +350,10 @@ fi
 push_key="${DISPATCH_E2E_PUSH_VAPID_KEY:-}"
 push_origins="${DISPATCH_E2E_PUSH_ENDPOINT_ORIGINS:-}"
 hooks_reset="${DISPATCH_E2E_NO_TEST_HOOKS-}"
+roles_env=()
+if [ -n "${DISPATCH_E2E_SERVER_ROLES:-}" ]; then
+  roles_env=(DISPATCH_ROLES="$DISPATCH_E2E_SERVER_ROLES")
+fi
 
 mapfile -t inherited < <(compgen -e)
 for name in "${inherited[@]}"; do
@@ -462,6 +467,7 @@ exec "${listen[@]}" env \
   "${parent_status_rule_env[@]}" \
   "${served_origins_env[@]}" \
   "${migrate_env[@]}" \
+  "${roles_env[@]}" \
   DISPATCH_SPEC_ROOTS="$spec_roots" \
   DISPATCH_TEST_EMBEDDER_OFF="$embedder_off" \
   DISPATCH_TEST_HOOKS=1 \

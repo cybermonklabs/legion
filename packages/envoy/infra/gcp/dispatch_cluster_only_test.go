@@ -154,7 +154,9 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 			a.MergeBotRunnerGoogleServiceAccount = "runner@example.iam.gserviceaccount.com"
 		}},
 		{"natsUrl", func(a *gcp.DispatchArgs) { a.NatsUrl = pulumi.String("nats://example-hub.example-tailnet.ts.net:4222") }},
+		{"nativeNatsUrls", func(a *gcp.DispatchArgs) { a.NativeNatsUrls = []string{"nats://one.example:4222"} }},
 		{"ownReplyInbox", func(a *gcp.DispatchArgs) { a.OwnReplyInbox = true }},
+		{"roleDelivery", func(a *gcp.DispatchArgs) { a.RoleDelivery = "listener" }},
 		{"natsSeedSecret", func(a *gcp.DispatchArgs) {
 			a.NatsSeedSecret = pulumi.String("projects/example-project/secrets/example-nats-seed")
 		}},
@@ -248,6 +250,10 @@ func dispatchClusterOnlyRefusals() []dispatchInput {
 		}},
 		{"azureEmbedTokensPerMinute", func(a *gcp.DispatchArgs) { a.AzureEmbedTokensPerMinute = pulumi.IntRef(300000) }},
 		{"azureEmbedKeySecret", func(a *gcp.DispatchArgs) { a.AzureEmbedKeySecret = pulumi.String(azureEmbedKeySecret) }},
+		{"azureRerankEndpoint", func(a *gcp.DispatchArgs) { a.AzureRerankEndpoint = pulumi.String("https://rerank.example") }},
+		{"azureRerankDeployment", func(a *gcp.DispatchArgs) { a.AzureRerankDeployment = pulumi.String("example-pro") }},
+		{"rerankTimeout", func(a *gcp.DispatchArgs) { a.RerankTimeout = pulumi.StringRef("650ms") }},
+		{"rerankEverySearch", func(a *gcp.DispatchArgs) { a.RerankEverySearch = pulumi.BoolRef(false) }},
 		{"azureTenantId", func(a *gcp.DispatchArgs) { a.AzureTenantId = pulumi.String(azureTenantID) }},
 		{"azureClientId", func(a *gcp.DispatchArgs) { a.AzureClientId = pulumi.String(azureClientID) }},
 		{"azureFederationAudience", func(a *gcp.DispatchArgs) {

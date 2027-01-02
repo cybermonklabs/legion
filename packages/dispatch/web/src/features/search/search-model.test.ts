@@ -1,7 +1,14 @@
 import { expect, test } from "bun:test";
 
 import type { SearchOwner, SearchResult } from "../../api/types";
-import { firstHighlightTerm, groupResults, kindLabel, optionId, stepActive } from "./search-model";
+import {
+  firstHighlightTerm,
+  groupResults,
+  kindLabel,
+  optionId,
+  searchResultProse,
+  stepActive,
+} from "./search-model";
 
 type IssueOwner = SearchOwner & { kind: "issue" };
 
@@ -65,5 +72,36 @@ test("labels result kinds and creates stable option IDs", () => {
   });
 
   expect(kindLabel("document")).toBe("doc");
+  expect(kindLabel("comment")).toBe("comment");
+  expect(kindLabel("handoff")).toBe("handoff");
   expect(optionId(document)).toBe("search-option-document-document-2");
+});
+
+test("a hit's prose names the record its text comes from", () => {
+  const owner: IssueOwner = { key: "LEGION-2", kind: "issue", status: "todo", title: "Issue" };
+  const message: SearchResult = {
+    ...result("message-1", owner, "message"),
+    author: { id: "session-1", kind: "session" },
+    snippet: "the <mark>astrolabe</mark>",
+  };
+  expect(searchResultProse(message)).toMatchObject({
+    markdown: "the astrolabe",
+    source: { authorKind: "session", id: "message-1", issue: "LEGION-2", kind: "message" },
+  });
+  const documentComment: SearchResult = {
+    href: "/projects/LEGION/artifacts/plan",
+    id: "comment-1",
+    kind: "comment",
+    owner: { artifact_id: "artifact-1", kind: "document", name: "plan.md" },
+    question_document: "document-1",
+    rank: 1,
+    snippet: "result",
+  };
+  expect(searchResultProse(documentComment).source).toEqual({
+    document: "document-1",
+    id: "comment-1",
+    issue: undefined,
+    kind: "comment",
+  });
+  expect(searchResultProse(result("document-1", owner)).source).toBeUndefined();
 });

@@ -7,6 +7,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 )
 
@@ -25,8 +27,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"ARTIFACT_NOT_FOUND, and a version the document does not have is 404 VERSION_NOT_FOUND. A deleted document, the " +
 			"one document names or the one the ask is held in, anchored to or owned by, is 410 ARTIFACT_DELETED, naming who " +
 			"deleted it and when, before any model call, and no definition is stored. Answers 201 once the definition " +
-			"and its use are stored, without waiting for the model. The initial read has state defining; read its " +
-			"draft with GET /definitions/{id}/stream and its final result (defined or failed) with GET /definitions/{id}. " +
+			"and its use are stored, without waiting for the model. The initial read has state defining; GET " +
+			"/definitions/{id} streams its draft and reads its final result (defined or failed). " +
 			"The selections the ask's own text holds also send the session that asked it one " +
 			"side question, what it means by those words, when Envoy reads that session live and its host advertises btw. " +
 			"That text is the ask's question and options, and a rewrite's original question and options, each as stored and " +
@@ -52,14 +54,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Handler:     (&Server{Server: s}).createDefinition,
 		GoingExempt: core.GoingWriteNoToolYet,
 		Resource:    "definitions", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Body:   core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.DefineInput{}},
-		Shape:  core.RouteShape{Status: http.StatusCreated, Response: core.DefinitionRead{}},
+		Body:   core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: graphkit.DefineInput{}},
+		Shape:  core.RouteShape{Status: http.StatusCreated, Response: graphkit.DefinitionRead{}},
 		Scope:  core.ScopeSessionForAPI,
 		Replay: core.ReplayRecovered(s, (&Server{Server: s}).replayDefinition),
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.TestModelRefusal, defineModelRefusal,
-			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, core.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,
+			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, graphkit.TestModelRefusal, defineModelRefusal,
+			definitionInputRefusal, definedAskRefusal, definedDocumentRefusal, documentkit.VersionMissingRefusal, core.DocumentDeletedRefusal, definitionMissingRefusal,
 		},
-		RefusalForm: core.RefusalProblem,
 	}
 })

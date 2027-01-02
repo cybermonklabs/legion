@@ -8,11 +8,13 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	apiMoveGithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
+	apigithub "github.com/sjawhar/envoy/internal/dispatch/api/github"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -70,32 +72,25 @@ func (rig *SnippetRig) PrivateProjectNaming(t *testing.T, key, repository string
 	}
 	apitest.SeedExec(t, rig.Database, "the project's default repository", `update projects set default_repo = $2 where key = $1`, key, repository)
 	ctx := context.Background()
-	tx, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the visibility write: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: "alice"}
-	if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, key, "alice", by); err != nil {
-		t.Fatalf("give %s to alice: %v", key, err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, key, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", key, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the visibility write: %v", err)
-	}
+	apitest.AccessWrite(t, rig.Database, "make the project private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, key, "alice", by); err != nil {
+			return err
+		}
+		_, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, key, model.ProjectPrivate, by)
+		return err
+	})
 }
 
-func (rig *SnippetRig) Snippet(t *testing.T, login, repository, ref, path string, from, to int) (apiMoveGithub.GitHubSnippetAnswerForTest, string) {
+func (rig *SnippetRig) Snippet(t *testing.T, login, repository, ref, path string, from, to int) (apigithub.GitHubSnippetAnswerForTest, string) {
 	t.Helper()
 	return SnippetAnswer(t, apitest.DispatchRequest(t, rig.Handler, http.MethodGet, apitest.SnippetTarget(repository, ref, path, from, to), nil, login))
 }
 
-func SnippetAnswer(t *testing.T, response *httptest.ResponseRecorder) (apiMoveGithub.GitHubSnippetAnswerForTest, string) {
+func SnippetAnswer(t *testing.T, response *httptest.ResponseRecorder) (apigithub.GitHubSnippetAnswerForTest, string) {
 	t.Helper()
 	if response.Code != http.StatusOK {
 		t.Fatalf("the snippet route answered %d %s, want 200", response.Code, response.Body.String())
 	}
-	return apitest.DecodeBody[apiMoveGithub.GitHubSnippetAnswerForTest](t, response), response.Body.String()
+	return apitest.DecodeBody[apigithub.GitHubSnippetAnswerForTest](t, response), response.Body.String()
 }

@@ -12,6 +12,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func stampedTables() []string {
@@ -57,8 +59,7 @@ end $$;
 alter table comment_list_marks disable trigger comment_list_marks_guard;
 alter table comment_watermarks disable trigger comment_watermarks_guard`)
 	for _, statement := range []string{
-		`insert into session_history_complete (complete_from) values ('2026-01-01')`,
-		`update agent_sessions set first_at = '2026-02-01', seen_before = false`,
+		`update agent_sessions set seen_before = false`,
 		`update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by ctid limit 1)`,
 		`update request_key_steps set entry = '{"key":"KEYCASE-1"}'`,
 		`update request_keys set recovery = jsonb_build_object('message_id', (select id from messages order by ctid limit 1))`,
@@ -123,12 +124,17 @@ func cloneStoredRow(t *testing.T, database *Store, table string, patch map[strin
 		where attrelid = ('public.' || $1)::regclass and attnum > 0 and not attisdropped and attgenerated = ''`, table).Scan(&columns); err != nil {
 		return err
 	}
-	tag, err := database.Pool.Exec(t.Context(), `insert into public.`+table+` (`+columns+`) overriding system value select `+columns+
-		` from jsonb_populate_record(null::public.`+table+`, (select to_jsonb(held) from public.`+table+` held order by held.ctid limit 1) || $1::jsonb) patched`, encoded)
-	if err == nil && tag.RowsAffected() != 1 {
-		return fmt.Errorf("copied %d rows", tag.RowsAffected())
-	}
-	return err
+	return pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(t.Context(), `insert into public.`+table+` (`+columns+`) overriding system value select `+columns+
+			` from jsonb_populate_record(null::public.`+table+`, (select to_jsonb(held) from public.`+table+` held order by held.ctid limit 1) || $1::jsonb) patched`, encoded)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("copied %d rows", tag.RowsAffected())
+		}
+		return facts.Follow(t.Context(), tx)
+	})
 }
 
 const fileOfASession = `project_key = null, issue_key = null, session_id = 'catalog-session'`
@@ -209,6 +215,7 @@ var stampValues = map[string][]string{
 const copiedOnce = "the row keeps the protection that it copied when it was written, and no later write of this column copies again"
 
 var stampUnmoved = map[string]string{
+	"agent_sessions.first_at":               "the stamp passes it to dispatch_session_reader_person, which no longer reads it",
 	"check_results.carried_from":            copiedOnce,
 	"check_results.check_block_id":          copiedOnce,
 	"check_results.created_at":              copiedOnce,
@@ -429,7 +436,8 @@ const stampParts = 6
 
 func stampPart(part int) []string {
 	var tables []string
-	for i, name := range stampedTables() {
+	shared := slices.DeleteFunc(stampedTables(), func(name string) bool { return stampAloneTests[name] != nil })
+	for i, name := range shared {
 		if i%stampParts == part {
 			tables = append(tables, name)
 		}
@@ -444,6 +452,12 @@ var stampPartTests = [stampParts]func(*testing.T){
 	TestEveryWriteThatChangesARowsKeysStampsItInPartFour,
 	TestEveryWriteThatChangesARowsKeysStampsItInPartFive,
 	TestEveryWriteThatChangesARowsKeysStampsItInPartSix,
+}
+
+var stampAloneTests = map[string]func(*testing.T){
+	"events":       TestEveryWriteThatChangesARowsKeysStampsItInEvents,
+	"messages":     TestEveryWriteThatChangesARowsKeysStampsItInMessages,
+	"request_keys": TestEveryWriteThatChangesARowsKeysStampsItInRequestKeys,
 }
 
 // TestEveryWriteThatChangesARowsKeysStampsItInPartOne and the parts after it write one column at a time and compare the
@@ -480,6 +494,26 @@ func TestEveryWriteThatChangesARowsKeysStampsItInPartSix(t *testing.T) {
 	requireEveryWriteStamps(t, stampPart(5))
 }
 
+// TestEveryWriteThatChangesARowsKeysStampsItInEvents is the parts' check of events alone, one of
+// the tables whose writes take longest, so that no part holds two of them.
+func TestEveryWriteThatChangesARowsKeysStampsItInEvents(t *testing.T) {
+	t.Parallel()
+	requireEveryWriteStamps(t, []string{"events"})
+}
+
+// TestEveryWriteThatChangesARowsKeysStampsItInMessages is the parts' check of messages alone.
+func TestEveryWriteThatChangesARowsKeysStampsItInMessages(t *testing.T) {
+	t.Parallel()
+	requireEveryWriteStamps(t, []string{"messages"})
+}
+
+// TestEveryWriteThatChangesARowsKeysStampsItInRequestKeys is the parts' check of request_keys
+// alone.
+func TestEveryWriteThatChangesARowsKeysStampsItInRequestKeys(t *testing.T) {
+	t.Parallel()
+	requireEveryWriteStamps(t, []string{"request_keys"})
+}
+
 func TestTheStampPartsHoldEveryStampedTable(t *testing.T) {
 	t.Parallel()
 	var held []string
@@ -489,9 +523,12 @@ func TestTheStampPartsHoldEveryStampedTable(t *testing.T) {
 		}
 		held = append(held, stampPart(part)...)
 	}
+	for table := range stampAloneTests {
+		held = append(held, table)
+	}
 	slices.Sort(held)
 	if tables := stampedTables(); !slices.Equal(held, tables) {
-		t.Errorf("the parts hold %v, want each of %v once", held, tables)
+		t.Errorf("the parts and the tables written alone hold %v, want each of %v once", held, tables)
 	}
 	for name := range stampUnmoved {
 		if table, _, _ := strings.Cut(name, "."); !slices.Contains(held, table) {
@@ -503,6 +540,7 @@ func TestTheStampPartsHoldEveryStampedTable(t *testing.T) {
 func requireEveryWriteStamps(t *testing.T, tables []string) {
 	t.Helper()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	beginKeyFills(t, database)
 	seedStampSources(t, database)
 
@@ -557,6 +595,7 @@ func requireEveryWriteStamps(t *testing.T, tables []string) {
 func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	seedStampSources(t, database)
 	for _, removed := range []struct{ holds, table, column string }{
 		{"parent", "handoffs", "issue_key"},
@@ -597,6 +636,7 @@ func TestAStampListWithoutOneColumnLeavesOtherKeys(t *testing.T) {
 func TestEveryReplacementOfContentRecordsItsCredential(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	var tables []string
 	for _, name := range stampedTables() {
 		if RowSecurityClasses[name].Writer {

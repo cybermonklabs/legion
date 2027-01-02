@@ -73,7 +73,7 @@ export function demandFaults(facts: Facts, seen: Seen): readonly string[] {
     !isOut("receipt") &&
     !isReset(facts)
   )
-    faults.push(...receiptDemands(facts, now), ...gapDemands(facts));
+    faults.push(...receiptDemands(facts, now), ...gapDemands(facts, now));
   if (facts.pageThrough === undefined && !paused("receipt") && !isOut("receipt") && !isOut("mail"))
     faults.push(...fullDemands(facts));
   faults.push(...overtakenDemands(facts, seen));
@@ -135,6 +135,9 @@ function readDemands(facts: Facts, { host, now }: Seen): readonly string[] {
   if (now < elsewhereUntil(facts, "mail", facts.store).most) return [];
   if (isUnread(facts)) return ["calls: no read of another mailbox goes at once"];
   const isPaused = [...facts.putOff.values()].some((at) => now < at + PUT_OFF_MS);
+  const isBegunAnew = (facts.page?.call ?? Infinity) < facts.droppedThrough;
+  if (!isPaused && isBegunAnew && [...facts.putOff.keys()].some((name) => !isGap(name)))
+    return ["calls: no read brings what the host put off again when its 5 seconds are over"];
   return !isPaused && isReadingHeld(facts, host)
     ? ["calls: no read goes over a message that only a dropped copy has shown"]
     : [];

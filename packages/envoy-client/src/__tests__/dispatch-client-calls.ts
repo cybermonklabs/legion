@@ -40,6 +40,7 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),
   listIssuePage: (client) => client.listIssuePage({}, { limit: 1, offset: 0 }, AT),
   listAllIssues: (client) => client.listAllIssues({}, AT),
+  projectIssues: (client) => client.projectIssues("DSP", "todo"),
   listProjectArtifacts: (client) => client.listProjectArtifacts("DSP", false, AT),
   listProjectDocuments: (client) => client.listProjectDocuments("DSP", { reference: "notes.md" }),
   listIssueArtifacts: (client) => client.listIssueArtifacts("DSP-1", AT),
@@ -63,6 +64,12 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   deliveryRank: (client) => client.deliveryRank("DSP", { returned: [], starting: ["DSP-1"] }),
   getIssue: (client) => client.getIssue("DSP-1", AT),
   updateIssue: (client) => client.updateIssue("DSP-1", { status: "testing", actor }),
+  closeIssue: (client) =>
+    client.closeIssue("DSP-1", {
+      request_id: "01234567-0000-4000-8000-000000000002",
+      expected_revision: 3,
+      reason: "The work was superseded.",
+    }),
   changeIssueStatus: (client) =>
     client.changeIssueStatus("DSP-1", { status: "in_progress", unlink_children: true, actor }),
   dryRunStatusChange: (client) =>
@@ -185,7 +192,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   deleteMessage: (client) => client.deleteMessage("message-1", actor),
   messageHistory: (client) => client.messageHistory("message-1", "session-1", AT),
   issueMessages: (client) => client.issueMessages("DSP-1", AT),
-  messageBlocks: (client) => client.messageBlocks("message-1", "session-1"),
   acceptMessageDelivery: (client) => client.acceptMessageDelivery("message-1", 1, { actor }),
   acceptCommentDelivery: (client) => client.acceptCommentDelivery("comment-1", 1, { actor }),
   artifact: (client) => client.artifact("DSP-1", file),
@@ -221,44 +227,14 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   commentHistory: (client) => client.commentHistory("comment-1", AT),
   getComments: (client) => client.getComments("DSP-1", AT),
   getIssueReferences: (client) => client.getIssueReferences("DSP-1"),
+  getIssueReferenceSummary: (client) => client.getIssueReferenceSummary("DSP-1"),
+  getIssueMentions: (client) =>
+    client.getIssueMentions("DSP-1", { relation: "mentions_in", limit: 200, offset: 0 }),
   getReferences: (client) => client.getReferences({ to: "DSP-1" }),
   writeHandoff: (client) => client.writeHandoff("DSP-1", "implement", { body: "{}", actor }),
   listHandoffs: (client) => client.listHandoffs("DSP-1"),
   latestHandoff: (client) => client.latestHandoff("DSP-1", "implement"),
   handoff: (client) => client.handoff("handoff-1"),
-  invokeLens: (client) =>
-    client.invokeLens("DSP-1", { on: "dispatch://DSP-1", kind: "trade-off", actor }),
-  addLensFinding: (client) =>
-    client.addLensFinding("DSP-1", "lens/lens-1", { text: "A finding.", actor }),
-  writeRisk: (client) =>
-    client.writeRisk("DSP-1", {
-      lens: "lens/lens-1",
-      heading: "A failure.",
-      early_warning: "A sign.",
-      prevention: "A guard.",
-      actor,
-    }),
-  writeConstraint: (client) =>
-    client.writeConstraint("DSP-1", { standard: "RFC 9110", reference: "9.2.2", actor }),
-  issueConstraints: (client) => client.issueConstraints("DSP-1"),
-  writePointer: (client) =>
-    client.writePointer("DSP-1", "lens/lens-1", {
-      kind: "has_kind",
-      action: "append",
-      to: "trade-off",
-      actor,
-    }),
-  lenses: (client) => client.lenses("dispatch://DSP-1/spec"),
-  writeNodeState: (client) =>
-    client.writeNodeState("DSP-1", "lens/lens-1", { state: "proposed", actor }),
-  settleNode: (client) => client.settleNode("DSP-1", "lens/lens-1", { actor }),
-  issueProposed: (client) => client.issueProposed("DSP-1"),
-  convertPremortem: (client) =>
-    client.convertPremortem("DSP-1", "premortem-md", {
-      prevented_by: [{ risk: 0, checks: [], reason: "No check covers it." }],
-      dry_run: true,
-      actor,
-    }),
   listSteps: (client) => client.listSteps("DSP-1"),
   listIssueSubscribers: (client) => client.listIssueSubscribers("DSP-1"),
   listFinishedIssues: (client) =>

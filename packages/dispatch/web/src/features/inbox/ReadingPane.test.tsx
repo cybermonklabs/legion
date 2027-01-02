@@ -10,6 +10,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { quietConsoleError } from "../../__tests__/act-warnings";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { documentRow } from "../../__tests__/document-rows";
 import { type FakeDocumentRuntime, fakeDocumentRuntime } from "../../__tests__/document-runtime";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
@@ -27,13 +28,22 @@ import {
   answerIssuePatches,
 } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
+import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
-import { issueDocumentAsksQuery, myAsksKey, myInboxKey } from "../../api/queries";
+import {
+  artifactQueryOptions,
+  artifactRowQuery,
+  issueDocumentAsksQuery,
+  myAsksKey,
+  myInboxKey,
+} from "../../api/queries";
+import { APP_QUERY_DEFAULTS } from "../../api/query-client";
 import type {
   Agent,
   Anchor,
   ApprovalGateLine,
   Artifact,
+  ArtifactV2,
   ArtifactVersionText,
   Ask,
   AskAnchorArtifact,
@@ -48,6 +58,7 @@ import type {
   MyReplyThreadRow,
   Version,
 } from "../../api/types";
+import { FRAME_WAIT_MS } from "../../components/after-components";
 import { CHANGED_BLOCK_CLASS, type ChangeBaseline, changeMarksAgainst } from "../doc/change-marks";
 import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DOCUMENT_DRAWN_ATTRIBUTE } from "../doc/ProofDocument";
@@ -59,6 +70,7 @@ import { agentRow, plannerAgentRow } from "../threads/replies-fixture";
 import { SendStoppedError } from "../writes/keyed-write";
 import { ApprovalRequestReview, useRequestDocuments } from "./ApprovalRequestReview";
 import { AskAssignWritesProvider } from "./AssignToMe";
+import { setAnswerDraft } from "./answer-drafts";
 import { SnoozeWrites } from "./ask-snooze-fixture";
 import { DOCUMENT_SETTLE_MS } from "./column-limit";
 import {
@@ -83,6 +95,7 @@ installInboxApiMocks();
 installInboxIssueAskReads("CORE-1");
 
 let getArtifact: Mock<typeof api.getArtifact>;
+let getArtifactWithVersions: Mock<typeof api.getArtifactWithVersions>;
 let defaultGetArtifactVersion: Mock<typeof api.getArtifactVersion>;
 let getArtifactText: Mock<typeof api.getArtifactText>;
 let getArtifactTextWithBlocks: Mock<typeof api.getArtifactTextWithBlocks>;
@@ -90,6 +103,9 @@ let getIssue: Mock<typeof api.getIssue>;
 
 beforeEach(() => {
   getArtifact = spyOn(api, "getArtifact").mockRejectedValue(new Error("no document seeded"));
+  getArtifactWithVersions = spyOn(api, "getArtifactWithVersions").mockRejectedValue(
+    new Error("no document seeded")
+  );
   defaultGetArtifactVersion = spyOn(api, "getArtifactVersion").mockRejectedValue(
     new Error("no version seeded")
   );
@@ -109,6 +125,7 @@ beforeEach(() => {
 
 afterEach(() => {
   getArtifact.mockRestore();
+  getArtifactWithVersions.mockRestore();
   defaultGetArtifactVersion.mockRestore();
   getArtifactText.mockRestore();
   getArtifactTextWithBlocks.mockRestore();
@@ -165,6 +182,7 @@ function seedDocument(
   versions: Readonly<Record<number, string>> = {}
 ): void {
   client.setQueryData(["artifact", artifact.id], artifact);
+  client.setQueryData(artifactRowQuery(artifact.id).queryKey, documentRow(artifact));
   client.setQueryData(["artifact", artifact.id, "text"], {
     markdown: "",
     version: null,
@@ -465,7 +483,7 @@ function FootApprove({
   ask: InboxRow;
   onAnswered: (id: string) => void;
 }): ReactNode {
-  const documents = useRequestDocuments(ask.approval, true);
+  const documents = useRequestDocuments(ask, true);
   return (
     <ApprovalRequestReview
       artifact={artifact}
@@ -1230,7 +1248,7 @@ for (const [shape, row, lead] of UNGATED_ONE_DOCUMENT) {
 
 test("an approval of one document no gate line names keeps its state's room on the document's line while the document is read", async () => {
   const read = Promise.withResolvers<Artifact>();
-  getArtifact.mockReturnValue(read.promise);
+  getArtifactWithVersions.mockReturnValue(read.promise);
   const { view } = renderPane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => {
@@ -1239,7 +1257,7 @@ test("an approval of one document no gate line names keeps its state's room on t
     },
   });
   try {
-    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
+    await waitFor(() => expect(getArtifactWithVersions).toHaveBeenCalledWith("artifact-1"));
     const line = approvalLine("");
     if (line === null) throw new Error("the card keeps no line for its document's state");
     expect(line.querySelector("[data-inbox-approval-state]")).toBeNull();
@@ -1267,7 +1285,7 @@ test("an approval of one document no gate line names keeps its state's room on t
 
 test("on a phone the card holds its Approve, and its item draws no approval state, until its document is read", async () => {
   const read = Promise.withResolvers<Artifact>();
-  getArtifact.mockReturnValue(read.promise);
+  getArtifactWithVersions.mockReturnValue(read.promise);
   const { mark, view } = renderPhonePane({
     ask: approvalAsk(EARLIER_APPROVAL),
     seed: (client) => {
@@ -1276,7 +1294,7 @@ test("on a phone the card holds its Approve, and its item draws no approval stat
     },
   });
   try {
-    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-1"));
+    await waitFor(() => expect(getArtifactWithVersions).toHaveBeenCalledWith("artifact-1"));
     const item = approvalItem();
     expectNoApprovalState(item);
     expectNoApprovalState(mark);
@@ -1346,13 +1364,13 @@ test("on a phone the card lists the second document with no state, holds Approve
     approval: { carries_version: null, latest_version: 2, state: "awaiting" },
     versions: [version(2)],
   });
-  getArtifact.mockReturnValue(read.promise);
+  getArtifactWithVersions.mockReturnValue(read.promise);
   const { mark, view } = renderPhonePane({
     ask: withSpecGate(twoDocumentApproval(EARLIER_APPROVAL)),
     seed: (client) => seedPhoneSpec(client, "approved"),
   });
   try {
-    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
+    await waitFor(() => expect(getArtifactWithVersions).toHaveBeenCalledWith("artifact-v"));
     const pane = screen.getByTestId("inbox-pane");
     const item = approvalItem();
     await waitFor(() => expectUnknownSecondDocument(pane));
@@ -1387,13 +1405,13 @@ test("on a phone the card lists the second document with no state, holds Approve
 
 test("on a phone the card lists the waiting lead document as awaiting approval while the second is still being read", async () => {
   const read = Promise.withResolvers<Artifact>();
-  getArtifact.mockReturnValue(read.promise);
+  getArtifactWithVersions.mockReturnValue(read.promise);
   const { mark, view } = renderPhonePane({
     ask: withAwaitingSpecGate(twoDocumentApproval(EARLIER_APPROVAL)),
     seed: (client) => seedPhoneSpec(client, "awaiting"),
   });
   try {
-    await waitFor(() => expect(getArtifact).toHaveBeenCalledWith("artifact-v"));
+    await waitFor(() => expect(getArtifactWithVersions).toHaveBeenCalledWith("artifact-v"));
     const item = approvalItem();
     await within(item).findByLabelText("Document version 4");
     expect(requestDocumentLines()).toEqual([
@@ -1547,7 +1565,7 @@ test("on a phone the card lists every document approved, under the lead's approv
 
 test("on a phone the card lists the second document with no state when its read fails, opens on it, and its foot offers Approve", async () => {
   const quiet = quietConsoleError();
-  getArtifact.mockRejectedValue(new Error("Verification could not be read"));
+  getArtifactWithVersions.mockRejectedValue(new Error("Verification could not be read"));
   const { client, mark, view } = renderPhonePane({
     ask: withSpecGate(twoDocumentApproval(EARLIER_APPROVAL)),
     seed: (client) => seedPhoneSpec(client, "approved"),
@@ -1677,12 +1695,13 @@ test("on a phone the card keeps its documents' states while an edited approval i
   const answerAsk = answerAskAnswers().mockReturnValue(refusal.promise);
   const spec = Promise.withResolvers<Artifact>();
   const verification = Promise.withResolvers<Artifact>();
-  getArtifact.mockImplementation((id) =>
+  getArtifactWithVersions.mockImplementation((id) =>
     id === "artifact-1" ? spec.promise : verification.promise
   );
   const getArtifactVersion = spyOn(api, "getArtifactVersion").mockResolvedValue(
     versionText(4, "# Spec")
   );
+  const getAsk = spyOn(api, "getAsk").mockReturnValue(new Promise<never>(() => {}));
   const { client, mark, view } = renderPhonePane({
     ask: withSpecGate(twoDocumentApproval()),
     seed: seedTwoDocuments,
@@ -1708,7 +1727,7 @@ test("on a phone the card keeps its documents' states while an edited approval i
         .map((alert) => alert.textContent)
     ).toEqual([edited]);
     for (const id of ["artifact-1", "artifact-v"]) {
-      expect(getArtifact).toHaveBeenCalledWith(id);
+      expect(getArtifactWithVersions).toHaveBeenCalledWith(id);
       expect(client.getQueryState(["artifact", id])?.fetchStatus).toBe("fetching");
     }
     expect(requestDocumentLines()).toEqual(states);
@@ -1721,6 +1740,7 @@ test("on a phone the card keeps its documents' states while an edited approval i
     verification.resolve(verificationDocument());
     answerAsk.mockRestore();
     getArtifactVersion.mockRestore();
+    getAsk.mockRestore();
   }
 });
 
@@ -2252,10 +2272,12 @@ for (const [shape, ask, reads] of [
   ["one document", () => approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS), ["artifact-1"]],
   ["two documents", () => twoDocumentApproval(), ["artifact-1", "artifact-v"]],
 ] as const) {
-  test(`Approve on a request of ${shape} keeps the focus it has while a document is read, and sends once each is read`, async () => {
+  test(`Approve on a request of ${shape} keeps the focus it has while a document is read, takes no Enter as it comes free, and sends a second later`, async () => {
     await warmMarkdownRenderer();
-    const user = userEvent.setup();
-    const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const approval = Promise.withResolvers<Ask>();
+    const answerAsk = answerAskAnswers().mockReturnValue(approval.promise);
     const getArtifactVersion = spyOn(api, "getArtifactVersion").mockImplementation(
       async (_artifactId: string, number: number) => versionText(number, "# Spec\n")
     );
@@ -2267,34 +2289,483 @@ for (const [shape, ask, reads] of [
       "artifact-1": phoneSpec("awaiting"),
       "artifact-v": verificationDocument({ versions: [version(1), version(2)] }),
     };
-    getArtifact.mockImplementation((id) => landing[id as keyof typeof landing].promise);
+    getArtifactWithVersions.mockImplementation((id) => landing[id as keyof typeof landing].promise);
     const stopFixup = emulateChromiumFocusFixup();
     const { answered, client, view } = renderPane({ ask: ask() });
     try {
       const approve = within(heldFoot()).getByRole("button", { name: "Approve" });
       act(() => approve.focus());
       for (const id of reads) {
-        await waitFor(() => expect(getArtifact).toHaveBeenCalledWith(id));
+        await tick(DOCUMENT_SETTLE_MS);
+        expect(getArtifactWithVersions).toHaveBeenCalledWith(id);
         expect(approve).toHaveAttribute("aria-disabled", "true");
         await user.keyboard("{Enter}");
         await act(async () => landing[id].resolve(read[id]));
-        await afterFrameAndTasks();
+        await tick(FRAME_WAIT_MS);
         expect(approve).toHaveFocus();
       }
-      await waitFor(() => expect(approve).not.toHaveAttribute("aria-disabled"));
-      expect(answerAsk).not.toHaveBeenCalled();
+      expect(approve).not.toHaveAttribute("aria-disabled");
       await user.keyboard("{Enter}");
-      await waitFor(() => expect(answerAsk).toHaveBeenCalledTimes(1));
-      await waitFor(() => expect(answered).toHaveLength(1));
-      await waitFor(() => expect(client.isFetching()).toBe(0));
+      await tick(FRAME_WAIT_MS);
+      expect(answerAsk).not.toHaveBeenCalled();
+      expect(approve).toHaveFocus();
+
+      await tick(1_000);
+      await user.keyboard("{Enter}");
+      await tick(FRAME_WAIT_MS);
+      expect(answerAsk).toHaveBeenCalledTimes(1);
+      await act(async () => approval.resolve({} as Ask));
+      await tick(FRAME_WAIT_MS);
+      expect(answered).toHaveLength(1);
+      expect(client.isFetching()).toBe(0);
     } finally {
       view.unmount();
       stopFixup();
       answerAsk.mockRestore();
       getArtifactVersion.mockRestore();
+      realClock();
     }
   });
 }
+
+const QUESTION_BACK = "Which section changed?";
+const REPLY_REFUSED = "Dispatch refused this reply.";
+
+const footButton = (name: string) => within(heldFoot()).getByRole("button", { name });
+
+function refusalRetry(): HTMLElement {
+  const said = within(screen.getByTestId("inbox-pane")).getByText(REPLY_REFUSED);
+  const alert = said.closest<HTMLElement>('[role="alert"]');
+  if (alert === null) throw new Error("the refusal is not an alert");
+  return within(alert).getByRole("button", { name: "Retry" });
+}
+
+async function pressAt(
+  target: Element,
+  clientX: number,
+  keys: "[MouseLeft]" | "[TouchA]" = "[MouseLeft]"
+): Promise<void> {
+  await userOnFakeClock().pointer([{ coords: { clientX, clientY: 200 }, keys, target }]);
+  await tick(FRAME_WAIT_MS);
+}
+
+async function approvalFootOnTheClock({
+  opened = false,
+  read,
+}: {
+  opened?: boolean;
+  read: "held" | "seeded";
+}) {
+  await warmMarkdownRenderer();
+  jest.useFakeTimers();
+  const landing = Promise.withResolvers<Artifact>();
+  if (read === "held") getArtifactWithVersions.mockImplementation(() => landing.promise);
+  defaultGetArtifactVersion.mockImplementation(async (_artifactId: string, number: number) =>
+    versionText(number, "# Spec\n")
+  );
+  const ask = approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS);
+  const away = issueAsk({ id: "ask-z" });
+  const reads = [ask, away];
+  const getAsk = mockAskReads(reads);
+  setAnswerDraft(ask.id, QUESTION_BACK);
+  const pane = renderPane({
+    ask: opened ? away : ask,
+    seed: read === "seeded" ? (client) => seedPhoneSpec(client, "awaiting") : undefined,
+  });
+  if (opened) {
+    await tick(FRAME_WAIT_MS);
+    await pressAt(globalThis.document.body, 20);
+    pane.rerender(ask);
+  }
+  await tick(DOCUMENT_SETTLE_MS);
+  return {
+    ...pane,
+    close: () => {
+      pane.view.unmount();
+      getAsk.mockRestore();
+      realClock();
+    },
+    leavesAndComesBack: async () => {
+      pane.rerender(away);
+      await tick(FRAME_WAIT_MS);
+      pane.rerender(ask);
+      await tick(FRAME_WAIT_MS);
+    },
+    movesTo5: () => {
+      reads[0] = movedTo5(ask);
+    },
+    lands: async () => {
+      await act(async () => landing.resolve(phoneSpec("awaiting")));
+      await tick(FRAME_WAIT_MS);
+    },
+  };
+}
+
+test("a click on Approve like the click on Reply that asked back does not approve the request as its document lands within the second", async () => {
+  const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+  const posted = answerIssueComments().mockResolvedValue({} as Comment);
+  const { close, lands } = await approvalFootOnTheClock({ read: "held" });
+  try {
+    expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
+    await pressAt(footButton("Reply"), 300);
+    expect(posted).toHaveBeenCalledTimes(1);
+    await lands();
+    expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
+    await pressAt(footButton("Approve"), 312);
+    expect(answerAsk).not.toHaveBeenCalled();
+
+    await tick(1_000);
+    await pressAt(footButton("Approve"), 312);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+  } finally {
+    close();
+    answerAsk.mockRestore();
+    posted.mockRestore();
+  }
+});
+
+test.each([
+  ["click", "[MouseLeft]", 312],
+  ["tap", "[TouchA]", 380],
+] as const)(
+  "a %s on Approve like the one on Reply that asked back does not approve the request as the question back lands",
+  async (_, keys, approveAt) => {
+    const answerAsk = answerAskAnswers().mockResolvedValue({} as Ask);
+    const questionBack = Promise.withResolvers<Comment>();
+    const posted = answerIssueComments().mockReturnValue(questionBack.promise);
+    const { close } = await approvalFootOnTheClock({ read: "seeded" });
+    try {
+      expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
+      await pressAt(footButton("Reply"), 300, keys);
+      expect(posted).toHaveBeenCalledTimes(1);
+      expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
+      await tick(300);
+      await act(async () => questionBack.resolve({} as Comment));
+      await tick(FRAME_WAIT_MS);
+      expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
+      await pressAt(footButton("Approve"), approveAt, keys);
+      expect(answerAsk).not.toHaveBeenCalled();
+
+      await tick(1_000);
+      await pressAt(footButton("Approve"), approveAt, keys);
+      expect(answerAsk).toHaveBeenCalledTimes(1);
+    } finally {
+      close();
+      answerAsk.mockRestore();
+      posted.mockRestore();
+    }
+  }
+);
+
+test("the Retry of a question back that Dispatch refused works at once at the spot of Reply, and so does Reply after the request left and came back", async () => {
+  const posted = answerIssueComments().mockRejectedValue(
+    new ApiError(409, { error: REPLY_REFUSED })
+  );
+  const { close, leavesAndComesBack } = await approvalFootOnTheClock({ read: "seeded" });
+  try {
+    await pressAt(footButton("Reply"), 300);
+    await pressAt(refusalRetry(), 300);
+    expect(posted).toHaveBeenCalledTimes(2);
+
+    await leavesAndComesBack();
+    await pressAt(footButton("Reply"), 300);
+    expect(posted).toHaveBeenCalledTimes(3);
+  } finally {
+    close();
+    posted.mockRestore();
+  }
+});
+
+test("Approve pressed again at once after Dispatch refused it sends again, also after the request left and came back", async () => {
+  const answerAsk = answerAskAnswers().mockRejectedValue(
+    new ApiError(403, { code: "FORBIDDEN", error: "Not a reviewer." })
+  );
+  const { close, leavesAndComesBack } = await approvalFootOnTheClock({ read: "seeded" });
+  try {
+    await pressAt(footButton("Approve"), 300);
+    await pressAt(footButton("Approve"), 300);
+    expect(answerAsk).toHaveBeenCalledTimes(2);
+
+    await leavesAndComesBack();
+    await pressAt(footButton("Approve"), 300);
+    expect(answerAsk).toHaveBeenCalledTimes(3);
+  } finally {
+    close();
+    answerAsk.mockRestore();
+  }
+});
+
+test("the Retry of a question back that Dispatch refused while the document was read works at once as the document lands", async () => {
+  const posted = answerIssueComments().mockRejectedValue(
+    new ApiError(409, { error: REPLY_REFUSED })
+  );
+  const { close, lands } = await approvalFootOnTheClock({ opened: true, read: "held" });
+  try {
+    expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
+    await pressAt(footButton("Reply"), 300);
+    expect(posted).toHaveBeenCalledTimes(1);
+    await lands();
+    await pressAt(refusalRetry(), 300);
+    expect(posted).toHaveBeenCalledTimes(2);
+  } finally {
+    close();
+    posted.mockRestore();
+  }
+});
+
+test("a click on Approve while an edited request's new document is read waits its second after the request left and came back with it read", async () => {
+  const answerAsk = answerAskAnswers()
+    .mockRejectedValueOnce(
+      new ApiError(409, { code: "ASK_EDITED", error: "Approval request edited" })
+    )
+    .mockResolvedValue({} as Ask);
+  const verification = Promise.withResolvers<Artifact>();
+  getArtifactWithVersions.mockImplementation(async (id) =>
+    id === "artifact-v" ? verification.promise : phoneSpec("awaiting")
+  );
+  const { close, rerender } = await approvalFootOnTheClock({ read: "seeded" });
+  const edited: InboxRow = { ...twoDocumentApproval(EARLIER_APPROVAL), ...APPROVAL_OPTIONS };
+  try {
+    await pressAt(footButton("Approve"), 300);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+    rerender(edited);
+    await tick(FRAME_WAIT_MS);
+    expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
+    await tick(300);
+    await pressAt(footButton("Approve"), 300);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+
+    rerender(issueAsk({ id: "ask-z" }));
+    await tick(FRAME_WAIT_MS);
+    await act(async () => verification.resolve(verificationDocument()));
+    await tick(FRAME_WAIT_MS);
+    rerender(edited);
+    await tick(FRAME_WAIT_MS);
+    expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
+    await pressAt(footButton("Approve"), 300);
+    expect(answerAsk).toHaveBeenCalledTimes(1);
+
+    await tick(1_000);
+    await pressAt(footButton("Approve"), 300);
+    expect(answerAsk).toHaveBeenCalledTimes(2);
+  } finally {
+    close();
+    answerAsk.mockRestore();
+  }
+});
+
+const MOVED_AT = "2026-10-09T00:00:00Z";
+const CHANGES_REASON = "Name the step.";
+
+function movedTo5(ask: InboxRow): InboxRow {
+  const approval = ask.approval;
+  if (approval === undefined || approval === null) throw new Error("the row is no approval");
+  return {
+    ...ask,
+    approval: { ...approval, requested_version: 5, version: 5 },
+    edited_at: MOVED_AT,
+  };
+}
+
+const MOVE_PRESSES = [
+  "a click like an earlier press within a second",
+  "a click held down across the move",
+  "a click held down from the older version until more than a second after the new one is drawn",
+  "an Enter like an earlier press within a second",
+  "a click more than 24 px from the earlier press at 300 ms",
+  "a click more than 24 px away after a press elsewhere at 300 ms",
+  "a click more than 24 px away after another key at 300 ms",
+  "a click more than 24 px away after typing at 300 ms",
+] as const;
+
+for (const control of ["Approve", "Send request for changes"] as const) {
+  for (const cause of ["Dispatch refused it", "a read alone moved it"] as const) {
+    test.each([...MOVE_PRESSES])(
+      `${control}: %s, after the request's new version is drawn because ${cause}, sends nothing, and a second later sends it once for that version`,
+      async (kind) => {
+        const refused = cause === "Dispatch refused it";
+        const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
+        const refusal = Promise.withResolvers<Ask>();
+        if (refused) answerAsk.mockReturnValueOnce(refusal.promise);
+        const { close, movesTo5, rerender } = await approvalFootOnTheClock({ read: "seeded" });
+        const five = Promise.withResolvers<void>();
+        defaultGetArtifactVersion.mockImplementation(async (_artifactId, number) => {
+          if (number === 5) await five.promise;
+          return versionText(number, "# Spec\n");
+        });
+        const at = control === "Approve" ? 300 : 500;
+        const user = userOnFakeClock();
+        const far = kind.includes("more than 24 px");
+        const whole = async (target = footButton(control)) => {
+          if (kind === "an Enter like an earlier press within a second") {
+            act(() => target.focus());
+            await user.keyboard("{Enter}");
+            await tick(FRAME_WAIT_MS);
+          } else {
+            await pressAt(target, far ? at + 60 : at);
+          }
+        };
+        const earlier = far ? () => pressAt(footButton(control), at) : whole;
+        const between = async () => {
+          if (kind.includes("after a press elsewhere")) {
+            await pressAt(screen.getByLabelText("Document version 5"), 900);
+            return;
+          }
+          if (!kind.includes("after another key") && !kind.includes("after typing")) return;
+          const box = within(heldFoot()).getByRole("textbox", {
+            name: control === "Approve" ? "Note (optional)" : "Reason (required)",
+          });
+          act(() => box.focus());
+          await user.keyboard(kind.includes("after typing") ? "x{Backspace}" : "{ArrowLeft}");
+        };
+        const down = () =>
+          user.pointer([
+            {
+              coords: { clientX: at, clientY: 200 },
+              keys: "[MouseLeft>]",
+              target: footButton(control),
+            },
+          ]);
+        const up = async () => {
+          await user.pointer([
+            {
+              coords: { clientX: at, clientY: 200 },
+              keys: "[/MouseLeft]",
+              target: footButton(control),
+            },
+          ]);
+          await tick(FRAME_WAIT_MS);
+        };
+        const heldLong = kind.startsWith("a click held down from");
+        const held = heldLong || kind === "a click held down across the move";
+        const sends = () => answerAsk.mock.calls.map(([, input]) => input.expected_edited_at);
+        try {
+          if (control !== "Approve") {
+            await pressAt(footButton("Request changes"), 420);
+            const reason = within(heldFoot()).getByRole("textbox", { name: "Reason (required)" });
+            act(() => reason.focus());
+            await user.clear(reason);
+            await user.keyboard(CHANGES_REASON);
+          }
+          if (refused) {
+            await earlier();
+            expect(sends()).toEqual([null]);
+            movesTo5();
+            await act(async () =>
+              refusal.reject(
+                new ApiError(409, { code: "ASK_EDITED", error: "Approval request edited" })
+              )
+            );
+            await tick(FRAME_WAIT_MS);
+          }
+          if (held) await down();
+          rerender(movedTo5(approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS)));
+          await tick(FRAME_WAIT_MS);
+          if (!refused) {
+            expect(footButton(control)).toHaveAttribute("aria-disabled", "true");
+            if (!held) await earlier();
+            await tick(3_000);
+          }
+          await act(async () => five.resolve());
+          await tick(FRAME_WAIT_MS);
+          expect(screen.getByLabelText("Document version 5")).toBeInTheDocument();
+          expect(footButton(control)).not.toHaveAttribute("aria-disabled");
+          if (control !== "Approve") {
+            expect(
+              within(heldFoot()).getByRole("textbox", { name: "Reason (required)" })
+            ).toHaveValue(CHANGES_REASON);
+          }
+          if (far) {
+            await tick(100);
+            await between();
+            await tick(200 - FRAME_WAIT_MS);
+          } else {
+            await tick(heldLong ? 1_500 : 100);
+          }
+          if (held) await up();
+          else await whole();
+          const before = refused ? [null] : [];
+          expect(sends()).toEqual(before);
+
+          await tick(far ? 800 - FRAME_WAIT_MS : 1_000);
+          const pressed = footButton(control);
+          await whole(pressed);
+          await whole(pressed);
+          expect(sends()).toEqual([...before, MOVED_AT]);
+          expect(answerAsk.mock.calls.at(-1)?.[1]).toEqual({
+            expected_edited_at: MOVED_AT,
+            selected: [control === "Approve" ? "Approve" : "Request changes"],
+            text: control === "Approve" ? QUESTION_BACK : CHANGES_REASON,
+          });
+        } finally {
+          close();
+          answerAsk.mockRestore();
+        }
+      }
+    );
+  }
+}
+
+test("an Approve that is out while the request moves to version 5 and is refused sends nothing inside the second after version 5 is drawn, and once after it", async () => {
+  const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
+  const approving = Promise.withResolvers<Ask>();
+  answerAsk.mockReturnValueOnce(approving.promise);
+  const { close, movesTo5, rerender } = await approvalFootOnTheClock({ read: "seeded" });
+  const five = Promise.withResolvers<void>();
+  defaultGetArtifactVersion.mockImplementation(async (_artifactId, number) => {
+    if (number === 5) await five.promise;
+    return versionText(number, "# Spec\n");
+  });
+  const sends = () => answerAsk.mock.calls.map(([, input]) => input.expected_edited_at);
+  try {
+    await pressAt(footButton("Approve"), 300);
+    expect(sends()).toEqual([null]);
+    rerender(movedTo5(approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS)));
+    await tick(FRAME_WAIT_MS);
+    movesTo5();
+    await act(async () =>
+      approving.reject(new ApiError(409, { code: "ASK_EDITED", error: "Approval request edited" }))
+    );
+    await tick(FRAME_WAIT_MS);
+    expect(footButton("Approve")).toHaveAttribute("aria-disabled", "true");
+    await tick(3_000);
+    await act(async () => five.resolve());
+    await tick(FRAME_WAIT_MS);
+    expect(screen.getByLabelText("Document version 5")).toBeInTheDocument();
+    expect(footButton("Approve")).not.toHaveAttribute("aria-disabled");
+
+    await tick(100);
+    await pressAt(footButton("Approve"), 300);
+    expect(sends(), "a press 100 ms after the draw").toEqual([null]);
+    await tick(1_000);
+    await pressAt(footButton("Approve"), 300);
+    expect(sends()).toEqual([null, MOVED_AT]);
+  } finally {
+    close();
+    answerAsk.mockRestore();
+  }
+});
+
+test("Approve pressed as only the request's text is edited says the request was edited, not that its document has a new version", async () => {
+  const answerAsk = answerAskAnswers().mockReturnValue(new Promise<never>(() => {}));
+  const { close, rerender } = await approvalFootOnTheClock({ read: "seeded" });
+  try {
+    rerender({ ...approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS), edited_at: MOVED_AT });
+    await tick(FRAME_WAIT_MS);
+    expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+    await tick(100);
+    await pressAt(footButton("Approve"), 300);
+    expect(answerAsk).not.toHaveBeenCalled();
+    expect(
+      within(heldFoot()).getByText(
+        "Not approved: the request was edited just as you pressed. Press again to approve."
+      )
+    ).toBeInTheDocument();
+  } finally {
+    close();
+    answerAsk.mockRestore();
+  }
+});
 
 test("Approve sends the note typed in the card's foot", async () => {
   await warmMarkdownRenderer();
@@ -2485,13 +2956,13 @@ test("a document counts as approved only from a good read: a later read that fai
     await screen.findByLabelText("Document version 4");
     expect(decisions()).toEqual([0, 0]);
 
-    getArtifact.mockRejectedValue(new Error("the document is unread"));
+    getArtifactWithVersions.mockRejectedValue(new Error("the document is unread"));
     await refetch();
     expect(client.getQueryState(["artifact", "artifact-1"])?.status).toBe("error");
     await waitFor(() => expect(decisions()).toEqual([1, 1]));
     expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
 
-    getArtifact.mockResolvedValue(phoneSpec("approved"));
+    getArtifactWithVersions.mockResolvedValue(phoneSpec("approved"));
     await refetch();
     await waitFor(() => expect(decisions()).toEqual([0, 0]));
     expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
@@ -3269,10 +3740,45 @@ test("a document that cannot be read falls back to the card, with Open page at t
   }
 });
 
-function seedAllButArtifact(client: QueryClient): void {
+function seedWithVersionsAlone(client: QueryClient): void {
   seedDocument(client, document());
-  client.removeQueries({ exact: true, queryKey: ["artifact", "artifact-1"] });
+  client.removeQueries({ exact: true, queryKey: artifactRowQuery("artifact-1").queryKey });
 }
+
+function seedAllButArtifact(client: QueryClient): void {
+  seedWithVersionsAlone(client);
+  client.removeQueries({ exact: true, queryKey: artifactQueryOptions("artifact-1").queryKey });
+}
+
+test("a document that the page holds with its versions is drawn at once, read again, and kept when that read fails", async () => {
+  const read = Promise.withResolvers<ArtifactV2>();
+  getArtifact.mockReturnValue(read.promise);
+  const row = artifactRowQuery("artifact-1").queryKey;
+  const { client, runtime, view } = renderPane({
+    ask: decisionAsk({ options: [{ label: "Ship" }, { label: "Hold" }] }),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (seeded) => {
+      seedWithVersionsAlone(seeded);
+      seeded.setQueryDefaults(row, { staleTime: APP_QUERY_DEFAULTS.staleTime });
+      void seeded.invalidateQueries({
+        exact: true,
+        queryKey: artifactQueryOptions("artifact-1").queryKey,
+        refetchType: "none",
+      });
+    },
+  });
+  try {
+    await drawnAt(runtime, "ship_it");
+    expect(getArtifact).toHaveBeenCalledWith("artifact-1");
+    expect(client.getQueryState(row)?.fetchStatus).toBe("fetching");
+    await act(async () => read.reject(new Error("the document is unread")));
+    await waitFor(() => expect(client.getQueryState(row)?.status).toBe("error"));
+    expect(view.container.querySelector('[data-block-id="ship_it"]')).not.toBeNull();
+    expect(screen.queryByText("Could not open the document.")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
 
 test("a decision whose document cannot be read says so in its card with Retry, which draws the document and keeps the words typed meanwhile", async () => {
   const user = userEvent.setup();
@@ -3291,7 +3797,7 @@ test("a decision whose document cannot be read says so in its card with Retry, w
     const box = within(heldFoot()).getByRole("textbox");
     await user.type(box, "Only after");
 
-    const read = Promise.withResolvers<Artifact>();
+    const read = Promise.withResolvers<ArtifactV2>();
     getArtifact.mockReturnValue(read.promise);
     const reads = getArtifact.mock.calls.length;
     await user.click(within(failure).getByRole("button", { name: "Retry" }));
@@ -3303,7 +3809,7 @@ test("a decision whose document cannot be read says so in its card with Retry, w
     expect(box).toHaveValue("Only after");
     expect(box.isConnected).toBe(true);
 
-    await act(async () => read.resolve(document()));
+    await act(async () => read.resolve(documentRow(document())));
     await drawnAt(runtime, "ship_it");
     expect(screen.getByTestId("ask-ask-a")).toBe(card);
     expect(card.querySelector('[data-block-id="ship_it"]')).not.toBeNull();
@@ -3345,6 +3851,35 @@ test("a decision whose document's text cannot be read names the document and rea
   }
 });
 
+test("a decision whose document was refused while an older text of it was cached opens it on Retry", async () => {
+  const user = userEvent.setup();
+  getArtifactText.mockRejectedValue(
+    new ApiError(409, { code: "DOCUMENT_UNLOADABLE", error: "the history cannot load" })
+  );
+  const getBlocks = spyOn(api, "getArtifactBlocks").mockResolvedValue([]);
+  const { runtime, view } = renderPane({
+    ask: decisionAsk(),
+    createEditor: drawBlocks(SHIP_IT_UNDER_ROLLOUT),
+    seed: (client) => seedDocument(client, document()),
+  });
+  try {
+    const failure = await screen.findByRole("alert");
+    expect(failure).toHaveTextContent("Could not open spec.md.");
+    getArtifactText.mockResolvedValue({
+      markdown: "",
+      token: "",
+      unsettled: true,
+      version: null,
+    });
+    await user.click(within(failure).getByRole("button", { name: "Retry" }));
+    await drawnAt(runtime, "ship_it");
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    view.unmount();
+    getBlocks.mockRestore();
+  }
+});
+
 test("a reply to a decision whose document cannot be read says so in the decision's card with Retry, which draws the document", async () => {
   const user = userEvent.setup();
   const ask = decisionAsk({
@@ -3364,7 +3899,7 @@ test("a reply to a decision whose document cannot be read says so in the decisio
     expect(screen.getByTestId("inbox-pane").querySelector("[data-ask-card]")).toContainElement(
       failure
     );
-    getArtifact.mockResolvedValue(document());
+    getArtifact.mockResolvedValue(documentRow(document()));
     await user.click(within(failure).getByRole("button", { name: "Retry" }));
     await drawnAt(runtime, "ship_it");
     expect(screen.queryByText("Could not open the document.")).toBeNull();
@@ -3375,7 +3910,7 @@ test("a reply to a decision whose document cannot be read says so in the decisio
 });
 
 for (const { key, read } of [
-  { key: ["artifact", "artifact-1"], read: "the document" },
+  { key: artifactRowQuery("artifact-1").queryKey, read: "the document" },
   { key: ["artifact", "artifact-1", "text"], read: "the document's text" },
 ]) {
   test(`a later read of ${read} that fails keeps a decision's document and the box the reader types in`, async () => {
@@ -3420,6 +3955,52 @@ test("a document the editor is refused admission to leaves the column on the car
     expect(screen.queryByText(/Rebuild this document/)).not.toBeInTheDocument();
     expect(screen.queryByText(/This document is outside the Proof schema/)).not.toBeInTheDocument();
     expect(opened).toEqual([]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a question whose document Dispatch is too busy to open says so in its card, and Retry, the next question or the question's move to another document opens the document", async () => {
+  const user = userEvent.setup();
+  const { opened, rerender, runtime, view } = renderPane({
+    ask: decisionAsk({ id: "ask-1" }),
+    seed: (client) => {
+      seedDocument(client, document());
+      seedDocument(client, document({ id: "artifact-2", name: "notes.md", slug: "notes" }));
+    },
+  });
+
+  try {
+    await waitFor(() => expect(runtime.callbacks).toHaveLength(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    act(() => runtime.callbacks[0]?.onBusy(true));
+    const failure = screen.getByRole("alert");
+    expect(screen.getByTestId("ask-ask-1")).toContainElement(failure);
+    expect(failure).toHaveTextContent("Could not open spec.md.");
+    expect(runtime.connections[0]?.destroyed).toBe(true);
+
+    await user.click(within(failure).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(opened).toEqual(["artifact-1", "artifact-1"]));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    act(() => runtime.callbacks[1]?.onBusy(true));
+    expect(screen.getByRole("alert")).toBeDefined();
+    rerender(decisionAsk({ id: "ask-2" }));
+    await waitFor(() => expect(opened).toEqual(["artifact-1", "artifact-1", "artifact-1"]));
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    act(() => runtime.callbacks[2]?.onBusy(true));
+    expect(screen.getByRole("alert")).toHaveTextContent("Could not open spec.md.");
+    rerender(
+      decisionAsk({
+        block_artifact: { id: "artifact-2", primary: false, slug: "notes" },
+        id: "ask-2",
+      })
+    );
+    await waitFor(() =>
+      expect(opened).toEqual(["artifact-1", "artifact-1", "artifact-1", "artifact-2"])
+    );
+    expect(screen.queryByRole("alert")).toBeNull();
   } finally {
     view.unmount();
   }
@@ -3829,6 +4410,31 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
     expect(runtime.connections).toHaveLength(0);
   } finally {
     realClock();
+    view.unmount();
+    getComment.mockRestore();
+  }
+});
+
+test("a comment thread whose document Dispatch is too busy to open shows the thread alone, with its quote", async () => {
+  const getComment = mockCommentThreadReads([]);
+  const thread = threadRow({
+    anchor: anchor(),
+    document: { name: "spec.md", project: "CORE", slug: "spec" },
+    ref: "/projects/CORE/documents/spec?comment=comment-1",
+  });
+  const { runtime, view } = renderThread(thread, {
+    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
+  });
+  try {
+    await waitFor(() => expect(runtime.callbacks).toHaveLength(1));
+    expect((await paneBody()).hasAttribute("data-inbox-pane-fallback")).toBe(false);
+
+    act(() => runtime.callbacks[0]?.onBusy(true));
+    const body = await paneBody();
+    expect(body.hasAttribute("data-inbox-pane-fallback")).toBe(true);
+    expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
+    expect(runtime.connections[0]?.destroyed).toBe(true);
+  } finally {
     view.unmount();
     getComment.mockRestore();
   }

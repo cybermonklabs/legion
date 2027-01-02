@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -110,7 +111,7 @@ func (g *GateReader) settleLandedJoinedTask(ctx context.Context, prior *workflow
 		if !errors.As(err, &live) {
 			return err
 		}
-		live.checks, err = core.LiveCheckBlocks(ctx, g.S.Deps.Store.Pool, g.S.Deps.Docs, live.artifact, nil)
+		live.checks, err = checkkit.LiveCheckBlocks(ctx, g.S.Deps.Store.Pool, g.S.Deps.Docs, live.artifact, nil)
 		if err != nil {
 			return err
 		}
@@ -153,7 +154,7 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 			) factual on factual.seq is not null
 			left join lateral (
 				select min(e.seq) - 1 as sequence
-				from events e
+				from event_delivery e
 				where a.verification_basis is null and e.issue_key = $1 and e.type = $10
 				  and e.actor = '{"kind":"system","id":"dispatch"}'::jsonb and e.payload->>'task' = $11
 				  and e.seq < factual.seq and e.created_at between a.approved_at and a.confirmed_at
@@ -225,10 +226,14 @@ func (g *GateReader) recordLandedTaskCarry(ctx context.Context, prior *workflows
 	return g.publishTaskCarry(ctx, tx, held, source.Task)
 }
 
+// withdrawJoinedCarry withdraws the joined approval of source's receipt at pull's head and base, and
+// the carry of every receipt there: a check failed, or a step the approval rested on no longer
+// passes. A carry that withdrawJoinedApprovalKeepingCarry kept holds no joined scopes, so it stays, as
+// a carry that the gate recorded while a check waited does.
 func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *workflowstore.TaskWorkflow, pull *workflowstore.TaskPull, base string, source *workflowstore.TaskAttempt) error {
 	changed, err := tx.Exec(ctx, `
 		update workflow_task_carried_heads c
-		set joined_withdrawn = true, joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
+		set joined_withdrawn = true, carry_kept = false, joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
 		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3
 		  and c.base_ref = $4 and c.head_sha = $5 and c.base_sha = $6
 		  and not c.joined_withdrawn and c.landed_sha is null
@@ -244,4 +249,44 @@ func (g *GateReader) withdrawJoinedCarry(ctx context.Context, tx pgx.Tx, held *w
 		return tx.Commit(ctx)
 	}
 	return g.publishTaskCarry(ctx, tx, held, source.Task)
+}
+
+// withdrawJoinedApprovalKeepingCarry ends the joined approval of the receipt at head and base, where
+// one was recorded, and keeps the carry of that receipt in the form that the gate records while a
+// check waits before any approval: no joined scopes, not withdrawn, carry_kept. It is for a head the
+// producer did not report, where only checks that CI does not run and that hold no result there
+// fail (awaitsManualResults): R41 asks their decider for a new result or a carry, and the merger,
+// the decider when it made the merge, needs the kept carry to get its task
+// (forwardMergeAwaitsDecisions). A joined approval of the receipt at this head and an earlier base
+// ends too, and its row loses its scopes and is withdrawn, so neither the approval nor its carry
+// outlives the missing result: such a row with no scopes that is not withdrawn would count at a
+// merge, and a later plan change would not end it. A plan change ends every carry that has not
+// landed at each head and base where a row of a receipt it affects, not withdrawn, holds joined
+// scopes or, while the pull request is open, holds the kept carry of a join, whether or not an
+// approval stood behind that carry (endChangedPlanApprovals). It affects a receipt whose merge
+// contributors differ under the plan before the change and the new plan
+// (workflowstore.TaskWorkflow.MergeContributors over the stored inputs, with their stored
+// definitions and their delivery as read before the change), whose task's merge work or checks it
+// changes, or where it changes the definition, the separate merge or the attesting checks of another
+// of those contributors; a join's receipt has more than one contributor under either plan. The kept
+// carry of a delivery of one task stands. A merge in that state delivers the
+// source's work through the carry kept at base, as for a delivery of one task, and the joined inputs'
+// work only once a read of the merge commit finds it there
+// (workflowstore.TaskWorkflow.UnheldJoinedInputs): the kept carry proves no joined input. A merge
+// made while the ended approval still held, with none of its Verification results retracted before
+// the recorded merge time, delivers through that approval where the merge commit holds the tree that
+// the approval names and its Verification still holds, also when Dispatch records it later
+// (workflowstore.TaskWorkflow.HasJoinedApproval). The caller has proved the carry again in the same
+// transaction (recordTaskCarry). It answers whether a row changed.
+func withdrawJoinedApprovalKeepingCarry(ctx context.Context, tx pgx.Tx, issue, repo string, number int, baseRef, base, head, receipt string) (bool, error) {
+	changed, err := tx.Exec(ctx, `
+		update workflow_task_carried_heads c
+		set joined_scopes = null, joined_withdrawn = c.base_sha <> $5,
+		    carry_kept = c.carry_kept or c.base_sha = $5,
+		    joined_approvals = end_joined_approval(c.joined_approvals, statement_timestamp())
+		where c.issue_key = $1 and c.repository = lower($2) and c.pull_request = $3 and c.base_ref = $4
+		  and c.head_sha = $6 and c.receipt_id = $7::uuid and c.landed_sha is null
+		  and (c.joined_scopes is not null or c.base_sha = $5 and not c.joined_withdrawn and not c.carry_kept)`,
+		issue, repo, number, baseRef, base, head, receipt)
+	return err == nil && changed.RowsAffected() != 0, err
 }

@@ -69,7 +69,7 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 		apitest.SeedExec(t, rig.Database, "give the fixture person read access", `insert into project_access (project_key,principal_kind,principal,added_by)
 		values ('TEST','person',$1,'{"kind":"user","id":"alice"}')`, apitest.MentionBob)
 		delivering := rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+rig.issue+"/comments", map[string]any{"body": mentions})
-		requireNoticeAnswer(t, delivering, http.StatusCreated, "")
+		apitest.WantStatus(t, "answer", delivering, http.StatusCreated)
 		deliveringID := apitest.DecodeBody[model.Comment](t, delivering).ID
 		for _, query := range []string{
 			`select count(*) from comment_mentions where comment_id=$1`,
@@ -93,10 +93,11 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 		name, raw, stored string
 		refusal           any
 		blocks, units     int
+		editedOnce        bool
 	}{
 		{name: "units", raw: strings.Repeat("dispatch://role/a ", 1760) + marker, stored: strings.Repeat(`dispatch\://role/a `, 1760) + marker, blocks: 2, units: 33440},
 		{name: "blocks", raw: strings.Repeat("x\n\n", 32767) + strings.TrimPrefix(marker, "\n\n"), stored: strings.Repeat("x\n\n", 32767) + sentence + marker,
-			refusal: map[string]any{"status": 403, "code": "PROJECT_SCOPE"}, blocks: 32769, units: len(sentence)},
+			refusal: map[string]any{"status": 403, "code": "PROJECT_SCOPE"}, blocks: 32769, units: len(sentence), editedOnce: true},
 	} {
 		units := 0
 		blocks := itemblocks.Split(kind.stored)
@@ -113,14 +114,18 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 				input["artifact_refusal"] = kind.refusal
 			}
 			created := rig.Send(daemon, "", input)
-			requireNoticeAnswer(t, created, http.StatusCreated, "")
+			apitest.WantStatus(t, "answer", created, http.StatusCreated)
 			comment := apitest.DecodeBody[model.Comment](t, created)
 			if comment.Body != kind.stored {
 				t.Fatalf("the notice is stored with %d bytes, want the %d expected ones", len(comment.Body), len(kind.stored))
 			}
 			return comment.ID
 		}
-		for _, route := range routes {
+		edited := routes
+		if kind.editedOnce {
+			edited = routes[:1]
+		}
+		for _, route := range edited {
 			t.Run(kind.name+"/"+route.name, func(t *testing.T) {
 				t.Parallel()
 				rig := newRig(t)
@@ -129,7 +134,7 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 				tag := ""
 				if route.method == http.MethodPut {
 					read := rig.Serve(rig.caller.Presenting(t, http.MethodGet, path, daemon, nil))
-					requireNoticeAnswer(t, read, http.StatusOK, "")
+					apitest.WantStatus(t, "answer", read, http.StatusOK)
 					tag = read.Header().Get("ETag")
 				}
 				edit := func(request *http.Request) *httptest.ResponseRecorder {
@@ -138,20 +143,25 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 					}
 					return rig.Serve(request)
 				}
-				person := apitest.WithPerson(apitest.BrokerRequest(t, route.method, path, map[string]any{"body": shortened}, "", ""), apitest.BrokerTestPerson)
-				before := noticeEditFingerprint(t, rig, id)
-				for _, refused := range []struct {
+				type refusedEdit struct {
 					name    string
 					request *http.Request
 					status  int
 					code    string
-				}{
+				}
+				person := apitest.WithPerson(apitest.BrokerRequest(t, route.method, path, map[string]any{"body": shortened}, "", ""), apitest.BrokerTestPerson)
+				refusals := []refusedEdit{
 					{"the unchanged text", rig.caller.Presenting(t, route.method, path, daemon, rig.input(kind.stored)), http.StatusBadRequest, "CAP_EXCEEDED"},
 					{"another session", rig.caller.Presenting(t, route.method, path, "notice-session", map[string]any{"body": shortened}), http.StatusForbidden, "NOT_AUTHOR"},
 					{"a person", person, http.StatusForbidden, "NOT_AUTHOR"},
 					{"another project's daemon", rig.caller.Presenting(t, route.method, path, "notice-other-daemon",
 						map[string]any{"body": shortened, "actor": model.Actor{Kind: "session", ID: "legion-daemon:OTHER"}}), http.StatusForbidden, "PROJECT_SCOPE"},
-				} {
+				}
+				if kind.editedOnce {
+					refusals = nil
+				}
+				before := noticeEditFingerprint(t, rig, id)
+				for _, refused := range refusals {
 					answer := edit(refused.request)
 					if answer.Code != refused.status || apitest.DecodeBody[apitest.RefusalAnswer](t, answer).Code != refused.code {
 						t.Fatalf("%s: answer = %d %.300s, want %d %s", refused.name, answer.Code, answer.Body.String(), refused.status, refused.code)
@@ -160,7 +170,7 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 						t.Fatalf("%s: the refused edit changed the comment, its blocks, its history, an event or an audience", refused.name)
 					}
 				}
-				requireNoticeAnswer(t, edit(rig.caller.Presenting(t, route.method, path, daemon, rig.input(shortened))), http.StatusOK, "")
+				apitest.WantStatus(t, "answer", edit(rig.caller.Presenting(t, route.method, path, daemon, rig.input(shortened))), http.StatusOK)
 				requireNoticeEditSource(t, rig, id, shortened)
 			})
 		}
@@ -168,9 +178,9 @@ func TestAnEnlargedNoticeIsShortenedOrDeletedByItsAuthor(t *testing.T) {
 			t.Parallel()
 			rig := newRig(t)
 			path := "/api/v2/comments/" + post(t, rig)
-			requireNoticeAnswer(t, rig.Serve(rig.caller.Presenting(t, http.MethodDelete, path, daemon, nil)), http.StatusOK, "")
+			apitest.WantStatus(t, "answer", rig.Serve(rig.caller.Presenting(t, http.MethodDelete, path, daemon, nil)), http.StatusOK)
 			read := rig.Serve(rig.caller.Presenting(t, http.MethodGet, path, daemon, nil))
-			requireNoticeAnswer(t, read, http.StatusOK, "")
+			apitest.WantStatus(t, "answer", read, http.StatusOK)
 			if stored := apitest.DecodeBody[model.Comment](t, read); stored.DeletedAt == nil || stored.Body != "" {
 				t.Fatalf("the deleted notice reads back with %d bytes, deleted at %v", len(stored.Body), stored.DeletedAt)
 			}

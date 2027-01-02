@@ -7,6 +7,7 @@ import "github.com/sjawhar/envoy/internal/bus"
 type storeTestHooks struct {
 	casHook         func(key string)
 	queueHook       func(key string)
+	gapHook         func(key string)
 	summaryObserver SummaryObserver
 }
 
@@ -37,6 +38,12 @@ func (h *storeTestHooks) beforeSwap(key string) {
 func (h *storeTestHooks) queueChanged(key string) {
 	if h.queueHook != nil {
 		h.queueHook(key)
+	}
+}
+
+func (h *storeTestHooks) waitsForGap(key string) {
+	if h.gapHook != nil {
+		h.gapHook(key)
 	}
 }
 

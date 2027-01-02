@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"log/slog"
 	"maps"
@@ -27,6 +28,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -36,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
+	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -55,14 +58,52 @@ func (c refusalPanics) CheckContext(ctx context.Context, method string) error {
 
 func PanicOnARefusalAtACut(inner store.Conn) store.Conn { return refusalPanics{Conn: inner} }
 
-func SendDefaultLoggerToFile() error {
+// ContentWriteVerdict writes what the run's content-write census judged and returns the exit code it
+// calls for.
+func ContentWriteVerdict(stderr io.Writer, census ContentWriteCensus) int {
+	switch {
+	case census.Requested == 0:
+		fmt.Fprintln(stderr, "UNKNOWN: no request of this run reached a route declared WritesContent, so it judged no route's declaration")
+	case census.Answered == 0:
+		fmt.Fprintf(stderr, "UNKNOWN: the %d requests of this run that reached routes declared WritesContent were all refused, so none had to write and no route's declaration was judged\n",
+			census.Requested)
+	case census.Seen == 0:
+		fmt.Fprintf(stderr, "UNKNOWN: the recorder saw no call of the document service's writes, though routes declared WritesContent answered %d of %d requests with a 2xx, so no route's declaration was judged\n",
+			census.Answered, census.Requested)
+		return 1
+	case census.Routed == 0:
+		fmt.Fprintf(stderr, "UNKNOWN: the recorder saw %d calls of the document service's writes and named the route of none, so no route's declaration was judged\n",
+			census.Seen)
+		return 1
+	default:
+		fmt.Fprintf(stderr, "the recorder counted %d content writes from %d of the %d routes declared WritesContent, which %d requests reached and answered %d with a 2xx; it saw %d calls of the document service's writes, %d under a route\n",
+			census.Recorded, census.Writing, census.Declared, census.Requested, census.Answered, census.Seen, census.Routed)
+	}
+	return 0
+}
+
+const defaultLoggerDrainBound = 5 * time.Second
+
+// SendDefaultLoggerToFile sends the default logger's lines to a file through a queue, as a server
+// sends its own to stderr. A write logs at its commit, so without the queue one slow write to the
+// disk holds up each request of the process that logs. stop writes the lines that are still queued.
+func SendDefaultLoggerToFile() (stop func(), err error) {
 	file, err := os.CreateTemp(os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR"), "dispatch-api-default-logger-*.log")
 	if err != nil {
-		return fmt.Errorf("make the default logger's file: %w", err)
+		return nil, fmt.Errorf("make the default logger's file: %w", err)
 	}
-	log.SetOutput(file)
 	fmt.Fprintf(os.Stderr, "dispatch api tests: the default logger writes to %s\n", file.Name())
-	return nil
+	return queueDefaultLogger(file), nil
+}
+
+func queueDefaultLogger(out io.Writer) (stop func()) {
+	lines := accesslog.NewLines(out, slog.NewTextHandler(out, nil), nil, 4096, 8<<20)
+	log.SetOutput(lines)
+	return func() {
+		if left := lines.Close(defaultLoggerDrainBound); left > 0 {
+			fmt.Fprintf(os.Stderr, "dispatch api tests: %d lines of the default logger were not written\n", left)
+		}
+	}
 }
 
 func SharedAgentTokens(t testing.TB, setting string) *auth.SharedAgentTokens {
@@ -132,7 +173,7 @@ var processDefaultLogger = slog.Default()
 func TestServerLogger(t testing.TB) *slog.Logger {
 	handler := testServerHandler{
 		output: &testOutput{},
-		own:    slog.NewTextHandler(t.Output(), nil),
+		own:    slog.NewTextHandler(t.Output(), logform.Options(nil)),
 		derive: func(handler slog.Handler) slog.Handler { return handler },
 	}
 	testcleanup.Add(t, handler.output.End)
@@ -352,43 +393,97 @@ func MultipartRequest(t testing.TB, handler http.Handler, target string, fields 
 	return response
 }
 
+// slotTable is the one table that DatabaseFingerprint hashes by its columns' values, not by its rows'
+// text. slotColumns is PostgreSQL's text of the array of its columns, each with its type and
+// nullability: the only columns that hash covers.
+const (
+	slotTable   = "search_upkeep_window_slots"
+	slotColumns = `{"slot integer not null","touched bigint not null"}`
+)
+
+// eventsUnhashed are the columns of events that the publisher writes after a request: the
+// fingerprint leaves them out.
+var eventsUnhashed = []string{"published_at", "published_destinations", "refused_destinations",
+	"attempt_count", "next_attempt_at", "publish_error", "owed_keys", "owed_seq"}
+
 func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
 	ctx := context.Background()
+	// Each row names a table. The row of events also names every column of events but
+	// eventsUnhashed, in order, as e.<column>.
 	rows, err := database.Pool.Query(ctx, `
-		select tablename from pg_tables
-		where schemaname = 'public'
-		  and tablename not in ('duty_holds', 'duty_lease_generations')
-	`)
+		select t.tablename, case when t.tablename = 'events' then (
+			select string_agg('e.' || quote_ident(a.attname), ', ' order by a.attnum) from pg_attribute a
+			where a.attrelid = pg_catalog.to_regclass('public.events') and a.attnum > 0 and not a.attisdropped
+			  and a.attname <> all($1::text[])) end
+		from pg_tables t
+		where t.schemaname = 'public'
+		  and t.tablename not in ('duty_holds', 'duty_lease_generations', 'event_recipients_catch_up',
+		    'event_delivery_state', 'event_delivery_queue', 'event_delivery_publications', 'event_delivery_rollout')
+	`, eventsUnhashed)
 	if err != nil {
 		t.Fatalf("list tables: %v", err)
 	}
-	tables, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	var tables []string
+	var eventColumns *string
+	var name string
+	var columns *string
+	if _, err := pgx.ForEachRow(rows, []any{&name, &columns}, func() error {
+		tables = append(tables, name)
+		if name == "events" {
+			eventColumns = columns
+		}
+		return nil
+	}); err != nil {
 		t.Fatalf("read table names: %v", err)
 	}
 	if len(tables) == 0 {
 		t.Fatal("the schema has no tables; a fingerprint of it proves nothing")
 	}
-	digests := make([]string, len(tables))
+	digests := make([]string, len(tables), len(tables)+1)
+	slots := false
 	for index, table := range tables {
-		rows := pgx.Identifier{table}.Sanitize() + " t"
+		rows := pgx.Identifier{"public", table}.Sanitize() + " t"
 		switch table {
 		case "events":
-			rows = `(select to_jsonb(e) - array['published_at', 'published_destinations', 'refused_destinations',
-				'attempt_count', 'next_attempt_at', 'publish_error', 'owed_keys', 'owed_seq'] as written from events e) t`
+			// Each row's digest is the hash of the text of its columns but eventsUnhashed. That
+			// text tells two rows apart as the text of the same columns made into jsonb does, and
+			// it costs about a third as much on events of the size these tests write.
+			if eventColumns == nil {
+				t.Fatal("events has no column outside the publisher's; a fingerprint of it proves nothing")
+			}
+			digests[index] = `(select count(*) || ':' || coalesce(sum(hashtextextended(row(` + *eventColumns + `)::text, 0)), 0)
+				from public.events e)`
+			continue
 		case "comment_deliveries", "message_deliveries":
 			rows = `(select case when d.state = 'pending' then to_jsonb(d) - 'claimed_at' else to_jsonb(d) end as written
-				from ` + pgx.Identifier{table}.Sanitize() + ` d) t`
+				from ` + pgx.Identifier{"public", table}.Sanitize() + ` d) t`
 		case "delivery_intents":
-			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error',
-				'next_attempt_at'] else to_jsonb(i) end as written from delivery_intents i) t`
+			rows = `(select case when i.state = 'pending' then to_jsonb(i) - array['claimed_at', 'first_tried_at', 'attempt_count', 'last_error', 'holder_at_send',
+				'holder_epoch_at_send', 'next_attempt_at'] else to_jsonb(i) end as written from public.delivery_intents i) t`
+		case slotTable:
+			// Its 65,536 seeded rows make it the dearest table to hash as text. A hash of each row's
+			// slot keyed by its touch count is a 64-bit hash of the whole row, as the hash of its text
+			// is, in about a sixth of the time. The last digest holds the table's columns, and a column
+			// that this hash leaves out fails the fingerprint below.
+			digests[index] = `(select count(*) || ':' || coalesce(sum(hashint8extended(t.slot, t.touched)), 0)
+				from public.search_upkeep_window_slots t)`
+			slots = true
+			continue
 		}
 		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(hashtextextended(t::text, 0)), 0) from %s)`, rows)
+	}
+	if slots {
+		digests = append(digests, `(select array_agg(format('%s %s %s', attname, format_type(atttypid, atttypmod),
+			case when attnotnull then 'not null' else 'null' end) order by attnum)::text
+			from pg_attribute where attrelid = 'public.search_upkeep_window_slots'::regclass and attnum > 0 and not attisdropped)`)
 	}
 	var values []string
 	if err := database.Pool.QueryRow(ctx, "select array["+strings.Join(digests, ", ")+"]").Scan(&values); err != nil {
 		t.Fatalf("fingerprint the tables: %v", err)
+	}
+	if slots && values[len(tables)] != slotColumns {
+		t.Fatalf("%s holds the columns %s; its fingerprint hashes %s alone, so hash every column", slotTable, values[len(tables)], slotColumns)
 	}
 	fingerprint := make(map[string]string, len(tables))
 	for index, table := range tables {
@@ -399,7 +494,10 @@ func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string 
 
 func AssertUnchanged(t *testing.T, request string, before, after map[string]string) {
 	t.Helper()
-	for _, table := range slices.Sorted(maps.Keys(after)) {
+	tables := map[string]string{}
+	maps.Copy(tables, before)
+	maps.Copy(tables, after)
+	for _, table := range slices.Sorted(maps.Keys(tables)) {
 		if before[table] != after[table] {
 			t.Errorf("%s changed table %s", request, table)
 		}

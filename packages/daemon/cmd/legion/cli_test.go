@@ -141,7 +141,6 @@ var legionCommands = [][]string{
 	{"claims", "stop"}, {"claims", "retry"}, {"claims", "compact"},
 	{"claims", "release-names"}, {"claims", "close"}, {"claims", "list"},
 	{"project"}, {"project", "pause"}, {"project", "release"}, {"project", "resume"}, {"project", "set-p0-bound"}, {"project", "clear-p0-bound"},
-	{"project", "reschedule-check"},
 	{"sessions"}, {"sessions", "import"},
 	{"probe-boot"},
 	{"controller"}, {"controller", "start"},
@@ -160,7 +159,7 @@ var legionHidden = [][]string{
 	{"workspace-init"},
 	{"workspace-init", "provision"}, {"workspace-init", "cache"},
 	{"git-credential"}, {"git"}, {"jj"}, {"gh"},
-	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "pre-push"}, {"leak-check", "text"},
+	{"leak-check"}, {"leak-check", "credentials"}, {"leak-check", "text"},
 }
 
 // If this test fails because it is brittle, delete it.

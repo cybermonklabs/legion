@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -33,7 +34,7 @@ func cancelThroughParent(t *testing.T, rig testserver.TaskWorkflowRig, status st
 	architect := rig.Worker(t, "session-cancelling-architect")
 	apitest.WantStatus(t, "the daemon publishes the parent's proven architect",
 		parent.Call(t, http.MethodPut, "/role-holder-session-set", rig.Daemon, map[string]any{
-			"holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}},
+			"holders": []legionkit.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: architect.Token}},
 		}), http.StatusOK)
 	cancel = func() {
 		t.Helper()
@@ -42,7 +43,7 @@ func cancelThroughParent(t *testing.T, rig testserver.TaskWorkflowRig, status st
 			"reason": "The parent no longer wants the work.",
 		}), http.StatusOK)
 		state := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close", rig.Call(t, http.MethodGet, "/close", person, nil), http.StatusOK))
-		if state.Disposition == nil || *state.Disposition != model.IssueCloseCancelled || state.FoldedInto != "" {
+		if state.State != "closed" || state.Disposition == nil || *state.Disposition != model.IssueCloseCancelled || state.FoldedInto != "" {
 			t.Fatalf("the close is %+v, want a cancellation that is not a fold", state)
 		}
 	}

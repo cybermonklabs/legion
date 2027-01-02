@@ -128,7 +128,7 @@
 #       outage/ and outage.json hold the window, Postgres's CPU and the server awareness NOTIFY
 #       counter increase. Missing, invalid, changed or zero counters fail. Refused with less than
 #       5 minutes of --duration beside it. --count-notifications: for half of --duration, 10 minutes
-#       at most, one psql session counts the notifications of Dispatch's room channels
+#       at most, one psql session counts the notifications of Dispatch's room channel
 #       (notifications.json, pg-stat-statements.json). Either one fails the run where it did not
 #       begin and end inside the drive's measured window.
 #   cluster.sh collect --namespace NS [--upload-issue KEY]
@@ -212,7 +212,7 @@
 #   --markers                 open-docs: each edit is a marker, counted in the stored text at the end.
 #   --qualify-handover        open-docs: with --markers, a document's owner must change in the window.
 #   --nats-down DURATION      open-docs: NATS stopped for that time after the warm-up.
-#   --count-notifications     open-docs: count the notifications of Dispatch's room channels.
+#   --count-notifications     open-docs: count the notifications of Dispatch's room channel.
 #
 # The deployment can set LOADTEST_BILLING_LABEL_KEY to attribute the copy's spend to a session.
 # up and all accept --attribute-spend to require that setting. With no key, the copy has no
@@ -546,8 +546,7 @@ NATS_DOWN=""
 NOTIFICATION_COUNTER=""
 ROLL_HOLDS=""
 NATS_DOWN_SLACK_SECONDS=300
-NOTIFICATION_CHANNELS=(dispatch_doc_head dispatch_doc_changed dispatch_doc_awareness dispatch_issue_open_changed
-  dispatch_doc_removed dispatch_doc_query dispatch_doc_answer)
+NOTIFICATION_CHANNELS=(dispatch_doc_awareness)
 NOTIFICATION_COUNT_MAX_SECONDS=600
 DRIVE_DIR="" DRIVE_POD="" DRIVE_ENDS_AT="" DRIVE_SAMPLER="" DRIVE_RC="" DRIVE_TERMED="" DRIVE_ROWS=""
 OPEN_DOCS="" OPEN_DOCS_GCP="" OPEN_DOCS_PROJECT="" OPEN_DOCS_SECONDS=""
@@ -613,7 +612,7 @@ valid() {
     offset) re='^(0|[1-9][0-9]*(s|m|h))$' ;;
     step) re='^[A-Za-z0-9._-]{1,63}$' ;;
     factor) re='^[0-9]+(\.[0-9]+)?$' ;;
-    issue) re='^[A-Z][A-Z0-9]*-[0-9]+$' ;;
+    issue) re="^$ISSUE_KEY_PATTERN\$" ;;
     pod) re='^[a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?$' ;;
     uid) re='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' ;;
     label_value) re='^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$' ;;
@@ -633,7 +632,7 @@ valid() {
     switch) re='^[01]$' ;;
     drive_deadline) re='^[1-9][0-9]{0,6}$' ;;
     multiple) re='^([1-9][0-9]?|100)$' ;;
-    project) re='^[A-Z][A-Z0-9]{0,15}$' ;;
+    project) re="^$PROJECT_KEY_PATTERN\$" ;;
     gcp_project) re='^[a-z][-a-z0-9]{4,28}[a-z0-9]$' ;;
     *) die "valid: no kind $1" ;;
   esac
@@ -3216,7 +3215,7 @@ notification_count() {
     note "open-docs $name: pg_stat_statements could not be reset"
     return 1
   fi
-  note "open-docs $name: counting the notifications of ${#NOTIFICATION_CHANNELS[@]} channels for $seconds s"
+  note "open-docs $name: counting the notifications of ${NOTIFICATION_CHANNELS[*]} for $seconds s"
   postgres_exec -t $((seconds + 120)) sh -c "$NOTIFICATION_COUNT_SCRIPT" sh "$seconds" "${NOTIFICATION_CHANNELS[@]}" >"$got" &
   NOTIFICATION_COUNTER=$!
   while kill -0 "$NOTIFICATION_COUNTER" 2>/dev/null; do

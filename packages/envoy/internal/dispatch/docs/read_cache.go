@@ -46,11 +46,11 @@ func scanDocumentStamp(row pgx.Row) (DocumentStamp, error) {
 	return stamp, err
 }
 
-func (s *Service) stampedText(ctx context.Context, artifactID string) (read DocumentStamp, rendered renderedDocument, hasState bool, err error) {
-	if read, err = readDocumentStamp(ctx, s.store.Pool, artifactID); err != nil {
+func (s *Service) stampedText(ctx context.Context, q store.Queryer, artifactID string) (read DocumentStamp, rendered renderedDocument, hasState bool, err error) {
+	if read, err = readDocumentStamp(ctx, q, artifactID); err != nil {
 		return read, renderedDocument{}, false, err
 	}
-	rendered, hasState, err = s.renderedRead(ctx, artifactID)
+	rendered, hasState, err = s.indexedDocument(ctx, artifactID)
 	return read, rendered, hasState, err
 }
 

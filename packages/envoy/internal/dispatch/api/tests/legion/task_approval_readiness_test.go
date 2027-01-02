@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -66,9 +67,9 @@ func TestThePlannerRunsBeforeApprovalAndImplementationWaitsOnlyWhereApprovalIsOn
 					"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
 				}), http.StatusOK)
 			}
-			read := func() core.IssueWorkflowSnapshotForTest {
+			read := func() legionkit.IssueWorkflowSnapshotForTest {
 				t.Helper()
-				return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the workflow",
+				return apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the workflow",
 					rig.Call(t, http.MethodGet, "/workflow", testserver.TourPerson("alice"), nil), http.StatusOK))
 			}
 			team := testserver.ActivateTaskTeam(t, rig)
@@ -84,7 +85,7 @@ func TestThePlannerRunsBeforeApprovalAndImplementationWaitsOnlyWhereApprovalIsOn
 			}
 			apitest.WantStatus(t, "the planner's plan names the implementation task", rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
 				"source": "default", "generation": 1, "plan_attempt": custody.Attempt, "architect_session": architect.Token,
-				"tasks": []map[string]any{{"id": "work", "role": "implementer"}},
+				"tasks": []map[string]any{{"id": "work", "role": "implementer"}, apitest.GraphTester("check", "work")},
 			}), http.StatusOK)
 			take := func() *httptest.ResponseRecorder {
 				t.Helper()

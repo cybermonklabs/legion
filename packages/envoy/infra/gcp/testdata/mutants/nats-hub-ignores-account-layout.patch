@@ -3,7 +3,7 @@
 # must fail: TestTheClusteredHubRendersTheLayoutStep
 --- a/packages/envoy/infra/gcp/clusteredhub.go
 +++ b/packages/envoy/infra/gcp/clusteredhub.go
-@@ -593,7 +593,7 @@
+@@ -565,7 +565,7 @@
  		return clusteredHubSettings{}, err
  	}
  	auth.StreamsOperatorMade = args.StreamsOperatorMade != nil && *args.StreamsOperatorMade
@@ -11,4 +11,4 @@
 +	if _, err = natslayout.ParseStep(args.AccountLayout); err != nil {
  		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
  	}
- 	auth.EdgeMachines = args.AccountLayoutEdgeMachines
+ 	if auth.Layout != natslayout.StepNone && listenerArgs != nil {

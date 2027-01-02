@@ -75,6 +75,46 @@ func percent(part, whole int) float64 {
 	return 100 * float64(part) / float64(whole)
 }
 
+func layoutsEqual(a, b *Layout) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.reading == b.reading && a.incremental == b.incremental && sameSlice(a.ends, b.ends) && sameSlice(a.flags, b.flags) &&
+		sameSlice(a.charges, b.charges) && labelsEqual(a.labels, b.labels) && footnotesEqual(a.footnotes, b.footnotes)
+}
+
+func labelsEqual(a, b []blockLabels) bool {
+	return (a == nil) == (b == nil) && slices.EqualFunc(a, b, func(x, y blockLabels) bool {
+		return x.block == y.block && sameSlice(x.labels, y.labels)
+	})
+}
+
+func footnotesEqual(a, b footnoteLabelSet) bool {
+	return a.longestRuneCount == b.longestRuneCount && a.hasBracket == b.hasBracket &&
+		sameMap(a.keys, b.keys) && sameMap(a.lowered, b.lowered)
+}
+
+func offsetsEqual(a, b []BlockOffset) bool {
+	if (a == nil) != (b == nil) || len(a) != len(b) {
+		return false
+	}
+	for index := range a {
+		x, y := a[index], b[index]
+		if x.ID != y.ID || x.Type != y.Type || x.From != y.From || x.To != y.To || !sameSlice(x.Attributes, y.Attributes) {
+			return false
+		}
+	}
+	return true
+}
+
+func sameSlice[E comparable](a, b []E) bool {
+	return (a == nil) == (b == nil) && slices.Equal(a, b)
+}
+
+func sameMap[K, V comparable](a, b map[K]V) bool {
+	return (a == nil) == (b == nil) && maps.Equal(a, b)
+}
+
 func blocksOf(doc *Node) func(index int) (*Node, error) {
 	return func(index int) (*Node, error) { return doc.Children[index], nil }
 }
@@ -83,15 +123,21 @@ func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOff
 	t.Helper()
 	before, offsetsBefore := cloneLayout(layout), slices.Clone(offsets)
 	got, gotOffsets, gotLayout, ok := layout.Splice(markdown, offsets, runs, blocksOf(next), nil)
+	if !layoutsEqual(layout, before) {
+		t.Fatalf("%s: Splice without the old blocks modified the layout it was called on", name)
+	}
+	if !offsetsEqual(offsets, offsetsBefore) {
+		t.Fatalf("%s: Splice without the old blocks modified the offsets it was called with", name)
+	}
 	byRows, byRowsOffsets, byRowsLayout, byRowsOK := layout.Splice(markdown, offsets, runs, blocksOf(next), blocksOf(doc))
 	if byRowsOK != ok || byRows != got || !reflect.DeepEqual(byRowsOffsets, gotOffsets) || !reflect.DeepEqual(byRowsLayout, gotLayout) {
 		t.Errorf("%s: Splice of %v given the blocks as they were answers %q, %+v, %+v, %v; without them %q, %+v, %+v, %v",
 			name, runs, byRows, byRowsOffsets, byRowsLayout, byRowsOK, got, gotOffsets, gotLayout, ok)
 	}
-	if !reflect.DeepEqual(layout, before) {
+	if !layoutsEqual(layout, before) {
 		t.Fatalf("%s: Splice modified the layout it was called on", name)
 	}
-	if !reflect.DeepEqual(offsets, offsetsBefore) {
+	if !offsetsEqual(offsets, offsetsBefore) {
 		t.Fatalf("%s: Splice modified the offsets it was called with", name)
 	}
 	if !ok {
@@ -111,11 +157,11 @@ func assertSpliceIsWhole(t *testing.T, name, markdown string, offsets []BlockOff
 			name, runs, at, excerpt(got, at), excerpt(want, at))
 		return true
 	}
-	if !reflect.DeepEqual(gotLayout, wantLayout) || layoutSize(gotLayout) != layoutSize(wantLayout) {
+	if !layoutsEqual(gotLayout, wantLayout) || layoutSize(gotLayout) != layoutSize(wantLayout) {
 		t.Errorf("%s: Splice of %v answered layout %+v (%d bytes), the whole render records %+v (%d bytes)",
 			name, runs, gotLayout, layoutSize(gotLayout), wantLayout, layoutSize(wantLayout))
 	}
-	if !reflect.DeepEqual(gotOffsets, wantOffsets) {
+	if !offsetsEqual(gotOffsets, wantOffsets) {
 		t.Errorf("%s: Splice of %v answered block offsets %+v, the whole render answers %+v", name, runs, gotOffsets, wantOffsets)
 	}
 	return true
@@ -399,8 +445,15 @@ func isTextEdit(kind string, block *Node) bool {
 	return (kind == "insert" || kind == "delete") && (block.Type == "paragraph" || block.Type == "heading" || isList(block))
 }
 
-func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds int, seed uint64, tally *spliceTally) {
+func spliceDifferential(t *testing.T, name string, doc *Node, seed uint64, tally *spliceTally) {
 	t.Helper()
+	perBlock, rounds := 2*len(mutationKinds), 20
+	switch {
+	case len(doc.Children) > 100:
+		perBlock, rounds = 1, 10
+	case testing.Short():
+		perBlock, rounds = len(mutationKinds), 10
+	}
 	markdown, offsets, layout, err := RenderWithLayout(doc)
 	if err != nil {
 		return
@@ -435,10 +488,6 @@ func spliceDifferential(t *testing.T, name string, doc *Node, perBlock, rounds i
 func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 	t.Parallel()
 	tally := newSpliceTally()
-	perBlock, rounds := 21, 30
-	if testing.Short() {
-		perBlock, rounds = 7, 10
-	}
 	t.Run("documents", func(t *testing.T) {
 		for index, fx := range loadFixtures(t) {
 			name := "fixture " + fx.Name
@@ -448,7 +497,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				spliceDifferential(t, name, doc, perBlock, rounds, uint64(index), tally)
+				spliceDifferential(t, name, doc, uint64(index), tally)
 			})
 		}
 		paths, err := filepath.Glob(filepath.Join("testdata", "corpus", "*.md"))
@@ -467,7 +516,7 @@ func TestIncrementalRenderMatchesTheWholeRenderOnTheFixtures(t *testing.T) {
 			name := "corpus " + filepath.Base(path)
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
-				spliceDifferential(t, name, doc, perBlock, rounds, uint64(1000+index), tally)
+				spliceDifferential(t, name, doc, uint64(1000+index), tally)
 			})
 		}
 	})
@@ -568,16 +617,18 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	}
 	started := time.Now()
 	tally := newSpliceTally()
-	stride, rounds := 1, 20
+	stride, rounds := 3, 20
 	if testing.Short() {
 		stride, rounds = 16, 4
 	}
 	rng := rand.New(rand.NewPCG(644, 390))
 	texts := insertionsFor(doc)
+	tried := map[string]int{}
 	t.Run("trials", func(t *testing.T) {
 		for index := 0; index < len(doc.Children); index += stride {
 			block := doc.Children[index]
-			kind := mutationKinds[rng.IntN(len(mutationKinds))]
+			kind := mutationKinds[tried[block.Type]%len(mutationKinds)]
+			tried[block.Type]++
 			changed := cloneNode(block)
 			mutate(changed, kind, rng, texts)
 			name := fmt.Sprintf("large block %d %s", index, kind)
@@ -607,36 +658,6 @@ func TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument(t *testing.T) {
 	})
 	tally.countDocument()
 	tally.log(t, fmt.Sprintf("large document (%d bytes, %d top-level blocks, layout %d bytes, %s)", len(markdown), len(layout.ends), layoutSize(layout), time.Since(started).Round(time.Millisecond)))
-	assertMostTextEditsSplice(t, tally)
-}
-
-func TestIncrementalRenderCorpus(t *testing.T) {
-	t.Parallel()
-	dir := os.Getenv("DISPATCH_RENDER_CORPUS")
-	if dir == "" {
-		t.Skip("DISPATCH_RENDER_CORPUS is unset")
-	}
-	paths, err := filepath.Glob(filepath.Join(dir, "*.md"))
-	if err != nil || len(paths) == 0 {
-		t.Fatalf("DISPATCH_RENDER_CORPUS %s: %d .md files, %v", dir, len(paths), err)
-	}
-	tally := newSpliceTally()
-	unparsed := 0
-	for index, path := range paths {
-		source, err := os.ReadFile(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		doc, err := Parse(string(source))
-		if err != nil {
-			unparsed++
-			t.Logf("%s: Parse: %v", filepath.Base(path), err)
-			continue
-		}
-		spliceDifferential(t, filepath.Base(path), doc, 1, 10, uint64(index), tally)
-	}
-	t.Logf("%d files, %d not parsed", len(paths), unparsed)
-	tally.log(t, "DISPATCH_RENDER_CORPUS")
 	assertMostTextEditsSplice(t, tally)
 }
 

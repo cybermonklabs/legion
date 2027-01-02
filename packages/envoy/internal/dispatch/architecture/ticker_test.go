@@ -136,7 +136,7 @@ func TestAnImportPassOverUnchangedHeadsFetchesNothingAndTouchesEachSourceOnce(t 
 
 func pushImport(t *testing.T, importer *Importer) {
 	t.Helper()
-	if err := importer.Pushed(context.Background(), archRepo, "main"); err != nil {
+	if err := handPush(context.Background(), importer, archRepo, "main"); err != nil {
 		t.Fatalf("Pushed answered %v; want nil", err)
 	}
 	waitForPushWorkers(t, importer)
@@ -424,13 +424,13 @@ type readRecorder struct {
 type recordedRead struct {
 	read      githubreads.Read
 	succeeded bool
-	cause     string
+	failure   githubreads.Failure
 }
 
-func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, cause string) error {
+func (r *readRecorder) record(_ context.Context, read githubreads.Read, succeeded bool, failure githubreads.Failure) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, cause: cause})
+	r.recorded = append(r.recorded, recordedRead{read: read, succeeded: succeeded, failure: failure})
 	return nil
 }
 
@@ -465,13 +465,13 @@ func TestEachLeasedImportPassRecordsItsAttemptAtReadingGitHub(t *testing.T) {
 	installation := "/repos/" + archRepo + "/installation"
 	got := reads.take()
 	if len(got) != 1 || got[0].read != githubreads.ArchitectureImport || got[0].succeeded ||
-		!strings.Contains(got[0].cause, installation) || !strings.Contains(got[0].cause, "status 503") {
+		!strings.Contains(got[0].failure.Cause, installation) || !strings.Contains(got[0].failure.Cause, "status 503") {
 		t.Fatalf("the pass GitHub answered 503 recorded %+v, want one failed %s attempt whose cause is that 503", got, githubreads.ArchitectureImport)
 	}
 
 	fake.installationStatus = 0
 	pass()
-	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.ArchitectureImport || !got[0].succeeded || got[0].cause != "" {
+	if got := reads.take(); len(got) != 1 || got[0].read != githubreads.ArchitectureImport || !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 		t.Fatalf("the pass GitHub answered recorded %+v, want one succeeded %s attempt with no cause", got, githubreads.ArchitectureImport)
 	}
 	if rows := componentRows(t, database); len(rows) == 0 {
@@ -499,33 +499,42 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 		arrange      func(fake *fakeSource)
 		succeeded    bool
 		causeHas     []string
+		kind         githubreads.Kind
 		lastError    bool
 		lastErrorHas string
 	}{{
 		name:      "a source whose repository the App is not installed on",
 		arrange:   func(fake *fakeSource) { fake.installationStatus = http.StatusNotFound },
 		causeHas:  []string{"not installed", archRepo},
+		kind:      githubreads.Refused,
 		lastError: true,
 	}, {
 		name:      "a source whose installation lacks Contents read",
 		arrange:   func(fake *fakeSource) { fake.contents = "none" },
 		causeHas:  []string{"lacks Contents: read", archRepo},
+		kind:      githubreads.Refused,
 		lastError: true,
 	}, {
 		name:      "a source whose branch GitHub does not have",
 		arrange:   func(fake *fakeSource) { fake.branchMissing = true },
 		causeHas:  []string{"branch does not exist", archRepo},
+		kind:      githubreads.NotFound,
 		lastError: true,
 	}, {
 		name:      "a source whose directory read GitHub answers 422",
 		arrange:   func(fake *fakeSource) { fake.treeStatus = http.StatusUnprocessableEntity },
 		causeHas:  []string{"/repos/" + archRepo + "/git/trees/", "status 422"},
+		kind:      githubreads.Refused,
 		lastError: true,
 	}, {
-		name:      "a source whose file read GitHub answers 422",
-		arrange:   func(fake *fakeSource) { fake.blobStatus = http.StatusUnprocessableEntity },
-		causeHas:  []string{"/repos/" + archRepo + "/git/blobs/", "status 422"},
-		lastError: true,
+		name: "a source whose file read GitHub answers 422",
+		arrange: func(fake *fakeSource) {
+			fake.blobStatus, fake.files = http.StatusUnprocessableEntity, map[string]string{"zebra-plan.md": "# Zebra\n"}
+		},
+		causeHas:     []string{"/repos/" + archRepo + "/git/blobs/", "status 422"},
+		kind:         githubreads.Refused,
+		lastError:    true,
+		lastErrorHas: "/zebra-plan.md)",
 	}, {
 		name:      "a source whose directory GitHub answers 404 for",
 		arrange:   func(fake *fakeSource) { fake.treeStatus = http.StatusNotFound },
@@ -577,7 +586,7 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 				t.Fatalf("the pass recorded %+v, want one %s attempt", got, githubreads.ArchitectureImport)
 			}
 			if row.succeeded {
-				if !got[0].succeeded || got[0].cause != "" {
+				if !got[0].succeeded || got[0].failure != (githubreads.Failure{}) {
 					t.Fatalf("the pass recorded %+v, want succeeded with no cause", got[0])
 				}
 				return
@@ -585,10 +594,16 @@ func TestALeasedImportPassRecordsAReadOfGitHubItGaveUpAsFailed(t *testing.T) {
 			if got[0].succeeded {
 				t.Fatalf("the pass recorded succeeded, want failed (last_error %q)", lastError)
 			}
+			if got[0].failure.Kind != row.kind {
+				t.Errorf("the failure %q is recorded as %q, want %q", got[0].failure.Cause, got[0].failure.Kind, row.kind)
+			}
 			for _, text := range row.causeHas {
-				if !strings.Contains(got[0].cause, text) {
-					t.Fatalf("the recorded cause %q does not name %q", got[0].cause, text)
+				if !strings.Contains(got[0].failure.Cause, text) {
+					t.Fatalf("the recorded cause %q does not name %q", got[0].failure.Cause, text)
 				}
+			}
+			if cause := strings.ReplaceAll(got[0].failure.Cause, "blob-zebra-plan.md", "{sha}"); strings.Contains(cause, "zebra") {
+				t.Errorf("the recorded cause %q, which goes to the log, names the file", cause)
 			}
 		})
 	}

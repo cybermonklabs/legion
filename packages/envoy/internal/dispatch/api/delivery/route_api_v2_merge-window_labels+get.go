@@ -4,13 +4,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/merge-window/labels", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight:    core.SightOpenOnlyForAPI,
-		Resource: "labels", Kind: core.KindReportForAPI, Read: core.ReadNoHistory,
+		Method: http.MethodGet, Pattern: "/merge-window/labels", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight:    routing.SightOpenOnly,
+		Resource: "labels", Kind: routing.KindReport, Read: core.ReadNoHistory,
 		Description: "The merge window's writes of the merge-window:held label for repo (owner/name, read in lower case) on day (YYYY-MM-DD, UTC): " +
 			"each write written that day, oldest first (by written_at, then as recorded). " +
 			"A write gives the pull request's number, the head the window judged, its action (add or remove), " +
@@ -22,10 +23,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A day with no write returns an empty list. " +
 			"A repo that is not owner/name returns 400 INVALID_REPOSITORY. A day that is not a date returns 400 INVALID_QUERY. " +
 			"This route reads stored writes and makes no GitHub request.",
-		Handler:     (&Server{Server: s}).getMergeWindowLabels,
-		Query:       mergeBotDayQuery{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: mergeWindowLabelsV2{}},
-		Refusals:    mergeWindowDecisionsRefusals,
-		RefusalForm: core.RefusalProblem,
+		Handler:  (&Server{Server: s}).getMergeWindowLabels,
+		Query:    mergeBotDayQuery{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: mergeWindowLabelsV2{}},
+		Refusals: mergeWindowDecisionsRefusals,
 	}
 })

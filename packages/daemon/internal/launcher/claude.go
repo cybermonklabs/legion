@@ -151,6 +151,8 @@ type claudeKeeper struct {
 	quit                  chan struct{}
 	done                  chan struct{}
 	saved                 func()
+	missed                error
+	told                  func(missed error)
 	clock                 clock.Clock
 	placeholder           bool
 	earlier               []*keptConversation
@@ -196,7 +198,9 @@ type keptFile struct {
 	keptState
 	pending   []pendingSave
 	stopped   bool
+	lost      error
 	confirmed confirmedPrefix
+	restored  time.Time
 }
 
 type confirmedPrefix struct {
@@ -224,6 +228,22 @@ type keptSpan struct {
 	start, end, stored int64
 }
 
+func (k *claudeKeeper) newWorkspace(parent context.Context, env []string, log io.Writer) (time.Time, error) {
+	if k == nil || !k.ordered || k.conn == nil {
+		return time.Time{}, nil
+	}
+	ctx, cancel := context.WithTimeout(parent, k.sessions.lookup.bound())
+	defer cancel()
+	written, found, err := ompsessions.Written(ctx, k.conn, k.transcript.path)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("resume session %s: %w: %v", k.transcript.path, shimwire.SessionStoreUnreachable, err)
+	}
+	if !found {
+		return time.Time{}, nil
+	}
+	return workspaceMadeAfter(written, env, k.transcript.path, log), nil
+}
+
 func agentKeeper(command shimwire.LauncherStart, env []string, clientURL string, log io.Writer) (*claudeKeeper, error) {
 	order := command.Agent
 	if order == nil {
@@ -239,7 +259,7 @@ func agentKeeper(command shimwire.LauncherStart, env []string, clientURL string,
 	}
 	k, err := newClaudeKeeper(mergeEnv(env, []string{
 		claudelaunch.SessionVariable + "=" + cmp.Or(session, claudelaunch.NewSessionID()),
-		"CLAUDE_CONFIG_DIR=" + filepath.Join(shimwire.EnvValue(env, "XDG_STATE_HOME"), agentConfigDir),
+		"CLAUDE_CONFIG_DIR=" + agentConfig(command, env),
 	}), "", clientURL, log)
 	if k == nil {
 		return k, err
@@ -314,6 +334,7 @@ func (k *claudeKeeper) rotate(ctx context.Context) {
 				k.stale = true
 				k.logf("stops saving for the rest of the generation: %v; the conversation %s that the adapter opened gets no claim and no row of this launcher", err, session)
 			} else {
+				k.missed = err
 				k.logf("could not keep the conversation %s: %v; it is tried again at the next save", session, err)
 			}
 			return
@@ -371,6 +392,7 @@ func (k *claudeKeeper) turnTo(ctx context.Context, session string) error {
 		}
 		if !blank(row.Content) && string(bytes.TrimRight(row.Content, "\n")) != ompsessions.KeeperEmptyPhase {
 			f.stopped = true
+			f.lost = fmt.Errorf("the saved row of %s already holds %d bytes of another run", f.path, len(row.Content))
 			k.logf("does not save %s: the row of the conversation the adapter opened holds %d bytes already; nothing of it is overwritten",
 				f.path, len(row.Content))
 		}
@@ -632,6 +654,7 @@ func (k *claudeKeeper) restore(ctx context.Context, f *keptFile) error {
 	f.source, f.tail, f.digest = f.saved, lastWindow(row.Content), digestOf(row.Content)
 	f.spans = []keptSpan{{end: f.source}}
 	f.dev, f.ino = fileID(info)
+	f.restored = info.ModTime()
 	return nil
 }
 
@@ -776,6 +799,17 @@ func (k *claudeKeeper) close() {
 }
 
 func (k *claudeKeeper) save(ctx context.Context) {
+	k.missed = nil
+	k.saveAll(ctx)
+	if k.stale {
+		k.missed = nil
+	}
+	if k.told != nil {
+		k.told(k.missed)
+	}
+}
+
+func (k *claudeKeeper) saveAll(ctx context.Context) {
 	if k.stale {
 		return
 	}
@@ -785,6 +819,7 @@ func (k *claudeKeeper) save(ctx context.Context) {
 				k.stale = true
 				k.logf("stops saving for the rest of the generation: %v; nothing of it is overwritten", err)
 			} else {
+				k.missedIfBehind(err)
 				k.logf("could not read the claim of this generation: %v; its conversations are saved at the next save", err)
 			}
 			return
@@ -802,6 +837,7 @@ func (k *claudeKeeper) save(ctx context.Context) {
 				k.logf("stops saving for the rest of the generation: %v; nothing of it is overwritten", err)
 				return
 			}
+			k.missedIfBehind(err)
 			k.logf("could not read the claim of this generation: %v; the conversations it left are saved at the next save", err)
 			return
 		}
@@ -816,6 +852,46 @@ func (k *claudeKeeper) save(ctx context.Context) {
 		}
 	}
 	k.take(current)
+}
+
+func (k *claudeKeeper) missedIfBehind(err error) {
+	k.mu.Lock()
+	opened := len(k.opened)
+	k.mu.Unlock()
+	behind := opened > 0 || k.behind(k.session, k.transcript, k.placeholder)
+	for _, left := range k.earlier {
+		behind = behind || k.behind(left.session, left.transcript, left.placeholder)
+	}
+	if behind {
+		k.missed = err
+	}
+}
+
+func (k *claudeKeeper) behind(session string, transcript *keptFile, placeholder bool) bool {
+	if placeholder {
+		return false
+	}
+	path := transcript.path
+	if path == "" {
+		found, err := k.findOf(session)
+		if err != nil || found == "" {
+			return err != nil
+		}
+		path = found
+	}
+	file, err := rolefile.OpenFile(path, unix.O_RDONLY, 0)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil || transcript.stopped {
+		return true
+	}
+	if transcript.mtime.IsZero() {
+		return info.Size() != transcript.saved || !info.ModTime().Equal(transcript.restored)
+	}
+	return info.Size() != transcript.size || !info.ModTime().Equal(transcript.mtime)
 }
 
 func (k *claudeKeeper) holdsClaim(ctx context.Context) error {
@@ -837,6 +913,7 @@ func (k *claudeKeeper) saveKept(ctx context.Context) {
 	if err := k.bind(ctx, k.transcript); err != nil {
 		k.saveFailure(k.transcript, err)
 	} else if k.transcript.stopped {
+		k.missed = k.transcript.lost
 		if !k.sources.stopped && k.sources.path != "" {
 			k.saveFailure(k.sources, k.saveList(ctx, k.sources))
 		}
@@ -867,13 +944,16 @@ func (k *claudeKeeper) saveFailure(f *keptFile, err error) {
 		k.logf("stops saving for the rest of the generation: %v; nothing of it is overwritten", err)
 		return
 	}
+	if err != nil && (f == k.transcript || f == k.sources) {
+		k.missed = err
+	}
 	if errors.As(err, &moved) && moved.Path == k.sources.path {
 		k.sources.recheck = true
 		k.logf("could not save %s: %v; the source list is reconciled before the next transcript save", f.path, err)
 		return
 	}
 	if errors.As(err, &moved) {
-		f.stopped = true
+		f.stopped, f.lost = true, err
 		k.logf("stops saving %s for the rest of the generation: %v; nothing of it is overwritten", f.path, moved)
 		return
 	}
@@ -882,8 +962,10 @@ func (k *claudeKeeper) saveFailure(f *keptFile, err error) {
 	}
 }
 
-func (k *claudeKeeper) find() (string, error) {
-	return rolefile.FindBelow(filepath.Join(k.configDir, "projects"), k.session+".jsonl")
+func (k *claudeKeeper) find() (string, error) { return k.findOf(k.session) }
+
+func (k *claudeKeeper) findOf(session string) (string, error) {
+	return rolefile.FindBelow(filepath.Join(k.configDir, "projects"), session+".jsonl")
 }
 
 func (k *claudeKeeper) saveFile(ctx context.Context, f *keptFile) error {

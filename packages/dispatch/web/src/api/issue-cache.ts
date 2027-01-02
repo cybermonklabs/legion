@@ -25,9 +25,10 @@ export function artifactAtAddress<T extends Pick<Artifact, "kind" | "name" | "sl
   address: string
 ): T | undefined {
   const listed = artifacts ?? [];
+  const named = listed.filter(({ kind, name }) => kind === "doc" && name === address);
   return (
     listed.find((candidate) => candidate.slug === address) ??
-    listed.find((candidate) => candidate.kind === "doc" && candidate.name === address)
+    (named.length === 1 ? named[0] : undefined)
   );
 }
 

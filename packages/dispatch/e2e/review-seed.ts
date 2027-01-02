@@ -14,7 +14,6 @@ import {
   putAgentState,
   putDocumentRead,
 } from "./api";
-import { seedDeliverySettings } from "./delivery-seed";
 import { blockId } from "./editor";
 import { uploadFixture } from "./file-kinds";
 import { awaitFact } from "./local-instance-support";
@@ -552,11 +551,11 @@ async function markWhatTheShotPagesRead(
     );
   }
   if (specId === "") {
-    throw new Error(`seedReviewRoutes: ${issue} has no spec for its Spec tab to read`);
+    throw new Error(`seedReviewRoutes: ${issue} has no spec for its Spec view to read`);
   }
   const numbers = ((await getArtifact(specId)).versions ?? []).map((version) => version.number);
   if (numbers.length === 0) {
-    throw new Error(`seedReviewRoutes: ${issue}'s spec has no version for its Spec tab to read`);
+    throw new Error(`seedReviewRoutes: ${issue}'s spec has no version for its Spec view to read`);
   }
   const version = Math.max(...numbers);
   await putDocumentRead(specId, version);
@@ -584,7 +583,7 @@ async function awaitNothingOwed(boundMs: number, signal: AbortSignal | undefined
     const [results, heads] = held.split(" ");
     throw new Error(
       `seedReviewRoutes: the corpus records ${results} check result(s) and ${heads} pull request ` +
-        "head(s): the Verification tab's read would ask GitHub which pull request holds a " +
+        "head(s): the Verification view's read would ask GitHub which pull request holds a " +
         "result's commit and write the answer, a write the visual rows' corpus must not take"
     );
   }
@@ -606,7 +605,6 @@ export async function seedReviewRoutes({
   await sql(
     `INSERT INTO projects (key, name, default_assignee) VALUES ('ACME', 'Acme', 'alice') ON CONFLICT DO NOTHING`
   );
-  await seedDeliverySettings();
 
   const requirements = await createIssueArtifact(issue, {
     content: REQUIREMENTS,

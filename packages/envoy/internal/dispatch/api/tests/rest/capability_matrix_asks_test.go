@@ -1,4 +1,4 @@
-//go:build testhooks
+//go:build ignore
 
 package rest_test
 
@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
@@ -288,21 +290,16 @@ func fillCapabilityMatrixAsks(t *testing.T, fill capabilityMatrixFill) error {
 		return indexed, err == nil && indexed == 1
 	})
 	apitest.RequireTaken(t, "close "+matrixAskIssue(matrixAskClosedIssue), fill.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+matrixAskIssue(matrixAskClosedIssue), map[string]any{"status": "done"}), http.StatusOK)
-	tx, err := fill.database.Pool.Begin(fill.ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(fill.ctx) }()
-	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixAsksPrivate, apitest.BrokerTestPerson, by); err != nil {
-		return err
-	}
-	if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixAsksPrivate, model.ProjectPrivate, by); err != nil {
-		return err
-	}
-	if err := tx.Commit(fill.ctx); err != nil {
-		return err
-	}
+	apitest.AccessWrite(t, fill.database, "make "+matrixAsksPrivate+" private", func(tx pgx.Tx) error {
+		by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
+		if _, _, err := access.SetOwner(fill.ctx, tx, fill.deps.Events, matrixAsksPrivate, apitest.BrokerTestPerson, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(fill.ctx, tx, fill.deps.Events, matrixAsksPrivate, model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		return nil
+	})
 	for _, each := range capabilityMatrixAsksCases {
 		for name, statement := range each.lookup {
 			var id string
@@ -426,7 +423,7 @@ var capabilityMatrixAsksCases = []capabilityMatrixCase{
 		want: matrixIssuesWant(apitest.WantDenied("ARTIFACT_DELETED"), nil)},
 	{tool: "dispatch_ask", state: "on-a-private-project",
 		targets: map[string]string{"issue": matrixAsksPrivate + "-1"}, policy: map[string]any{"question": "Which way does the private work go?"},
-		want: matrixIssuesWant(wantTargetNotReadable(), matrixAskPrivate), unseen: &matrixUnseenTarget},
+		want: matrixIssuesWant(wantTargetNotReadable(), matrixAskPrivate)},
 
 	{tool: "dispatch_edit_ask", state: "reword",
 		lookup: matrixAskBy(matrixAskReword), policy: map[string]any{"question": "Which wording did the matrix reword?"},

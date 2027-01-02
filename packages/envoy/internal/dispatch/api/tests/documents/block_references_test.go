@@ -17,7 +17,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apicore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -208,6 +211,26 @@ func TestABlocksChangedVersionMovesOnlyWithItsText(t *testing.T) {
 	apitest.RequireIndexedAt(t, database, spec, restored.Number)
 }
 
+func TestTheWriteThatOpensAProjectDocumentsAskNamesItWithTheProject(t *testing.T) {
+	t.Parallel()
+	documents, handler, database := testserver.BrowserDocumentService(t)
+	apitest.CreateReferenceAPIProject(t, handler, "CORE")
+	document := apitest.UploadDocument(t, handler, "/api/v1/projects/CORE", "runbook.md", "A plan.\n")
+	apitest.WriteBrowserDocument(t, documents, document.Artifact.ID, ":::ask{#q1}\nWhich runbook?\n:::\n\nThe rollout waits for #q1.\n")
+	apitest.SettleNow(t, documents, database, document.Artifact.ID)
+	var named []string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select array(select changed->>'kind' || ' ' || coalesce(changed->>'project', 'without a project')
+			from events, jsonb_array_elements(payload->'references_changed') changed
+			where artifact_id = $1 and changed->>'kind' = 'ask')
+	`, document.Artifact.ID).Scan(&named); err != nil {
+		t.Fatalf("read which asks the events of the document name: %v", err)
+	}
+	if len(named) == 0 || slices.ContainsFunc(named, func(ask string) bool { return ask != "ask CORE" }) {
+		t.Errorf("the events of the document name %q, want its ask with the project CORE", named)
+	}
+}
+
 func TestAVersionWriteNamesATargetWhoseBlockCountChanged(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.BlockIndexHandler(t)
@@ -266,7 +289,7 @@ func TestEveryVersionWriteLeavesItsDocumentIndexed(t *testing.T) {
 	testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "replace", "find": "Created paragraph.", "with": "Edited paragraph."}})
 	requireWritten("edit route", spec, "Edited paragraph.")
 
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("Uploaded paragraph.\n"), "alice")
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("Uploaded paragraph.\n"), "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload a document: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
@@ -274,7 +297,7 @@ func TestEveryVersionWriteLeavesItsDocumentIndexed(t *testing.T) {
 		Artifact model.Artifact `json:"artifact"`
 	}](t, uploaded).Artifact.ID
 	requireWritten("upload of a new document", notes, "Uploaded paragraph.")
-	if replaced := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md", "precondition": apitest.UploadBaseField(t, handler, notes)}, "notes.md", "text/markdown", []byte("Replaced paragraph.\n"), "alice"); replaced.Code != http.StatusCreated {
+	if replaced := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{"name": "notes.md", "precondition": apitest.UploadBaseField(t, handler, notes)}, "notes.md", "text/markdown", []byte("Replaced paragraph.\n"), "alice"); replaced.Code != http.StatusCreated {
 		t.Fatalf("replace the document: status=%d body=%s", replaced.Code, replaced.Body.String())
 	}
 	requireWritten("upload replacing a document", notes, "Replaced paragraph.")
@@ -505,7 +528,7 @@ func TestADeletedBlockLeavesEveryListAndReturnsWithItsID(t *testing.T) {
 	specRef := "dispatch://" + core.Key + "/spec"
 	nodeID := core.Key + "/spec#ship_it"
 	ops := apitest.CreateReferenceAPIIssue(t, handler, "OPS")
-	uploaded := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+ops.Key+"/artifacts", map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("Decision: "+blockRef+"\n"), "alice")
+	uploaded := apitest.MultipartRequest(t, handler, "/api/v2/issues/"+ops.Key+"/artifacts", map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("Decision: "+blockRef+"\n"), "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the citing document: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
@@ -622,6 +645,153 @@ func TestAPinnedReferenceShowsItsVersionsText(t *testing.T) {
 	}
 }
 
+func TestSavedQuoteSourceResolvesUnindexedVersion(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
+	handler, database := rig.Handler, rig.Database
+	issue := rig.Issue(t, apitest.PrivateTestProject, "Cites prose from before the index", nil)
+	const current = "This is the current document."
+	const old = "Repeated passage."
+	const historical = old + "\n\n" + old + "\n\n**The archived source.**"
+	doc := testserver.CreateIssueDocument(t, handler, issue, "notes.md", current)
+	apitest.SeedExec(t, database, "an old immutable version without a block index", `
+		insert into artifact_versions (artifact_id, number, markdown, authors)
+		select artifact_id, 2, $2, authors from artifact_versions where artifact_id = $1 and number = 1
+	`, doc.ID, historical)
+	path := "/api/v1/artifacts/" + doc.ID + "/versions/2"
+	readIDs := func() []string {
+		tree := apitest.TreeAt(t, handler, path, "markdown_tree")
+		var root apitest.FootnotedTreeNode
+		if err := json.Unmarshal(tree, &root); err != nil {
+			t.Fatal(err)
+		}
+		if root.Type != "doc" || len(root.Content) != 3 {
+			t.Fatalf("version 2 tree = %s, want its three paragraphs", tree)
+		}
+		var ids []string
+		for _, block := range root.Content {
+			id, _ := block.Attrs["blockId"].(string)
+			if block.Type != "paragraph" || id == "" || slices.Contains(ids, id) {
+				t.Fatalf("version 2 tree = %s, want distinct source IDs even for repeated prose", tree)
+			}
+			ids = append(ids, id)
+		}
+		return ids
+	}
+	ids := readIDs()
+	specRef := "dispatch://" + issue + "/artifact/notes-md"
+	sources := make([]string, len(ids))
+	for index, id := range ids {
+		sources[index] = specRef + "#b-" + text.EncodeBlockID(id) + "@v2"
+	}
+	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "notes.md", "A later version after the archived cut.")
+	if read := readIDs(); !slices.Equal(read, ids) {
+		t.Fatalf("version 2 IDs after the edit = %v, want %v", read, ids)
+	}
+	for index, source := range sources {
+		graph := apitest.GraphEdges(t, handler, url.Values{"to": {source}})
+		pin := graph.Node.Pin
+		want := []string{old, old, "**The archived source.**"}[index]
+		if graph.Node.BlockID != ids[index] || pin == nil || pin.Ref != source || pin.Version != 2 || pin.Text != want {
+			t.Fatalf("read source %s: node=%+v pin=%+v, want %q from version 2", source, graph.Node, pin, want)
+		}
+	}
+	missing := strings.Replace(sources[2], "@v2", "@v1", 1)
+	targetPath := apitest.ReferenceTargetsOf(sources[2], missing)
+	targetRead := testserver.ListRead(t, handler, targetPath, apitest.ListReadOptions{Trees: true})
+	apitest.WantStatus(t, "name the saved and missing sources", targetRead, http.StatusOK)
+	targets := apitest.DecodeBody[displaymodel.ReferenceTargets](t, targetRead).Targets
+	if len(targets) != 2 || targets[0].Gone || targets[0].Pin == nil ||
+		!strings.Contains(string(targets[0].Pin.TextTree), "The archived source.") ||
+		!targets[1].Gone || targets[1].Pin != nil {
+		t.Fatalf("saved and missing sources = %+v, want a preview only for the source with the right version", targets)
+	}
+
+	public := apitest.DispatchRequest(t, handler, http.MethodGet, targetPath, nil, apitest.UnlistedPerson)
+	apitest.WantStatus(t, "name sources while their project is public", public, http.StatusOK)
+	publicTargets := apitest.DecodeBody[displaymodel.ReferenceTargets](t, public).Targets
+	if len(publicTargets) != 2 || publicTargets[0].Gone || publicTargets[0].Pin == nil {
+		t.Fatalf("reader did not see the quote's source while the project was public: %+v", publicTargets)
+	}
+	rig.MakePrivate(t)
+	private := apitest.DispatchRequest(t, handler, http.MethodGet, targetPath, nil, apitest.UnlistedPerson)
+	apitest.WantStatus(t, "name sources outside their readers", private, http.StatusOK)
+	privateTargets := apitest.DecodeBody[displaymodel.ReferenceTargets](t, private).Targets
+	if len(privateTargets) != 2 {
+		t.Fatalf("private target read returned %d results, want two", len(privateTargets))
+	}
+	for _, target := range privateTargets {
+		if !target.Gone || target.Pin != nil {
+			t.Fatalf("source disclosed on a private read: %+v", target)
+		}
+	}
+	held := rig.AsPerson(t, http.MethodGet, targetPath, nil)
+	apitest.WantStatus(t, "name a private source as its reader", held, http.StatusOK)
+	heldTargets := apitest.DecodeBody[displaymodel.ReferenceTargets](t, held).Targets
+	if len(heldTargets) != 2 || heldTargets[0].Gone || heldTargets[0].Pin == nil {
+		t.Fatalf("the document's reader lost the preview before the delete mark: %+v", heldTargets)
+	}
+	apitest.MarkDeleted(t, database, doc.ID, 1)
+	deleted := rig.AsPerson(t, http.MethodGet, targetPath, nil)
+	apitest.WantStatus(t, "name a source whose document was removed", deleted, http.StatusOK)
+	deletedTargets := apitest.DecodeBody[displaymodel.ReferenceTargets](t, deleted).Targets
+	if len(deletedTargets) != 2 {
+		t.Fatalf("removed target read returned %d results, want two", len(deletedTargets))
+	}
+	for _, target := range deletedTargets {
+		if target.Pin != nil {
+			t.Fatalf("removed document still supplies quoted source text: %+v", target)
+		}
+	}
+}
+
+func TestSavedQuoteSourceResolvesFrontMatter(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Settle: time.Hour})
+	handler := rig.Handler
+	issue := rig.Issue(t, apitest.PrivateTestProject, "Cites saved front matter", nil)
+	const front = "---\ntitle: Archived source\nsummary: Check the amber signal\n---"
+	const current = "---\ntitle: Current source\nsummary: Check the violet signal\n---"
+	doc := testserver.CreateIssueDocument(t, handler, issue, "notes.md", front+"\n\nThe archived body.\n")
+	later := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "notes.md", current+"\n\nThe current body.\n")
+	if later.Artifact.ID != doc.ID || later.Version.Number != 2 {
+		t.Fatalf("replacement wrote version %d of %s, want version 2 of %s", later.Version.Number, later.Artifact.ID, doc.ID)
+	}
+
+	path := "/api/v1/artifacts/" + doc.ID + "/versions/1"
+	tree := apitest.TreeAt(t, handler, path, "markdown_tree")
+	var root apitest.FootnotedTreeNode
+	if err := json.Unmarshal(tree, &root); err != nil {
+		t.Fatal(err)
+	}
+	if root.Type != "doc" || len(root.Content) < 1 || root.Content[0].Type != "frontmatter" ||
+		len(root.Content[0].Content) != 1 || root.Content[0].Content[0].Text != front {
+		t.Fatalf("opened version 1 tree = %s, want its front matter %q", tree, front)
+	}
+	id, _ := root.Content[0].Attrs["blockId"].(string)
+	if id == "" {
+		t.Fatalf("opened version 1 front matter has no blockId: %s", tree)
+	}
+	block := refs.BlockRef("dispatch://"+issue+"/artifact/"+doc.Slug, id)
+	source := block + "@v1"
+	graph := apitest.GraphEdges(t, handler, url.Values{"to": {source}}).Node
+	if graph.BlockID != id || graph.Pin == nil || graph.Pin.Ref != source || graph.Pin.Version != 1 || graph.Pin.Text != front {
+		t.Fatalf("read source %s: node=%+v pin=%+v, want %q from version 1", source, graph, graph.Pin, front)
+	}
+
+	targetPath := apitest.ReferenceTargetsOf(source, block+"@v2")
+	preview := testserver.ListRead(t, handler, targetPath, apitest.ListReadOptions{Trees: true})
+	apitest.WantStatus(t, "preview saved front matter", preview, http.StatusOK)
+	targets := apitest.DecodeBody[displaymodel.ReferenceTargets](t, preview).Targets
+	if len(targets) != 2 || targets[0].Ref != source || targets[0].Gone || targets[0].Pin == nil ||
+		targets[0].Pin.Text != front || !targets[1].Gone || targets[1].Pin != nil {
+		t.Fatalf("front matter previews = %+v, want %q from %s only", targets, front, source)
+	}
+	if shown := apitest.ReadFootnotedTree(t, json.RawMessage(targets[0].Pin.TextTree)).Text; shown != front {
+		t.Fatalf("preview tree text = %q, want the full front matter %q", shown, front)
+	}
+}
+
 func TestTheReferencesReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.BlockIndexHandler(t)
@@ -660,7 +830,7 @@ func TestTheReferencesReadCarriesTheFootnoteReferencesTheDocumentHolds(t *testin
 	}.Encode()
 	cut := apitest.DecodeBody[struct {
 		Edges []struct {
-			Excerpt *apiMoveCore.GraphExcerptReadForTest `json:"excerpt"`
+			Excerpt *graphkit.GraphExcerptReadForTest `json:"excerpt"`
 		} `json:"edges"`
 	}](t, apitest.TreesRequest(t, handler, cutRead, true)).Edges
 	if len(cut) != 1 || cut[0].Excerpt == nil || !strings.Contains(cut[0].Excerpt.Text, "[^k1]") ||
@@ -683,9 +853,9 @@ func TestTheReferencesReadDrawsABlockInAListItemOrAQuoteAsItsDocumentDoes(t *tes
 	const words, olderWords = "shearwater", "fulmar"
 	placed := uploadBlocksInContainers(t, handler, database, issue.Key, words, blocksInContainers(words))
 	requireAmbiguousBlocks(t, handler, database, placed)
-	node := func(t *testing.T, reference string) apiMoveCore.GraphNodeReadForTest {
+	node := func(t *testing.T, reference string) graph.GraphNodeReadForTest {
 		t.Helper()
-		return apitest.DecodeBody[apiMoveCore.GraphReferencesReadForTest](t, apitest.TreesRequest(t, handler,
+		return apitest.DecodeBody[graph.GraphReferencesReadForTest](t, apitest.TreesRequest(t, handler,
 			"/api/v1/references?"+url.Values{"to": {reference}}.Encode(), true)).Node
 	}
 	twinTrees := func(t *testing.T, placed placedBlocks) []json.RawMessage {
@@ -884,7 +1054,7 @@ func TestTheReferencesReadReadsTheNotesOfAtMostSixteenDocuments(t *testing.T) {
 			words+"[^k1] and cites "+paragraphRef+".\n\n[^k1]: The note of mention "+strconv.Itoa(index)+".\n")
 	}
 
-	read := apitest.DecodeBody[apiMoveCore.GraphReferencesReadForTest](t, apitest.TreesRequest(t, handler,
+	read := apitest.DecodeBody[graph.GraphReferencesReadForTest](t, apitest.TreesRequest(t, handler,
 		"/api/v1/references?"+url.Values{"to": {paragraphRef + "@v1"}}.Encode(), true))
 	if read.Node.Text != paragraph || read.Node.TextTree == nil {
 		t.Fatalf("the node = %#v, want the paragraph %q with its text_tree", read.Node, paragraph)
@@ -912,7 +1082,7 @@ func TestTheReferencesReadReadsTheNotesOfAtMostSixteenDocuments(t *testing.T) {
 	if pin == nil || pin.Version != 1 || !strings.Contains(pin.Text, "[^k1]") || pin.TextTree == nil {
 		t.Fatalf("the node's pin = %#v, want version 1's text, which calls k1, with its text_tree", pin)
 	}
-	firstVersion := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+pinned.ID+"/versions/1", nil, "alice")
+	firstVersion := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+pinned.ID+"/versions/1", nil, "alice")
 	if firstVersion.Code != http.StatusOK {
 		t.Fatalf("read version 1: status=%d body=%s", firstVersion.Code, firstVersion.Body.String())
 	}
@@ -969,7 +1139,7 @@ func TestTheReferencesReadParsesNoSeventeenthDocumentForAPinsContainers(t *testi
 			words+"[^k1] and cites "+codeRef+".\n\n[^k1]: The note of the petrel mention "+strconv.Itoa(index)+".\n")
 	}
 
-	read := apitest.DecodeBody[apiMoveCore.GraphReferencesReadForTest](t, apitest.TreesRequest(t, handler,
+	read := apitest.DecodeBody[graph.GraphReferencesReadForTest](t, apitest.TreesRequest(t, handler,
 		"/api/v1/references?"+url.Values{"to": {codeRef + "@v1"}}.Encode(), true))
 	if read.Node.Text != latest || read.Node.TextTree == nil {
 		t.Fatalf("the node = %#v, want the code block's stored text %q, which writes the call in its code, with its text_tree",
@@ -998,7 +1168,7 @@ func TestTheReferencesReadParsesNoSeventeenthDocumentForAPinsContainers(t *testi
 	}
 	got := apitest.SameShape(t, json.RawMessage(pin.TextTree))
 	alone := apitest.SameShape(t, pmdoc.DisplayJSONWithout(pin.Text, pmdoc.DisplayLatest, nil))
-	unprefixed := apitest.SameShape(t, pmdoc.DisplayJSONWithout(apiMoveCore.WithoutPrefixForTest(pin.Text, prefix), pmdoc.DisplayLatest, nil))
+	unprefixed := apitest.SameShape(t, pmdoc.DisplayJSONWithout(apicore.WithoutPrefixForTest(pin.Text, prefix), pmdoc.DisplayLatest, nil))
 	if !bytes.Equal(got, alone) {
 		t.Errorf("the pin's text_tree, the seventeenth document's, is\n\t%s\nwant the tree of its stored text %q alone, as a block whose containers the block index does not record\n\t%s",
 			got, pin.Text, alone)
@@ -1121,11 +1291,12 @@ func TestAPinPastEveryVersionNumberAnswers404(t *testing.T) {
 
 func TestABlockReferenceAtTheTargetBoundIsWrittenAndRead(t *testing.T) {
 	t.Parallel()
-	_, handler, _ := testserver.BrowserDocumentService(t)
+	_, handler, database := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Cites a block at the target bound", "Context paragraph.\n")
 	name := apitest.RandomBlockID(t, text.MaxTargetBytes-len(issue.Key+"/-md#x")) + ".md"
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
-		"name": name, "content": boundCallout("x"),
+	apitest.StoreDocumentPastTheGraphsBound(t, database, issue.Key, name)
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+		"name": name, "content": apitest.BoundCallout("x"),
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload the cited document: status=%d body=%.400s", uploaded.Code, uploaded.Body.String())
@@ -1140,7 +1311,7 @@ func TestABlockReferenceAtTheTargetBoundIsWrittenAndRead(t *testing.T) {
 
 	comment := apitest.CreateReferenceAPIComment(t, handler, issue.Key, "See "+block+".")
 	citerRef := "dispatch://" + issue.Key + "/artifact/citer-md"
-	if citer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	if citer := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
 		"name": "citer.md", "content": "This document cites " + block + ".\n",
 	}, "alice"); citer.Code != http.StatusCreated {
 		t.Fatalf("upload a document citing the block: status=%d body=%.400s", citer.Code, citer.Body.String())

@@ -21,14 +21,14 @@ type personSignInsResponse = wire.PersonSignInsResponse
 type personSignInRevokedResponse = wire.PersonSignInRevokedResponse
 
 // listPersonSignIns lists the live sign-ins the person ?person= names made on their machines
-// (store.Store.PersonSignIns). The person is the one the caller names, which Dispatch filled
-// from its own session, exactly as the machine-login and grant lists take theirs.
+// (store.Store.PersonSignIns). The person is the one the caller names: Dispatch fills it from
+// its own session, exactly as for the machine-login and grant lists, and the operator writes it.
 //
 // The login is canonicalized before it is read on, as the revoke beside it does: the table holds
 // lowercase logins and the query lowercases what it is given, so an address a caller spells with
 // surrounding space would otherwise match nothing and answer an empty list to a person who has
 // sign-ins.
-func (s *server) listPersonSignIns(w http.ResponseWriter, r *http.Request, _ string) {
+func (s *server) listPersonSignIns(w http.ResponseWriter, r *http.Request, _, _ string) {
 	person := record.CanonicalLogin(r.URL.Query().Get("person"))
 	if !requirePerson(w, person) {
 		return
@@ -57,8 +57,9 @@ func (s *server) listPersonSignIns(w http.ResponseWriter, r *http.Request, _ str
 //
 // A sign-in of any other person is answered as an unknown id, so nobody learns another person's
 // sign-ins by trying ids. The revoking person is the one the request names, which the broker
-// takes on the caller's word as every relayed revoke does: a revoke only takes power away.
-func (s *server) revokePersonSignIn(w http.ResponseWriter, r *http.Request, callerName string) {
+// takes on the caller's word as every relayed revoke does: a revoke only takes power away. Where
+// operator names an account, that account is recorded as the one who revoked.
+func (s *server) revokePersonSignIn(w http.ResponseWriter, r *http.Request, callerName, operator string) {
 	id, ok := pathUUID(w, r, "id", "SIGNIN_ID_INPUT", "sign-in")
 	if !ok {
 		return
@@ -71,7 +72,7 @@ func (s *server) revokePersonSignIn(w http.ResponseWriter, r *http.Request, call
 		return
 	}
 	person := record.CanonicalLogin(body.Person)
-	ended, err := s.deps.Enroll.RevokePersonSignIn(r.Context(), id, person, record.HumanActor(person))
+	ended, err := s.deps.Enroll.RevokePersonSignIn(r.Context(), id, person, operator)
 	switch {
 	case errors.Is(err, store.ErrNoSignIn):
 		writeError(w, http.StatusNotFound, "NOT_FOUND", "no sign-in of that person has that id")
@@ -80,7 +81,7 @@ func (s *server) revokePersonSignIn(w http.ResponseWriter, r *http.Request, call
 		writeInternal(w, "revoke person sign-in", err)
 		return
 	}
-	slog.Info("person sign-in revocation relayed", "caller", callerName, "person", person, "signin", id, "tokens_ended", ended)
+	slog.Info("person sign-in revoked", "caller", callerName, "person", person, "signin", id, "tokens_ended", ended)
 	writeJSON(w, http.StatusOK, personSignInRevokedResponse{State: "revoked", TokensEnded: ended})
 }
 

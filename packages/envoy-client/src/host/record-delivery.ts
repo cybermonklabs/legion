@@ -1,3 +1,4 @@
+import type { z } from "zod";
 import type { HandledIdentity, LiveDelivery } from "./identity";
 import { decideDelivery, HandledIdentitySchema, joins } from "./identity";
 import { decideCommand, hasStarted, starterOf, wasTakenBack } from "./legacy-takeover";
@@ -11,7 +12,6 @@ import type {
   DeliveryWork,
   HostRecord,
   HostRecords,
-  HostWrite,
   ImportedOutcome,
   MayWrite,
   RowReference,
@@ -22,6 +22,7 @@ import type {
 import {
   ConfirmedOutcomeSchema,
   hostRecord,
+  InvalidRecordError,
   projectRecords,
   receiptCoversRow,
   sameBinding,
@@ -45,6 +46,10 @@ export class StartRefusedError extends Error {
   }
 }
 
+export type CompletionFacts = Pick<
+  CompletionPayload,
+  "messageId" | "logStoredAt" | "oldestOpenStoredAt" | "listConfirmedAt"
+>;
 export interface CommandStarters {
   own(): Promise<CommandProcess | undefined>;
   refuseAtWork(starter: CommandProcess): Promise<void>;
@@ -65,19 +70,21 @@ export type DeliveryRequest<Outcome> = {
   };
   readonly recoverCommand?: (command: CommandPayload) => DeliveryWork<Outcome>;
   readonly tellHidden?: () => Promise<unknown>;
+  readonly facts?: () => CompletionFacts;
 };
 export type DeliveryCoordinator<Outcome> = {
   deliver(request: DeliveryRequest<Outcome>): DeliveryWork<Outcome | ImportedOutcome>;
   takeBack(work: DeliveryWork<unknown>): boolean;
 };
 export interface StoreHoldOptions {
-  readonly now?: () => number;
   readonly awaitRetry: (reason: string) => Promise<void>;
-  readonly refused?: (answer: Unavailable, askedAt: number) => void;
-  readonly answered?: () => void;
+  readonly refused?: ((answer: Unavailable, silentFrom: number) => void) | undefined;
+  readonly answered?: (() => void) | undefined;
+  readonly now?: (() => number) | undefined;
 }
 export interface StoreHold {
   waiting(): boolean;
+  silentMs(since: number): number;
   ask<Answer extends { readonly kind: string }>(
     question: () => Promise<Answer | Unavailable>,
     until: <T>(work: Promise<T>) => Promise<T>
@@ -92,13 +99,28 @@ export type DeliveryCoordinatorOptions<Records extends HostRecords> = {
   readonly records: Records;
   readonly now?: () => number;
   readonly recordId?: () => string;
-  readonly awaitRetry?: (reason: string) => Promise<void>;
+  readonly awaitRetry?: (reason: string, tries?: number) => Promise<void>;
   readonly hold?: StoreHold;
   readonly starters?: CommandStarters | undefined;
 };
 
 function isUnavailable(answer: { readonly kind: string }): answer is Unavailable {
   return answer.kind === "unavailable";
+}
+
+export interface StartWait {
+  readonly since: number;
+  readonly waitedMs: number;
+}
+
+export const isStartLate = (hold: StoreHold, { since, waitedMs }: StartWait): boolean =>
+  waitedMs + hold.silentMs(since) >= COMMAND_START_LIMIT_MS;
+
+export const STORE_RETRY_MS = 250;
+const RETRY_PAUSE_MAX_MS = 30_000;
+
+export function retryPauseMs(tries: number, firstMs = STORE_RETRY_MS): number {
+  return Math.min(firstMs * 2 ** tries, RETRY_PAUSE_MAX_MS);
 }
 
 const SILENCE_MS = 5_000;
@@ -134,6 +156,7 @@ export function createStoreSilence(now: () => number = Date.now): StoreSilence {
 
 export function createStoreHold(options: StoreHoldOptions): StoreHold {
   const { now = Date.now } = options;
+  const silence = createStoreSilence(now);
   let waiting = false;
   let asking: Promise<void> | undefined;
   const lead = (): (() => void) => {
@@ -146,11 +169,13 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
   };
   return {
     waiting: () => waiting,
+    silentMs: silence.msSince,
     async ask(question, until) {
       let leave: (() => void) | undefined;
       const refuse = (answer: Unavailable, askedAt: number): void => {
         waiting = true;
-        options.refused?.(answer, askedAt);
+        const silentFrom = silence.refused(askedAt);
+        options.refused?.(answer, silentFrom);
       };
       const answered = async <T>(work: Promise<T>, askedAt: number): Promise<T> => {
         let silentMs = 0;
@@ -177,6 +202,7 @@ export function createStoreHold(options: StoreHoldOptions): StoreHold {
           if (!isUnavailable(answer)) {
             if (leave !== undefined) {
               waiting = false;
+              silence.answered();
               options.answered?.();
             }
             return answer;
@@ -201,7 +227,7 @@ function aborted(signal: AbortSignal): Error {
   return error;
 }
 
-function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+export function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (signal === undefined) return promise;
   if (signal.aborted) {
     void promise.catch(() => undefined);
@@ -221,6 +247,43 @@ function bound<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise
     }
   );
   return waiting;
+}
+
+function fitting<Schema extends z.ZodType>(schema: Schema, value: unknown): z.infer<Schema> {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) throw new InvalidRecordError(parsed.error.message);
+  return parsed.data;
+}
+
+type Saving = { readonly kind: "committed" | "written" | "refused" };
+
+export function savesOnce(
+  store: HostRecords,
+  binding: Binding,
+  records: readonly HostRecord[],
+  may?: MayWrite
+) {
+  let unsaved = records;
+  let mayBeSaved = false;
+  return async (): Promise<Saving | Unavailable> => {
+    if (mayBeSaved) {
+      const held = await store.read(binding);
+      if (held.kind === "unavailable") return held;
+      if (held.kind === "found") {
+        const saved = new Set(held.value.records.map(({ record }) => record?.id));
+        unsaved = unsaved.filter(({ id }) => !saved.has(id));
+      }
+      if (unsaved.length === 0) return { kind: "written" };
+    }
+    mayBeSaved = true;
+    const result =
+      may === undefined
+        ? await store.append(binding, unsaved)
+        : await store.appendIf(binding, unsaved, may);
+    return result.kind === "committed" && !sameBinding(binding, result.receipt.binding)
+      ? { kind: "unavailable", reason: "The append returned no matching durable receipt" }
+      : result;
+  };
 }
 
 export function createDeliveryCoordinator(
@@ -245,9 +308,9 @@ export function createDeliveryCoordinator(
   const recordId = options.recordId ?? (() => crypto.randomUUID());
   const awaitRetry =
     options.awaitRetry ??
-    (() => {
+    ((_reason: string, tries = 0) => {
       const { promise, resolve } = Promise.withResolvers<void>();
-      setTimeout(resolve, 250);
+      setTimeout(resolve, retryPauseMs(tries));
       return promise;
     });
   const hold = options.hold ?? createStoreHold({ awaitRetry });
@@ -267,7 +330,7 @@ export function createDeliveryCoordinator(
     },
     deliver(request: DeliveryRequest<Outcome>) {
       const binding = { ...request.binding };
-      const identity = HandledIdentitySchema.parse(request.identity);
+      const identity = fitting(HandledIdentitySchema, request.identity);
       if (binding.sessionId !== identity.sessionId)
         throw new Error("Delivery recipient differs from its binding");
       const laneKey = JSON.stringify([binding.sessionId, binding.journalId]);
@@ -303,9 +366,11 @@ export function createDeliveryCoordinator(
         admission.resolve();
         released.resolve();
       };
+      let rowTries = 0;
       const retryRow = async (reason: string) => {
         admit();
-        await until(awaitRetry(reason));
+        await until(awaitRetry(reason, rowTries));
+        rowTries += 1;
         check();
       };
       const ask = async <Answer extends { readonly kind: string }>(
@@ -337,43 +402,29 @@ export function createDeliveryCoordinator(
             ? { kind: "absent" as const }
             : result;
         });
-      const receipted = (result: HostWrite): HostWrite =>
-        result.kind === "committed" && !sameBinding(binding, result.receipt.binding)
-          ? { kind: "unavailable", reason: "The append returned no matching durable receipt" }
-          : result;
-      const append = async (record: HostRecord) => {
-        await ask<{ readonly kind: "committed" | "written" }>(async () =>
-          records.capability === "confirmed"
-            ? receipted(await records.append(binding, [record]))
-            : await records.append(binding, [record])
-        );
-      };
-      const appendIf = (record: HostRecord, may: MayWrite) =>
-        ask<{ readonly kind: "committed" | "written" | "refused" }>(async () => {
-          if (records.capability !== "confirmed") {
-            return await records.appendIf(binding, [record], may);
-          }
-          const result = await records.appendIf(binding, [record], may);
-          return result.kind === "refused" ? result : receipted(result);
-        });
+      const append = (record: HostRecord, may?: MayWrite) =>
+        ask(savesOnce(records, binding, [record], may));
       let hasBegun = false;
       let beginning: Promise<void> | undefined;
       const persist = async (outcome: Outcome): Promise<Outcome> => {
-        (records.capability === "confirmed"
-          ? ConfirmedOutcomeSchema
-          : UnconfirmedOutcomeSchema
-        ).parse(outcome);
+        const isConfirmed = records.capability === "confirmed";
+        fitting(isConfirmed ? ConfirmedOutcomeSchema : UnconfirmedOutcomeSchema, outcome);
         if (outcome.kind === "conversation") {
           const row = "effect" in outcome ? outcome.effect.row : outcome.row;
           if (!sameBinding(binding, row.binding))
-            throw new Error("Delivery effect belongs to another binding");
+            throw new InvalidRecordError("Delivery effect belongs to another binding");
         }
         await beginning?.catch(() => undefined);
         await append(
           hostRecord(
             binding,
             "completion",
-            { identity, confirmation: records.capability, outcome } as CompletionPayload,
+            {
+              identity,
+              confirmation: records.capability,
+              outcome,
+              ...request.facts?.(),
+            } as CompletionPayload,
             now(),
             recordId()
           )
@@ -405,7 +456,7 @@ export function createDeliveryCoordinator(
             recordId()
           );
           let isTakenBack = false;
-          const saved = await appendIf(start, (view) => {
+          const saved = await append(start, (view) => {
             if (view.records.some(({ record }) => record?.id === start.id)) return true;
             isTakenBack = wasTakenBack(view, takenBack.values(), identity);
             return !isTakenBack && !hasStarted(view, identity);

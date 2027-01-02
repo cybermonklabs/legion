@@ -152,7 +152,7 @@ func runChains(deps Deps, sender envoybustest.Sender, chains []*chain) <-chan st
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		sendChains(context.Background(), deps, nil, uuid.Nil, sender, chains, func(string) {})
+		sendChains(context.Background(), deps, nil, uuid.Nil, sender, chains, func([]string) {})
 	}()
 	return done
 }
@@ -243,7 +243,7 @@ func TestSendsToAnUnknownSubjectAreTimedApartFromSessions(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				rig := newTimedRig(clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)))
 				rig.deps.LaneWindow = row.window
-				sender := &laneStateSender{batches: make(chan laneStateBatch, 3)}
+				sender := newLaneStateSender(t, 3)
 				to := func(owner, subject string, count int) *chain {
 					return laneStateChainOf(owner, slices.Repeat([]destination{{subject: subject}}, count)...)
 				}
@@ -311,6 +311,7 @@ var sessionLabels = []string{
 	"publish follower route to",
 	"publish answer party route to",
 	"publish claim change to",
+	"publish check-in change to",
 	"publish unsubscribe request to",
 }
 
@@ -350,7 +351,9 @@ func (distinctLookup) primaryDocumentAuthors(string) ([]string, error) {
 	return []string{"probe-primary-credit"}, nil
 }
 
-func (distinctLookup) failedMentionSessions(string) ([]string, error) { return nil, nil }
+func (distinctLookup) mentionOutcomes(string) (mentionOutcomes, error) {
+	return mentionOutcomes{}, nil
+}
 
 func (distinctLookup) threadLeaves(string) ([]string, error) { return nil, nil }
 
@@ -656,6 +659,8 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(begin)
 			rig := newTimedRig(fake)
+			rig.deps.RoundTrips = NewRoundTrips(rig.registry, metrics.DefaultBuckets)
+			fake.Set(begin.Add(3 * time.Second))
 			rig.deps.RoleSender = sendsRoles(func(rolesend.Request) rolesend.Answer {
 				fake.Set(begin.Add(8 * time.Second))
 				return rolesend.Answer{Outcome: outcome}
@@ -669,6 +674,10 @@ func TestOutboxSendTimeIsTakenWhenItsAnswerIsRead(t *testing.T) {
 				}
 				if count, sum, _ := sendSeries(t, rig.registry, series, "1"); count != want || sum != want*8 {
 					t.Errorf("%s is observed %v times summing %v s, want %v at 8 s", series, count, sum, want)
+				}
+				label := `{destination="` + series + `"}`
+				if count, sum := metricValue(t, rig.registry, RoundTripMetric+"_count"+label), metricValue(t, rig.registry, RoundTripMetric+"_sum"+label); count != want || sum != want*5 {
+					t.Errorf("%s took %v round trips summing %v s, want %v of 5 s", series, count, sum, want)
 				}
 			}
 		})
@@ -719,6 +728,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 				t.Parallel()
 				fake := clocktest.New(begin)
 				rig := newTimedRig(fake)
+				rig.deps.RoundTrips = NewRoundTrips(rig.registry, metrics.DefaultBuckets)
 				event := eventCreated(1, begin)
 				intent := model.DeliveryIntent{ID: "intent", EventID: new(int64(1)), EventCreatedAt: &begin}
 				sent, release := make(chan struct{}), make(chan struct{})
@@ -734,6 +744,7 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 					}
 					fake.Advance(time.Second)
 					fence.Delivered(kind)
+					fence.Acknowledged(250 * time.Millisecond)
 					fence.RunAfterAnswered()
 					close(sent)
 					<-release
@@ -755,6 +766,9 @@ func TestIntentSendTimeUsesItsDestinationAckBeforeSettlement(t *testing.T) {
 				}
 				if count, sum, _ := sendSeries(t, rig.registry, kind, "1"); count != 1 || sum != 1 {
 					t.Fatalf("after settlement %s observed %v sends summing %v s, want once at 1 s", kind, count, sum)
+				}
+				if count := metricValue(t, rig.registry, RoundTripMetric+`_count{destination="delivery_intent"}`); count != 1 {
+					t.Fatalf("the intent's round trip was observed %v times, want once however it settled", count)
 				}
 				if answered.Load() != 1 {
 					t.Fatalf("the listener-answer kill point ran %d times, want 1 independently of delivery timing", answered.Load())
@@ -858,7 +872,7 @@ func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	rig := newTimedRig(clocktest.New(created.Add(time.Hour)))
 	rig.deps.Store = database
 	found := &lookups{eventIntents: map[int64][]eventIntent{}}
-	if err := loadEventIntents(ctx, database.Pool, []int64{event.ID}, found); err != nil {
+	if err := loadEventIntents(ctx, database.Pool, nil, []int64{event.ID}, found); err != nil {
 		t.Fatalf("load the event's intents: %v", err)
 	}
 	due, err := New(rig.deps).loadDuePassIntents(ctx, false, nil)
@@ -968,7 +982,7 @@ func TestARecordOfAnEventAlreadyClosedAddsNothing(t *testing.T) {
 		})
 	}
 	record := func(event model.Event, counter *metrics.Counter) error {
-		_, err := recordBatch(ctx, Deps{Store: database, EventsPublished: counter}, []outcome{{id: event.ID, state: published}}, uuid.New(), graphWrite{})
+		_, _, err := recordBatch(ctx, Deps{Store: database, EventsPublished: counter}, []outcome{{id: event.ID, state: published}}, uuid.New(), graphWrite{})
 		return err
 	}
 	closed := message("closed")
@@ -1039,7 +1053,7 @@ func TestAnEventOfABatchWhoseHoldIsLostCountsOnceMarked(t *testing.T) {
 	const topic, session = "notifications.dispatch.issue.T-1.message.created", "notifications.agent.s1"
 	sent := []outcome{{id: event.ID, state: published, reached: []string{topic, session}, batched: []string{topic}}}
 
-	if held, err := recordBatch(ctx, deps, sent, former, graphWrite{}); err != nil || held {
+	if held, _, err := recordBatch(ctx, deps, sent, former, graphWrite{}); err != nil || held {
 		t.Fatalf("the former holder's record: held %t, %v; want it to find the hold another's", held, err)
 	}
 	if _, _, reached := eventState(t, database, event.ID); !slices.Equal(reached, []string{session}) || publishedAt(t, database, event.ID) != nil {
@@ -1048,7 +1062,7 @@ func TestAnEventOfABatchWhoseHoldIsLostCountsOnceMarked(t *testing.T) {
 	if got := publishedTotal(t, registry); got != 0 {
 		t.Fatalf("the former holder's record counted %v events published, want 0 while the event is open", got)
 	}
-	if held, err := recordBatch(ctx, deps, sent, current, graphWrite{}); err != nil || !held {
+	if held, _, err := recordBatch(ctx, deps, sent, current, graphWrite{}); err != nil || !held {
 		t.Fatalf("the current holder's record: held %t, %v", held, err)
 	}
 	if got := publishedTotal(t, registry); got != 1 || publishedAt(t, database, event.ID) == nil {
@@ -1086,7 +1100,6 @@ func TestOutboxSendTimeShowsAStalledDelivery(t *testing.T) {
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "stalled"}},
 	})
-	broker.Publish(event)
 	waitFor(t, "the event's sends made and held unanswered", func() bool { return len(publisher.sent()) > 0 })
 	gauge := float64(0)
 	for {

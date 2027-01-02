@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -56,13 +57,29 @@ type Shown struct {
 }
 
 // Show reads the asks of a case for reader, in tx, which writes nothing, or outside a transaction
-// where tx is nil. However many asks there are, each stage is one round trip: their rows, what hangs
-// on them, and what else the replies to them show.
+// where tx is nil: a list is then of one snapshot (asks.Reads.OverSnapshot). However many asks there
+// are, each stage is one round trip: their rows, what hangs on them, and what else the replies to them
+// show.
 func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks.Case, show Showing) (Shown, error) {
-	reads, first := a.Reads, show.first
 	if tx != nil {
-		reads = reads.InRead(tx)
+		return a.show(ctx, a.Reads.InRead(tx), reader, c, show)
 	}
+	var shown Shown
+	err := againWithoutRefusedRoutes(func(withoutRoutes bool) error {
+		show.WithoutRoutes = withoutRoutes
+		return a.Reads.OverSnapshot(ctx, c, show.Threads, func(reads *asks.Reads) (err error) {
+			shown, err = a.show(ctx, reads, reader, c, show)
+			return err
+		})
+	})
+	if shown.Threads.endedTransaction() {
+		err = nil
+	}
+	return shown, err
+}
+
+func (a *Asks) show(ctx context.Context, reads *asks.Reads, reader asks.Reader, c asks.Case, show Showing) (Shown, error) {
+	first := show.first
 	if first == nil {
 		first = &store.ReadBatch{}
 	}
@@ -90,13 +107,16 @@ func (a *Asks) Show(ctx context.Context, tx store.Tx, reader asks.Reader, c asks
 	if err != nil {
 		return Shown{}, err
 	}
+	if shown.Viewer != nil {
+		access.KeepReader(ctx, *shown.Viewer)
+	}
 	if show.AskAt != nil {
 		for index, ask := range shown.Asks {
 			shown.UndatedBlocks[ask.ID] = leaveOut(ask.Wire(), show.AskAt(index))
 		}
 	}
 	if shown.Threads != nil {
-		err = a.completeThreads(ctx, tx, Completing{Who: reader.Who, Viewer: shown.Viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
+		err = a.completeThreads(ctx, reads.Tx(), Completing{Who: reader.Who, Viewer: shown.Viewer, OfOne: c.IsOne(), Trees: show.Trees}, shown.Threads, show)
 	}
 	return shown, err
 }

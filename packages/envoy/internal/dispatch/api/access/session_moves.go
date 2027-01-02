@@ -17,6 +17,8 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -43,9 +45,10 @@ type sessionMoveConsumeInput struct {
 
 type sessionMoveAssignInput struct {
 	sessionMoveInput
-	SessionID  string `json:"session_id" required:"true" description:"The session id the watch assigns to the Sandbox."`
-	Person     string `json:"person" required:"true" description:"The owner label, or full login, that the watch observed. Dispatch stores its own recorded login."`
-	Generation string `json:"generation" required:"true" format:"date-time" description:"The RFC 3339 UTC timestamp, with up to nine fractional digits, of the watch record that moved the session onto this Sandbox."`
+	SessionID              string  `json:"session_id" required:"true" description:"The session id the watch assigns to the Sandbox."`
+	Person                 string  `json:"person" required:"true" description:"The recorded owner. Legacy moves require the canonical full login."`
+	Generation             string  `json:"generation" required:"true" format:"date-time" description:"The RFC 3339 UTC timestamp, with up to nine fractional digits, of the watch record that moved the session onto this Sandbox."`
+	LegacySourceSandboxUID *string `json:"legacy_source_sandbox_uid,omitempty" format:"uuid" description:"The stopped source Sandbox UID for a legacy move. Only the configured central watch can set it."`
 }
 
 type sessionMoveAnswer struct {
@@ -101,6 +104,7 @@ func (s *Server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 	session, err := s.Deps.Envoy.LiveMoveRegistration(ctx, actor.ID)
 	stop()
 	if err != nil && !errors.Is(err, dispatchenvoy.ErrNotFound) {
+		accesslog.ClosedByClient(w, err)
 		core.WriteError(w, r, apicode.EnvoyUnavailable, "Dispatch cannot verify that the session is live")
 		return
 	}
@@ -132,28 +136,22 @@ func (s *Server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var answer sessionMoveAnswer
-	tx, err := s.Deps.Store.Pool.Begin(ctx)
-	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("reserve the session move: %w", err))
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockSessionMoves(ctx, tx, actor.ID); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("lock the session's move: %w", err))
-		return
-	}
-	if _, err := tx.Exec(ctx, `
+	err = s.changeSessionMoves(ctx, func(tx pgx.Tx) error {
+		if err := lockSessionMoves(ctx, tx, actor.ID); err != nil {
+			return fmt.Errorf("lock the session's move: %w", err)
+		}
+		if _, err := tx.Exec(ctx, `
         delete from session_moves
         where session_id = $1 and consumed_at is null and expires_at <= clock_timestamp()`, actor.ID); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("clear the session's expired reservation: %w", err))
-		return
-	}
-	err = tx.QueryRow(ctx, `
+			return fmt.Errorf("clear the session's expired reservation: %w", err)
+		}
+		return tx.QueryRow(ctx, `
         insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at)
         values ($1, $2, $3, $4::uuid, clock_timestamp() + $5::interval)
         returning session_id, sandbox_uid::text, expires_at`,
-		actor.ID, person, actor.Credential.BoxMachine, sandbox.String(), sessionMoveLife.String()).
-		Scan(&answer.SessionID, &answer.SandboxUID, &answer.ExpiresAt)
+			actor.ID, person, actor.Credential.BoxMachine, sandbox.String(), sessionMoveLife.String()).
+			Scan(&answer.SessionID, &answer.SandboxUID, &answer.ExpiresAt)
+	})
 	state := store.ReadSQLState(err)
 	switch {
 	case state.Is(pgerrcode.UniqueViolation) && state.PgError().ConstraintName == "session_moves_one_pending":
@@ -166,16 +164,18 @@ func (s *Server) createSessionMove(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, fmt.Errorf("reserve the session move: %w", err))
 		return
 	}
-	if err := tx.Commit(ctx); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("reserve the session move: %w", err))
-		return
-	}
 	w.Header().Set("Cache-Control", "no-store")
 	core.WriteJSON(w, http.StatusCreated, answer)
 }
 
 func lockSessionMoves(ctx context.Context, tx pgx.Tx, session string) error {
 	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`, session)
+}
+
+func (s *Server) changeSessionMoves(ctx context.Context, change func(pgx.Tx) error) error {
+	return pgx.BeginFunc(ctx, s.Deps.Store.Pool, func(tx pgx.Tx) error {
+		return store.AsOwner(ctx, tx, store.OwnerManagesSessionMoves, change)
+	})
 }
 
 func (s *Server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
@@ -197,7 +197,7 @@ func (s *Server) consumeSessionMove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var consumed sessionMoveConsumed
-	err = pgx.BeginFunc(ctx, s.Deps.Store.Pool, func(tx pgx.Tx) error {
+	err = s.changeSessionMoves(ctx, func(tx pgx.Tx) error {
 		var session string
 		if err := tx.QueryRow(ctx, `select session_id from session_moves where sandbox_uid = $1::uuid`,
 			sandbox).Scan(&session); err != nil {
@@ -324,6 +324,10 @@ func liveMoveOwner(principal string) (string, error) {
 }
 
 func (s *Server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
+	caller, _, ok := s.AdmittedCaller(w, r)
+	if !ok {
+		return
+	}
 	var input sessionMoveAssignInput
 	if err := core.DecodeJSON(r, &input); err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -334,35 +338,87 @@ func (s *Server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidAsk, "a session move assignment names the Sandbox by its uid, a lowercase UUID")
 		return
 	}
-	input.SessionID = strings.TrimSpace(input.SessionID)
-	input.Person = model.CanonicalLogin(input.Person)
-	if input.SessionID == "" || input.Person == "" {
-		core.WriteError(w, r, apicode.InvalidAsk, "a session move assignment requires session_id and person")
-		return
+	var source uuid.UUID
+	if input.LegacySourceSandboxUID != nil {
+		if !s.Deps.SessionMoveLegacy.Admits(caller) {
+			core.WriteError(w, r, apicode.SessionMoveConsumerRequired, "only the configured central watch can assign a legacy move")
+			return
+		}
+		source, err = uuid.Parse(*input.LegacySourceSandboxUID)
+		if err != nil || source == uuid.Nil || source == sandbox || source.String() != *input.LegacySourceSandboxUID {
+			core.WriteError(w, r, apicode.InvalidAsk, "legacy_source_sandbox_uid must be a lowercase UUID different from sandbox_uid")
+			return
+		}
+		local, domain, _ := strings.Cut(input.Person, "@")
+		if local == "" || domain == "" || strings.Contains(domain, "@") || strings.IndexFunc(input.Person, unicode.IsSpace) >= 0 ||
+			input.Person != model.CanonicalLogin(input.Person) || input.SessionID == "" || input.SessionID != strings.TrimSpace(input.SessionID) {
+			core.WriteError(w, r, apicode.InvalidAsk, "a legacy move requires the exact session id and canonical full login")
+			return
+		}
+	} else {
+		input.SessionID = strings.TrimSpace(input.SessionID)
+		input.Person = model.CanonicalLogin(input.Person)
+		if input.SessionID == "" || input.Person == "" {
+			core.WriteError(w, r, apicode.InvalidAsk, "a session move assignment requires session_id and person")
+			return
+		}
 	}
 	generation, err := time.Parse(time.RFC3339Nano, input.Generation)
 	if err != nil || !sessionMoveGenerationPattern.MatchString(input.Generation) {
 		core.WriteError(w, r, apicode.InvalidAsk, "a session move assignment requires generation as an RFC 3339 UTC timestamp with at most nine fractional digits")
 		return
 	}
-	ctx := r.Context()
-	var hasMove bool
-	if err := s.Deps.Store.Pool.QueryRow(ctx, `
-		select exists (select 1 from session_moves where session_id = $1 and consumed_at is not null)
-		    or exists (select 1 from session_moves where session_id = $1 and consumed_at is null)`,
-		input.SessionID).Scan(&hasMove); err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read session moves before assignment: %w", err))
+	var assignment sessionMoveAssigned
+	if input.LegacySourceSandboxUID != nil {
+		assignment, err = s.recordLegacySessionMove(r.Context(), input, sandbox, source, generation)
+	} else {
+		assignment.sessionMoveConsumed, err = s.recordSessionMove(r.Context(), input, sandbox, generation)
+	}
+	switch {
+	case errors.Is(err, errSessionMoveRegistry), errors.Is(err, errSessionMoveLegacyRegistry):
+		core.WriteError(w, r, apicode.EnvoyUnavailable, err.Error())
 		return
+	case errors.Is(err, errSessionMoveLegacySource):
+		core.WriteError(w, r, apicode.SessionMoveSourceRegistered, err.Error())
+		return
+	case errors.Is(err, errSessionMoveNonPerson):
+		core.WriteError(w, r, apicode.SessionMoveNonPerson, err.Error())
+		return
+	case errors.Is(err, errSessionMoveOwnerConflict), errors.Is(err, errSessionMoveUnsupportedPrincipal),
+		errors.Is(err, errSessionMoveLegacyRegistration):
+		core.WriteError(w, r, apicode.NotAuthor, err.Error())
+		return
+	case errors.Is(err, errStaleSessionMoveGeneration), errors.Is(err, errSessionMoveLegacyPending):
+		core.WriteError(w, r, apicode.AlreadyActioned, err.Error())
+		return
+	case errors.Is(err, pgx.ErrNoRows):
+		core.WriteError(w, r, apicode.AlreadyActioned, "this Sandbox already has a reservation or assignment; it cannot be assigned here")
+		return
+	case err != nil:
+		s.WriteHandlerError(w, r, fmt.Errorf("assign the session to a Sandbox: %w", err))
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	core.WriteJSON(w, http.StatusOK, assignment)
+}
+
+func (s *Server) recordSessionMove(ctx context.Context, input sessionMoveAssignInput, sandbox uuid.UUID, generation time.Time) (sessionMoveConsumed, error) {
+	var hasMove bool
+	if err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerManagesSessionMoves, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
+			select exists (select 1 from session_moves where session_id = $1 and consumed_at is not null)
+			    or exists (select 1 from session_moves where session_id = $1 and consumed_at is null)`,
+			input.SessionID).Scan(&hasMove)
+	}); err != nil {
+		return sessionMoveConsumed{}, fmt.Errorf("read session moves before assignment: %w", err)
 	}
 	var registryOwner string
 	var registryErr error
 	if !hasMove {
 		registryOwner, registryErr = s.sessionMoveRegistryOwner(ctx, input.SessionID)
 	}
-	micros := generation.Truncate(time.Microsecond)
-	submicro := int16(generation.Nanosecond() % 1000)
 	assignment := sessionMoveConsumed{SessionID: input.SessionID}
-	err = pgx.BeginFunc(ctx, s.Deps.Store.Pool, func(tx pgx.Tx) error {
+	err := s.changeSessionMoves(ctx, func(tx pgx.Tx) error {
 		if err := lockSessionMoves(ctx, tx, input.SessionID); err != nil {
 			return err
 		}
@@ -392,39 +448,38 @@ func (s *Server) assignSessionMove(w http.ResponseWriter, r *http.Request) {
 			return errSessionMoveOwnerConflict
 		}
 		assignment.Person = owner
-		if current.Sandbox == input.SandboxUID && generation.Equal(current.Generation) {
+		if current.MatchesAssignment(input.SandboxUID, generation) {
+			var legacy bool
+			if err := tx.QueryRow(ctx, `select legacy_source_sandbox_uid is not null from session_moves where sandbox_uid = $1`, sandbox).Scan(&legacy); err != nil {
+				return err
+			}
+			if legacy {
+				return errStaleSessionMoveGeneration
+			}
 			return nil
 		}
 		if current.Sandbox != "" && !generation.After(current.Generation) {
 			return errStaleSessionMoveGeneration
 		}
-		return tx.QueryRow(ctx, `
-            insert into session_moves (sandbox_uid, session_id, person, source_machine, expires_at, consumed_at, generation, generation_submicro)
-            values ($1::uuid, $2, $3, 'watch', statement_timestamp(), statement_timestamp(), $4, $5)
-            on conflict (sandbox_uid) do nothing
-            returning session_id, person`, sandbox, input.SessionID, assignment.Person, micros, submicro).
-			Scan(&assignment.SessionID, &assignment.Person)
+		return insertSessionMove(ctx, tx, input, sandbox, owner, generation, nil)
 	})
-	switch {
-	case errors.Is(err, errSessionMoveRegistry):
-		core.WriteError(w, r, apicode.EnvoyUnavailable, err.Error())
-		return
-	case errors.Is(err, errSessionMoveNonPerson):
-		core.WriteError(w, r, apicode.SessionMoveNonPerson, err.Error())
-		return
-	case errors.Is(err, errSessionMoveOwnerConflict), errors.Is(err, errSessionMoveUnsupportedPrincipal):
-		core.WriteError(w, r, apicode.NotAuthor, err.Error())
-		return
-	case errors.Is(err, errStaleSessionMoveGeneration):
-		core.WriteError(w, r, apicode.AlreadyActioned, err.Error())
-		return
-	case errors.Is(err, pgx.ErrNoRows):
-		core.WriteError(w, r, apicode.AlreadyActioned, "this Sandbox already has a reservation or assignment; it cannot be assigned here")
-		return
-	case err != nil:
-		s.WriteHandlerError(w, r, fmt.Errorf("assign the session to a Sandbox: %w", err))
-		return
+	return assignment, err
+}
+
+// insertSessionMove answers pgx.ErrNoRows where the Sandbox has a move already.
+func insertSessionMove(ctx context.Context, tx pgx.Tx, input sessionMoveAssignInput, sandbox uuid.UUID, person string, generation time.Time, prior *oauthwire.PriorRegistration) error {
+	var principal, thumbprint *string
+	if prior != nil {
+		principal, thumbprint = &prior.Principal, &prior.KeyThumbprint
 	}
-	w.Header().Set("Cache-Control", "no-store")
-	core.WriteJSON(w, http.StatusOK, assignment)
+	tag, err := tx.Exec(ctx, `
+		insert into session_moves (sandbox_uid, session_id, person, source_machine, expires_at, consumed_at,
+			generation, generation_submicro, legacy_source_sandbox_uid, prior_registration_principal, prior_registration_key_thumbprint)
+		values ($1, $2, $3, 'watch', statement_timestamp(), statement_timestamp(), $4, $5, $6::uuid, $7, $8)
+		on conflict (sandbox_uid) do nothing`, sandbox, input.SessionID, person, generation.Truncate(time.Microsecond),
+		int16(generation.Nanosecond()%1000), input.LegacySourceSandboxUID, principal, thumbprint)
+	if err == nil && tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return err
 }

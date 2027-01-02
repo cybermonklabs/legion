@@ -1,4 +1,5 @@
 import type { DispatchReadingSurface } from "@legion/contracts";
+import { Count } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -13,7 +14,6 @@ import { createPortal } from "react-dom";
 import { primarySpec } from "../../api/issue-cache";
 import { heldIssueQuery, issueQueryToFetch } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
-import { AttentionBadge } from "../../components/Badge";
 import { floatLayer } from "../../components/float-layer";
 import { LabelsInline } from "../../components/list/labels";
 import { PriorityBadge } from "../../components/list/priority";
@@ -43,14 +43,16 @@ import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-pre
 import { ReferenceHostIs } from "./reference-host";
 import {
   artifactTextQuery,
+  REFERENCE_READ,
+  useBlockDocument,
+  useReferenceQuery,
+} from "./reference-queries";
+import {
   blockText,
   blockTextTree,
   prefetchReference,
-  REFERENCE_READ,
-  useBlockDocument,
   useReferenceData,
   useReferenceHref,
-  useReferenceQuery,
 } from "./reference-target";
 import {
   type DispatchReferenceRoute,
@@ -440,7 +442,7 @@ function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
         <LabelsInline labels={issue.labels ?? []} />
         {(issue.open_asks ?? []).length === 0 ? null : (
           <span className={`inline-flex items-center gap-1 text-xs ${textMutedOnSurface}`}>
-            <AttentionBadge count={(issue.open_asks ?? []).length} />
+            <Count attention value={(issue.open_asks ?? []).length} />
             open {(issue.open_asks ?? []).length === 1 ? "ask" : "asks"}
           </span>
         )}
@@ -575,13 +577,15 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
           <span className="block">
             {item === undefined ? "Version" : "Revision"} {pin.version}
           </span>
-          <span className="block">
-            {pin.state === "changed"
-              ? `Changed in ${unit} ${node.changed_version}`
-              : pin.state === "removed"
-                ? `Removed in ${unit} ${pin.removed_version}`
-                : `Unchanged since ${unit} ${pin.version}`}
-          </span>
+          {pin.state === "saved" ? null : (
+            <span className="block">
+              {pin.state === "changed"
+                ? `Changed in ${unit} ${node.changed_version}`
+                : pin.state === "removed"
+                  ? `Removed in ${unit} ${pin.removed_version}`
+                  : `Unchanged since ${unit} ${pin.version}`}
+            </span>
+          )}
         </span>
       )}
       {blockDeletion !== null ? (
@@ -735,8 +739,7 @@ function PreviewCard({ target }: { target: PreviewTarget }): ReactNode {
   });
   return (
     <div
-      // biome-ignore lint/plugin: the preview keeps its 12 px corner; the scale has no such step
-      className={`fixed top-0 left-0 ${floatLayer("preview", target.anchor)} w-80 max-w-[calc(100vw-1rem)] rounded-xl border p-3 text-sm shadow-lg ${card}`}
+      className={`fixed top-0 left-0 ${floatLayer("preview", target.anchor)} w-80 max-w-[calc(100vw-1rem)] rounded-lg border p-3 text-sm shadow-lg ${card}`}
       id={REF_PREVIEW_CARD_ID}
       ref={element}
       role="tooltip"

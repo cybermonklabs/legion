@@ -18,8 +18,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -112,7 +112,7 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 			if read.On == nil || *read.On != row.on {
 				t.Errorf("the lens read of %s answers its lens standing on %v", row.on, read.On)
 			}
-			kind, id, ok := core.DecodeNodeAddressForTest(row.on)
+			kind, id, ok := graphkit.DecodeNodeAddressForTest(row.on)
 			if !ok {
 				t.Fatalf("decode %s failed", row.on)
 			}
@@ -125,13 +125,15 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 		})
 	}
 
-	_, resultID, _ := core.DecodeNodeAddressForTest(result.on)
-	added := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-		"/api/v1/issues/"+result.owner+apitest.NodePath(resultLens.Address, "findings"),
-		map[string]any{"text": "The check passed on the expected commit."}, "alice")
-	if added.Code != http.StatusCreated {
-		t.Fatalf("add a finding to the lens on a result: status=%d body=%s", added.Code, added.Body.String())
-	}
+	_, resultID, _ := graphkit.DecodeNodeAddressForTest(result.on)
+	apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {
+		added := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
+			routes.Under(result.owner, apitest.NodePath(resultLens.Address, "findings")),
+			map[string]any{"text": "The check passed on the expected commit."}, "alice")
+		if added.Code != http.StatusCreated {
+			t.Fatalf("add a finding to the lens on a result: status=%d body=%s", added.Code, added.Body.String())
+		}
+	})
 	onResultLens := rig.Lenses(resultLens.Address, "alice")
 	if onResultLens.Lens == nil || onResultLens.Lens.On == nil || *onResultLens.Lens.On != result.on {
 		t.Fatalf("reading the lens on a result directly answered on=%v, want %s", onResultLens.Lens, result.on)
@@ -158,16 +160,14 @@ func TestALensOnAResultAndOnAnotherIssuesNodeIsAdmittedOrRefusedByItsRule(t *tes
 		http.StatusNotFound, "NOT_FOUND", "person/alice")
 
 	beforeResult := apitest.ResultRead(t, apitest.ReadResults(t, rig.Handler, result.owner), "k1", resultID)
-	for _, state := range []string{graphstore.StateGone, graphstore.StateOvertaken, graphstore.StateProposed} {
-		moved := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-			"/api/v1/issues/"+result.owner+apitest.NodePath(result.on, "state"), map[string]any{"state": state}, "alice")
-		apitest.RequireRefusedNaming(t, "a move of the result to "+state, moved, http.StatusConflict, "NODE_STATE_NOT_WRITABLE",
-			refs.ResultNodeKind, result.on, graphstore.StateLive, state)
-	}
-	settled := apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
-		"/api/v1/issues/"+result.owner+apitest.NodePath(result.on, "settle"), map[string]any{}, "alice")
-	apitest.RequireRefusedNaming(t, "settling a result", settled, http.StatusConflict, "NODE_STATE_NOT_WRITABLE",
-		refs.ResultNodeKind, result.on, graphstore.StateLive, graphstore.StateSettled)
+	apitest.OnEachNodeRoutes(t, func(t *testing.T, routes apitest.NodeRoutes) {
+		for _, state := range []string{graphstore.StateGone, graphstore.StateOvertaken, graphstore.StateProposed} {
+			apitest.RequireRefusedNaming(t, "a move of the result to "+state, routes.WriteStateAs(t, rig.Handler, result.owner, result.on, state, "alice"),
+				http.StatusConflict, "NODE_STATE_NOT_WRITABLE", refs.ResultNodeKind, result.on, graphstore.StateLive, state)
+		}
+		apitest.RequireRefusedNaming(t, "settling a result", routes.SettleAs(t, rig.Handler, result.owner, result.on, "alice"),
+			http.StatusConflict, "NODE_STATE_NOT_WRITABLE", refs.ResultNodeKind, result.on, graphstore.StateLive, graphstore.StateSettled)
+	})
 
 	afterResult := apitest.ResultRead(t, apitest.ReadResults(t, rig.Handler, result.owner), "k1", resultID)
 	if !reflect.DeepEqual(afterResult, beforeResult) {
@@ -316,15 +316,16 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 	for _, shape := range []struct {
 		name, on string
 		stacked  bool
+		picks    []int
 	}{
-		{"stacked", rig.Requirement, true},
-		{"flat", rig.Paragraph, false},
+		{"stacked", rig.Requirement, true, []int{0, 59}},
+		{"flat", rig.Paragraph, false, []int{29}},
 	} {
 		t.Run(shape.name, func(t *testing.T) {
 			chain := rig.InvokeChain(shape.on, 60, shape.stacked)
 			want := invokedAddresses(chain)
 
-			for _, pick := range []int{0, 29, 59} {
+			for _, pick := range shape.picks {
 				read := rig.LensesV2(url.Values{"chain": {chain[pick].Address}}, "alice")
 				if read.Lens == nil || read.Lens.Address != chain[pick].Address {
 					t.Fatalf("pick %d: lens = %+v, want %s", pick, read.Lens, chain[pick].Address)
@@ -353,27 +354,25 @@ func TestTheV2ChainReadAnswersAWholeChainOfSixtyInOneRequest(t *testing.T) {
 				requireEveryLensOn(t, shape.name+" whole chain", read)
 			}
 
-			spy := &lensReadQueryer{inner: rig.Database.Pool}
-			whole, err := graph.ReadLensesForTest(context.Background(), spy, apitest.RecordedReader(t, rig.Database.Pool, model.Actor{Kind: "user", ID: "alice"}), chain[0].Address, true)
-			if err != nil {
-				t.Fatalf("readLenses whole chain: %v", err)
-			}
-			if len(whole.Chains) != 1 || len(whole.Chains[0].Lenses) != 60 || whole.Chains[0].StoppedAt != nil {
-				t.Fatalf("spy read answered %d chains (%d lenses, stopped_at=%v)", len(whole.Chains), len(whole.Chains[0].Lenses), whole.Chains[0].StoppedAt)
-			}
-			if len(spy.overBound) > 0 {
-				t.Errorf("whole-chain read sent batches over %d: %v", graph.LensReadBatchForTest, spy.overBound)
+			if shape.stacked {
+				spy := &lensReadQueryer{inner: rig.Database.Pool}
+				whole, err := graph.ReadLensesForTest(context.Background(), spy, apitest.RecordedReader(t, rig.Database.Pool, model.Actor{Kind: "user", ID: "alice"}), chain[0].Address, true)
+				if err != nil {
+					t.Fatalf("readLenses whole chain: %v", err)
+				}
+				if len(whole.Chains) != 1 || len(whole.Chains[0].Lenses) != 60 || whole.Chains[0].StoppedAt != nil {
+					t.Fatalf("spy read answered %d chains (%d lenses, stopped_at=%v)", len(whole.Chains), len(whole.Chains[0].Lenses), whole.Chains[0].StoppedAt)
+				}
+				if len(spy.overBound) > 0 {
+					t.Errorf("whole-chain read sent batches over %d: %v", graph.LensReadBatchForTest, spy.overBound)
+				}
 			}
 
-			for version, read := range map[string]graph.NodeLensesForTest{
-				"v1": rig.Lenses(shape.on, "alice"),
-				"v2": rig.LensesV2(url.Values{"on": {shape.on}}, "alice"),
-			} {
-				if len(read.Chains) != 1 || len(read.Chains[0].Lenses) != graph.LensChainDepthForTest ||
-					read.Chains[0].StoppedAt == nil || *read.Chains[0].StoppedAt != want[graph.LensChainDepthForTest] {
-					t.Errorf("%s read without chain answered %d chains (%d lenses, stopped_at=%v), want 50 stopped at %s",
-						version, len(read.Chains), len(read.Chains[0].Lenses), read.Chains[0].StoppedAt, want[graph.LensChainDepthForTest])
-				}
+			read := rig.LensesV2(url.Values{"on": {shape.on}}, "alice")
+			if len(read.Chains) != 1 || len(read.Chains[0].Lenses) != graph.LensChainDepthForTest ||
+				read.Chains[0].StoppedAt == nil || *read.Chains[0].StoppedAt != want[graph.LensChainDepthForTest] {
+				t.Errorf("read without chain answered %d chains (%d lenses, stopped_at=%v), want 50 stopped at %s",
+					len(read.Chains), len(read.Chains[0].Lenses), read.Chains[0].StoppedAt, want[graph.LensChainDepthForTest])
 			}
 		})
 	}
@@ -518,25 +517,12 @@ func TestTheV2ChainReadKeepsTheReadersVisibility(t *testing.T) {
 	}
 }
 
-func TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes(t *testing.T) {
+func TestTheV2LensKindsReadAnswersTheStoresCatalogue(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	ctx := context.Background()
 
-	readV1 := func(trees bool) documents.BlockSchemaReadForTest {
-		t.Helper()
-		request := httptest.NewRequest(http.MethodGet, "/api/v1/schema/blocks", nil)
-		if trees {
-			request.Header.Set("Dispatch-Trees", "1")
-		}
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, request)
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET /api/v1/schema/blocks: status=%d body=%s", response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[documents.BlockSchemaReadForTest](t, response)
-	}
-	readV2 := func(query string, trees bool) graph.LensKindsReadForTest {
+	read := func(query string, trees bool) graph.LensKindsReadForTest {
 		t.Helper()
 		request := httptest.NewRequest(http.MethodGet, "/api/v2/lens-kinds"+query, nil)
 		if trees {
@@ -550,27 +536,26 @@ func TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes(t *testing.T) {
 		return apitest.DecodeBody[graph.LensKindsReadForTest](t, response)
 	}
 
-	v1 := readV1(false)
-	v2 := readV2("", false)
-	if len(v2.Items) == 0 || v2.Total != len(v1.LensKinds) || v2.Limit != v2.Total || v2.Offset != 0 {
-		t.Fatalf("v2 catalogue envelope = total:%d limit:%d offset:%d items:%d; v1 has %d",
-			v2.Total, v2.Limit, v2.Offset, len(v2.Items), len(v1.LensKinds))
+	requireStoresCatalogue := func(when string, answer graph.LensKindsReadForTest) {
+		t.Helper()
+		stored := storedLensKinds(t, ctx, database)
+		if len(stored) == 0 || answer.Total != len(stored) || answer.Limit != answer.Total || answer.Offset != 0 {
+			t.Fatalf("%s, the catalogue envelope = total:%d limit:%d offset:%d items:%d; the store holds %d kinds",
+				when, answer.Total, answer.Limit, answer.Offset, len(answer.Items), len(stored))
+		}
+		if !reflect.DeepEqual(answer.Items, stored) {
+			t.Fatalf("%s, the lens kinds differ from the store's:\n  read:   %+v\n  stored: %+v", when, answer.Items, stored)
+		}
 	}
-	if !reflect.DeepEqual(v2.Items, v1.LensKinds) {
-		t.Fatalf("v2 lens-kinds items differ from v1 schema lens_kinds:\n  v2: %+v\n  v1: %+v", v2.Items, v1.LensKinds)
-	}
+	whole := read("", false)
+	requireStoresCatalogue("at the start", whole)
 
-	v1Trees, v2Trees := readV1(true), readV2("", true)
-	if !reflect.DeepEqual(v2Trees.Items, v1Trees.LensKinds) {
-		t.Fatalf("v2 lens-kinds with Dispatch-Trees: 1 differs from v1")
-	}
-
-	paged := readV2("?limit=3&offset=2", false)
-	if paged.Total != v2.Total || paged.Limit != 3 || paged.Offset != 2 || !reflect.DeepEqual(paged.Items, v2.Items[2:5]) {
+	paged := read("?limit=3&offset=2", false)
+	if paged.Total != whole.Total || paged.Limit != 3 || paged.Offset != 2 || !reflect.DeepEqual(paged.Items, whole.Items[2:5]) {
 		t.Fatalf("paged lens-kinds = %+v, want slice [2:5]", paged)
 	}
-	empty := readV2("?limit=3&offset=1000", true)
-	if empty.Total != v2.Total || empty.Limit != 3 || empty.Offset != 1000 || empty.Items == nil || len(empty.Items) != 0 {
+	empty := read("?limit=3&offset=1000", true)
+	if empty.Total != whole.Total || empty.Limit != 3 || empty.Offset != 1000 || empty.Items == nil || len(empty.Items) != 0 {
 		t.Fatalf("empty lens-kinds page = %+v, want the same total and a non-nil empty items slice", empty)
 	}
 
@@ -591,16 +576,10 @@ func TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes(t *testing.T) {
 		t.Fatalf("commit add lens kind: %v", err)
 	}
 
-	v1After := readV1(false)
-	v2After := readV2("", false)
-	if v1After.Version != v1.Version {
-		t.Errorf("v1 block schema version moved %d -> %d", v1.Version, v1After.Version)
-	}
-	if !reflect.DeepEqual(v2After.Items, v1After.LensKinds) {
-		t.Fatalf("after add, v2 lens-kinds differs from v1 schema lens_kinds")
-	}
+	after := read("", false)
+	requireStoresCatalogue("after the add", after)
 	found := false
-	for _, kind := range v2After.Items {
+	for _, kind := range after.Items {
 		if kind.ID == added.ID {
 			found = true
 			if kind.Ref != "dispatch://lens_kind/"+added.ID || kind.Words != added.Words ||
@@ -613,4 +592,30 @@ func TestTheV2LensKindsReadAnswersTheCatalogueAsTheV1SchemaDoes(t *testing.T) {
 	if !found {
 		t.Fatalf("added lens kind %q missing from next GET /api/v2/lens-kinds", added.ID)
 	}
+}
+
+func storedLensKinds(t *testing.T, ctx context.Context, database *store.Store) []graphkit.LensKindReadForTest {
+	t.Helper()
+	rows, err := database.Pool.Query(ctx, `
+		select kind.id, kind.attributes->>'words', source.id, source.attributes->>'standard', source.attributes->>'reference'
+		from graph_nodes kind
+		join graph_edges tie on tie.from_kind = kind.kind and tie.from_id = kind.id and tie.kind = 'constrained_by'
+		join graph_nodes source on source.kind = tie.to_kind and source.id = tie.to_id
+		where kind.kind = $1 and kind.state = 'live'
+		order by kind.id collate "C"`, graphstore.KindLensKind)
+	if err != nil {
+		t.Fatalf("read the stored lens kinds: %v", err)
+	}
+	kinds, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (graphkit.LensKindReadForTest, error) {
+		var kind graphkit.LensKindReadForTest
+		var source graphkit.LensKindSourceReadForTest
+		err := row.Scan(&kind.ID, &kind.Words, &source.ID, &source.Standard, &source.Reference)
+		kind.Ref, source.Ref = "dispatch://lens_kind/"+kind.ID, "dispatch://constraint/"+source.ID
+		kind.Sources = []graphkit.LensKindSourceReadForTest{source}
+		return kind, err
+	})
+	if err != nil {
+		t.Fatalf("collect the stored lens kinds: %v", err)
+	}
+	return kinds
 }

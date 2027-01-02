@@ -3,10 +3,17 @@ import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
-
-import { keptWriteOf, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
+import { onFakeClock } from "../../__tests__/fake-clock";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
 import { answerInboxDismisses } from "../../__tests__/send-answers";
-import { ApiError, api } from "../../api/client";
+import { KEPT_ORDERS, walkKeptRefusals } from "../../__tests__/walk-kept-refusals";
+import { ApiError, api, inboxDismissRequest } from "../../api/client";
 import type { InboxDismissResponse } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import type { InboxShow } from "../refs/routes";
@@ -21,6 +28,8 @@ import {
   inboxDismissBody,
   useInboxDismiss,
 } from "./useInboxDismiss";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -316,7 +325,7 @@ test("Done takes up a reload-kept move back under its stored subject and retries
     expect(second.result.current.kept?.note).toContain("the move of 1 thread back to the Inbox");
     const landed = Promise.withResolvers<InboxDismissResponse>();
     dismissed.mockImplementation(() => landed.promise);
-    await act(async () => second.result.current.kept?.retry());
+    await act(async () => second.result.current.kept?.retry?.());
     await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
     expect(dismissed.mock.calls[0]?.[0]).toEqual({ restore: true, threads: ["reply:c1"] });
     expect(dismissed.mock.calls[0]?.[1].key).toBe(key);
@@ -328,3 +337,32 @@ test("Done takes up a reload-kept move back under its stored subject and retries
     writes.clear();
   }
 });
+
+test.each([...KEPT_ORDERS])(
+  "a dismissal kept over a reload says above the list what its row in Pending changes says, sent again by $order",
+  async ({ steps }) => {
+    const sent = answerInboxDismisses().mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await keptBeforeReload({
+      label: "Threads dismissed",
+      request: inboxDismissRequest({ threads: ["reply:c1"] }),
+      subject: "dismiss:inbox",
+    });
+    const { client, writes } = reloadWith(key, kept);
+    const view = renderInbox(seededPage(client), "/", <PendingWritesIndicator />);
+    try {
+      await keptLine();
+      await onFakeClock(() =>
+        walkKeptRefusals({
+          client,
+          doubt: "Dispatch has not confirmed the dismissal of 1 thread: it may have been made.",
+          place: () => document.querySelector<HTMLElement>("[data-inbox-dismiss-kept]"),
+          sent,
+          steps,
+        })
+      );
+    } finally {
+      view.unmount();
+      writes.clear();
+    }
+  }
+);

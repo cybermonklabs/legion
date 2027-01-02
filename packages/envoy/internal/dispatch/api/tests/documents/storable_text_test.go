@@ -80,7 +80,7 @@ func newNulFixture(t *testing.T, handler http.Handler) nulFixture {
 	}
 	fixture.block = apitest.DecodeBody[[]model.ArtifactBlock](t, blocks)[0].ID
 
-	projectDoc := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{
+	projectDoc := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/TEST/artifacts", map[string]any{
 		"name": "plan.md", "content": "# Plan\n\nbefore\n",
 	}, "alice")
 	if projectDoc.Code != http.StatusCreated {
@@ -139,8 +139,8 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	testserver.AwaitRelayAndOutboxIdle(t, database)
 	session := func(id string) map[string]any { return map[string]any{"kind": "session", "id": id} }
 	issue := "/api/v1/issues/" + f.issue
-	spec := "/api/v1/artifacts/" + f.spec
-	projectDoc := "/api/v1/artifacts/" + f.projectDoc
+	spec := "/api/v2/artifacts/" + f.spec
+	projectDoc := "/api/v2/artifacts/" + f.projectDoc
 	ask := "/api/v1/asks/" + f.ask
 	cutoff := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
 	before := apitest.DatabaseFingerprint(t, database)
@@ -152,8 +152,8 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 	}{
 		{"create project: name", nulRequest{method: http.MethodPost, target: "/api/v1/projects", body: map[string]any{"key": "NUL", "name": nulText}}, "name"},
 		{"mint agent token: name", nulRequest{method: http.MethodPost, target: "/api/v1/me/agent-tokens", body: map[string]any{"name": nulText}}, "name"},
-		{"set default repository: repo", nulRequest{method: http.MethodPut, target: "/api/v1/projects/TEST/default-repository", body: map[string]any{"repo": nulText}}, "repo"},
-		{"set architecture source: branch", nulRequest{method: http.MethodPut, target: "/api/v1/projects/TEST/architecture-sources/acme/widgets", body: map[string]any{"branch": nulText}}, "branch"},
+		{"set default repository: default_repository", nulRequest{method: http.MethodPatch, target: "/api/v2/projects/TEST", body: map[string]any{"default_repository": nulText}}, "default_repository"},
+		{"set architecture source: branch", nulRequest{method: http.MethodPut, target: "/api/v2/projects/TEST/architecture-sources/acme/widgets", body: map[string]any{"branch": nulText}}, "branch"},
 
 		{"create issue: title", nulRequest{method: http.MethodPost, target: "/api/v1/issues", body: map[string]any{"project": "TEST", "title": nulText}}, "title"},
 		{"create issue: spec", nulRequest{method: http.MethodPost, target: "/api/v1/issues", body: map[string]any{"project": "TEST", "title": "Spec with a NUL", "spec": nulText}}, "spec"},
@@ -168,7 +168,7 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 		{"update issue: external link", nulRequest{method: http.MethodPatch, target: issue, body: map[string]any{"external_links": []map[string]any{{"url": "https://example.com/" + nulText}}}}, "external_links[0].url"},
 		{"update issue: components reason", nulRequest{method: http.MethodPatch, target: issue, body: map[string]any{"components": map[string]any{"mode": "none", "reason": nulText}}}, "components.reason"},
 		{"claim issue: actor id", nulRequest{method: http.MethodPost, target: issue + "/claim", bearer: true, body: map[string]any{"actor": session(nulText)}}, "actor.id"},
-		{"unsubscribe session: session id", nulRequest{method: http.MethodDelete, target: issue + "/subscribers/" + nulPath}, "path parameter session_id"},
+		{"unsubscribe session: session id", nulRequest{method: http.MethodDelete, target: "/api/v2/issues/" + f.issue + "/subscribers/" + nulPath}, "path parameter session_id"},
 		{"read state: dismissed", nulRequest{method: http.MethodPut, target: "/api/v1/me/issues/" + f.issue + "/state", body: map[string]any{"dismissed": []string{nulText}}}, "dismissed[0]"},
 
 		{"post message: body", nulRequest{method: http.MethodPost, target: issue + "/messages", body: map[string]any{"body": nulText}}, "body"},
@@ -201,17 +201,17 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 		{"retry mention delivery: actor id", nulRequest{method: http.MethodPost, target: "/api/v1/comments/" + f.mention + "/deliveries", bearer: true, body: map[string]any{"target": "session:s1", "delivery": "btw", "actor": session(nulText)}}, "actor.id"},
 		{"reply to mention: body", nulRequest{method: http.MethodPost, target: "/api/v1/comments/" + f.mention + "/reply", bearer: true, body: map[string]any{"actor": session("s1"), "attempt": 1, "body": nulText}}, "body"},
 
-		{"upload issue document: name", nulRequest{method: http.MethodPost, target: issue + "/artifacts", body: map[string]any{"name": nulText, "content": "# Notes\n"}}, "name"},
-		{"upload issue document: content", nulRequest{method: http.MethodPost, target: issue + "/artifacts", body: map[string]any{"name": "notes.md", "content": nulText}}, "content"},
-		{"upload issue document: summary", nulRequest{method: http.MethodPost, target: issue + "/artifacts", body: map[string]any{"name": "notes.md", "content": "# Notes\n", "summary": nulText}}, "summary"},
-		{"upload issue document: actor id", nulRequest{method: http.MethodPost, target: issue + "/artifacts", bearer: true, body: map[string]any{"name": "notes.md", "content": "# Notes\n", "actor": session(nulText)}}, "actor.id"},
-		{"upload issue file: name", nulRequest{method: http.MethodPost, target: issue + "/artifacts", form: map[string]string{"name": nulText}, file: []byte("# Notes\n")}, "name"},
-		{"upload issue file: summary", nulRequest{method: http.MethodPost, target: issue + "/artifacts", form: map[string]string{"name": "notes.md", "summary": nulText}, file: []byte("# Notes\n")}, "summary"},
-		{"upload issue file: markdown", nulRequest{method: http.MethodPost, target: issue + "/artifacts", form: map[string]string{"name": "notes.md"}, file: []byte(nulText)}, "file"},
+		{"upload issue document: name", nulRequest{method: http.MethodPost, target: "/api/v2/issues/" + f.issue + "/artifacts", body: map[string]any{"name": nulText, "content": "# Notes\n"}}, "name"},
+		{"upload issue document: content", nulRequest{method: http.MethodPost, target: "/api/v2/issues/" + f.issue + "/artifacts", body: map[string]any{"name": "notes.md", "content": nulText}}, "content"},
+		{"upload issue document: summary", nulRequest{method: http.MethodPost, target: "/api/v2/issues/" + f.issue + "/artifacts", body: map[string]any{"name": "notes.md", "content": "# Notes\n", "summary": nulText}}, "summary"},
+		{"upload issue document: actor id", nulRequest{method: http.MethodPost, target: "/api/v2/issues/" + f.issue + "/artifacts", bearer: true, body: map[string]any{"name": "notes.md", "content": "# Notes\n", "actor": session(nulText)}}, "actor.id"},
+		{"upload issue file: name", nulRequest{method: http.MethodPost, target: "/api/v2/issues/" + f.issue + "/artifacts", form: map[string]string{"name": nulText}, file: []byte("# Notes\n")}, "name"},
+		{"upload issue file: summary", nulRequest{method: http.MethodPost, target: "/api/v2/issues/" + f.issue + "/artifacts", form: map[string]string{"name": "notes.md", "summary": nulText}, file: []byte("# Notes\n")}, "summary"},
+		{"upload issue file: markdown", nulRequest{method: http.MethodPost, target: "/api/v2/issues/" + f.issue + "/artifacts", form: map[string]string{"name": "notes.md"}, file: []byte(nulText)}, "file"},
 		{"upload issue file: actor id", nulRequest{method: http.MethodPost, target: issue + "/artifacts", bearer: true, form: map[string]string{"name": "notes.md", "actor": `{"kind":"session","id":"a\u0000b"}`}, file: []byte("# Notes\n")}, "actor.id"},
 		{"upload issue file on v2: actor id", nulRequest{method: http.MethodPost, target: "/api/v2/issues/" + f.issue + "/artifacts", bearer: true, form: map[string]string{"name": "notes.md", "actor": `{"kind":"session","id":"a\u0000b"}`}, file: []byte("# Notes\n")}, "actor.id"},
-		{"upload project document: content", nulRequest{method: http.MethodPost, target: "/api/v1/projects/TEST/artifacts", body: map[string]any{"name": "other.md", "content": nulText}}, "content"},
-		{"upload project file: markdown", nulRequest{method: http.MethodPost, target: "/api/v1/projects/TEST/artifacts", form: map[string]string{"name": "other.md"}, file: []byte(nulText)}, "file"},
+		{"upload project document: content", nulRequest{method: http.MethodPost, target: "/api/v2/projects/TEST/artifacts", body: map[string]any{"name": "other.md", "content": nulText}}, "content"},
+		{"upload project file: markdown", nulRequest{method: http.MethodPost, target: "/api/v2/projects/TEST/artifacts", form: map[string]string{"name": "other.md"}, file: []byte(nulText)}, "file"},
 
 		{"edit document: replace", nulRequest{method: http.MethodPost, target: spec + "/edits", body: map[string]any{"ops": []map[string]any{{"op": "replace", "find": "before", "with": nulText}}}}, "ops[0].with"},
 		{"edit document: insert", nulRequest{method: http.MethodPost, target: spec + "/edits", body: map[string]any{"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": nulText}}}}, "ops[0].markdown"},
@@ -222,7 +222,7 @@ func TestEveryStoringRouteRefusesANulInItsText(t *testing.T) {
 		{"name version: summary", nulRequest{method: http.MethodPost, target: spec + "/versions", body: map[string]any{"summary": nulText}}, "summary"},
 		{"name issue document version by slug", nulRequest{method: http.MethodPost, target: issue + "/artifacts/spec/versions", body: map[string]any{"summary": nulText}}, "summary"},
 		{"name project document version by slug", nulRequest{method: http.MethodPost, target: "/api/v1/projects/TEST/artifacts/" + f.projectSlug + "/versions", body: map[string]any{"summary": nulText}}, "summary"},
-		{"rebuild document: markdown", nulRequest{method: http.MethodPost, target: spec + "/rebuild", body: map[string]any{"markdown": nulText}}, "markdown"},
+		{"rebuild document: markdown", nulRequest{method: http.MethodPost, target: spec + "/rebuilds", body: map[string]any{"markdown": nulText}}, "markdown"},
 		{"review document: reason", nulRequest{method: http.MethodPost, target: spec + "/reviews", body: map[string]any{"state": "changes_requested", "reason": nulText}}, "reason"},
 		{"request approval: summary", nulRequest{method: http.MethodPost, target: spec + "/approval-requests", body: map[string]any{"summary": nulText}}, "summary"},
 	} {
@@ -381,12 +381,12 @@ func TestABrowsersNulLeavesTheDocumentVersionable(t *testing.T) {
 			if versions != 2 || owed != 0 {
 				t.Fatalf("after the browser's edit the document has %d versions and owes %d settlements, want 2 and 0", versions, owed)
 			}
-			text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/text", nil, "alice")
+			text := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"?include=text", nil, "alice")
 			markdown := apitest.DecodeBody[struct {
 				Markdown string `json:"markdown"`
 			}](t, text).Markdown
 			if strings.IndexByte(markdown, 0) >= 0 || !strings.Contains(markdown, "a\uFFFDb") {
-				t.Fatalf("GET /text = %q, want the NUL written as U+FFFD", markdown)
+				t.Fatalf("GET ?include=text = %q, want the NUL written as U+FFFD", markdown)
 			}
 			if test.name == "ask question" {
 				asks := apitest.DecodeBody[[]model.Ask](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/asks", nil, "alice"))
@@ -400,12 +400,12 @@ func TestABrowsersNulLeavesTheDocumentVersionable(t *testing.T) {
 					t.Fatalf("comments = %+v, want the anchor's quote refreshed with U+FFFD", comments)
 				}
 			}
-			if edit := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			if edit := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "An agent's line."}},
 			}, "alice"); edit.Code != http.StatusOK {
 				t.Fatalf("agent edit: status=%d body=%s", edit.Code, edit.Body.String())
 			}
-			if named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{
+			if named := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions", map[string]any{
 				"summary": "Named.",
 			}, "alice"); named.Code != http.StatusCreated {
 				t.Fatalf("named version: status=%d body=%s", named.Code, named.Body.String())
@@ -455,7 +455,7 @@ func TestABlockIDHoldingANulIsMintedAgain(t *testing.T) {
 					t.Fatalf("open asks = %+v, want the block's ask under a minted id", asks)
 				}
 			}
-			if edit := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+			if edit := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 				"ops": []map[string]any{{"op": "insert", "after": "end", "markdown": "An agent's line."}},
 			}, "alice"); edit.Code != http.StatusOK {
 				t.Fatalf("agent edit: status=%d body=%s", edit.Code, edit.Body.String())
@@ -560,8 +560,8 @@ func TestAnAskBlockPastedWithNullServerAttributesIsTaken(t *testing.T) {
 	})
 	peer.Barrier(t)
 	const opener = `:::ask{#pasted urgency="med" multiple="false"}`
-	artifact := "/api/v1/artifacts/" + issue.PrimaryArtifactID
-	for _, read := range []string{"/text", "/blocks"} {
+	artifact := "/api/v2/artifacts/" + issue.PrimaryArtifactID
+	for _, read := range []string{"?include=text", "?include=blocks"} {
 		if response := apitest.DispatchRequest(t, handler, http.MethodGet, artifact+read, nil, "alice"); response.Code != http.StatusOK {
 			t.Fatalf("GET %s of the pasted document = %d %s, want 200", read, response.Code, response.Body.String())
 		}
@@ -658,16 +658,16 @@ func TestABlockIDHoldingANulIsServedAndVersionedAsAReplacementCharacter(t *testi
 				return nil
 			})
 			peer.Barrier(t)
-			artifact := "/api/v1/artifacts/" + issue.PrimaryArtifactID
-			for _, read := range []string{"/text", "/blocks"} {
+			artifact := "/api/v2/artifacts/" + issue.PrimaryArtifactID
+			for _, read := range []string{"?include=text", "?include=blocks"} {
 				response := apitest.DispatchRequest(t, handler, http.MethodGet, artifact+read, nil, "alice")
 				if response.Code != http.StatusOK || bytes.Contains(response.Body.Bytes(), []byte(`\u0000`)) {
 					t.Errorf("GET %s = %d %s, want 200 serving no U+0000", read, response.Code, response.Body.String())
 				}
 			}
-			blocks := apitest.DispatchRequest(t, handler, http.MethodGet, artifact+"/blocks", nil, "alice")
+			blocks := apitest.DispatchRequest(t, handler, http.MethodGet, artifact+"?include=blocks", nil, "alice")
 			if !bytes.Contains(blocks.Body.Bytes(), []byte(`"xa`+"\uFFFD"+`b"`)) {
-				t.Errorf("GET /blocks = %s, want the block listed under xa\\uFFFDb", blocks.Body.String())
+				t.Errorf("GET ?include=blocks = %s, want the block listed under xa\\uFFFDb", blocks.Body.String())
 			}
 			if named := apitest.DispatchRequest(t, handler, http.MethodPost, artifact+"/versions", map[string]any{
 				"summary": "Named.",
@@ -695,12 +695,12 @@ func TestAQuoteMatchesABrowsersNulAsEveryReadServesIt(t *testing.T) {
 	peer.Barrier(t)
 	peer.CloseAndWait(t)
 	const heading, served = "Pla\uFFFDban", "befa\uFFFDbore"
-	artifact := "/api/v1/artifacts/" + issue.PrimaryArtifactID
+	artifact := "/api/v2/artifacts/" + issue.PrimaryArtifactID
 	text := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, artifact+"/text", nil, "alice"))
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, artifact+"?include=text", nil, "alice"))
 	if want := "# " + heading + "\n\n" + served + "\n"; text.Markdown != want {
-		t.Fatalf("GET /text = %q, want %q", text.Markdown, want)
+		t.Fatalf("GET ?include=text = %q, want %q", text.Markdown, want)
 	}
 
 	comment := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{

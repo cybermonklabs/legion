@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/dashboard"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -84,7 +86,7 @@ func migrateSQL(t *testing.T, db *store.Store, sql string, args ...any) {
 func migrateRead[T any](t *testing.T, db *store.Store, sql string, args ...any) T {
 	t.Helper()
 	var value T
-	if err := db.Pool.QueryRow(testwait.Context(t), sql, args...).Scan(&value); err != nil {
+	if err := db.Pool.QueryRow(testwait.ReadingContext(t), sql, args...).Scan(&value); err != nil {
 		t.Fatalf("%s: %v", sql, err)
 	}
 	return value
@@ -142,6 +144,15 @@ func TestMigrateRefusesAnInvalidConfigurationBeforeItTouchesTheDatabase(t *testi
 	requireNoReleaseDDL(t, openReleaseDB(t, dsn))
 }
 
+func TestMigrateNamesTheQueryModeToRemoveFromTheDatabaseURL(t *testing.T) {
+	t.Parallel()
+	requireDatabaseURLRefusals(t, "migrate")
+	address := storetest.Open(t).Pool.Config().ConnString()
+	for _, accepted := range []string{address, releaseDSN(t, address, "default_query_exec_mode", "cache_statement")} {
+		releaseResult(t, migrateEnv(t, accepted), 0, "config check: OK\n", "migrate")
+	}
+}
+
 func migrateEmbeddedVersions(t *testing.T, db *store.Store) {
 	t.Helper()
 	versions, err := store.EmbeddedVersions()
@@ -173,7 +184,7 @@ func TestMigrateAppliesEveryEmbeddedMigrationAndEveryPassThenExitsZero(t *testin
 
 func TestMigrateWritesNoServerProcessesRowAndAnnouncesNothing(t *testing.T) {
 	t.Parallel()
-	db := openThroughMigration(t, serverProcessesSchemaVersion)
+	db := storetest.OpenThroughMigration(t, serverProcessesSchemaVersion)
 	requireMigrationsPending(t, db)
 	var calls atomic.Int64
 	peer := releaseNetworkRecorder(t, &calls, false)
@@ -244,7 +255,6 @@ func TestMigrateLogsTheOutsideAnchorCountEvenWhenItIsZero(t *testing.T) {
 		t.Run(strconv.Itoa(count), func(t *testing.T) {
 			db := storetest.Open(t)
 			env := migrateEnv(t, db.Pool.Config().ConnString())
-			env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 			if count > 0 {
 				migrateSQL(t, db, migrateProject+`
 					insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
@@ -264,7 +274,6 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 	db := storetest.Open(t)
 	dsn := releaseDSN(t, db.Pool.Config().ConnString(), "lock_timeout", "750ms")
 	env := migrateEnv(t, dsn)
-	env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 	ctx := testwait.Context(t)
 	tx, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -280,12 +289,8 @@ func TestMigrateExitsNonZeroWhenTheOutsideAnchorCountCannotBeRead(t *testing.T) 
 type releasePassFixture struct{ name, change, table, verb, when, missing string }
 
 var releasePassFixtures = []releasePassFixture{
-	{"issue-last-event-fill", `delete from release_pass_receipts where pass = 'issue-last-event-fill'`, "release_pass_receipts", "insert", "new.pass = 'issue-last-event-fill'", "pass issue-last-event-fill"},
-	{"version-counts-fill", `delete from release_pass_receipts where pass = 'version-counts-fill'`, "release_pass_receipts", "insert", "new.pass = 'version-counts-fill'", "pass version-counts-fill"},
-	{"person-answers-fill", `delete from release_pass_receipts where pass = 'person-answers-fill'`, "release_pass_receipts", "insert", "new.pass = 'person-answers-fill'", "pass person-answers-fill"},
 	{"workflow-step-order-fill", `update workflow_step_fill set done = false`, "workflow_step_fill", "update", "new.done", "pass workflow-step-order-fill"},
 	{"workflow-task-attempt-keys-fill", `update workflow_task_attempt_keys_fill set done = false`, "workflow_task_attempt_keys_fill", "update", "new.done", "pass workflow-task-attempt-keys-fill"},
-	{"decisions-phase-1", `delete from release_pass_receipts where pass = 'decisions-phase-1'`, "release_pass_receipts", "insert", "new.pass = 'decisions-phase-1'", "pass decisions-phase-1"},
 	{"parent-status-repair", `delete from release_pass_receipts where pass = 'parent-status-repair'`, "release_pass_receipts", "insert", "new.pass = 'parent-status-repair'", "pass parent-status-repair"},
 	{"project-owners", migrateOwnerless, "projects", "update", "", "pass project-owners"},
 	{"dashboard-assets", `delete from dashboard_builds`, "dashboard_builds", "insert", "", "assets"},
@@ -350,8 +355,9 @@ func TestMigrateWaitReportsMissingPassAfterASlowRead(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
+	listRepairProject(t, db, env)
 	releaseResult(t, env, 0, "", "migrate")
-	row := releasePassFixtureFor(t, "version-counts-fill")
+	row := releasePassFixtureFor(t, readiness.PassParentStatusRepair)
 	migrateSQL(t, db, row.change)
 	slowReleaseWait(t, db, env, 1, "missing "+row.missing)
 }
@@ -493,163 +499,18 @@ func releaseProcessExit(t *testing.T, p *cmdtest.Process, want int) {
 	}
 }
 
-func seedReleaseFill(t *testing.T, db *store.Store, documents int) {
-	t.Helper()
-	migrateSQL(t, db, migrateProject)
-	migrateSQL(t, db, `with seeded as (
-			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by)
-			select ('00000000-0000-0000-0000-' || lpad(n::text, 12, '0'))::uuid,
-			'REL-1', 'REL', 'doc-' || n, 'doc-' || n || '.md', 'doc', false, '{"kind":"session","id":"old"}'
-			from generate_series(1, $1::int) n returning id
-		)
-		insert into artifact_versions (artifact_id, number, created_at, markdown)
-		select id, 1, '2026-10-01 UTC', 'The document' from seeded`, documents)
-	migrateSQL(t, db, `delete from artifact_version_counts`)
-}
-
-const (
-	releaseFillAsk      = "7d1c0000-0000-4000-8000-000000000001"
-	releaseFillReply    = "7d1c0000-0000-4000-8000-0000000000c1"
-	releaseFillStep     = "7d1c0000-0000-4000-8000-0000000000d1"
-	releaseFillAnswerAt = "2026-10-02T00:00:00Z"
-	releaseFillNodes    = `select count(*) from graph_nodes where (kind, id) in (
-		select 'issue', key from issues where key = 'REL-1'
-		union all select 'artifact', ref_key from artifacts where issue_key = 'REL-1'
-		union all select 'ask', $1::text)`
-)
-
-func seedReleasePassWork(t *testing.T, db *store.Store) int64 {
-	t.Helper()
-	migrateSQL(t, db, `
-		insert into asks (id, issue_key, author, question, state, answer, created_at)
-		values ($1::uuid, 'REL-1', '{"kind":"user","id":"operator@example.com"}', 'Ship it?', 'answered',
-			jsonb_build_object('user', 'operator@example.com', 'selected', jsonb_build_array('ship'), 'at', $2::text),
-			'2026-10-01 UTC')`, releaseFillAsk, releaseFillAnswerAt)
-	migrateSQL(t, db, `
-		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-		select issue_key, 1, 'ask.opened', author,
-			jsonb_build_object('id', id, 'issue_key', issue_key, 'author', author, 'question', question, 'state', 'open'),
-			false, created_at from asks where id = $1::uuid`, releaseFillAsk)
-	answered := migrateRead[int64](t, db, `
-		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-		select issue_key, 2, 'ask.answered', '{"kind":"user","id":"operator@example.com"}',
-			jsonb_build_object('id', id, 'answer', answer), false, $2::timestamptz
-		from asks where id = $1::uuid returning id`, releaseFillAsk, releaseFillAnswerAt)
-	migrateSQL(t, db, `
-		insert into comments (id, issue_key, ask_id, author, body, turn, created_at)
-		values ($1::uuid, 'REL-1', $2::uuid, '{"kind":"user","id":"operator@example.com"}', 'Ship it.', 'human', '2026-10-03 UTC')`,
-		releaseFillReply, releaseFillAsk)
-	migrateSQL(t, db, `
-		update issues set last_seq = 2, last_event_at = '2026-10-02 UTC', last_event_at_seq = 2 where key = 'REL-1';
-		delete from issue_last_event where key = 'REL-1'`)
-	migrateSQL(t, db, `delete from person_answers where ask_id = $1::uuid`, releaseFillAsk)
-	if !migrateRead[bool](t, db, `
-		select not exists (select from issue_last_event where key = 'REL-1')
-			and not exists (select from person_answers where ask_id = $1::text::uuid)
-			and (`+releaseFillNodes+`) = 0`, releaseFillAsk) {
-		t.Fatal("the release fills must start with the seeded projections and graph nodes absent")
-	}
-	migrateSQL(t, db, `
-		insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		values ('step', $1, 'step', 'project', 'live', '{"task":"build","generation":2,"started_at":"2026-10-02T00:00:00Z"}',
-			'2026-10-02 UTC', '{"kind":"session","id":"old"}', 0)`, releaseFillStep)
-	migrateSQL(t, db, `
-		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-		values ('step', $1, 'part_of', 'issue', 'REL-1', '2026-10-02 UTC', '{"kind":"session","id":"old"}', 0)`, releaseFillStep)
-	migrateSQL(t, db, `
-		delete from workflow_step_order;
-		update workflow_step_fill set after_id = '', done = false`)
-	if !migrateRead[bool](t, db, `
-		select not done and not exists (select from workflow_step_order)
-			and not exists (select from workflow_step_groups) and not exists (select from workflow_step_counts)
-		from workflow_step_fill where singleton`) {
-		t.Fatal("the workflow step order fill must start undone with the seeded run in no table of its order")
-	}
-	migrateSQL(t, db, fmt.Sprintf(`
-		create schema release_witness;
-		create table release_witness.effects (effect text not null, verb text not null, item text not null);
-		create function release_witness.effect() returns trigger language plpgsql as $$
-		declare changed jsonb := case when tg_op = 'DELETE' then to_jsonb(old) else to_jsonb(new) end;
-		begin
-			if changed->>tg_argv[1] = tg_argv[2]
-				and (tg_nargs = 4 or changed->>'kind' = tg_argv[4]) then
-				insert into release_witness.effects values (tg_argv[0], tg_op, changed->>tg_argv[3]);
-			end if;
-			return null;
-		end $$;
-		create trigger release_witness_effect after insert or update or delete on issue_last_event
-			for each row execute function release_witness.effect('issue-last-event', 'key', 'REL-1', 'key');
-		create trigger release_witness_effect after insert or update or delete on person_answers
-			for each row execute function release_witness.effect('person-answers', 'ask_id', '%[1]s', 'item');
-		create trigger release_witness_effect after insert or update or delete on graph_tuples
-			for each row execute function release_witness.effect('decisions-node', 'from_id', '%[1]s', 'to_id', 'state');`, releaseFillAsk))
-	return answered
-}
-
-func requireReleaseFillEffects(t *testing.T, db *store.Store, answered int64) {
-	t.Helper()
-	got := migrateRead[map[string]int](t, db, `
-		select coalesce(jsonb_object_agg(effect, n), '{}'::jsonb) from (
-			select effect || '/' || verb || '/' || item as effect, count(*) as n
-			from release_witness.effects group by effect, verb, item
-		) counts`)
-	want := map[string]int{
-		"issue-last-event/INSERT/REL-1":                1,
-		"person-answers/INSERT/" + releaseFillAnswerAt: 1,
-		"person-answers/INSERT/" + releaseFillReply:    1,
-		"decisions-node/INSERT/live":                   1,
-	}
-	if !maps.Equal(got, want) {
-		t.Errorf("committed release effects = %v, want %v", got, want)
-	}
-	if !migrateRead[bool](t, db, `
-		select count(*) = 1 and bool_and(project_key = 'REL' and last_event_id = $1)
-		from issue_last_event where key = 'REL-1'`, answered) {
-		t.Error("the filled issue_last_event must name REL-1's answered event and project")
-	}
-	if !migrateRead[bool](t, db, `
-		select count(*) = 2 and bool_and(login = 'operator@example.com' and issue_key is not distinct from 'REL-1'
-			and document_issue_key is null and project_key is not distinct from 'REL' and not act_recorded and token_name is null
-			and case when event_id is not null then event_id = $2 and item = '`+releaseFillAnswerAt+`'
-				and at = '2026-10-02 UTC' and reply_id is null
-			else reply_id = '`+releaseFillReply+`'::uuid and item = '`+releaseFillReply+`'
-				and at = '2026-10-03 UTC' end)
-		from person_answers where ask_id = $1::uuid`, releaseFillAsk, answered) {
-		t.Error("person_answers must hold exactly the seeded answer and user reply with their owners and sources")
-	}
-	if got := migrateRead[int](t, db, releaseFillNodes, releaseFillAsk); got != 4 {
-		t.Errorf("the seeded issue, two documents and ask have %d graph nodes, want 4", got)
-	}
-	if !migrateRead[bool](t, db, `
-		select count(*) = 1 and bool_and(to_kind = 'value' and to_id = 'live' and asserted
-			and at = '2026-10-01 UTC' and who = '{"kind":"user","id":"operator@example.com"}'::jsonb)
-		from graph_tuples where from_kind = 'ask' and from_id = $1 and kind = 'state'`, releaseFillAsk) {
-		t.Error("the ask's graph node must be stated live once, by the ask's author when it was asked")
-	}
-	if !migrateRead[bool](t, db, `
-		select count(*) = 1 and bool_and(id = $1 and issue = 'REL-1' and task = 'build' and generation = 2
-			and started = '2026-10-02T00:00:00000000000') from workflow_step_order`, releaseFillStep) {
-		t.Error("workflow_step_order must hold exactly the seeded run, in its task and at its start")
-	}
-	if !migrateRead[bool](t, db, `
-		select (select count(*) = 1 and bool_and(issue = 'REL-1' and task = 'build' and runs = 1 and id = $1) from workflow_step_groups)
-			and (select count(*) = 1 and bool_and(issue = 'REL-1' and runs = 1) from workflow_step_counts)`, releaseFillStep) {
-		t.Error("the workflow step order must count the seeded run once in its task and once in its issue")
-	}
-}
-
 func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 	t.Parallel()
 	for _, seeded := range []bool{false, true} {
 		t.Run(fmt.Sprintf("seeded=%t", seeded), func(t *testing.T) {
 			var db *store.Store
 			var dsn string
-			var answered int64
 			if seeded {
 				db = storetest.Open(t)
 				dsn = db.Pool.Config().ConnString()
 				seedReleaseFill(t, db, 2)
-				answered = seedReleasePassWork(t, db)
+				facts.LetRowsDiffer(t, db.Pool)
+				seedReleasePassWork(t, db)
 				migrateSQL(t, db, migrateOwnerless)
 			} else {
 				dsn = storetest.Empty(t)
@@ -669,21 +530,16 @@ func TestTwoMigrateRunsAtOnceApplyEachMigrationAndPassOnce(t *testing.T) {
 			migrateEmbeddedVersions(t, db)
 			requireReleasedAssets(t, db, env["DISPATCH_WEB_DIST"])
 			for sql, want := range map[string]bool{
-				`select count(*) = 1 from release_pass_receipts where pass = 'issue-last-event-fill'`:                true,
-				`select count(*) = 1 from release_pass_receipts where pass = 'version-counts-fill'`:                  true,
-				`select count(*) = 1 from release_pass_receipts where pass = 'person-answers-fill'`:                  true,
-				`select done from workflow_step_fill where singleton`:                                                true,
-				`select count(*) = 1 from release_pass_receipts where pass = 'decisions-phase-1'`:                    true,
-				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`:                 seeded,
-				`select count(*) = 2 and count(*) filter (where version_count = 1) = 2 from artifact_version_counts`: seeded,
-				`select not exists(select 1 from projects where owner is null)`:                                      true,
+				`select done from workflow_step_fill where singleton`:                                true,
+				`select count(*) = 1 from release_pass_receipts where pass = 'parent-status-repair'`: seeded,
+				`select not exists(select 1 from projects where owner is null)`:                      true,
 			} {
 				if got := migrateRead[bool](t, db, sql); got != want {
 					t.Errorf("%s = %t, want %t", sql, got, want)
 				}
 			}
 			if seeded {
-				requireReleaseFillEffects(t, db, answered)
+				requireReleaseFillEffects(t, db)
 			}
 		})
 	}
@@ -719,82 +575,6 @@ func holdReleaseAssetLock(t *testing.T, db *store.Store) func() {
 		t.Helper()
 		if _, err := conn.Exec(ctx, `select pg_advisory_unlock(hashtext('dispatch-dashboard-assets'))`); err != nil {
 			t.Fatal(err)
-		}
-	}
-}
-
-func TestAMigrateKilledAfterACommittedFillBatchEndsAsOneUninterruptedRun(t *testing.T) {
-	t.Parallel()
-	const documents = store.VersionCountFillBatch + 2
-	resumed := storetest.Open(t)
-	seedReleaseFill(t, resumed, documents)
-	ctx := testwait.Context(t)
-	tx, err := resumed.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if _, err := tx.Exec(ctx, `select id from artifacts where id in (select id from artifacts order by id offset $1) for update`, store.VersionCountFillBatch); err != nil {
-		t.Fatal(err)
-	}
-	env := migrateEnv(t, resumed.Pool.Config().ConnString())
-	p := startReleaseCommand(t, env, "migrate")
-	waitForReleaseLock(t, resumed, "transactionid", "%insert into artifact_version_counts%", 1, p)
-	var blockedPID int32
-	var blockedStart string
-	if err := resumed.Pool.QueryRow(ctx, `
-		select pid, backend_start::text from pg_stat_activity
-		where datname = current_database() and $1 = any(pg_blocking_pids(pid))
-			and `+lockwaittest.WaitingOn("transactionid")+`
-			and query like '%insert into artifact_version_counts%'`, int32(tx.Conn().PgConn().PID())).Scan(&blockedPID, &blockedStart); err != nil {
-		t.Fatalf("identify the fill backend waiting on the held artifact rows: %v", err)
-	}
-	if got := migrateRead[int](t, resumed, `select count(*) from artifact_version_counts`); got != store.VersionCountFillBatch {
-		t.Fatalf("the fill committed %d version counts before the batch that waits, want its first batch of %d", got, store.VersionCountFillBatch)
-	}
-	if err := p.Cmd.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	releaseProcessExit(t, p, -1)
-	backendGone := func() bool {
-		return migrateRead[bool](t, resumed, `
-			select not exists (select from pg_stat_activity
-				where datname = current_database() and pid = $1 and backend_start::text = $2)`, blockedPID, blockedStart)
-	}
-	if backendGone() {
-		t.Logf("the killed migrate's backend %d (%s) ended without termination while the artifact lock held", blockedPID, blockedStart)
-	} else {
-		t.Logf("the killed migrate's backend %d (%s) still stood while the artifact lock held; requesting termination", blockedPID, blockedStart)
-		migrateSQL(t, resumed, `
-			select pg_terminate_backend(pid) from pg_stat_activity
-			where datname = current_database() and pid = $1 and backend_start::text = $2`, blockedPID, blockedStart)
-		testwait.Eventually(t, "the killed migrate's blocked database backend to end before unlock", backendGone)
-	}
-	if err := tx.Rollback(ctx); err != nil {
-		t.Fatal(err)
-	}
-	if got := migrateRead[int](t, resumed, `select count(*) from artifact_version_counts`); got != store.VersionCountFillBatch {
-		t.Fatalf("before restart, the fill has %d committed version counts, want only its first batch of %d", got, store.VersionCountFillBatch)
-	}
-	if !migrateRead[bool](t, resumed, `
-		select count(*) = $1 and count(*) filter (where version_count = 1 and artifact_id in (
-			select id from artifacts order by id limit $1
-		)) = $1 from artifact_version_counts`, store.VersionCountFillBatch) {
-		t.Fatal("before restart, only the first committed fill batch must remain")
-	}
-	releaseResult(t, env, 0, "", "migrate")
-	whole := storetest.Open(t)
-	seedReleaseFill(t, whole, documents)
-	env["DATABASE_URL"] = whole.Pool.Config().ConnString()
-	releaseResult(t, env, 0, "", "migrate")
-	for _, sql := range []string{
-		`select md5(string_agg(c::text, ',' order by artifact_id)) from artifact_version_counts c`,
-		`select md5(string_agg(version::text, ',' order by version)) from schema_migrations`,
-		`select md5(string_agg(pass || build, ',' order by pass, build)) from release_pass_receipts`,
-		`select md5(string_agg(build || path, ',' order by build, path)) from dashboard_build_assets`,
-	} {
-		if got, want := migrateRead[string](t, resumed, sql), migrateRead[string](t, whole, sql); got != want {
-			t.Errorf("%s: restarted digest %s differs from uninterrupted digest %s", sql, got, want)
 		}
 	}
 }
@@ -887,7 +667,6 @@ func TestTwoMigrateRunsAtOnceRepairEachParentOnce(t *testing.T) {
 	t.Parallel()
 	db := storetest.Open(t)
 	env := migrateEnv(t, db.Pool.Config().ConnString())
-	env["DISPATCH_TEST_HOLD_DECISIONS_STEP"] = "1"
 	listRepairProject(t, db, env)
 	migrateSQL(t, db, repairPlant)
 	ctx := testwait.Context(t)
@@ -1076,7 +855,7 @@ func TestMigrateEndsOnARemovedOrInvalidSettingBeforeItOpensTheDatabase(t *testin
 	database := "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch"
 	for _, row := range []struct{ name, value, class string }{
 		{removedSettings[0].Name, "a-removed-value", "removed"},
-		{"DISPATCH_MAX_LIVE_ROOMS", "not-a-count", "invalid"},
+		{"DISPATCH_MAX_DOC_CONNECTIONS", "not-a-count", "invalid"},
 	} {
 		t.Run(row.class, func(t *testing.T) {
 			env := migrateEnv(t, database)

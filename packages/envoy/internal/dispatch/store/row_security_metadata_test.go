@@ -133,6 +133,37 @@ func TestARowOfAPersonsOwnTokenIsThatPersons(t *testing.T) {
 	}
 }
 
+func TestATupleWithoutAWriterBelongsToTheActorOfItsEvent(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	changeRow(t, database, `alter table graph_tuples alter column who drop not null`)
+	var event int64
+	if err := database.Pool.QueryRow(t.Context(), `insert into events (seq, type, actor, payload, notify)
+		values (0, 'test.tuple', '{"kind":"user","id":"carol"}', '{}', false) returning id`).Scan(&event); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range []struct {
+		id    string
+		who   any
+		event int64
+		owner string
+	}{
+		{"by-event", nil, event, "person:carol"},
+		{"by-writer", `{"kind":"user","id":"dave"}`, event, "person:dave"},
+		{"by-nobody", nil, 0, "deployment"},
+	} {
+		changeRow(t, database, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			values ('comment', $1, 'mentions', 'issue', 'OPEN-1', now(), $2::jsonb, $3)`, row.id, row.who, row.event)
+		var owner string
+		if err := database.Pool.QueryRow(t.Context(), `select `+RowSecurityClasses["graph_tuples"].Owner+` from graph_tuples t where t.from_id = $1`, row.id).Scan(&owner); err != nil {
+			t.Fatalf("read the owner of the tuple %s: %v", row.id, err)
+		}
+		if owner != row.owner {
+			t.Errorf("the tuple %s belongs to %s, want %s", row.id, owner, row.owner)
+		}
+	}
+}
+
 func TestCanonicalPlacementReadsParentAndKnownAbsentProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)

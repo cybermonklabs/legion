@@ -5,14 +5,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPost, Pattern: "/artifacts/{id}/edits", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightPathForAPI,
+		Method: http.MethodPost, Pattern: "/artifacts/{id}/edits", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
+		Sight: routing.SightPath,
 		Description: "Apply a batch of quote- and block-anchored edit ops to a document" +
 			", a bearer naming its session in actor: " +
 			"precondition holds the batch to the tokens " +
@@ -27,26 +29,27 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
 			editDecodeCapDescription + " Other size or decode-cap refusals return 413 REQUEST_TOO_LARGE and write nothing.",
 		Handler:  (&Server{Server: s}).editArtifactV2,
-		Resource: "edits", Kind: core.KindCollectionForAPI,
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: core.EditArtifactInput{}},
+		Resource: "edits", Kind: routing.KindCollection,
+		Body: routing.RequestBody{Kind: routing.BodyJSON, Type: documentkit.EditArtifactInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: core.EditArtifactResponse{}, Advice: displaymodel.WriteAdvice{},
-			OtherAdvice: []any{core.DocumentWriteAdvice{}},
-			Refusals: []core.RouteAnswer{
+			Status: http.StatusOK, Response: EditArtifactResponse{}, Advice: displaymodel.WriteAdvice{},
+			OtherAdvice: []any{DocumentWriteAdvice{}},
+			Refusals: []routing.StatusBody{
 				{Status: http.StatusConflict, Body: core.EditPreconditionError{}},
 				{Status: http.StatusConflict, Body: core.EditLostError{}},
 				{Status: http.StatusConflict, Body: core.AmbiguousTargetError{}},
 			},
 		},
-		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathArtifactForAPI,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathArtifact,
 		WritesContent: true,
-		IDs:           core.V2DocumentIDs(),
+		IDs:           documentkit.V2DocumentIDs(),
 		Refusals: core.DocumentWriteRefusals(core.PlanDocumentWriteRefusals(
 			core.UndeclaredKeyRefusal, core.DocumentMissingRefusal, core.IssueClosedRefusal, core.DocumentDeletedRefusal, core.ArtifactNotDocumentRefusal, core.OwnerBusyRefusal,
-			core.DocumentPreconditionRefusal, core.QuoteAmbiguousRefusal, core.EditLostRefusal, core.TargetMissingRefusal, core.EarlierPageRefusedRefusal,
-			core.DeletedSinceReadRefusal, core.AskBlockRefusedRefusal, core.CiCheckRuleBrokenRefusal, core.CheckBranchesInvalidRefusal, core.DocumentPastSizeBoundRefusal,
+			documentkit.DocumentPreconditionRefusal, core.QuoteAmbiguousRefusal, core.EditLostRefusal, core.TargetMissingRefusal, core.EarlierPageRefusedRefusal,
+			core.DeletedSinceReadRefusal, core.DeleteCountNotReadRefusal, core.AskBlockRefusedRefusal, core.CiCheckRuleBrokenRefusal, core.CheckBranchesInvalidRefusal, core.DocumentPastSizeBoundRefusal,
 			core.AnsweredAskKeptRefusal,
-			core.DocumentLiveRefusal,
+			DocumentLiveRefusal,
+			core.PointerIndexOwedRefusal,
 			apicode.Refusal{Condition: apicode.EditOpInvalid, Code: apicode.InvalidOp},
 			apicode.Refusal{Condition: apicode.ReplaceFieldsInvalid, Code: apicode.ReplaceFields},
 			apicode.Refusal{Condition: apicode.QuoteSpansBlocks, Code: apicode.TargetSpansBlocks},
@@ -55,7 +58,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.InsertParentCannotHold, Code: apicode.InsertDoesNotFit},
 			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
 		)...),
-		RefusalForm: core.RefusalProblem,
+		RefusalForm: routing.RefusalProblem,
 	}
 })
 

@@ -4,21 +4,23 @@ import (
 	"fmt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"net/http"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPatch,
 	Pattern: "/api/v1/issues/{key}",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: fmt.Sprintf("Update title (over %d characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, rank, assignee (the email of a person who has signed in, or null), repo, due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue), advances, or components ({mode: inherit|explicit|none, ids, reason}; allowed on a closed issue). "+
-		core.LimitedAssigneeDescription+
+		issuekit.LimitedAssigneeDescription+
 		issueFoldDescription+
-		"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a non-null needs or blocked_by, and a key in both, or a write that would leave the issue more than %d links, is 400 BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait on itself is 409 DEPENDENCY_CYCLE; a removed key is not checked. A closed issue refuses both (409 ISSUE_CLOSED). A write of either alone that changes no link appends no event. The answer to a write that carries either holds needs_change {added, removed}: the keys the write added and the keys it removed, each sorted, [] when none, also when the write changed nothing. The answer to any other write has no needs_change. "+
+		"needs_add and needs_remove are each a list of issue keys (at most %d) whose blocked-by links the write adds or removes when it commits, keeping every other link the issue holds. Neither goes with a non-null needs or blocked_by, and a key in both, or an added key that would leave the issue more than %d links that its writer may see, is 400 BLOCKED_BY_INPUT. Only an added key is checked: a key no issue holds or that the request's credential does not see, and the issue itself, are 400 BLOCKED_BY_INPUT, and a key that would make the issue wait on itself is 409 DEPENDENCY_CYCLE; a removed key is not checked. A closed issue refuses both (409 ISSUE_CLOSED). A write of either alone that changes no link appends no event. The answer to a write that carries either holds needs_change {added, removed}: the keys the write added and the keys it removed, each sorted, [] when none, also when the write changed nothing. The answer to any other write has no needs_change. "+
 		"A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential when the write makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, before every refusal that reads the issue (409 ISSUE_CHANGED and 409 ISSUE_CLOSED among them), and writes no field of the issue and no event of it. "+
 		"An issue with no priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). "+
 		"A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the written project's registered controller uses its own broker credential. "+
@@ -34,8 +36,9 @@ var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		"with 409 ISSUE_CLOSED, even with rank, components or external_links. Reopen it before setting or "+
 		"clearing its date. PATCH /api/v2/issues/{key} returns 400 STATUS_CHANGE_INPUT for due_date with a "+
 		"status-change option that is true. parent can name an issue in another project. A missing or hidden "+
-		"private parent returns 400 PARENT_INPUT. A parent that would create an ancestor cycle or exceed the "+
-		"parent-depth limit returns 409 PARENT_INPUT. A parent in another project does not pass down its "+
+		"private parent returns 400 PARENT_INPUT. parent null keeps a parent that the caller does not see and "+
+		"is answered as for an issue with no parent; the other fields are judged with the parent that stays. A "+
+		"parent that would create an ancestor cycle or exceed the parent-depth limit returns 409 PARENT_INPUT. A parent in another project does not pass down its "+
 		"repository, components or legion label. Dispatch trims title and measures it in UTF-16 units. The P0 "+
 		"check compares the issue’s resolved priority before and after the write. After the write, the issue "+
 		"uses its own priority or, if it has none, the new parent’s resolved priority. Descendants that "+
@@ -70,21 +73,21 @@ var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		"whose blocks returned. It applies wording edits made while the issue was closed. If the latest "+
 		"document version includes all stored edits, reopening moves its open approval request to that "+
 		"version and carries forward any applicable approval. If stored edits are not yet versioned, the next "+
-		"settlement saves them, moves the request and carries the approval instead. "+issueRankText+core.IssueCloseChecksText,
+		"settlement saves them, moves the request and carries the approval instead. "+issueRankText+issuekit.IssueCloseChecksText,
 		contracts.IssueTitleMax, contracts.MaxIssueBlockers, contracts.MaxIssueBlockers, contracts.MaxIssueAdvances,
 	),
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).patchIssue(arg0, arg1)
+	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
+		(&Server{Server: s}).patchIssue(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPatch, "/issues/{key}"),
-	WriteClass: core.ScopeProjectForAPI,
-	Replay: func(apiMoveServer *core.Server) core.KeyedReplay {
-		return issueAdmissionReplay((&Server{Server: apiMoveServer}).Server)
+	WriteClass: routing.ScopeProject,
+	Replay: func(s *core.Server) core.KeyedReplay {
+		return issueAdmissionReplay((&Server{Server: s}).Server)
 	},
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: core.IssuePatchAnswer{}, Request: core.UpdateIssueInput{}, Advice: displaymodel.WriteAdvice{},
-		Refusals: []core.RouteAnswer{
-			// over an open child of another project (refuseOpenForeignChildren).
+		Refusals: []routing.StatusBody{
+			// over an open child of another project (RefuseOpenForeignChildren).
 			{Status: http.StatusConflict, Body: core.ForeignChildOpenError{}},
 			{Status: http.StatusConflict, Body: core.ParentStatusConflictBody{}},
 		},

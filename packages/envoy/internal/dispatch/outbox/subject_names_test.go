@@ -44,12 +44,15 @@ var legionForms = []string{
 // one reading of a session's subject, whether it was recorded in the old form, under its project or
 // on Dispatch's form of the session's copy, and of a role's topic in the old form or under its
 // project: the delivered graph points its delivered_to at the session and at the role's claim (a
-// free-form role under a project being that project's own claim); an event recorded routed to a
-// Legion role's topic, under another project's name or none too, was routed to the role, by its own
-// record or by a fallback row an older build left; an event that reached any form of a session's
-// destination sends it nothing again and owes it nothing; a delivery intent's lane is decided for
-// the session its subject names; and a copy behind an earlier event that owes a role's topic waits
-// for the holder of the role that topic names.
+// free-form role under a project being that project's own claim); an event recorded routed to
+// a Legion role's topic, under another project's name or none too, was routed to the role, by its own record
+// or by a fallback row an older build left; a destination in one form was reached by a copy recorded
+// in any other; an event that reached any form of a session's destination sends it
+// nothing again and owes it nothing; the publish of an event whose write recorded no recipients
+// writes the row of the session or the role for a copy an earlier batch recorded in any form, and
+// none for an address that batch was refused at; a delivery intent's lane is decided for the session
+// its subject names; and a copy behind an earlier event that owes a role's
+// topic waits for the holder of the role that topic names.
 func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 	t.Parallel()
 	nodes := []struct{ form, kind, id string }{
@@ -131,6 +134,22 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		}
 	})
 
+	t.Run("a destination in one form was reached by a copy recorded in any other", func(t *testing.T) {
+		t.Parallel()
+		for _, forms := range [][]string{sessionForms, legionForms} {
+			for _, bound := range forms {
+				for _, recorded := range forms {
+					if !reachedAddressee([]string{recorded}, destination{subject: bound}) {
+						t.Errorf("a copy recorded on %s does not read as reaching the destination %s", recorded, bound)
+					}
+				}
+			}
+		}
+		if reachedAddressee(legionForms, destination{subject: sessionForms[1]}) || reachedAddressee(sessionForms, destination{subject: legionForms[1]}) {
+			t.Error("control: a role's copies read as reaching a session, or a session's as reaching a role")
+		}
+	})
+
 	t.Run("an event that reached any form of a session's destination sends it nothing again", func(t *testing.T) {
 		t.Parallel()
 		for _, form := range sessionForms {
@@ -143,6 +162,59 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 			if owed := owedKeys(event, nil, nil); len(owed) != 0 {
 				t.Errorf("an event that reached %s owes %q", form, owed)
 			}
+		}
+	})
+
+	t.Run("the publish of an unmarked event writes the row of what an earlier batch reached", func(t *testing.T) {
+		t.Parallel()
+		session, role := "session:"+namedSession, "role:"+namedLegion
+		for _, earlier := range []struct {
+			name, route string
+			published   []string
+			refused     map[string]string
+			rows        []string
+		}{
+			{"a session's copy in the old form", session, []string{sessionForms[0]}, map[string]string{}, []string{session}},
+			{"a session's copy under its project", session, []string{sessionForms[1]}, map[string]string{}, []string{session}},
+			{"a session's copy on Dispatch's form", session, []string{sessionForms[2]}, map[string]string{}, []string{session}},
+			{"a Legion role's copy under its project", role, []string{contracts.RoleSubject("TEST", namedLegion)}, map[string]string{}, []string{role}},
+			{"a session's address it was refused at", session, []string{}, map[string]string{sessionForms[0]: "refused"}, []string{}},
+		} {
+			t.Run(earlier.name, func(t *testing.T) {
+				t.Parallel()
+				database, publisher := storetest.Open(t), &recordingPublisher{}
+				seedIssue(t, database, "T-1", &earlier.route)
+				event := appendEvent(t, database, events.NewBroker(), model.Event{
+					IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+					Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "Take the flaky test next."}}, Notify: true,
+				})
+				forgetRecipients(t, database, []int64{event.ID})
+				if _, err := database.Pool.Exec(t.Context(), `
+					update events set published_destinations = $2, refused_destinations = $3 where id = $1
+				`, event.ID, earlier.published, earlier.refused); err != nil {
+					t.Fatalf("record the earlier batch: %v", err)
+				}
+
+				holding(t, withHeldRoles(Deps{Store: database, Publisher: publisher})).scan(t.Context(), unfenced{})
+
+				var published bool
+				var rows []string
+				if err := database.Pool.QueryRow(t.Context(), `
+					select published_at is not null,
+					       (select coalesce(array_agg(r.addressee_kind || ':' || r.addressee), '{}') from event_recipients r where r.event_id = e.id)
+					from events e where id = $1
+				`, event.ID).Scan(&published, &rows); err != nil {
+					t.Fatal(err)
+				}
+				if !published || !slices.Equal(rows, earlier.rows) {
+					t.Errorf("the event is published %t with the rows %q, want it published with %q", published, rows, earlier.rows)
+				}
+				for _, item := range publisher.all() {
+					if kind, id, named := nodeOfSubject(item.Topic); named {
+						t.Errorf("the event sends %s %s a copy on %s, want none", kind, id, item.Topic)
+					}
+				}
+			})
 		}
 	})
 
@@ -210,7 +282,7 @@ func newStoredCopyRig(t *testing.T) storedCopyRig {
 	t.Helper()
 	_, url := testnats.Start(t)
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
-	client, err := envoybustest.Connect([]string{url})
+	client, err := envoybustest.Connect([]string{url}, envoybustest.WithLogger(envoybustest.Logger(t)))
 	if err != nil {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
@@ -252,7 +324,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 				t.Errorf("an event bound for %s owes %q, want the old form %q", form, owed, sessionForms[0])
 			}
 		}
-		sendChains(testwait.Context(t), Deps{}, unfenced{}, uuid.Nil, rig.client.WindowUntil(nil), chains, func(string) {})
+		sendChains(testwait.Context(t), Deps{}, unfenced{}, uuid.Nil, rig.client.WindowUntil(nil), chains, func([]string) {})
 		for index, form := range sessionForms {
 			if send := batch[index].sends[0]; send.state != reached {
 				t.Fatalf("the send to %s came to %v (%v), want it reached", form, send.state, send.err)
@@ -436,7 +508,7 @@ func TestARoleCopyKeepsItsIdAndPlaceAcrossTheTwoForms(t *testing.T) {
 						sender.add(intent.DedupeID)
 						return model.IntentOutcome{Settled: true}, nil
 					}
-					sendChains(testwait.Context(t), Deps{Intents: relay}, unfenced{}, uuid.Nil, sender, chains, func(string) {})
+					sendChains(testwait.Context(t), Deps{Intents: relay}, unfenced{}, uuid.Nil, sender, chains, func([]string) {})
 					if got := sender.sent(); !slices.Equal(got, row.ids) {
 						t.Errorf("the copies went out under %q, want %q", got, row.ids)
 					}

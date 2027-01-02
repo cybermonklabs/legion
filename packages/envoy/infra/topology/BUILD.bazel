@@ -1,4 +1,13 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+_CALLOUTD_ENV = {"ENVOY_TEST_BINARIES": json.encode({
+    "command": "calloutd",
+    "binaries": [{
+        "flags": [],
+        "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
+    }],
+})}
 
 go_library(
     name = "topology",
@@ -9,6 +18,8 @@ go_library(
         "acquisition_wait.go",
         "command.go",
         "list.go",
+        "selection.go",
+        "server_sets.go",
     ],
     importpath = "github.com/sjawhar/envoy/infra/topology",
     visibility = ["//visibility:public"],
@@ -46,18 +57,14 @@ go_test(
         "grant_refusal_test.go",
         "grant_wait_test.go",
         "list_test.go",
+        "selected_stores_test.go",
+        "server_sets_test.go",
     ],
     data = ["//packages/envoy/internal/testnats/cmd/calloutd"],  # keep
     deadline = 60,  # keep
     embed = [":topology"],
-    env = {"ENVOY_TEST_BINARIES": json.encode({
-        "command": "calloutd",
-        "binaries": [{
-            "flags": [],
-            "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
-        }],
-    })},  # keep
-    shards = 9,  # keep
+    env = _CALLOUTD_ENV,  # keep
+    shards = 12,  # keep
     deps = [
         "//packages/envoy/internal/topology",
         "@com_github_nats_io_nats_go//:nats_go",
@@ -188,4 +195,47 @@ go_test(
         ],
         "//conditions:default": [],
     }),
+)
+
+# keep
+go_control_run_test(
+    name = "control_list_without_log_readers",
+    size = "small",
+    timeout = "short",
+    env = _CALLOUTD_ENV | {"LEGION_GO_TARGET_ARG_COUNT": "1"},
+    filter = "TestTopologyListPrintsTheTableAsJSON",
+    library = ":topology",
+    message = "the listing's consumers are not those that apply makes",
+    patch = "faults/list-without-log-readers.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":topology_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_readers_wait_for_a_refused_setting",
+    size = "small",
+    timeout = "short",
+    env = _CALLOUTD_ENV | {"LEGION_GO_TARGET_ARG_COUNT": "1"},
+    filter = "TestTopologyApplyPrintsEachChange",
+    library = ":topology",
+    message = "the log's readers that apply makes beside a refused setting",
+    patch = "faults/readers-wait-for-a-refused-setting.patch",
+    services = [],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":topology_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/infra/topology/faults/"],
+    runs = [
+        ":control_list_without_log_readers",
+        ":control_readers_wait_for_a_refused_setting",
+    ],
 )

@@ -21,12 +21,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
-	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -176,7 +177,7 @@ func (r *StoreWriterRig) RelayIntentSettle() apitest.StoreWriter {
 
 func (r *StoreWriterRig) GoingRecord() apitest.StoreWriter {
 	return apitest.StoreWriter{
-		Name: "recordGoingRequest",
+		Name: "RecordGoingRequest",
 		Steps: []apitest.StoreStep{
 			{
 				Name: "the run's interaction node", Order: apitest.NodeStep,
@@ -225,7 +226,7 @@ func (r *StoreWriterRig) GoingFrame() apitest.StoreWriter {
 				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
 					apitest.HoldRow(t, ctx, holder, `select 1 from going_requests where id = $1::uuid for update`, run.Made.ID)
 				},
-				At:    apiMoveGoing.GoingNextFrameForTest,
+				At:    apigoing.GoingNextFrameForTest,
 				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowShareMode}},
 			},
 			{
@@ -247,7 +248,7 @@ func (r *StoreWriterRig) GoingFrame() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
 				Write: func() error {
-					_, err := apiMoveGoing.AppendGoingEventForTest(ctx, r.CallStore.Pool, run.ID, going.Text("A frame the lock steps hold."))
+					_, err := apigoing.AppendGoingEventForTest(ctx, r.CallStore.Pool, run.ID, going.Text("A frame the lock steps hold."))
 					return err
 				},
 			}
@@ -295,14 +296,12 @@ func (r *StoreWriterRig) GoingFrameOfARunWithNoNode() apitest.StoreWriter {
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			var id string
-			if err := r.Database.Pool.QueryRow(ctx, `
+			facts.RowWithoutFacts(t, r.Database.Pool, &id, `
 				insert into going_requests (author, project, words, ends_at)
 				values (jsonb_build_object('kind', 'user', 'id', $1::text), 'LOCK', 'Which node does the older pod''s run hold?',
 				        now() + interval '1 hour')
 				returning id::text
-			`, r.fresh("lock-steps-older-pod-asker")).Scan(&id); err != nil {
-				t.Fatalf("record a run as a pod of the release before: %v", err)
-			}
+			`, r.fresh("lock-steps-older-pod-asker"))
 			if _, err := r.Database.Pool.Exec(ctx, `
 				insert into going_events (request_id, sequence, name, data) values ($1::uuid, 1, 'text', '{"text":"First "}'::jsonb)
 			`, id); err != nil {
@@ -311,7 +310,7 @@ func (r *StoreWriterRig) GoingFrameOfARunWithNoNode() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindInteraction, ID: id},
 				Write: func() error {
-					sequence, err := apiMoveGoing.AppendGoingEventForTest(ctx, r.CallStore.Pool, id, going.Text("A frame of the older pod's run."))
+					sequence, err := apigoing.AppendGoingEventForTest(ctx, r.CallStore.Pool, id, going.Text("A frame of the older pod's run."))
 					if err == nil && sequence != 2 {
 						return fmt.Errorf("the frame took sequence %d, want 2, after the older pod's", sequence)
 					}
@@ -367,21 +366,19 @@ func (r *StoreWriterRig) GoingRunGone() apitest.StoreWriter {
 			if err != nil {
 				t.Fatalf("record the run the sweep states gone: %v", err)
 			}
-			if _, err := apiMoveGoing.AppendGoingEventForTest(ctx, r.Database.Pool, run.ID, going.Text("A frame the sweep's cascade takes.")); err != nil {
+			if _, err := apigoing.AppendGoingEventForTest(ctx, r.Database.Pool, run.ID, going.Text("A frame the sweep's cascade takes.")); err != nil {
 				t.Fatalf("append the frame of run %s: %v", run.ID, err)
 			}
-			if _, err := r.Database.Pool.Exec(ctx, `
+			facts.Exec(t, r.Database.Pool, `
 				update going_requests set created_at = now() - interval '61 minutes', ends_at = now() - interval '60 minutes'
 				where id = $1::uuid
-			`, run.ID); err != nil {
-				t.Fatalf("date run %s an hour and a minute back: %v", run.ID, err)
-			}
+			`, run.ID)
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindInteraction, ID: run.ID},
 				Write: func() error {
-					done, err := apiMoveGoing.GoRunGoneForTest(ctx, r.CallStore.Pool, run.ID)
-					if err == nil && (!apiMoveGoing.GoingRunGoneStatedForTest(&done) || !apiMoveGoing.GoingRunGoneRemovedForTest(&done)) {
-						return fmt.Errorf("the sweep stated run %s gone %t and removed its rows %t, want both", run.ID, apiMoveGoing.GoingRunGoneStatedForTest(&done), apiMoveGoing.GoingRunGoneRemovedForTest(&done))
+					done, err := apigoing.GoRunGoneForTest(ctx, r.CallStore.Pool, run.ID)
+					if err == nil && (!apigoing.GoingRunGoneStatedForTest(&done) || !apigoing.GoingRunGoneRemovedForTest(&done)) {
+						return fmt.Errorf("the sweep stated run %s gone %t and removed its rows %t, want both", run.ID, apigoing.GoingRunGoneStatedForTest(&done), apigoing.GoingRunGoneRemovedForTest(&done))
 					}
 					return err
 				},
@@ -422,7 +419,7 @@ func (r *StoreWriterRig) IssuePatchForRun() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Kind: graphstore.KindIssue, ID: r.Issue},
 				Write: func() error {
-					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodPatch, "/api/v1/issues/"+r.Issue,
+					return apitest.StatusOrError(apitest.RequestForRun(t, r.call, http.MethodPatch, "/api/v2/issues/"+r.Issue,
 						map[string]any{"labels": labels}, login, run.ID), http.StatusOK)
 				},
 			}
@@ -851,7 +848,7 @@ func (r *StoreWriterRig) IssueCreate() apitest.StoreWriter {
 			return apitest.StoreWriterRun{
 				Made: r.heldBlockNode(graphstore.ArtifactRefKey(key, r.project, "", "spec")),
 				Write: func() error {
-					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v1/issues", map[string]any{
+					return apitest.StatusOrError(apitest.DispatchRequest(t, r.call, http.MethodPost, "/api/v2/issues", map[string]any{
 						"project": r.project, "title": title, "spec": "# Spec\n\n" + apitest.HeldBlockMarkdown("What "+title+" holds."), "force": true,
 					}, "alice"), http.StatusCreated)
 				},
@@ -957,7 +954,7 @@ func RequireEachStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig *Sto
 		run := writer.Ready(t, ctx)
 		holder, release := rig.beginHolder(t, ctx)
 		step.Hold(t, ctx, holder, run)
-		backend := rig.callBackend(t, ctx)
+		backend := apitest.SingleConnectionBackend(t, ctx, rig.CallStore)
 		done := make(chan error, 1)
 		go func() { done <- run.Write() }()
 		rig.waitQueued(t, holder, backend, done, writer.Name+" held at "+step.Name)
@@ -1115,16 +1112,6 @@ func (r *StoreWriterRig) usedSession(t *testing.T, ctx context.Context, prefix s
 		t.Fatalf("record the first use of %s: %v", session, err)
 	}
 	return session
-}
-
-func (r *StoreWriterRig) callBackend(t *testing.T, ctx context.Context) uint32 {
-	t.Helper()
-	conn, err := r.CallStore.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatalf("acquire the write's connection: %v", err)
-	}
-	defer conn.Release()
-	return conn.Conn().PgConn().PID()
 }
 
 func (r *StoreWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx, func()) {

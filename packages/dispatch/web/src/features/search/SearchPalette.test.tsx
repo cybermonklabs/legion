@@ -48,8 +48,8 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { COMMENT, formTree, withoutFormComments } from "../refs/task-form-drawing-fixture";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
+import { ShellSearch } from "../shell/ShellDialogs";
 import { ANSWER_PREVIEW_CHARS } from "./AskHitStatus";
-import { SearchPalette } from "./SearchPalette";
 import { searchAnswer } from "./search-fixture";
 import { optionId } from "./search-model";
 import { KEYSTROKE_DEBOUNCE_MS, MEANING_PAUSE_MS } from "./useTieredSearch";
@@ -168,7 +168,7 @@ function renderPalette({
         <KeymapProvider>
           <CurrentRoute />
           {control}
-          <SearchPalette onClose={onClose} open />
+          <ShellSearch onClose={onClose} open />
         </KeymapProvider>
       </QueryClientProvider>
     </MemoryRouter>
@@ -950,7 +950,7 @@ test("a background refresh that fails keeps the hits the query has, and the high
 
 function PaletteHost(): ReactNode {
   const [open, setOpen] = useState(true);
-  return <SearchPalette onClose={() => setOpen(false)} open={open} />;
+  return <ShellSearch onClose={() => setOpen(false)} open={open} />;
 }
 
 function renderPaletteHost(): { queryClient: QueryClient; unmount: () => void } {
@@ -1538,7 +1538,7 @@ function ReopenablePalette(): ReactNode {
       <button onClick={() => setOpen(true)} type="button">
         Open search
       </button>
-      <SearchPalette onClose={() => setOpen(false)} open={open} />
+      <ShellSearch onClose={() => setOpen(false)} open={open} />
     </>
   );
 }
@@ -1843,6 +1843,31 @@ test("a broadened answer marks no form in use and says no item met them", async 
     expect(inUse("exclude")).toBe("false");
     expect(forms.textContent).not.toContain("in use");
     expect(screen.getAllByRole("option")).toHaveLength(3);
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
+test("an answer whose keyword half left words out says how many, and one that used every word says nothing", async () => {
+  const user = userOnFakeClock();
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer(results),
+    query: { broadened: false, operators: [], words_left_out: 50 },
+  });
+  const view = renderPalette();
+
+  try {
+    await searchFor(user, "brass astrolabe");
+    const line = await screen.findByTestId("search-words-left-out");
+    expect(line.textContent).toBe(
+      "This search has too many different words, so 50 words were left out of the keyword search. Items that match only what was left out can be missing from the results and the count."
+    );
+    expect(screen.queryByTestId("search-degraded")).toBeNull();
+    search.mockResolvedValue(searchAnswer(results));
+    await searchFor(user, "brass quillfeather");
+    await waitFor(() => expect(screen.queryByTestId("search-words-left-out")).toBeNull());
   } finally {
     search.mockRestore();
     view.unmount();

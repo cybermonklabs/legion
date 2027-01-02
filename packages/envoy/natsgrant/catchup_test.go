@@ -16,6 +16,10 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, natsgrant.Permissions{
 		Publish: []string{
+			"$JS.API.CONSUMER.INFO.ENVOY_MAILBOXES.catchup-old-mail",
+			"$JS.API.CONSUMER.RESET.ENVOY_MAILBOXES.catchup-old-mail",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail",
+			"$JS.API.CONSUMER.LEADER.STEPDOWN.ENVOY_MAILBOXES.catchup-old-mail",
 			"$KV.envoy_presence.>",
 			"$JS.API.DIRECT.GET.KV_envoy_presence.$KV.envoy_presence._read_service",
 			"$KV.envoy_session_records.>",
@@ -32,16 +36,16 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 			"$JS.API.STREAM.MSG.GET.KV_envoy_fanout",
 			"$JS.API.STREAM.INFO.KV_envoy_private_projects",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_private_projects",
-			"$JS.API.STREAM.INFO.KV_envoy_session_marks",
-			"$JS.API.STREAM.MSG.GET.KV_envoy_session_marks",
 			"$JS.API.STREAM.INFO.KV_envoy_transfers",
 			"$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+			"$JS.API.STREAM.INFO.KV_envoy_presence",
+			"$JS.API.STREAM.MSG.GET.KV_envoy_presence",
 		},
 		Subscribe:   []string{"_INBOX_envoy._catchup_store.>"},
 		PublishDeny: []string{"$KV.envoy_presence.hold.barrier", "$KV.envoy_session_records.hold.barrier"},
 	}, natsgrant.CatchupStore())
 	require.Equal(t, natsgrant.Permissions{
-		Publish: []string{"_INBOX_envoy.session.*.*.catchup.>"},
+		Publish: []string{"_INBOX_envoy.session.*.*.catchup.>", "$SYS.REQ.USER.INFO"},
 		Subscribe: []string{
 			"envoy.catchup.v1.heartbeat.session.*.*",
 			"envoy.catchup.v1.heartbeat.session.*.* envoy-catchup",
@@ -50,8 +54,28 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 			"envoy.catchup.v1.receipt.session.*.* envoy-catchup",
 			"envoy.catchup.v1.refuse.session.*.* envoy-catchup",
 			"envoy.catchup.v1.read.session.*.* envoy-catchup",
+			"_INBOX_envoy._catchup_answer.>",
 		},
 	}, natsgrant.CatchupAnswer())
+}
+
+func TestTheStorageLoginAloneMovesTheReaderOfOldMail(t *testing.T) {
+	t.Parallel()
+	reaches := func(grant natsgrant.Permissions, call string) bool {
+		subject := "$JS.API.CONSUMER." + call + ".ENVOY_MAILBOXES." + topology.CatchupOldMailDurable
+		overlaps := func(entry string) bool { return natsgrant.SubjectsOverlap(entry, subject) }
+		return slices.ContainsFunc(grant.Publish, overlaps) && !slices.ContainsFunc(grant.PublishDeny, overlaps)
+	}
+	for _, call := range []string{"RESET", "MSG.NEXT"} {
+		var able []string
+		for name, grant := range grantTable(t) {
+			if reaches(grant, call) {
+				able = append(able, name)
+			}
+		}
+		slices.Sort(able)
+		require.Equal(t, []string{"CatchupStore()"}, able, "the grants that reach %s", call)
+	}
 }
 
 func storedSubjects() []string {

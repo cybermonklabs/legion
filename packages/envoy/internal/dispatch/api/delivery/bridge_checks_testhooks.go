@@ -64,8 +64,6 @@ var CheckStatesSettlerOwedIssuesForTest = (*checkStatesSettler).owedIssues
 
 func CheckStatesSettlerPoolForTest(v *checkStatesSettler) *store.Pool { return v.pool }
 
-var CheckStatesSettlerReadBacklogForTest = (*checkStatesSettler).readBacklog
-
 func CheckStatesSettlerRefusedForTest(v *checkStatesSettler) *refusedIssues { return &v.refused }
 
 var CheckStatesSettlerRetryAfterForTest = (*checkStatesSettler).retryAfter
@@ -95,6 +93,8 @@ const GateReadAtHeadForTest = gateReadAtHead
 var GateReaderAcceptanceAtForTest = (*GateReader).acceptanceAt
 
 func GateReaderFaultsForTest(v *GateReader) *map[string]error { return &v.faults }
+
+var GateReaderResultsOfChecksForTest = (*GateReader).resultsOfChecks
 
 var GateReaderStoredGateHeadForTest = (*GateReader).storedGateHead
 

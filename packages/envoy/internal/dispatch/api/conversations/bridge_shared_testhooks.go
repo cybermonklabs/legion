@@ -81,6 +81,8 @@ func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention 
 	return &ResolvedMention{Delivery: f.Delivery, ResolveError: f.ResolveError, SessionID: f.SessionID, Target: f.Target, attemptSessionID: f.AttemptSessionID, redirect: f.Redirect}
 }
 
+const PossiblySentSupersededTextForTest = possiblySentSupersededText
+
 func RelaySettleAttemptStateForTest(v *RelaySettle) *string { return &v.attemptState }
 
 func RelaySettleDuplicateForTest(v *RelaySettle) *bool { return &v.duplicate }
@@ -124,6 +126,12 @@ type SendOutcomeForTest = SendOutcome
 
 func SendOutcomeQueuedForTest(v *SendOutcome) bool { return v.queued }
 
+const SessionAnswersOldestForTest = sessionAnswersOldest
+
 type SessionAnswersV2ForTest = sessionAnswersV2
 
 const SessionAnswersWindowForTest = sessionAnswersWindow
+
+const UndeliverableMentionGoneForTest = undeliverableMentionGone
+
+const UntriedSupersededTextForTest = untriedSupersededText

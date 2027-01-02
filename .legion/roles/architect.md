@@ -19,9 +19,8 @@
 - **Daemon API change** (`packages/daemon/internal/api`): Name the required contract entry by ID in the spec (`CONTRIBUTING.md`). Give it a task in the plan.
 
 - **CI evidence:** When CI proves a check, set `ci_check` to the pull request check's name, not its run ID. Exclude `ci-ok`.
-  When the CI check has `when="before_merge"`, also exclude test jobs, test legs (for example, `test-arm64 (3)`) and `private-names`.
+  When the CI check has `when="before_merge"`, also exclude test jobs and test legs (for example, `test-arm64 (3)`).
   - A pull request's run builds selected affected targets without the `manual` tag but runs only the `small` tests among them, so a green run is not evidence that medium or larger tests passed. No pull request label changes these filters.
-    The `private-names` job runs in a separate workflow.
   - Find a test result by Bazel label in the run's `bazel-bep-*` artifacts, not by leg.
   - For a test's own result, set `run` in the Verification check to `bazel test` on its label at the pull request head.
     Use the configuration from `CONTRIBUTING.md`. Specify execution in the issue pod.
@@ -31,5 +30,23 @@
   See its requirements in `scripts/e2e/docs/`.
 
 - **Public repository:** Use placeholders for private deployment infrastructure in specs and plans.
+
+- **On the train route, an approved pull request can land before your acceptance.**
+  The train route applies while `main` requires `ci` and not `merge-bot`.
+  There the merge train can land an approved pull request with no hold as soon as its required `ci` passes at its head.
+  If your issue's change deletes or rewrites production data, or must land after another change, hold its pull request before any approval, or at once if it is already approved: send the holder of the Envoy role `_.infra-7964-train` the line `hold #<number> until <condition>`, and record the line, exactly and in backticks, and the train's answer in the issue's comments.
+  The train answers a hold with one line, `hold #<number> recorded`.
+  Send the hold again only if no answer comes within 10 minutes.
+  End the hold with `READY #<number> <full head>` once the condition is met at the current head.
+  The train takes a `READY` for that head alone: after each later push, the merger or you send a new one for the new head.
+  The issue's architect, merger or implementer may send the hold or the `READY`, and the train follows the latest line from the issue: the merger's `READY` also ends a hold that you sent.
+  Nobody holds another owner's pull request, and nobody holds a family of pull requests by branch prefix without the word of each owner.
+
+- **A merge of `main` into an approved pull request.** This repository dismisses no review on push, and the merge train accepts an approval of an earlier head.
+  Read `reviewDecision` at the new head. If GitHub requires a fresh approval, or the earlier approval does not cover all of the pull request's own changes, use the ordinary review procedure at that head and include the resolution in that review.
+  Otherwise, ask for no new approval.
+  A clean merge needs no separate review.
+  On the train route and the merge bot's route, wait for no review of a join by hand.
+  If it changes program code in a way that its author is not sure of, give the reviewer its head for a comment-only review beside the landing (`COMMENT`, never `REQUEST_CHANGES`), so that nothing of that review holds the head, and have what it finds repaired, after the landing if it landed first.
 
 - **Base merge across a structural move:** Use `legion-carry` (see the README in `tools/moves/`).

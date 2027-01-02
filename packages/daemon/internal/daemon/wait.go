@@ -28,12 +28,12 @@ func (w *workflowRuntime) waitHolds(ctx context.Context, c supervise.Claim, d su
 }
 
 func (w *workflowRuntime) waitTaskCurrent(ctx context.Context, c supervise.Claim, id string) (bool, error) {
-	if c.Role == claim.RoleArchitect && strings.HasPrefix(id, personWaitPrefix) {
-		current, err := currentPersonDelivery(ctx, w.dispatch, c.Issue, id, w.clockNow())
-		if err != nil || current {
-			return current, err
+	if strings.HasPrefix(id, personWaitPrefix) {
+		architect, err := claim.NewToken(c.Project, c.Issue, claim.RoleArchitect)
+		if err != nil || c.Token != architect {
+			return false, err
 		}
-		return false, forgetPersonTask(ctx, w.pool, c.Issue, id)
+		return currentPersonDelivery(ctx, w.dispatch, c.Issue, id, w.clockNow())
 	}
 	var current bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

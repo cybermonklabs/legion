@@ -52,7 +52,9 @@ type Take struct {
 	statement     Statement
 	args          []any
 	key           string
+	spelled       string
 	keys          []string
+	modes         []Mode
 	owners        bool
 	firstRefused  bool
 	answersGrants bool
@@ -165,7 +167,9 @@ func LockSessionTie(session string) Take {
 }
 
 func LockMachineLoginApprovals(email string, mode Mode) Take {
-	return take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
+	t := take(&MachineLoginApprovals, mode, Transaction, strings.ToLower(strings.Trim(email, " ")), email)
+	t.spelled = email
+	return t
 }
 
 func LockAccessGroupName(name string) Take {
@@ -300,6 +304,10 @@ func LockIndexRetirement() Take {
 	return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
 }
 
+func LockOwedIndexBuild() Take {
+	return take(&OwedIndexBuild, Tried, Session, "", OwedIndexLockKey)
+}
+
 func LockProjectCopies(project string) Take {
 	return take(&ProjectCopies, Exclusive, Transaction, project, ProjectCopiesNamespace, project)
 }
@@ -310,14 +318,6 @@ func LockProjectCopies(project string) Take {
 // under a room: one refused the try starts again and takes LockProjectCopies before the room.
 func TryProjectCopies(project string) Take {
 	return take(&ProjectCopies, Tried, Transaction, project, ProjectCopiesNamespace, project)
-}
-
-func LockDecisionStep(mode Mode) Take {
-	return take(&DecisionStep, mode, Session, "", DecisionStepKey)
-}
-
-func LockDecisionRestore(mode Mode) Take {
-	return take(&DecisionRestore, mode, Session, "", DecisionRestoreKey)
 }
 
 func LockProjectArtifacts(project string) Take {
@@ -369,6 +369,10 @@ func LockDeferredIndexBuild() Take {
 	return take(&DeferredIndexBuild, Tried, Session, "", DeferredIndexKey)
 }
 
+func LockMigrationRun() Take {
+	return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
+}
+
 // LockPullRequestLinkRead takes the link-read lock of pull request number of repo, as its head
 // write does before it reads the head's row.
 func LockPullRequestLinkRead(repo string, number int) Take {
@@ -398,8 +402,8 @@ func LockPullRequestLinkReads(repo string, numbers []int64) Take {
 }
 
 // LockPullRequestLinkReadPairs takes the link-read locks of the pull requests numbers[i] of
-// repos[i] in one statement, each key once and in the order of the keys, as the walk of stored
-// merged pull requests does before it locks their head rows.
+// repos[i] in one statement, each key once and in the order of the keys, as a plan that binds its
+// tasks to pull requests does before it reads them.
 func LockPullRequestLinkReadPairs(repos []string, numbers []int) Take {
 	t := Take{row: &PullRequestLinkRead, statement: PullRequestLinkRead.Statements[2], args: []any{repos, numbers}}
 	t.keys = make([]string, 0, len(numbers))
@@ -417,9 +421,9 @@ func LockRepositoryDefaultBranch(repo string) Take {
 }
 
 // LockRepositoryHeadWrites takes the default-branch lock of each of repos shared, in one
-// statement that takes each repository's key once, its name in lower case, as a pull request's
-// head write does for its repository and the walk of stored merged pull requests does for the
-// repositories it writes, before their link-read locks.
+// statement that takes each repository's key once, its name in lower case, in the order of the
+// keys, as a pull request's head write does for its repository and the walk of stored merged pull
+// requests does for the repositories it writes, before their link-read locks.
 func LockRepositoryHeadWrites(repos []string) Take {
 	t := take(&RepositoryDefaultBranch, Shared, Transaction, "", repos)
 	t.keys = make([]string, 0, len(repos))
@@ -519,11 +523,6 @@ func LockMergeBotStagingStart(repo string) Take {
 	return take(&MergeBotStagingStart, Exclusive, Transaction, repo, repo)
 }
 
-// LockCIMergedHead takes the lock of the CI runs kept of repo's merged head at sha.
-func LockCIMergedHead(repo, sha string) Take {
-	return take(&CIMergedHead, Exclusive, Transaction, strings.ToLower(repo)+":"+sha, repo, sha)
-}
-
 // LockSessionMoves takes the lock of the moves of session, a session id.
 func LockSessionMoves(session string) Take {
 	return take(&SessionMoves, Exclusive, Transaction, session, session)
@@ -540,15 +539,23 @@ func LockCILoss(receipt string) Take {
 	return take(&CILoss, Exclusive, Transaction, receipt, receipt)
 }
 
+// LockCILosses takes the locks of receipts in one statement, each key once and in the order of the
+// keys.
+func LockCILosses(receipts []string) Take {
+	return Take{row: &CILoss, statement: CILoss.Statements[1], args: []any{receipts},
+		keys: distinctKeys(append([]string{}, receipts...))}
+}
+
+// TryCILosses tries the lock of each of receipts once. Its rows name the receipts whose key it was
+// granted, one for each place of receipts. Read them through Query; it goes out alone, never in a
+// batch.
+func TryCILosses(receipts []string) Take {
+	return answeringGrants(&CILoss, CILoss.Statements[2], receipts)
+}
+
 // LockMergeWindowBase takes the lock of repo's merge-window base.
 func LockMergeWindowBase(repo string) Take {
 	return take(&MergeWindowBase, Exclusive, Transaction, repo, repo)
-}
-
-// LockMergeWindowReadinessPolicy takes the lock of repo's GitHub readiness policy in mode,
-// exclusive for a policy write and shared for a readiness write.
-func LockMergeWindowReadinessPolicy(repo string, mode Mode) Take {
-	return take(&MergeWindowReadinessPolicy, mode, Transaction, repo, repo)
 }
 
 // LockMergeWindowReadinessCheck takes the lock of the recorded GitHub readiness check runs of
@@ -580,12 +587,16 @@ func TryBacklinkCountsExpansion() Take {
 // it was granted, and read the select through Query: it goes out alone, never in a batch. The
 // registry times, holds and records only the keys of the asks the select answers, and a select
 // that answers no row observes no wait.
-func TryBacklinkCountsMarkedAsks() Take { return answeringGrants(BacklinkCountsAsk.Statements[0]) }
+func TryBacklinkCountsMarkedAsks() Take {
+	return answeringGrants(&BacklinkCountsAsk, BacklinkCountsAsk.Statements[0])
+}
 
-func TryBacklinkCountsAsksToFill() Take { return answeringGrants(BacklinkCountsAsk.Statements[1]) }
+func TryBacklinkCountsAsksToFill() Take {
+	return answeringGrants(&BacklinkCountsAsk, BacklinkCountsAsk.Statements[1])
+}
 
-func answeringGrants(statement Statement) Take {
-	return Take{row: &BacklinkCountsAsk, statement: statement, keys: []string{}, answersGrants: true}
+func answeringGrants(row *Row, statement Statement, args ...any) Take {
+	return Take{row: row, statement: statement, args: args, keys: []string{}, answersGrants: true}
 }
 
 // Exec runs the take. One that waits goes out in a batch of its own, between the statements

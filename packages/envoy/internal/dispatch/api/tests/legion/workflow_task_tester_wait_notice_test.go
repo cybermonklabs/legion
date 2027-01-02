@@ -3,11 +3,14 @@
 package legion_test
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -16,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -43,12 +47,31 @@ type testerWait struct {
 // head names the checks that apply.
 func newTesterWait(t *testing.T, publish bool) testerWait {
 	t.Helper()
-	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "test", "role": "tester"},
-		map[string]any{"id": "next", "role": "reviewer", "needs": []string{"test"}})
-	architect := f.Worker(t, "session-tester-wait-architect")
+	return testerWaitOf(t, testserver.NewTaskSettlementFixture(t, testerWaitPlan...), publish)
+}
+
+var testerWaitPlan = []map[string]any{{"id": "test", "role": "tester"}, {"id": "next", "role": "reviewer", "needs": []string{"test"}}}
+
+func (w testerWait) besideAnotherIssue(t *testing.T) testerWait {
+	t.Helper()
+	f := w.f
+	created := apitest.DispatchRequest(t, f.Handler, http.MethodPost, "/api/v2/issues", map[string]string{
+		"project": core.LegionProjectOfForTest(f.Issue.Key), "title": "Another issue", "spec": "# Spec\n\nWhat the other issue asks for.",
+	}, "alice")
+	f.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "create another issue", created, http.StatusCreated))
+	testserver.AwaitSettled(t, f.Database, f.Issue.Document)
+	f.SetPlan(t, testerWaitPlan...)
+	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+	f.Team = uuid.NewString()
+	return testerWaitOf(t, f, false)
+}
+
+func testerWaitOf(t *testing.T, f testserver.TaskSettlementFixture, publish bool) testerWait {
+	t.Helper()
+	architect := f.Worker(t, "session-tester-wait-architect-"+f.Issue.Key)
 	apitest.WantStatus(t, "record the issue's architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
 		map[string]any{"holders": []map[string]any{{"role": "architect", "session": architect.Token}}}), http.StatusOK)
-	w := testerWait{f: f, architect: architect.Token, attempt: f.Take(t, "test", f.Team), tester: f.Worker(t, "session-tester")}
+	w := testerWait{f: f, architect: architect.Token, attempt: f.Take(t, "test", f.Team), tester: f.Worker(t, "session-tester-"+f.Issue.Key)}
 	w.binding = f.ConfirmAt(t, w.attempt, w.tester, apitest.TaskWorkflowHead)
 	w.proof = *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1})
 	w.suite = *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "unit-suite", State: "yes", Version: 1})
@@ -66,11 +89,15 @@ func newTesterWait(t *testing.T, publish bool) testerWait {
 }
 
 // process answers the server dependencies of another process over the fixture's database: a pool
-// of its own, so its writers queue apart from the fixture's.
-func (w testerWait) process(t *testing.T) core.Deps {
+// of its own, so its writers queue apart from the fixture's. giveWay is how long a notice pass there
+// lets the writes of a busy issue go first.
+func (w testerWait) process(t *testing.T, giveWay time.Duration) core.Deps {
 	t.Helper()
 	deps := *api.ServerDepsForTest(w.f.Served)
 	deps.Store = storetest.SecondProcess(t, w.f.Database)
+	limits := deps.Store.Pool.TurnLimits()
+	limits.GiveWay = giveWay
+	deps.Store.Pool.SetTurnLimitsForTest(limits)
 	return deps
 }
 
@@ -82,6 +109,21 @@ func (w testerWait) pass(t *testing.T, now time.Time) int {
 		t.Fatalf("the notice pass at %s: %v", now.Format(time.RFC3339Nano), err)
 	}
 	return sent
+}
+
+type testerWaitPass struct {
+	sent int
+	err  error
+}
+
+func (w testerWait) startPass(t *testing.T, deps core.Deps, issueBound time.Duration) <-chan testerWaitPass {
+	t.Helper()
+	ctx, ended := testwait.Context(t), make(chan testerWaitPass, 1)
+	go func() {
+		told, err := api.NoticeTesterWaitsForTest(ctx, deps, w.received.Add(testerWaitTenMinutes), issueBound)
+		ended <- testerWaitPass{told, err}
+	}()
+	return ended
 }
 
 func (w testerWait) notices(t *testing.T) []string {
@@ -105,6 +147,19 @@ func (w testerWait) resolve(t *testing.T) {
 	w.f.RequireStoredDecision(t, w.receipt.ID, "pass")
 }
 
+func TestAPassOfTheTesterWaitNoticesLetsTheWritesGoFirstForOneTime(t *testing.T) {
+	t.Parallel()
+	w := newTesterWait(t, false)
+	other := w.besideAnotherIssue(t)
+	storetest.RequireOneTimeToGiveWay(t, w.f.Database, store.IssueOwner(w.f.Issue.Key), store.IssueOwner(other.f.Issue.Key), func(ctx context.Context) error {
+		sent, err := api.NoticeTesterWaitsForTest(ctx, *api.ServerDepsForTest(w.f.Served), other.received.Add(testerWaitTenMinutes), time.Minute)
+		if err == nil && sent != 2 {
+			err = fmt.Errorf("the pass sent %d notices, want one for each issue", sent)
+		}
+		return err
+	})
+}
+
 // v-testing-completion-serial: a tester report whose decision still waits ten minutes after its
 // receipt gives the issue's architect one notice naming the task, the receipt and the applicable
 // check with no decisive state, and the task stays in testing. Two processes whose passes both
@@ -121,7 +176,7 @@ func TestATesterReportStillWaitingAtTenMinutesTellsTheArchitectOnce(t *testing.T
 	deadline := w.received.Add(testerWaitTenMinutes)
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.f.Database), w.f.Issue.Key)
 	sent := make(chan int, 2)
-	for _, deps := range []core.Deps{w.process(t), w.process(t)} {
+	for _, deps := range []core.Deps{w.process(t, 0), w.process(t, 0)} {
 		go func() {
 			told, err := api.NoticeTesterWaitsForTest(testwait.Context(t), deps, deadline, time.Minute)
 			if err != nil {
@@ -161,7 +216,7 @@ func TestATesterReportStillWaitingAtTenMinutesTellsTheArchitectOnce(t *testing.T
 		t.Fatalf("after the notice the test attempt is %+v and the workflow %+v, want the task still in testing", a, after)
 	}
 
-	if told, err := api.NoticeTesterWaitsForTest(testwait.Context(t), w.process(t), deadline.Add(time.Hour), time.Minute); err != nil || told != 0 {
+	if told, err := api.NoticeTesterWaitsForTest(testwait.Context(t), w.process(t, 0), deadline.Add(time.Hour), time.Minute); err != nil || told != 0 {
 		t.Errorf("a restarted process's pass sent %d notices (%v), want none", told, err)
 	}
 	if retried := w.f.ReportFor(t, w.attempt, w.binding, w.tester, w.facts); retried.ID != w.receipt.ID {
@@ -200,16 +255,7 @@ func TestATesterWaitPassLeavesABusyIssueAfterItsBound(t *testing.T) {
 	t.Parallel()
 	w := newTesterWait(t, true)
 	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, w.f.Database), w.f.Issue.Key)
-	deps := w.process(t)
-	type outcome struct {
-		sent int
-		err  error
-	}
-	ended := make(chan outcome, 1)
-	go func() {
-		told, err := api.NoticeTesterWaitsForTest(testwait.Context(t), deps, w.received.Add(testerWaitTenMinutes), 200*time.Millisecond)
-		ended <- outcome{told, err}
-	}()
+	ended := w.startPass(t, w.process(t, 0), 200*time.Millisecond)
 	select {
 	case got := <-ended:
 		if got.sent != 0 || got.err == nil || !strings.Contains(got.err.Error(), w.f.Issue.Key) {
@@ -223,6 +269,54 @@ func TestATesterWaitPassLeavesABusyIssueAfterItsBound(t *testing.T) {
 	hold.Release()
 	if sent := w.pass(t, w.received.Add(testerWaitTenMinutes)); sent != 1 {
 		t.Fatalf("the pass after the release sent %d notices, want one", sent)
+	}
+}
+
+// v-testing-completion-serial: a notice waits for its busy issue without a connection, and lets a
+// write of the issue go first that came after it.
+func TestATesterWaitNoticeLetsTheWritesOfItsIssueGoFirst(t *testing.T) {
+	t.Parallel()
+	w := newTesterWait(t, true)
+	deps := w.process(t, time.Minute)
+	ctx := context.Background()
+	issue := store.IssueOwner(w.f.Issue.Key)
+	release := storetest.HoldInTurn(t, deps.Store, issue)
+	ended := w.startPass(t, deps, time.Minute)
+	if got, early := storetest.AwaitWriterInMemory(t, deps.Store, "the notice pass", ended); early {
+		t.Fatalf("the pass ended with %+v while a write held the issue", got)
+	}
+	if connections := deps.Store.Pool.Stat().AcquiredConns(); connections != 1 {
+		t.Errorf("the process uses %d connections while its pass waits, want the holder's alone", connections)
+	}
+	type turn struct {
+		tx  pgx.Tx
+		err error
+	}
+	granted := make(chan turn, 1)
+	go func() {
+		tx, err := deps.Store.Pool.BeginInTurn(store.WithTurnRequest(ctx), func(ctx context.Context, tx pgx.Tx) error {
+			return store.LockOwner(ctx, tx, issue)
+		})
+		granted <- turn{tx, err}
+	}()
+	testwait.Until(t, "the pass and the later write to wait in memory", func() (int, bool) {
+		waiting := deps.Store.Pool.WritersInMemoryForTest()
+		return waiting, waiting == 2
+	})
+	release()
+	later := testwait.Receive(t, "the later write to get its turn", granted)
+	if later.err != nil {
+		t.Fatal(later.err)
+	}
+	defer later.tx.Rollback(ctx)
+	if notices := w.notices(t); len(notices) != 0 {
+		t.Errorf("the later write got its turn after the notice %q, want it to go first", notices)
+	}
+	if err := later.tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := testwait.Receive(t, "the pass to end once the issue is free", ended); got.err != nil || got.sent != 1 || len(w.notices(t)) != 1 {
+		t.Errorf("the pass ended with %+v and the architect holds %q, want one notice", got, w.notices(t))
 	}
 }
 

@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -28,8 +30,6 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	}
 	var listeners = map[string]string{
 		"dispatch-listener test": "listener: hub",
-		"dispatch-sender test":   "listener: room-sync sender",
-		"dispatch-event-relay":   "listener: event relay",
 		"dispatch-outbox-listen": "listener: outbox LISTEN",
 	}
 	wantFields["listen"] = len(listeners)
@@ -51,8 +51,8 @@ func TestEveryPoolOfThePoolTypeHasARoleRow(t *testing.T) {
 	}
 	wantFixed := map[string]int{"GitHub bulk GraphQL": githubGraphQLLanePoolSize, "GitHub targeted GraphQL": githubGraphQLLanePoolSize, "delivery relay": relayPoolSize, "document checks": DocumentChecksPoolSize, "background index builds": IndexBuildConnections}
 	rows := PoolTable()
-	if len(rows) != 22 {
-		t.Errorf("pool inventory has %d rows, want 22", len(rows))
+	if len(rows) != 20 {
+		t.Errorf("pool inventory has %d rows, want 20", len(rows))
 	}
 	seen := make(map[string]bool)
 	for _, row := range rows {
@@ -94,13 +94,13 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 		connections  int
 		leaseCallers int
 	}{
-		{roles.Of(roles.API), 78, 0},
-		{roles.Of(roles.Rooms), 71, 0},
-		{roles.Of(roles.Worker), 141, 50},
-		{roles.Of(roles.API, roles.Rooms), 78, 0},
-		{roles.Of(roles.API, roles.Worker), 142, 50},
-		{roles.Of(roles.Rooms, roles.Worker), 141, 50},
-		{roles.All, 142, 50},
+		{roles.Of(roles.API), 76, 0},
+		{roles.Of(roles.Rooms), 70, 0},
+		{roles.Of(roles.Worker), 141, 51},
+		{roles.Of(roles.API, roles.Rooms), 76, 0},
+		{roles.Of(roles.API, roles.Worker), 141, 51},
+		{roles.Of(roles.Rooms, roles.Worker), 141, 51},
+		{roles.All, 141, 51},
 	} {
 		t.Run(tc.set.String(), func(t *testing.T) {
 			if got := LeaseCallersFor(tc.set); got != tc.leaseCallers {
@@ -218,7 +218,7 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 func TestEveryPoolKeepsAConnectionForHoursNotOne(t *testing.T) {
 	t.Parallel()
 	p := openTestStore(t).Pool
-	request, err := OpenRequestPool(t.Context(), p)
+	request, err := openRequestPoolAtItsShare(t.Context(), p)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -442,7 +442,7 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	if _, err := workerPool.Outbox(); err != nil {
 		t.Fatal(err)
 	}
-	openTestPool(t, workerPool.Rooms)
+	openTestPool(t, func() (*pgxpool.Pool, error) { return separateTestPgx(workerPool.Rooms) })
 	openTestPool(t, workerPool.Horizon)
 	leaseConn, err := leases.Acquire(ctx)
 	if err != nil {
@@ -484,14 +484,13 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	_, err = apiPool.IndexBuilds()
 	checkOutsideRoles(t, err, "background index builds", api)
 	checkListenerOutsideRoles(t, apiPool, OutboxListenerApplicationName, "listener: outbox LISTEN", api)
-	openTestPool(t, apiPool.Rooms)
+	openTestPool(t, func() (*pgxpool.Pool, error) { return separateTestPgx(apiPool.Rooms) })
 	openTestPool(t, apiPool.Horizon)
 
 	rooms := roles.Of(roles.Rooms)
 	roomsPool := openRolePoolStore(t, dsn, WithRoles(rooms)).Pool
 	_, err = roomsPool.Horizon()
 	checkOutsideRoles(t, err, "event horizon", rooms)
-	checkListenerOutsideRoles(t, roomsPool, RelayListenerApplicationName, "listener: event relay", rooms)
 	openTestPool(t, roomsPool.EventWakes)
 
 	workerPool.Close()
@@ -509,12 +508,16 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 		t.Fatal("the test database URL does not parse")
 	}
 	t.Setenv("PGAPPNAME", "")
-	for _, base := range []string{"", "x"} {
-		name := "bare"
-		if base != "" {
-			name = "prefixed"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name, base string
+		identity   uuid.UUID
+	}{
+		{name: "bare"},
+		{name: "prefixed", base: "x"},
+		{name: "of a server process", base: "a-büro-deployment", identity: uuid.New()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := row.base
 			q := dsn.Query()
 			q.Del("application_name")
 			q.Set("pool_min_conns", "2")
@@ -524,15 +527,15 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 			}
 			configured := *dsn
 			configured.RawQuery = q.Encode()
-			p := openRolePoolStore(t, configured.String()).Pool
+			p := openRolePoolStore(t, configured.String(), WithIdentity(row.identity)).Pool
 			prefixed := func(name string) string {
-				if base == "" {
-					return name
+				if base != "" {
+					name = base + "/" + name
 				}
-				return base + "/" + name
+				return SessionName(name, row.identity)
 			}
 			for _, pc := range roleTestPools(p) {
-				want := base
+				want := SessionName(base, row.identity)
 				if pc.kind != sharedPool {
 					want = prefixed(pc.applicationName)
 				}
@@ -552,11 +555,9 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 				name string
 				want string
 			}{
-				{RelayListenerApplicationName, prefixed("dispatch-event-relay")},
 				{OutboxListenerApplicationName, prefixed("dispatch-outbox-listen")},
-				{"dispatch-listener test", "dispatch-listener test"},
-				{"dispatch-sender test", "dispatch-sender test"},
-				{"custom test", "custom test"},
+				{"dispatch-listener test", SessionName("dispatch-listener test", row.identity)},
+				{"custom test", SessionName("custom test", row.identity)},
 			} {
 				t.Run(listener.name, func(t *testing.T) {
 					conn, err := p.Dedicated(t.Context(), listener.name)
@@ -568,6 +569,25 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestASessionNameEndsWithTheWholeIdentity(t *testing.T) {
+	t.Parallel()
+	const id = "0b9f6a1c-2d3e-4f50-8a61-7b8c9d0e1f23"
+	for _, row := range []struct{ name, want string }{
+		{"", id},
+		{"dispatch-health", "dispatch-health " + id},
+		{"büro/dispatch-health", "b??ro/dispatch-health " + id},
+		{"dispatch-listener " + id, "dispatch-listener " + id},
+		{"a-long-deployment-name/dispatch-rooms", "oyment-name/dispatch-rooms " + id},
+	} {
+		if got := SessionName(row.name, uuid.MustParse(id)); got != row.want {
+			t.Errorf("SessionName(%q) = %q, want %q", row.name, got, row.want)
+		}
+		if got := SessionName(row.name, uuid.Nil); got != row.name {
+			t.Errorf("SessionName(%q) with no identity = %q, want the name as it is", row.name, got)
+		}
 	}
 }
 
@@ -630,6 +650,11 @@ func openTestPool(t *testing.T, open func() (*pgxpool.Pool, error)) *pgxpool.Poo
 	return pool
 }
 
+func separateTestPgx(open func() (SeparatePool, error)) (*pgxpool.Pool, error) {
+	separate, err := open()
+	return separate.pool, err
+}
+
 type testPoolOpener struct {
 	kind            poolKind
 	applicationName string
@@ -648,10 +673,10 @@ func roleTestPools(p *Pool) []testPoolOpener {
 	}
 	return []testPoolOpener{
 		{sharedPool, "", func() (*pgxpool.Pool, error) { return p.pool, nil }},
-		{roomsPool, "dispatch-rooms", p.Rooms},
-		{documentChecksPool, "dispatch-document-checks", p.DocumentChecks},
+		{roomsPool, "dispatch-rooms", func() (*pgxpool.Pool, error) { return separateTestPgx(p.Rooms) }},
+		{documentChecksPool, "dispatch-document-checks", func() (*pgxpool.Pool, error) { return separateTestPgx(p.DocumentChecks) }},
 		{roomAppendsPool, "dispatch-room-appends", p.RoomAppends},
-		{compactionPool, "dispatch-compaction", p.Compaction},
+		{compactionPool, "dispatch-compaction", func() (*pgxpool.Pool, error) { return separateTestPgx(p.Compaction) }},
 		{horizonPool, "dispatch-horizon", p.Horizon},
 		{eventWakesPool, "dispatch-event-wakes", p.EventWakes},
 		{outboxPool, "dispatch-outbox", unwrap(p.Outbox)},
@@ -670,4 +695,23 @@ func roleTestPools(p *Pool) []testPoolOpener {
 			return lease.Pool()
 		}},
 	}
+}
+
+// Reserved is the names that have reserved a connection, in the order they took it.
+func (c *LeaseCallers) Reserved() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.reserved)
+}
+
+func (p *LeasePool) Stat() *pgxpool.Stat {
+	pool, err := p.Pool()
+	if err != nil {
+		return nil
+	}
+	return pool.Stat()
+}
+
+func (p *RawLeasePool) Stat() *pgxpool.Stat {
+	return p.leases.Stat()
 }

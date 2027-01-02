@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  `GET /api/v2/issues/{key}/comments` and `GET /api/v2/artifacts/{id}/comments` read one page of comments at a
+  time. Before, every page read all comments of the issue or document. The answers, their order and their
+  `total` stay the same. The comments of documents get an index for it, `comments_artifact_created`, which is
+  built concurrently. The lists of a project document's comments and events, and a new comment or ask on it, no
+  longer load the whole document first, with every reply to its open approval request.
+time: 2027-01-01T04:09:00Z
+custom:
+  Issue: INFRA-7293

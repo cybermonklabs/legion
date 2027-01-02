@@ -40,7 +40,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"After every Dispatch replica runs this release, restart the project's Legion daemon with its own " +
 			"broker token. Wait for its boot publications to record proof for each issue with a live role claim " +
 			"before enabling the setting. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +
-			"does not exist and for a private project that it does not name. The event of proven_sessions false names " +
+			"does not exist and for a private project that it does not name or that the person it acts for does not see. The event of proven_sessions false names " +
 			"its writer. A list, a default repository or a setting the project already holds changes " +
 			"nothing and appends no event; another appends project.updated. A body that names none of the " +
 			"fields with a value (a null default_assignee, gated_steps or proven_sessions names nothing; a null " +
@@ -59,7 +59,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathProjectForAPI,
 		Refusals: []apicode.Refusal{
-			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.AssigneeNotSignedInRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.ProjectMissingRefusal, core.ProjectInputRefusal, core.AssigneeNotSignedInRefusal,
 			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
 		},
 		RefusalForm: core.RefusalProblem,

@@ -1,3 +1,4 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/images:oci_files.bzl", "oci_file")
@@ -10,10 +11,10 @@ GO_LIST = ["TestTheGrantPackagesLinkNoNatsServer"]
 # keep
 POSTGRES = [
     "TestAHangingDispatchAdmitsAKeptNotHeldSessionWithinTheDecisionsBudget",
+    "TestAKeptHoldAnswerDecidesASignInTwoHoursIntoADispatchOutage",
     "TestAMissingHoldRowFailsClosed",
     "TestAPostgresOutageRefusesOnlyWhileItLasts",
     "TestASignInWaitsForTheStoreOnlyWhereDispatchTakesSomethingAway",
-    "TestAnActorIsRefusedUntilItIsMovedAndThenAdmittedWithTheSameToken",
     "TestAnUnsignedOrReplayedHoldRowReadsUnknown",
     "TestTheServerEndsALoginOnTheOldPathInTime",
 ]
@@ -72,6 +73,9 @@ DROPS = [
 ]
 
 # keep
+LEVEL_BACK = ["TestLoginLevelHubTakesAFirstRaiseBack"]
+
+# keep
 LEVEL_FOLLOW = [
     "TestLoginLevelFollowAHubWithoutALevel",
     "TestLoginLevelFollowARaiseAndALowering",
@@ -85,9 +89,29 @@ LEVEL_FOLLOW = [
 LEVEL_MOVES = ["TestLoginLevelHubChangesALevel"]
 
 # keep
+# The moves of one level to the next, which natscallout_level_rolls_test runs and
+# natscallout_level_moves_test skips. Each move starts a cluster of its own, and each part runs all of
+# its moves at once, in one round, inside a small test's deadline.
+LEVEL_ROLLS = anchored(LEVEL_MOVES) + "/" + anchored([
+    "level_1_to_2",
+    "level_2_to_3",
+    "level_3_to_4",
+    "level_4_to_5",
+    "level_5_to_6",
+    "level_7_to_8",
+])
+
+# keep
 LEVEL_GOLDENS = [
     "//packages/envoy/infra/core:testdata/authorization-login-level-0.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-1.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-2.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-3.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-4.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-5.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-6.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-7.golden",
+    "//packages/envoy/infra/core:testdata/authorization-login-level-8.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none.golden",
     "//packages/envoy/infra/core:testdata/authorization-login-level-none-queued.golden",
 ]
@@ -149,6 +173,17 @@ LOGIN = [
 ]
 
 # keep
+LISTENER_ROLES = [
+    "TestAListenerCallsTheRoleServiceInItsOwnNameAndScopeAlone",
+    "TestAListenerReadsTheRoleGroupsAndLooksForTheRoleServicesStoresAlone",
+    "TestAListenerReceivesItsOwnRoleRepliesAlone",
+    "TestAQuestionWhoHoldsARoleReachesOneListenerAndComesBack",
+    "TestDispatchAsksWhoHoldsARoleInItsOwnNameAlone",
+    "TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone",
+    "TestNobodyElseHoldsAListenersRoleRights",
+]
+
+# keep
 ROLES_AND_LONGEST = [
     "TestADispatchWhoseMachineIDNoRoleSubjectTakesKeepsItsGrant",
     "TestAListenerTakesNoSecondCopyOfAHandOver",
@@ -189,6 +224,7 @@ go_library(
         "callout.go",
         "decide.go",
         "drops.go",
+        "expiry.go",
         "holdview.go",
         "hubclock.go",
         "labels.go",
@@ -198,7 +234,6 @@ go_library(
         "metrics.go",
         "placement.go",
         "report.go",
-        "rights_member.go",
         "scope.go",
         "size.go",
         "stored_path.go",
@@ -218,12 +253,10 @@ go_library(
         "//packages/envoy/internal/cipher/natshold",
         "//packages/envoy/internal/cipher/oauth",
         "//packages/envoy/internal/cipher/oauthwire",
-        "//packages/envoy/internal/cipher/projectaccess",
         "//packages/envoy/internal/cipher/sessionlist",
         "//packages/envoy/internal/cipher/sessionpath",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/login/people/rights",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/listenerwire/native",
@@ -255,9 +288,12 @@ go_test(
         "decide_test.go",
         "deny_test.go",
         "deps_test.go",
+        "dispatch_listener_test.go",
         "early_family_test.go",
         "ended_test.go",
         "expiry_image_test.go",
+        "expiry_test.go",
+        "fanout_test.go",
         "hand_out_test.go",
         "hold_budget_test.go",
         "holdview_test.go",
@@ -294,7 +330,6 @@ go_test(
         "refusal_log_test.go",
         "report_test.go",
         "request_size_test.go",
-        "rights_member_test.go",
         "role_test.go",
         "room_grant_test.go",
         "scrape_test.go",
@@ -312,7 +347,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN + ROLES_AND_LONGEST),
+        anchored(GO_LIST + POSTGRES + CLUSTER + REPLICAS + DROPS + LEVEL_BACK + LEVEL_FOLLOW + LEVEL_MOVES + LOGIN + LISTENER_ROLES + ROLES_AND_LONGEST),
         "-test.parallel=4",
     ],  # keep
     data = glob(["testdata/**"]) + [
@@ -325,6 +360,8 @@ go_test(
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/cipher/config",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/natsgrant",
@@ -339,6 +376,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -349,7 +387,6 @@ go_test(
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
-            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -358,10 +395,8 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
-            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/login/people/rights",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
@@ -385,6 +420,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -395,7 +431,6 @@ go_test(
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
-            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -404,10 +439,8 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
-            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/login/people/rights",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
@@ -431,6 +464,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -441,7 +475,6 @@ go_test(
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
-            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -450,10 +483,8 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
-            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/login/people/rights",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
@@ -477,6 +508,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -487,7 +519,6 @@ go_test(
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
-            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -496,10 +527,8 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
-            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/login/people/rights",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
@@ -523,6 +552,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -533,7 +563,6 @@ go_test(
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
-            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -542,10 +571,8 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
-            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/login/people/rights",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
@@ -569,6 +596,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -579,7 +607,6 @@ go_test(
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
-            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -588,10 +615,8 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
-            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/login/people/rights",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
@@ -615,6 +640,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -625,7 +651,6 @@ go_test(
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
-            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -634,10 +659,8 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
-            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/login/people/rights",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
@@ -661,6 +684,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -671,7 +695,6 @@ go_test(
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
-            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -680,10 +703,8 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
-            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/login/people/rights",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
@@ -707,6 +728,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -717,7 +739,6 @@ go_test(
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
-            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -726,10 +747,8 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
-            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/login/people/rights",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
@@ -753,6 +772,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -763,7 +783,6 @@ go_test(
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
-            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -772,10 +791,8 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
-            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/login/people/rights",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
@@ -799,6 +816,7 @@ go_test(
             "//packages/envoy/clock",
             "//packages/envoy/internal/bus/kvrecords",
             "//packages/envoy/internal/bus/signedrecord",
+            "//packages/envoy/internal/cipher/accesscount",
             "//packages/envoy/internal/cipher/dispatchread",
             "//packages/envoy/internal/cipher/exchange",
             "//packages/envoy/internal/cipher/hold",
@@ -809,7 +827,6 @@ go_test(
             "//packages/envoy/internal/cipher/machine",
             "//packages/envoy/internal/cipher/natshold",
             "//packages/envoy/internal/cipher/oauth",
-            "//packages/envoy/internal/cipher/oauthwire",
             "//packages/envoy/internal/cipher/projectaccess",
             "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
             "//packages/envoy/internal/cipher/proof",
@@ -818,10 +835,8 @@ go_test(
             "//packages/envoy/internal/cipher/store",
             "//packages/envoy/internal/cipher/store/storetest",
             "//packages/envoy/internal/cipherclient",
-            "//packages/envoy/internal/ciphertoken",
             "//packages/envoy/internal/ciphertoken/ciphertokentest",
             "//packages/envoy/internal/contracts",
-            "//packages/envoy/internal/login/people/rights",
             "//packages/envoy/internal/logtest",
             "//packages/envoy/internal/oidc",
             "//packages/envoy/internal/oidc/oidctest",
@@ -870,6 +885,19 @@ go_test_part(
     ],
     data = glob(["testdata/**"]) + [
         "//packages/envoy:docker/Dockerfile",
+    ],
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_listener_roles_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(LISTENER_ROLES),
+        "-test.parallel=4",
     ],
     race = "on",
 )
@@ -928,6 +956,20 @@ go_test_part(
 
 # keep
 go_test_part(
+    name = "natscallout_level_back_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        anchored(LEVEL_BACK),
+        "-test.parallel=2",
+    ],
+    data = LEVEL_GOLDENS,
+    race = "on",
+)
+
+# keep
+go_test_part(
     name = "natscallout_level_follow_test",
     size = "small",
     of = "natscallout_test",
@@ -948,7 +990,23 @@ go_test_part(
     args = [
         "-test.run",
         anchored(LEVEL_MOVES),
+        "-test.skip",
+        LEVEL_ROLLS,
         "-test.parallel=4",
+    ],
+    data = LEVEL_GOLDENS,
+    race = "on",
+)
+
+# keep
+go_test_part(
+    name = "natscallout_level_rolls_test",
+    size = "small",
+    of = "natscallout_test",
+    args = [
+        "-test.run",
+        LEVEL_ROLLS,
+        "-test.parallel=6",
     ],
     data = LEVEL_GOLDENS,
     race = "on",
@@ -1003,4 +1061,63 @@ go_tagged_test(
     services = [],
     tag = "natslive",
     target_compatible_with = ["@platforms//os:linux"],
+)
+
+# keep
+go_control_run_test(
+    name = "control_login_with_a_nameless_create",
+    size = "small",
+    timeout = "short",
+    filter = "TestNoLoginReachesFanoutButItsOwners",
+    library = ":natscallout",
+    message = "reaches what fan-out keeps by 16 calls, the first $JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS",
+    patch = "faults/login-with-a-nameless-create.patch",
+    services = [],
+    tags = ["resources:memory:1800"],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":natscallout_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_placement_of_an_unknown_kind",
+    size = "small",
+    timeout = "short",
+    filter = "TestNoLoginReachesFanoutButItsOwners",
+    library = "//packages/envoy/natslayout",
+    message = "the test cannot get the rights of the login fanout-watch/service, while the hold is released: ",
+    patch = "faults/placement-of-an-unknown-kind.patch",
+    services = [],
+    tags = ["resources:memory:1800"],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":natscallout_test",
+)
+
+# keep
+go_control_run_test(
+    name = "control_service_with_fanouts_owner",
+    size = "small",
+    timeout = "short",
+    filter = "TestNoLoginReachesFanoutButItsOwners",
+    library = ":natscallout",
+    message = "the login capture-read/capture-read, while the hold is released, reaches what fan-out keeps by 16 calls",
+    patch = "faults/service-with-fanouts-owner.patch",
+    services = [],
+    tags = ["resources:memory:1800"],
+    target_compatible_with = ["@platforms//os:linux"],
+    test = ":natscallout_test",
+)
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/cipher/natscallout/faults/"],
+    runs = [
+        ":control_login_with_a_nameless_create",
+        ":control_placement_of_an_unknown_kind",
+        ":control_service_with_fanouts_owner",
+    ],
 )

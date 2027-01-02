@@ -3,24 +3,31 @@
 package documents_test
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type unreadableRowCallers struct {
@@ -156,7 +163,6 @@ func requireUnreadableRowsAnswerAsMissing(t *testing.T, lane int) {
 				if caller.Names != "" {
 					sender.Pair(t, caller, write, "the body "+string(refused)+", which the body's decoder refuses", write.RefusedBody, row)
 				}
-				sender.CheckPair(t, caller, write, row)
 			}
 			sender.NotMissing(t, by.owner, write, rows[index].Private)
 			reader := by.fullMember
@@ -190,7 +196,6 @@ func requireUnreadableRowsAnswerAsMissing(t *testing.T, lane int) {
 			}
 			sender.Pair(t, by.fullMember, write, "a valid request", write.Body, rows[index].Private)
 			sender.Pair(t, by.fullMember, write, "the body "+string(refused)+", which the body's decoder refuses", write.RefusedBody, rows[index].Private)
-			sender.CheckPair(t, by.fullMember, write, rows[index].Private)
 		})
 	}
 }
@@ -295,7 +300,6 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 		t.Run(write.Route, func(t *testing.T) {
 			for _, caller := range []apitest.UnreadableRowCaller{browser, personalToken, namingPrivate} {
 				sender.Pair(t, caller, write, "a valid request", write.Body, storedRows[index])
-				sender.CheckPair(t, caller, write, storedRows[index])
 			}
 		})
 	}
@@ -334,12 +338,13 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 			recorded := reverseRows[index][0]
 			sender.Pair(t, recordingProject, write, "a valid request to a result whose check is public", write.Body, recorded)
 			sender.Pair(t, recordingProject, write, "a refused body to a result whose check is public", write.RefusedBody, recorded)
-			sender.CheckPair(t, recordingProject, write, recorded)
-			unretracted := sender.ScopeDenial(t, recordingProject, write, "the unretracted result "+recorded.Id, recorded.Id)
+			denial := func(what, id string) scopeDenial {
+				return scopeDenial{what: what, call: sender.Send(t, recordingProject, write, write.Body, id, "")}
+			}
+			unretracted := denial("the unretracted result "+recorded.Id, recorded.Id)
 			want := write.CodeName(apicode.ResultNotFound)
 			for at, caller := range []apitest.UnreadableRowCaller{browser, personalToken} {
 				row := reverseRows[index][at]
-				sender.CheckPair(t, caller, write, row)
 				hidden := sender.Pair(t, caller, write, "a valid request", write.Body, row)
 				if code, _ := apitest.UnreadableRowRefusal(hidden); hidden.Code != http.StatusNotFound || code != want {
 					t.Errorf("%s, of the result %s on a private issue against a public check: %d %s, want 404 %s",
@@ -347,14 +352,12 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 				}
 				sender.Taken(t, owner, write, row, status)
 				sender.Pair(t, caller, write, "a request to the result after its owner retracted it", write.Body, row)
-				sender.CheckPair(t, caller, write, row)
 			}
 			sender.Pair(t, recordingProject, write, "a valid request to the retracted result whose check is public", write.Body, recorded)
 			sender.Pair(t, recordingProject, write, "a refused body to the retracted result whose check is public", write.RefusedBody, recorded)
-			sender.CheckPair(t, recordingProject, write, recorded)
 			requireOneScopeDenial(t, recordingProject.Name+", "+write.Route, write, unretracted,
-				sender.ScopeDenial(t, recordingProject, write, "the retracted result "+recorded.Id, recorded.Id),
-				sender.ScopeDenial(t, recordingProject, write, "a full id no result holds", sender.Missing))
+				denial("the retracted result "+recorded.Id, recorded.Id),
+				denial("a full id no result holds", sender.Missing))
 		})
 	}
 	for index, write := range sharedWrites {
@@ -373,7 +376,6 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 		t.Run(write.Route, func(t *testing.T) {
 			for _, caller := range []apitest.UnreadableRowCaller{sharedAgent, by.serviceAgent} {
 				sender.Pair(t, caller, write, "a valid request", write.Body, sharedHiddenRows[index])
-				sender.CheckPair(t, caller, write, sharedHiddenRows[index])
 			}
 		})
 	}
@@ -402,7 +404,6 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 				if strings.Contains(hidden.Body.String(), apitest.BrokerTestPerson) {
 					t.Errorf("%s: the row %s's answer names its author %s: %s", caller.Name, noProjectRows[index].Id, apitest.BrokerTestPerson, strings.TrimSpace(hidden.Body.String()))
 				}
-				sender.CheckPair(t, caller, write, noProjectRows[index])
 			}
 		})
 	}
@@ -425,7 +426,6 @@ func TestAWriteToARowInAGivenStateThatItsCallerMayNotReadAnswersAsAnIDNoRowHolds
 						t.Errorf("%s: the row %s's answer names its party %s: %s", caller.Name, refusedPartyRows[index].Id, party, strings.TrimSpace(hidden.Body.String()))
 					}
 				}
-				sender.CheckPair(t, caller, write, refusedPartyRows[index])
 			}
 		})
 	}
@@ -477,6 +477,7 @@ func TestEachHandlerOfARouteThatHidesRowsAsksForTheRowWithNoGateBeforeIt(t *test
 	writes = append(writes, blankEdit,
 		seeds.As("PUT /api/v2/comments/{id}/state open", "of a comment that is open already", seeds.Comment("A remark that is open already.")),
 		seeds.As("PUT /api/v2/comments/{id}/state accepted", "of a suggestion accepted already", seeds.AcceptedSuggestion("echo")))
+	writes = append(writes, seeds.CheckInWrites()...)
 	rows := seeds.Seed(writes, private)
 	rig.MakePrivate(t)
 	by := newUnreadableRowCallers(t, rig, issuer)
@@ -511,6 +512,7 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 	place := seeds.Place(apitest.BrokerTestProject)
 	sent := seeds.RouteWrites()
 	sent = append(sent, seeds.As("PUT /api/v2/comments/{id}/state open", "of a comment that is open already", seeds.Comment("A remark opened again under a key.")))
+	sent = append(sent, seeds.CheckInWrites()...)
 	writes := map[string][]testserver.UnreadableRowWrite{}
 	for _, write := range sent {
 		name := write.Method + " " + write.Path
@@ -520,7 +522,7 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 	sender := &testserver.UnreadableRowSender{Rig: rig}
 	guarded := 0
 	for _, route := range api.ServerRoutesForTest(rig.Served) {
-		if route.HidesRow == nil || !core.KeyedMethodForTest(route) {
+		if route.HidesRow == nil || !usecases.KeyedMethodForTest(route) {
 			continue
 		}
 		guarded++
@@ -553,6 +555,78 @@ func TestAKeyedSuccessOfEveryRouteThatHidesRowsIsKeptAsMadeAfterItsReadCheck(t *
 	}
 	if guarded == 0 {
 		t.Fatal("the route table holds no keyed route that hides rows")
+	}
+}
+
+// keyClaimGate holds the first claim of a request key, once armed, until release closes.
+type keyClaimGate struct {
+	armed            atomic.Bool
+	started, release chan struct{}
+}
+
+func (g *keyClaimGate) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.Contains(data.SQL, "insert into request_keys") && g.armed.CompareAndSwap(true, false) {
+		g.started <- struct{}{}
+		select {
+		case <-g.release:
+		case <-ctx.Done():
+		}
+	}
+	return ctx
+}
+
+func (*keyClaimGate) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+// TestAKeyedRepeatWhoseCallerLosesTheRowAfterItsGatesAnswersAsAnIDNoRowHolds: the gates before the
+// handler read the caller's access before a repeat claims its key, so the repeat reads that access
+// again before it shows the kept answer. A comment's author repeats its change while it reads the
+// project and gets the kept answer; it repeats it again while the project turns private between the
+// gates and the key's claim, and gets the status and code of an id that no row holds.
+func TestAKeyedRepeatWhoseCallerLosesTheRowAfterItsGatesAnswersAsAnIDNoRowHolds(t *testing.T) {
+	t.Parallel()
+	gate := &keyClaimGate{started: make(chan struct{}, 1), release: make(chan struct{})}
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: apitest.LiveSessionListener(t).URL, Tracer: gate})
+	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	issue := rig.Issue(t, apitest.PrivateTestProject, "A remark changed under a key", nil)
+	created := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, "/api/v1/issues/"+issue+"/comments",
+		map[string]any{"body": "A remark its author changes under a key."}, "", ""), apitest.UnlistedPerson))
+	apitest.RequireTaken(t, "the unlisted person's comment", created, http.StatusCreated)
+	comment := apitest.DecodeBody[model.Comment](t, created).ID
+	changeOf := func(id, key string) *httptest.ResponseRecorder {
+		request := apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPatch, "/api/v2/comments/"+id,
+			map[string]any{"body": "The remark, changed under a key."}, "", ""), apitest.UnlistedPerson)
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		return rig.Serve(request)
+	}
+	change := func(key string) *httptest.ResponseRecorder { return changeOf(comment, key) }
+
+	const key = "change-the-remark"
+	first := change(key)
+	apitest.RequireTaken(t, "the author's change", first, http.StatusOK)
+	if kept := change(key); kept.Code != http.StatusOK || kept.Header().Get(contracts.IdempotencyReplayedHeader) == "" ||
+		!apitest.SameJSON(t, kept.Body.Bytes(), first.Body.Bytes()) {
+		t.Fatalf("the author's repeat while it reads the project answers %d %s, want the kept %s", kept.Code, kept.Body, first.Body)
+	}
+
+	release := sync.OnceFunc(func() { close(gate.release) })
+	defer release()
+	gate.armed.Store(true)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() { answered <- change(key) }()
+	testwait.Receive(t, "the repeat at its key's claim", gate.started)
+	rig.MakePrivate(t)
+	release()
+	repeat := testwait.Receive(t, "the repeat after the project turned private", answered)
+	if fresh := change(uuid.NewString()); fresh.Code != http.StatusNotFound {
+		t.Fatalf("a fresh change after the project turned private answers %d %s, want 404", fresh.Code, fresh.Body)
+	}
+	absent := changeOf(uuid.NewString(), uuid.NewString())
+	got, _ := apitest.UnreadableRowRefusal(repeat)
+	if want, _ := apitest.UnreadableRowRefusal(absent); repeat.Code != absent.Code || got != want {
+		t.Fatalf("the repeat answers %d %s, want the status and code of an id no row holds, %d %s", repeat.Code, repeat.Body, absent.Code, absent.Body)
+	}
+	if strings.Contains(repeat.Body.String(), "remark") {
+		t.Errorf("the refused repeat shows the comment: %s", repeat.Body)
 	}
 }
 
@@ -638,23 +712,22 @@ func TestV2ReadChecksKeepUUIDAdmissionBeforeHandlerRules(t *testing.T) {
 	}
 }
 
-func requireOneScopeDenial(t *testing.T, who string, write testserver.UnreadableRowWrite, denials ...apitest.UnreadableRowDenial) {
+type scopeDenial struct {
+	what string
+	call *httptest.ResponseRecorder
+}
+
+func requireOneScopeDenial(t *testing.T, who string, write testserver.UnreadableRowWrite, denials ...scopeDenial) {
 	t.Helper()
 	want := write.CodeName(apicode.ProjectScope)
-	_, first := apitest.UnreadableRowRefusal(denials[0].Call)
+	_, first := apitest.UnreadableRowRefusal(denials[0].call)
 	for _, denial := range denials {
-		code, message := apitest.UnreadableRowRefusal(denial.Call)
-		if denial.Call.Code != http.StatusForbidden || code != want {
-			t.Errorf("%s, of %s: the call answered %d %s, want 403 %s", who, denial.What, denial.Call.Code, strings.TrimSpace(denial.Call.Body.String()), want)
+		code, message := apitest.UnreadableRowRefusal(denial.call)
+		if denial.call.Code != http.StatusForbidden || code != want {
+			t.Errorf("%s, of %s: the call answered %d %s, want 403 %s", who, denial.what, denial.call.Code, strings.TrimSpace(denial.call.Body.String()), want)
 		}
 		if message != first {
-			t.Errorf("%s: the call of %s says %q, and the call of %s %q, want one message", who, denial.What, message, denials[0].What, first)
-		}
-		if denial.Step == nil {
-			continue
-		}
-		if step := *denial.Step; step.Method != write.Method || step.Route != write.Path || step.Verdict != "denied" || step.Code != want || step.Message != message {
-			t.Errorf("%s, of %s: the capability route answered %+v, want %s %s denied %s with its call's message %q", who, denial.What, step, write.Method, write.Path, want, message)
+			t.Errorf("%s: the call of %s says %q, and the call of %s %q, want one message", who, denial.what, message, denials[0].what, first)
 		}
 	}
 }

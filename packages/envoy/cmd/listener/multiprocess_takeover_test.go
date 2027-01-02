@@ -293,10 +293,10 @@ const mpSuccessorStall = 8 * time.Second
 // receipt wait and its lease's validity both run out, so its relays reach their pause or hand
 // their frames back as its term ends, while frames it sent around the stop still wait for their
 // answers. Every message still reaches its session, in the order it was published, within the
-// take-over bound and the stall: once, or twice where its relay logged the pause or the hand-back
-// that sent it again, under its own event id, and every event id a session took is a message's
-// (requireKnown). It catches a pod that sends a message a third time, a second copy to a session
-// whose relay logged no resend, and a copy under an event id no message carried.
+// take-over bound and the stall: once, or twice where its relay logged the pause, the hand-back or
+// the lost link that sent it again, under its own event id, and every event id a session took is a
+// message's (requireKnown). It catches a pod that sends a message a third time, a second copy to a
+// session whose relay logged no resend, and a copy under an event id no message carried.
 //
 // Its allowance for a second copy is the session's, not the copy's (notOnceUnlessResent): once
 // the session's relay logged a pause or a hand-back, a second copy of any message of that session
@@ -388,12 +388,15 @@ func mpSIGKILLHandsOver(t *testing.T, stall time.Duration) {
 }
 
 // A take-over under a steady flow to four sessions: the active pod is SIGKILLed just after a
-// renewal of the lease, so the standby's term starts a whole lease after the kill, and the flow
-// runs on through the kill. Every message reaches its session within the take-over bound of 15 s
-// of its publish, exactly once over a quiet window after the last, and in the order it was
-// published, and none is lost. The standby dials through a proxy that passes every request, as in
-// the row that loses one (TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s), so
-// the two differ only in that lost answer.
+// renewal of the lease, so the standby's term starts a whole lease after the kill. The flow pauses
+// until each session's consumer holds the acknowledgement of every message published so far and
+// the killed pod is gone, and then runs on: a message that a killed pod sent and did not settle
+// comes again, which TestTwoPodsRepeatAtMostOnceWhatAKilledPodDelivered covers. Every message
+// reaches its session within the take-over bound of 15 s of its publish, exactly once over a quiet
+// window after the last, and in the order it was published, and none is lost. The standby dials
+// through a proxy that passes every request, as in the row that loses one
+// (TestTwoPodsATakeoverWhoseFirstDurableReadIsLostDeliversWithin15s), so the two differ only in
+// that lost answer.
 func TestTwoPodsATakeoverUnderASteadyFlowDeliversWithin15s(t *testing.T) {
 	// Not parallel: every message must reach its session within mpHardBound (15 s) of its publish.
 	mpTakeoverUnderAFlow(t, false)
@@ -443,14 +446,19 @@ func mpTakeoverUnderAFlow(t *testing.T, loseFirstRead bool) {
 		}
 		return reads
 	}
-	mpAwaitAfterRenewal(t, publisher, 0)
 	var lost *testnats.Withheld
-	if loseFirstRead {
-		lost = link.Withhold(read, "")
-		t.Cleanup(lost.Release)
-	}
-	standing := len(readsOf(time.Time{}))
-	killed := a.kill(t)
+	var standing int
+	var killed time.Time
+	publisher.betweenMessages(t, serving, func() {
+		mpAwaitAfterRenewal(t, publisher, 0)
+		if loseFirstRead {
+			lost = link.Withhold(read, "")
+			t.Cleanup(lost.Release)
+		}
+		standing = len(readsOf(time.Time{}))
+		killed = a.kill(t)
+		a.WaitExit(t, "SIGKILL")
+	})
 	if lost != nil {
 		select {
 		case <-lost.Held():
@@ -502,8 +510,10 @@ func TestTwoPodsAMessageStoredWhileNoRelayRunsReachesItsSessionWithin10s(t *test
 	warm := publisher.mustPublish(t, sessionID)
 	serving.awaitAll(t, []mpMessage{warm}, 20*time.Second)
 
-	a.kill(t)
-	a.WaitExit(t, "SIGKILL")
+	publisher.betweenMessages(t, serving, func() {
+		a.kill(t)
+		a.WaitExit(t, "SIGKILL")
+	})
 	if b.active() {
 		t.Fatalf("%s had taken the lease over before the publish, so no message of this row is stored without a relay", b.instance)
 	}
@@ -944,7 +954,7 @@ func TestTwoPodsLogTheirOwnInstance(t *testing.T) {
 		if records == 0 {
 			t.Fatalf("%s logged no JSON record", pod.instance)
 		}
-		textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="envoy-listener ` + regexp.QuoteMeta(pod.instance) + `"`)
+		textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="` + regexp.QuoteMeta(mpReceiveConnection(pod.instance)) + `"`)
 		if !textLine.MatchString(pod.Output.String()) {
 			t.Fatalf("%s's bus disconnect line is not date, time, message naming the client envoy-listener %s", pod.instance, pod.instance)
 		}

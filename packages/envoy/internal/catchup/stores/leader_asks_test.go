@@ -12,8 +12,15 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+const (
+	stateQuestions = "$JS.API.STREAM.INFO." + recordsStream
+	readQuestions  = "$JS.API.STREAM.MSG.GET." + recordsStream
+	counted        = "counted"
 )
 
 type besideTheLeader interface {
@@ -42,15 +49,19 @@ func playStream(t *testing.T) *playedStream {
 		how             *testnats.Answering
 		leaders, others string
 	}{
-		"$JS.API.STREAM.INFO." + recordsStream:    {&p.states, recordInfo, leader + `"cluster":{"name":"hub","replicas":[{"name":"n2"}]}}`},
-		"$JS.API.STREAM.MSG.GET." + recordsStream: {&p.reads, storedRecord(t, `{"v":1}`, 7), testnats.Unavailable},
+		stateQuestions: {&p.states, recordInfo, leader + `"cluster":{"name":"hub","replicas":[{"name":"n2"}]}}`},
+		readQuestions:  {&p.reads, storedRecord(t, `{"v":1}`, 7), testnats.Unavailable},
 	} {
 		_, err := conn.Subscribe(subject, func(msg *nats.Msg) {
+			if string(msg.Data) == counted {
+				_ = msg.Respond(nil)
+				return
+			}
 			answer := answers.leaders
 			if p.takes(answers.how, msg.Subject+string(msg.Data)) {
 				answer = answers.others
 			}
-			_ = msg.Respond([]byte(answer))
+			_ = msg.Respond(bustest.NamedInfo(subject, []byte(answer)))
 		})
 		require.NoError(t, err)
 	}
@@ -77,7 +88,12 @@ func (p *playedStream) Answers(states, reads testnats.Answering) {
 	p.states, p.reads, p.askedFor, p.questions = states, reads, map[string]int{}, 0
 }
 
-func (p *playedStream) asked() int64 {
+func (p *playedStream) asked(t *testing.T, conn *nats.Conn) int64 {
+	t.Helper()
+	for _, subject := range []string{stateQuestions, readQuestions} {
+		_, err := conn.Request(subject, []byte(counted), 5*time.Second)
+		require.NoError(t, err)
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	asked := p.questions
@@ -95,14 +111,14 @@ func dial(t *testing.T, member besideTheLeader) *nats.Conn {
 
 func newCall(t *testing.T, conn *nats.Conn, places *Places, kind Kind) *Store {
 	t.Helper()
-	store, err := New(conn, places, kind, new(bus.LeaderAsks))
+	store, err := New(oneSet(conn), places, kind, new(bus.LeaderAsks))
 	require.NoError(t, err)
 	return store
 }
 
 func TestAStoreWithoutTheLeaderAsksOfItsCallIsRefused(t *testing.T) {
 	t.Parallel()
-	_, err := New(dial(t, playStream(t)), NewPlaces(), List, nil)
+	_, err := New(oneSet(dial(t, playStream(t))), NewPlaces(), SignIn, nil)
 	require.ErrorContains(t, err, "LeaderAsks")
 }
 
@@ -123,7 +139,7 @@ func requireReadsBesideTheMember(t *testing.T, member besideTheLeader) {
 			places := NewPlaces()
 			for n := range 20 {
 				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-				record, err := newCall(t, conn, places, List).ReadRecord(ctx, "session.ses_a")
+				record, err := newCall(t, conn, places, SignIn).ReadRecord(ctx, "session.ses_a")
 				cancel()
 				require.NoError(t, err, "read %d", n+1)
 				require.NotZero(t, record.Value.Seq)
@@ -143,14 +159,14 @@ func TestTheLaterReadsOfACallTakeTheFirstAnswer(t *testing.T) {
 	conn, places := dial(t, member), NewPlaces()
 	member.Answers(testnats.AnswersNever, testnats.AnswersAlone)
 	for _, call := range []string{"the first call", "the next call"} {
-		store := newCall(t, conn, places, List)
+		store := newCall(t, conn, places, SignIn)
 		for n := range 3 {
 			_, err := bus.ReadExactValue(testnats.Context(t), store.api, recordsStream, 7)
 			require.ErrorIs(t, err, bus.ErrNoLeaderAnswered)
 			if n == 0 {
-				require.Greater(t, member.asked(), int64(1), call)
+				require.Greater(t, member.asked(t, conn), int64(1), call)
 			} else {
-				require.Equal(t, int64(1), member.asked(), "read %d of %s", n+1, call)
+				require.Equal(t, int64(1), member.asked(t, conn), "read %d of %s", n+1, call)
 			}
 		}
 	}
@@ -165,20 +181,20 @@ func TestAStreamRemembersThatNoLeaderAnswersForItsState(t *testing.T) {
 		return err
 	}
 	index := func() error {
-		_, _, err := bus.ListSubjectsInfo(testnats.Context(t), newCall(t, conn, places, List).api, recordsStream, recordsSubject+">")
+		_, _, err := bus.ListSubjectsInfo(testnats.Context(t), newCall(t, conn, places, SignIn).api, recordsStream, recordsSubject+">")
 		return err
 	}
 	for round := range 2 {
 		member.Answers(testnats.AnswersAlone, testnats.AnswersNever)
 		require.ErrorIs(t, state(), bus.ErrNoLeaderAnswered)
-		require.Greater(t, member.asked(), int64(1), "round %d: a stream whose leader answered last asks again", round+1)
+		require.Greater(t, member.asked(t, conn), int64(1), "round %d: a stream whose leader answered last asks again", round+1)
 		for name, ask := range map[string]func() error{"the state": state, "an index": index} {
 			require.ErrorIs(t, ask(), bus.ErrNoLeaderAnswered)
-			require.Equal(t, int64(1), member.asked(), "round %d: %s for another call", round+1, name)
+			require.Equal(t, int64(1), member.asked(t, conn), "round %d: %s for another call", round+1, name)
 		}
 		member.Answers(testnats.AnswersNever, testnats.AnswersNever)
 		require.NoError(t, index())
-		require.Equal(t, int64(1), member.asked())
+		require.Equal(t, int64(1), member.asked(t, conn))
 	}
 }
 
@@ -190,17 +206,17 @@ func TestAQuestionLeavesItsStreamsPlaceFreeWhileItPauses(t *testing.T) {
 	member.Answers(testnats.AnswersAlone, testnats.AnswersNever)
 	ended := make(chan error, 1)
 	go func() {
-		_, err := newCall(t, conn, places, List).afterInfo(testnats.Context(t), recordsStream)
+		_, err := newCall(t, conn, places, SignIn).afterInfo(testnats.Context(t), recordsStream)
 		ended <- err
 	}()
 	testwait.Receive(t, "the second asking of the state", member.second)
 	places.snapshotMu.Lock()
-	place := places.snapshotsFor(recordsStream).requests
+	place := places.snapshotsFor(recordsStream).kinds[SignIn].requests
 	places.snapshotMu.Unlock()
 	began := time.Now()
 	place <- struct{}{}
 	require.Less(t, time.Since(began), 500*time.Millisecond, "the question held its stream's place until its second was over")
-	require.Len(t, places.kinds[List], 1, "the question gave back the place of its kind")
+	require.Len(t, places.kinds[SignIn], 1, "the question gave back the place of its kind")
 	<-place
 	require.ErrorIs(t, testwait.Receive(t, "the state", ended), bus.ErrNoLeaderAnswered)
 }

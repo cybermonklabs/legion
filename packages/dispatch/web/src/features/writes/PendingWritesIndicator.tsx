@@ -9,7 +9,14 @@ import {
   useRef,
 } from "react";
 
-import { ApiError, apiErrorMessage, NETWORK_ERROR_MESSAGE } from "../../api/client";
+import {
+  ApiError,
+  alwaysUnderKey,
+  apiErrorMessage,
+  isPreconditionFailed,
+  NETWORK_ERROR_MESSAGE,
+  type WriteRequest,
+} from "../../api/client";
 import { ARM_ON_PRESS, causedByReader, inSightNow, outOfSight } from "../../components/focus-place";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import {
@@ -27,13 +34,15 @@ import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
 import { useItemPress, useNotedPresses } from "../inbox/second-press";
 import { focusOnDocument } from "../shell/roving";
-import { conflictWords, isConflict } from "./conflicts";
+import { conflictWords } from "./conflicts";
 import { discardWrite } from "./discard-write";
 import {
   endedWithoutVerdict,
+  NothingSentError,
   notConfirmedRowAnswer,
   notConfirmedRowNote,
   notSentRowNote,
+  retryCanHelp,
   SendInterruptedError,
 } from "./keyed-write";
 import { StopTrying } from "./StopTrying";
@@ -62,20 +71,30 @@ function checkFailure(refusal: Error): string {
     : KEPT_EDIT_WORDS.stopped;
 }
 
-function refusedLine(row: Write, refusal: Error): string {
-  if (refusal instanceof SendInterruptedError) return notSentRowNote(row, refusal);
-  const why = refusalNote(row) ?? apiErrorMessage(refusal, NETWORK_ERROR_MESSAGE);
+const REPLACED_SINCE =
+  "the version it replaces is no longer the current one. Read what is there now, then make this change again.";
+
+function refusedLine(row: Write, refusal: Error, request: WriteRequest | undefined): string {
+  const change = request !== undefined && !alwaysUnderKey(request.method);
+  const repeatActsAgain = request?.repeatActsAgain;
+  const words = retryWords(row);
+  if (refusal instanceof SendInterruptedError) {
+    return notSentRowNote({ ...row, change, repeatActsAgain, words }, refusal);
+  }
+  const unanswered = refusal instanceof NothingSentError ? refusal.message : NETWORK_ERROR_MESSAGE;
+  const answer = apiErrorMessage(refusal, unanswered);
   const conflict = conflictWords(refusal);
   if (conflict !== undefined) {
     return endedWithoutVerdict(refusal)
-      ? notConfirmedRowAnswer({ ...row, lastAnswer: why })
+      ? notConfirmedRowAnswer({ ...row, lastAnswer: refusalNote(row) ?? answer })
       : `${conflict}: ${row.label}`;
   }
   if (endedWithoutVerdict(refusal)) {
-    const words = retryWords(row);
-    const lastAnswer = refusal instanceof ApiError && words === undefined ? why : undefined;
-    return notConfirmedRowNote({ ...row, lastAnswer, words }, refusal);
+    const saysWhy = words === undefined || !retryCanHelp(refusal);
+    const lastAnswer = refusal instanceof ApiError && saysWhy ? answer : undefined;
+    return notConfirmedRowNote({ ...row, change, lastAnswer, repeatActsAgain, words }, refusal);
   }
+  const why = isPreconditionFailed(refusal) ? REPLACED_SINCE : (refusalNote(row) ?? answer);
   return `Not saved: ${row.label} — ${why}`;
 }
 
@@ -243,12 +262,12 @@ function PendingRow({ row, writes }: { row: Write; writes: Writes }): ReactNode 
               ? notHeld
                 ? KEPT_EDIT_WORDS.notHeldInPending
                 : checkFailure(row.refusal)
-              : refusedLine(row, row.refusal)}
+              : refusedLine(row, row.refusal, writes.requestOf(row.id))}
           </span>
           {draft === undefined ? null : <DraftToCopy text={draft} />}
-          {!isConflict(row.refusal) && !notHeld ? (
+          {!notHeld && retryCanHelp(row.refusal) ? (
             <Button
-              onClick={() => press.press(() => writes.retry(row.id))}
+              onClick={() => press.press("retry", () => writes.retry(row.id))}
               variant="secondary-compact"
             >
               {checking === undefined ? "Retry" : KEPT_EDIT_WORDS.checkAgain}
@@ -332,7 +351,7 @@ export function PendingWritesIndicator(): ReactNode {
   return (
     <section
       aria-label="Pending changes"
-      className={`w-full max-w-md rounded-xl border px-3 py-2 text-xs shadow-lg ${surfaceBg} ${
+      className={`w-full max-w-md rounded-lg border px-3 py-2 text-xs shadow-lg ${surfaceBg} ${
         actionable ? calloutWarningBorder : borderDefault
       }`}
       data-testid="pending-writes"

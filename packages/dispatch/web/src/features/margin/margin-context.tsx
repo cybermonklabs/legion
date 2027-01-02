@@ -12,22 +12,32 @@ import {
 import { isAnchorMissing } from "../../api/client";
 import { causedByReader, firstFocusableIn, focusLost } from "../../components/focus-place";
 import { useFocusGrant } from "../../components/reader-acts";
-import type { AnchorRefusal, ComposerAnchor, ComposerKind } from "../conversation/composer-model";
+import {
+  type AnchorRefusal,
+  type ComposerAnchor,
+  type ComposerKind,
+  editorPlacement,
+  markAnchor,
+} from "../conversation/composer-model";
 import { composerNameOf } from "../conversation/composer-names";
-import type { HeldSend, HeldSends } from "../conversation/held-sends";
-import { heldSends } from "../conversation/held-sends";
+import {
+  type HeldSend,
+  type HeldSends,
+  heldSends,
+  useHeldSendsUnder,
+} from "../conversation/held-sends";
 import { awayDraftOf, type UnsentDrafts, unsentDraftsOf } from "../conversation/unsent-drafts";
 import type {
   RecordMarkPlacement,
   RemarkOutcome,
   RemarkRefusal,
-  RetypedMark,
   RetypeOutcome,
   RetypeRefusal,
 } from "../doc/editor";
 import { detailsDialogOpeningFocus } from "../issue-page/reader-acts";
+import { quoteInto } from "../threads/quote-reply";
 import { SendStoppedError } from "../writes/keyed-write";
-import type { MarkPlacement } from "./useMarginItems";
+import type { MarkPlacement, Thread, ThreadComment } from "./useMarginItems";
 
 export interface DocumentBridge {
   artifactId: string;
@@ -39,7 +49,7 @@ export interface DocumentBridge {
     markId: string,
     kind: ComposerKind,
     quote: string,
-    placement: RecordMarkPlacement | undefined
+    placement: RecordMarkPlacement | "apart" | undefined
   ): RemarkOutcome;
   retypeMark(markId: string, kind: ComposerKind): RetypeOutcome;
   setActiveBlocks(blockIds: readonly string[]): void;
@@ -50,15 +60,6 @@ export interface DocumentBridge {
 export interface ComposerBridge {
   keepDraft(): void;
   mutationKey: MutationKey;
-}
-
-function anchorAt(anchor: ComposerAnchor, mark: RetypedMark): ComposerAnchor {
-  return {
-    artifact: anchor.artifact,
-    mark_id: mark.markId,
-    placement: mark.placement ?? undefined,
-    quote: mark.quote,
-  };
 }
 
 const KIND_SWITCH_REFUSALS: Record<RetypeRefusal["refused"], string> = {
@@ -101,10 +102,18 @@ const QUOTE_KIND_SWITCH_REFUSAL =
 interface MarkComposeRequest {
   anchor: ComposerAnchor;
   kind: ComposerKind;
+  quoteBlocks?: readonly string[];
+}
+
+interface DocumentComposeRequest {
+  artifact: string;
+  anchor?: ComposerAnchor;
+  kind: ComposerKind;
+  quoteBlocks?: readonly string[];
 }
 
 export interface DocumentCompose {
-  readonly open: MarkComposeRequest | undefined;
+  readonly open: DocumentComposeRequest | undefined;
   readonly seq: number;
 }
 
@@ -131,7 +140,25 @@ export function marginReplySendKey(key: string): MutationKey {
   return [...MARGIN_REPLY_SEND_KEY, key];
 }
 
-interface OpenCompose extends MarkComposeRequest {
+export function useMarginHeldReplyIds(): ReadonlySet<string> {
+  const held = useHeldSendsUnder(MARGIN_REPLY_SEND_KEY);
+  return useMemo(
+    () =>
+      new Set(
+        held.flatMap(({ request }) => (request.replyTo === null ? [] : [request.replyTo.id]))
+      ),
+    [held]
+  );
+}
+
+export function heldMarginReply(
+  thread: Thread,
+  held: ReadonlySet<string>
+): ThreadComment | undefined {
+  return held.has(thread.key) ? thread.root.comment : thread.replies.find(({ id }) => held.has(id));
+}
+
+interface OpenCompose extends DocumentComposeRequest {
   reject(reason: Error): void;
   resolve(): void;
 }
@@ -146,6 +173,11 @@ interface MarginContextValue {
   blockPlacements: ReadonlyMap<string, MarkPlacement>;
   cancelCompose(artifact: string, seq: number): void;
   clearBlockFilter(): void;
+  composeForDocument(
+    artifact: string,
+    quoteBlocks: readonly string[],
+    source?: { snapshot: string; quote: string }
+  ): Promise<void>;
   composeForMark(request: MarkComposeRequest): Promise<void>;
   composes: ReadonlyMap<string, DocumentCompose>;
   documentBridge: DocumentBridge | undefined;
@@ -181,6 +213,7 @@ const MarginContext = createContext<MarginContextValue>({
   blockPlacements: new Map(),
   cancelCompose: unavailableMargin,
   clearBlockFilter: unavailableMargin,
+  composeForDocument: unavailableMargin,
   composeForMark: unavailableMargin,
   composes: new Map(),
   documentBridge: undefined,
@@ -357,14 +390,17 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
           setAnchorRefusal({ markId, text: DOCUMENT_CLOSED_REFUSAL(kind) });
           return;
         }
-        const outcome = bridge.remarkMark(markId, kind, anchor.quote, anchor.placement);
+        const outcome = bridge.remarkMark(markId, kind, anchor.quote, editorPlacement(anchor));
         if ("refused" in outcome) {
           setAnchorRefusal({ markId, text: REANCHOR_REFUSALS[outcome.refused](kind) });
           return;
         }
         remarked.current.add(outcome.markId);
         setAnchorRefusal({ markId: outcome.markId, text: REANCHOR_IN_PROGRESS(kind) });
-        store.readdress(held.mutationKey, { ...request, anchor: anchorAt(anchor, outcome) });
+        store.readdress(held.mutationKey, {
+          ...request,
+          anchor: markAnchor(anchor.artifact, outcome),
+        });
         await bridge.whenSent(REANCHOR_SEND_WAIT_MS);
         composers.current.get(composerNameOf(held.mutationKey))?.keepDraft();
         store.retry(held.mutationKey);
@@ -415,10 +451,11 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
     };
   }, [publishCompose, reanchor, removeMarkOf, store]);
 
-  const composeForMark = useCallback(
-    (request: MarkComposeRequest): Promise<void> =>
+  const compose = useCallback(
+    (request: DocumentComposeRequest): Promise<void> =>
       new Promise<void>((resolve, reject) => {
-        const { artifact, mark_id: markId } = request.anchor;
+        const { artifact } = request;
+        const markId = request.anchor?.mark_id;
         const sendKey = marginComposeSendKey(artifact);
         const held = store.get(sendKey);
         if (held !== undefined && held.status !== "refused") {
@@ -438,23 +475,60 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
           );
         }
         const open = heldComposes.current.get(artifact)?.open;
+        if (
+          open !== undefined &&
+          open.anchor === undefined &&
+          request.anchor === undefined &&
+          request.quoteBlocks !== undefined
+        ) {
+          setBlockFilterId(undefined);
+          quoteInto(sendKey, request.quoteBlocks);
+          show(artifact, false, "reader");
+          resolve();
+          return;
+        }
         if (open !== undefined) {
-          const openMarkId = open.anchor.mark_id;
+          const openMarkId = open.anchor?.mark_id;
           if (openMarkId !== undefined) removeMarkOf(artifact, openMarkId);
           open.reject(new Error("replaced by a newer composer"));
         }
         sequence.current += 1;
         publishCompose(artifact, { open: { ...request, reject, resolve }, seq: sequence.current });
+        if (request.quoteBlocks !== undefined) {
+          setBlockFilterId(undefined);
+          quoteInto(sendKey, request.quoteBlocks);
+        }
         show(artifact, false, "reader");
       }),
     [publishCompose, removeMarkOf, show, store, unsent]
+  );
+  const composeForMark = useCallback(
+    (request: MarkComposeRequest) => compose({ ...request, artifact: request.anchor.artifact }),
+    [compose]
+  );
+  const composeForDocument = useCallback(
+    (
+      artifact: string,
+      quoteBlocks: readonly string[],
+      source?: { snapshot: string; quote: string }
+    ) =>
+      compose({
+        artifact,
+        anchor:
+          source === undefined
+            ? undefined
+            : { artifact, quote: source.quote, source_snapshot: source.snapshot },
+        kind: "comment",
+        quoteBlocks,
+      }),
+    [compose]
   );
   const cancelCompose = useCallback(
     (artifact: string, seq: number) => {
       const compose = heldComposes.current.get(artifact);
       const open = compose?.open;
       if (open === undefined || compose?.seq !== seq) return;
-      const markId = open.anchor.mark_id;
+      const markId = open.anchor?.mark_id;
       if (markId !== undefined) removeMarkOf(artifact, markId);
       publishCompose(artifact, { open: undefined, seq });
       open.reject(new Error("composer closed"));
@@ -479,7 +553,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       if ("refused" in outcome) {
         return KIND_SWITCH_REFUSALS[outcome.refused];
       }
-      const retyped = anchorAt(anchor, outcome);
+      const retyped = markAnchor(anchor.artifact, outcome);
       if (compose?.open !== undefined) {
         publishCompose(artifact, {
           open: { ...compose.open, anchor: retyped, kind },
@@ -567,6 +641,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       blockPlacements,
       cancelCompose,
       clearBlockFilter,
+      composeForDocument,
       composeForMark,
       composeFocus,
       composes,
@@ -597,6 +672,7 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
       blockPlacements,
       cancelCompose,
       clearBlockFilter,
+      composeForDocument,
       composeFocus,
       composeForMark,
       composes,

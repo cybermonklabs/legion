@@ -29,6 +29,9 @@
     "coverage_unread": {
       "type": "boolean"
     },
+    "index_owed": {
+      "$ref": "#/components/schemas/IndexOwed"
+    },
     "version": {
       "type": "integer"
     },

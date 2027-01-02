@@ -22,8 +22,13 @@ import (
 // with the first taken line of its item whose read_at is after the write's committed_at, and where
 // there is none, once search_items_queue holds no row of the item, with the last whose committed_at
 // is. That line's committed_at less the write's is how long the keyword index took to answer it, or
-// longer: never less. An edit that commits after a batch read its item is not in that batch's row,
-// though the batch commits after it, so it pairs with a later batch.
+// longer. An edit that commits after a batch read its item is not in that batch's row, though the
+// batch commits after it, so it pairs with a later batch. The rule assumes that each line reaches the
+// log, but a full log queue drops lines: envoy_dispatch_diagnostic_lines_total{outcome="dropped"}
+// counts them, and the WARN "dispatch: a full queue dropped log writes" reports them. A write whose
+// committed line was dropped has no answer. A write whose taken line was dropped pairs with another
+// batch of its item, so its lag can read shorter or longer than it is, or it has no answer when there
+// is no other batch.
 const (
 	SearchWriteCommittedLine = "dispatch: committed a searchable write"
 	SearchWriteTakenLine     = "dispatch: the keyword index took a write"

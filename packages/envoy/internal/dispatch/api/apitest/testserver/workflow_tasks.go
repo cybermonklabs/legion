@@ -14,7 +14,9 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -28,8 +30,14 @@ type TaskWorkflowRig struct {
 
 func NewTaskWorkflowRig(t *testing.T) TaskWorkflowRig {
 	t.Helper()
-	tour := NewRouteTour(t)
-	issue := tour.Issue(t)
+	var tour *RouteTour
+	var issue apitest.TourIssue
+	if fixture := taskWorkflowTemplate; fixture != nil && !t.Failed() && pmdoc.ServedSchema() == fixture.schema {
+		tour, issue = fixture.open(t)
+	} else {
+		tour = NewRouteTour(t)
+		issue = tour.Issue(t)
+	}
 	return TaskWorkflowRig{RouteTour: tour, Issue: issue, Daemon: OutageByItsDaemon(t, tour, core.LegionProjectOfForTest(issue.Key), nil).As}
 }
 
@@ -90,7 +98,7 @@ func (rig TaskWorkflowRig) HeldWorkflow(t *testing.T, contract *TourContract) wo
 		rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK)
 	contract.Hold(t, rig.RequireMounted(t, http.MethodGet, "/issues/{key}/workflow"), response)
 	workflow := *apitest.DecodeBody[legion.IssueWorkflowReadForTest](t, response).TaskWorkflow
-	workflow.Attempts = apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, response).Attempts
+	workflow.Attempts = apitest.DecodeBody[legionkit.IssueWorkflowSnapshotForTest](t, response).Attempts
 	return workflow
 }
 

@@ -12,14 +12,15 @@ import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, NetworkError, REQUEST_DEADLINE_MS } from "../../api/client";
+import { type CredentialRequests, useCredentialRequests } from "../../api/credential-pending";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
+import { writesOf } from "../writes/write-store";
 import { runningAgent } from "./agent-fixture";
 import { CredentialRequestsSection } from "./CredentialRequestsSection";
-import { type CredentialRequests, useCredentialRequests } from "./pending";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -410,7 +411,7 @@ test("a refused dismissal shows the broker's message and reads the list again", 
 
 test("a dismissal the reader stopped says it may have been made, not that it failed", async () => {
   const dismiss = spyOn(api, "dismissCredentialRequest").mockRejectedValue(
-    new NetworkError("/api/v1/credentials/requests/req-9/dismiss", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/credential-requests/req-9/state", new TypeError("Failed to fetch"))
   );
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   jest.useFakeTimers();
@@ -420,6 +421,7 @@ test("a dismissal the reader stopped says it may have been made, not that it fai
     await user.click(
       screen.getByRole("button", { name: "Dismiss expired secret request DEEL_API_KEY" })
     );
+    expect(writesOf(client).rows()).toMatchObject([{ keyed: true, status: "sending" }]);
     await stopTheLateWrite(client);
     const row = screen.getByText("DEEL_API_KEY").closest("li") as HTMLElement;
     expect(

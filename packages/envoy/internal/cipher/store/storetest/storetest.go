@@ -314,6 +314,33 @@ func AwaitLockWaiters(t *testing.T, q Querier, holder pgx.Tx, n int) []uint32 {
 	return pids
 }
 
+// InTurn locks rows with the statement hold, starts first, and once first waits for a row, starts second.
+// Once second waits too, or has ended, it lets the rows go. It answers what first and second returned.
+func InTurn(t *testing.T, pool *pgxpool.Pool, first, second func() error, hold string, args ...any) (error, error) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	held, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held.Rollback(ctx)
+	if tag, err := held.Exec(ctx, hold, args...); err != nil || tag.RowsAffected() == 0 {
+		t.Fatalf("hold %q: %d rows, %v; want at least one", hold, tag.RowsAffected(), err)
+	}
+	firstEnded, secondEnded := make(chan error, 1), make(chan error, 1)
+	go func() { firstEnded <- first() }()
+	AwaitLockWaiters(t, pool, held, 1)
+	go func() { secondEnded <- second() }()
+	testwait.Until(t, "the second to wait too, or to end", func() (int, bool) {
+		waiting := len(LockWaitersBehind(t, pool, held.Conn().PgConn().PID()))
+		return waiting, waiting > 1 || len(secondEnded) > 0
+	})
+	if err := held.Rollback(ctx); err != nil {
+		t.Fatalf("let go of %q: %v", hold, err)
+	}
+	return testwait.Receive(t, "the first to end", firstEnded), testwait.Receive(t, "the second to end", secondEnded)
+}
+
 func LockWaitersBehind(t testing.TB, q Querier, pid uint32) []int32 {
 	t.Helper()
 	ctx := t.Context()

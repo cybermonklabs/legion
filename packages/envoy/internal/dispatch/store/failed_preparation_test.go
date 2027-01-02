@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgproto3"
@@ -31,7 +32,7 @@ const (
 	otherPreparationName    = "other_preparation"
 	otherPreparationSQL     = "select $1::int * 2 /* other preparation */"
 	unpreparedStatementSQL  = "select $1::int + 1 /* prepared for the first time */"
-	missingPreparationState = "26000"
+	missingPreparationState = pgerrcode.InvalidSQLStatementName
 )
 
 type preparationFaults struct {
@@ -165,8 +166,8 @@ func requireOneBackend(t *testing.T, pool *pgxpool.Pool) func(when string) {
 func requireFailedDescribe(t *testing.T, err error, code, message string) {
 	t.Helper()
 	failed, preparing := errors.AsType[*pgconn.PrepareError](err)
-	refused, answered := errors.AsType[*pgconn.PgError](err)
-	if !preparing || !failed.ParseComplete || !answered || refused.Code != code || !strings.Contains(refused.Message, message) {
+	refused := ReadSQLState(err)
+	if !preparing || !failed.ParseComplete || !refused.Is(code) || !strings.Contains(refused.PgError().Message, message) {
 		t.Fatalf("the statement answered %v, want its preparation to fail after its Parse with SQLSTATE %s %q", err, code, message)
 	}
 }
@@ -238,8 +239,8 @@ func TestAFailedDescribeLeavesItsBackendUsable(t *testing.T) {
 	}{
 		{name: "the server refuses the Describe", pool: "requests", answer: missingPreparation(), code: missingPreparationState, message: "does not exist"},
 		{name: "the server refuses the Describe on a separate pool", pool: "rooms", answer: missingPreparation(), code: missingPreparationState, message: "does not exist"},
-		{name: "the server's cancel ends the Describe", pool: "requests", answer: sleepingPreparation(), leaves: true, code: "57014", message: "due to user request"},
-		{name: "a live client's statement timeout ends the Describe", pool: "requests", answer: sleepingPreparation(), timeout: "500ms", code: "57014", message: "due to statement timeout"},
+		{name: "the server's cancel ends the Describe", pool: "requests", answer: sleepingPreparation(), leaves: true, code: pgerrcode.QueryCanceled, message: "due to user request"},
+		{name: "a live client's statement timeout ends the Describe", pool: "requests", answer: sleepingPreparation(), timeout: "500ms", code: pgerrcode.QueryCanceled, message: "due to statement timeout"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			opened, faults, wire := failedPreparationPool(t, database)
@@ -281,18 +282,20 @@ func TestAFailedDescribeInATransactionRecoversAtItsSavepoint(t *testing.T) {
 		t.Fatalf("begin the transaction: %v", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, statement := range []string{`insert into failed_preparation_rows values (1)`, `savepoint kept`} {
-		if _, err := tx.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
+	if _, err := tx.Exec(ctx, `insert into failed_preparation_rows values (1)`); err != nil {
+		t.Fatalf("write the row before the savepoint: %v", err)
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatalf("open the savepoint: %v", err)
 	}
 	faults.answerDescribeWith(t, missingPreparation()...)
 	var answer int
-	requireFailedDescribe(t, tx.QueryRow(ctx, failedPreparationSQL, 1).Scan(&answer), missingPreparationState, "does not exist")
-	if status := tx.Conn().PgConn().TxStatus(); tx.Conn().IsClosed() || status != 'E' {
-		t.Fatalf("the failed statement left its connection closed %t with transaction status %q, want it open in a failed transaction", tx.Conn().IsClosed(), status)
+	requireFailedDescribe(t, savepoint.QueryRow(ctx, failedPreparationSQL, 1).Scan(&answer), missingPreparationState, "does not exist")
+	if closed, status := ConnClosed(tx), TxStatus(tx); closed || status != 'E' {
+		t.Fatalf("the failed statement left its connection closed %t with transaction status %q, want it open in a failed transaction", closed, status)
 	}
-	if _, err := tx.Exec(ctx, `rollback to savepoint kept`); err != nil {
+	if err := savepoint.Rollback(ctx); err != nil {
 		t.Fatalf("roll back to the savepoint: %v", err)
 	}
 	batchTheFailedText(t, "transaction's", tx.SendBatch)
@@ -485,7 +488,7 @@ func TestADescribeThatTimesOutAsItsClientLeavesKeepsItsBackend(t *testing.T) {
 	held := testwait.Receive(t, "the server's cancel at the proxy", proxy.Held)
 	awaitIdle(t, database.Pool, held.PID)
 	proxy.Forward(t, held)
-	requireFailedDescribe(t, request.Answer(t, "the statement whose Describe timed out"), "57014", "due to statement timeout")
+	requireFailedDescribe(t, request.Answer(t, "the statement whose Describe timed out"), pgerrcode.QueryCanceled, "due to statement timeout")
 	requirePreparationsUsable(t, pool.pool, wire, sameBackend)
 }
 

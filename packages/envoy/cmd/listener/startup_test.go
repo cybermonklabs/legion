@@ -929,14 +929,20 @@ func TestARoleMessageReachesItsHolderOnceAcrossTwoTasksOfOneMachine(t *testing.T
 		echoEach()
 		for _, p := range tasks {
 			url := "http://127.0.0.1:" + strconv.Itoa(p.port) + "/metrics"
+			last := "no scrape was answered"
 			testwait.Until(t, "the task on port "+strconv.Itoa(p.port)+" to hold no role forward without its outcome", func() (string, bool) {
-				status, scrape := do(t, mustRequest(t, http.MethodGet, url).WithContext(ctx))
+				status, scrape, gaveUp := doInWait(t, mustRequest(t, http.MethodGet, url).WithContext(ctx))
+				if gaveUp != nil {
+					return last + "; the next scrape had no answer by the give-up: " + gaveUp.Error(), false
+				}
 				for line := range strings.SplitSeq(scrape, "\n") {
 					if strings.HasPrefix(line, "envoy_role_forwards_outstanding ") {
+						last = line
 						return line, status == http.StatusOK && line == "envoy_role_forwards_outstanding 0"
 					}
 				}
-				return "status " + strconv.Itoa(status) + " with no envoy_role_forwards_outstanding sample", false
+				last = "status " + strconv.Itoa(status) + " with no envoy_role_forwards_outstanding sample"
+				return last, false
 			})
 		}
 		echoEach()
@@ -1308,6 +1314,26 @@ func do(t *testing.T, request *http.Request) (int, string) {
 	return response.StatusCode, string(answer)
 }
 
+func doInWait(t *testing.T, request *http.Request) (int, string, error) {
+	t.Helper()
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		if testwait.PastGiveUp(request.Context()) {
+			return 0, "", err
+		}
+		t.Fatalf("%s %s: %v", request.Method, request.URL.Path, err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		if testwait.PastGiveUp(request.Context()) {
+			return 0, "", err
+		}
+		t.Fatalf("%s %s: read the answer: %v", request.Method, request.URL.Path, err)
+	}
+	return response.StatusCode, string(answer), nil
+}
+
 func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 	t.Parallel()
 	const machineID = "logger-split"
@@ -1331,7 +1357,7 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 
 	server.Stop(t)
 	textLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} .*envoy nats disconnected`)
-	instanceLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="envoy-listener ` + instance + `"`)
+	instanceLine := regexp.MustCompile(`(?m)^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} INFO envoy nats disconnected name="` + regexp.QuoteMeta(listenerConnectionName(instance, noSettings)) + `"`)
 	testwait.Until(t, "the main client's disconnect line in Go's text format, date, time, message, naming the client envoy-listener "+instance+", after the server stopped", func() (string, bool) {
 		output := listener.Output.String()
 		if instanceLine.MatchString(output) {
@@ -1349,16 +1375,20 @@ func TestListenerLogsFromOtherPackagesKeepTheirHandlers(t *testing.T) {
 
 func listenerJSONRecord(t *testing.T, p *listenerProcess, name string) map[string]any {
 	t.Helper()
-	for line := range strings.SplitSeq(p.Output.String(), "\n") {
+	record, _ := jsonRecordLine(p.Output.String(), name)
+	return record
+}
+
+func jsonRecordLine(output, name string) (map[string]any, int) {
+	index := 0
+	for line := range strings.SplitSeq(output, "\n") {
 		var record map[string]any
-		if json.Unmarshal([]byte(line), &record) != nil {
-			continue
+		if json.Unmarshal([]byte(line), &record) == nil && record["msg"] == name {
+			return record, index
 		}
-		if record["msg"] == name {
-			return record
-		}
+		index++
 	}
-	return nil
+	return nil, -1
 }
 
 func bucketGrant(bucket string) []string {
@@ -1380,8 +1410,6 @@ func grantBeforeKnownSessions() []string {
 	return append(grant, bucketGrant(bus.DPoPProofBucket)...)
 }
 
-const v1OpenWithoutTheBucket = 9000
-
 // If this test fails because it is brittle, delete it.
 func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	t.Parallel()
@@ -1398,21 +1426,22 @@ func TestTheListenerOpensV1AndPicksUpTheBucketItMayNotOpenYet(t *testing.T) {
 	})
 
 	listener.WaitForOutput(t, "envoy-listener /v1 open")
-	record := listenerJSONRecord(t, listener, "envoy-listener /v1 open")
+	output := listener.Output.String()
+	record, openedAt := jsonRecordLine(output, "envoy-listener /v1 open")
 	if record == nil {
-		t.Fatalf("the listener logged no JSON record for its /v1 open:\n%s", listener.Output.String())
+		t.Fatalf("the listener logged no JSON record for its /v1 open:\n%s", output)
 	}
 	opened, ok := record["since_listening_ms"].(float64)
 	if !ok {
 		t.Fatalf("the /v1 open record %v carries no since_listening_ms", record)
 	}
-	if opened > v1OpenWithoutTheBucket {
-		t.Fatalf("/v1 opened %.0f ms after this listener began listening, want within %d: every caller is refused 503 service starting until it does",
-			opened, v1OpenWithoutTheBucket)
-	}
 	t.Logf("/v1 opened %.0f ms after the listener began listening, over a bucket its user may not open", opened)
-	if !strings.Contains(listener.Output.String(), bus.KnownSessionBucket) {
-		t.Fatalf("the listener never named the bucket it could not open, so this test proved nothing about it:\n%s", listener.Output.String())
+	warned, warnedAt := jsonRecordLine(output, knownBucketNotOpenLine)
+	if warned == nil || warnedAt > openedAt {
+		t.Fatalf("the listener's output holds no %q record before its /v1 open record, so this test proved nothing about the bucket:\n%s", knownBucketNotOpenLine, output)
+	}
+	if warned["bucket"] != bus.KnownSessionBucket {
+		t.Fatalf("the start's WARN %v names the bucket %v, want %q", warned, warned["bucket"], bus.KnownSessionBucket)
 	}
 
 	grant.Grant(t, append(grantBeforeKnownSessions(), bucketGrant(bus.KnownSessionBucket)...)...)

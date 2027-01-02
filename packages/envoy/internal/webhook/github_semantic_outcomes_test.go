@@ -44,7 +44,7 @@ func TestGitHubSemanticHeadOutcomesUseRealRecordDecisions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	reader, err := cistore.OpenReader(conn, js)
+	reader, err := cistore.OpenReader(ctx, conn, js)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestGitHubSemanticHeadOutcomesUseRealRecordDecisions(t *testing.T) {
 	run["run_attempt"], run["run_started_at"] = 2, "2026-12-10T23:21:56Z"
 	run["pull_requests"] = []any{map[string]any{"number": 42}, map[string]any{"number": 43}}
 	post("workflow_run", body, "stored", "ci-recorded", 2)
-	wantFacts := cistore.SuiteFacts{Path: ".github/workflows/ci.yml", Event: "pull_request", RunID: "3001", Attempts: []cistore.Attempt{{Number: 2, StartedAt: "2026-12-10T23:21:56Z"}}}
+	wantFacts := cistore.SuiteFacts{Name: "CI", Path: ".github/workflows/ci.yml", Event: "pull_request", RunID: "3001", Attempts: []cistore.Attempt{{Number: 2, StartedAt: "2026-12-10T23:21:56Z"}}}
 	for _, number := range []string{"42", "43"} {
 		if facts := read(number).SuiteFacts[suiteID]; !reflect.DeepEqual(facts, wantFacts) {
 			t.Fatalf("PR%s facts=%+v, want %+v", number, facts, wantFacts)

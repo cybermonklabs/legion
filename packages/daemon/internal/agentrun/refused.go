@@ -2,14 +2,12 @@ package agentrun
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
 func refusalMessage(key string) string { return "saved-report-refused/" + key }
@@ -17,8 +15,8 @@ func refusalMessage(key string) string { return "saved-report-refused/" + key }
 func counted(requests []savedRequest) map[string]bool {
 	counts := map[string]bool{}
 	for _, request := range requests {
-		if report, is := request.request.(launcherwire.SavedReport); is && request.receipt != "" && request.receipt != lateReceipt {
-			counts[report.Attempt] = true
+		if request.report() && request.receipt != "" && request.receipt != lateReceipt {
+			counts[request.attempt] = true
 		}
 	}
 	return counts
@@ -28,8 +26,7 @@ func (r *runner) refusals() []savedRequest {
 	requests, _ := r.savedRequests()
 	counts := counted(requests)
 	return slices.DeleteFunc(requests, func(request savedRequest) bool {
-		report, _ := request.request.(launcherwire.SavedReport)
-		return !request.refused || counts[report.Attempt]
+		return !request.refused || request.over != "" || counts[request.attempt]
 	})
 }
 
@@ -40,8 +37,10 @@ func (r *runner) untold() (savedRequest, bool) {
 		telling = r.turn.message
 	}
 	gotAt := maps.Clone(r.gotAt)
+	// dropSaved holds the lock while it removes the files of a refused report and of the corrected one that counts.
+	refusals := r.refusals()
 	r.mu.Unlock()
-	for _, request := range r.refusals() {
+	for _, request := range refusals {
 		if at, own := gotAt[request.key]; own && !at.Equal(request.answer.At) {
 			continue
 		}
@@ -54,6 +53,13 @@ func (r *runner) untold() (savedRequest, bool) {
 	return savedRequest{}, false
 }
 
+func (r *runner) refusalsWait() bool {
+	last, _ := r.journal.LastEnd()
+	_, failing := r.journal.Retry()
+	// tryAgain has the new tries of a failed turn. A turn that saved a report or a wait gets none.
+	return last.Reason == launcherwire.EndReasonStopped || failing && len(last.Saved) == 0
+}
+
 func (r *runner) tellRefusals(ctx context.Context) {
 	for {
 		r.mu.Lock()
@@ -62,7 +68,7 @@ func (r *runner) tellRefusals(ctx context.Context) {
 		r.mu.Unlock()
 		var again <-chan time.Time
 		if ready {
-			if request, found := r.untold(); found {
+			if request, found := r.untold(); found && !r.refusalsWait() {
 				answer, _ := r.take(ctx, launcherwire.TurnRequest{
 					Conversation: conversation, Message: refusalMessage(request.key), Blocks: refusedPrompt(request),
 				})
@@ -78,34 +84,4 @@ func (r *runner) tellRefusals(ctx context.Context) {
 		case <-again:
 		}
 	}
-}
-
-func (r *runner) unheard(request savedRequest) bool {
-	return request.refused && !r.passed[request.key] && r.journal.Message(refusalMessage(request.key)).State == journal.MessageUnknown
-}
-
-func (r *runner) passRefusalsOn(ctx context.Context) bool {
-	ctx, done := context.WithTimeout(ctx, launcherwire.DaemonTimeout)
-	defer done()
-	requests, all := r.savedRequests()
-	for _, request := range requests {
-		if !r.unheard(request) {
-			continue
-		}
-		content, err := request.content, error(nil)
-		if report, is := request.request.(launcherwire.SavedReport); is {
-			report.Body = ""
-			content, err = json.Marshal(shimwire.RefusedReport{Report: report, Status: request.answer.Status, Answer: request.answer.Body})
-		}
-		if err == nil {
-			_, _, err = r.daemon.SendReport(ctx, content)
-		}
-		if err != nil {
-			r.log.Warn("the daemon has not heard of a refused report", "key", request.key, "error", err)
-			all = false
-			continue
-		}
-		r.passed[request.key] = true
-	}
-	return all
 }

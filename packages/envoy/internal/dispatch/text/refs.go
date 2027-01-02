@@ -8,7 +8,12 @@ import (
 	"strings"
 	"sync/atomic"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
+	textunicode "golang.org/x/text/encoding/unicode"
 )
 
 // referenceEnd is every character that ends a reference: whitespace (the Unicode space separators
@@ -59,23 +64,20 @@ func ReferenceSpans(body string) [][]int {
 	return spans
 }
 
-// IssueNumberShape is an issue key's number: from 1 up, with no leading zero, as Dispatch numbers
-// its issues.
-const IssueNumberShape = `[1-9][0-9]*`
+var issueKeyPattern = regexp.MustCompile(`^` + keyshape.IssueKeyShape + `$`)
+var issueKeyPrefixPattern = regexp.MustCompile(`^` + keyshape.IssueKeyShape)
 
-// IssueKeyShape is an issue's key as Dispatch writes one, unanchored: a project key of two to ten
-// capital letters and digits, a letter first, a hyphen and its number (IssueNumberShape). Go's
-// regular expressions and Postgres's read it alike, so a Postgres pattern takes it as it is
-// (api's duplicateTitleKeyPattern); and lower-casing its text changes its letters alone, so the
-// lower-cased text matches a key lower-cased (api's duplicateIssueKeyLexeme).
-const IssueKeyShape = `[A-Z][A-Z0-9]{1,9}-` + IssueNumberShape
-
-var issueKeyPattern = regexp.MustCompile(`^` + IssueKeyShape + `$`)
-
-// IsIssueKey reports whether key is a whole issue key as Dispatch writes one (IssueKeyShape).
+// IsIssueKey reports whether key is a whole issue key as Dispatch writes one.
 func IsIssueKey(key string) bool { return issueKeyPattern.MatchString(key) }
 
-var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+func IssueKeyPrefix(s string) int {
+	return len(issueKeyPrefixPattern.FindString(s))
+}
+
+var projectKeyPattern = regexp.MustCompile(keyshape.ProjectKeyPattern)
+
+func IsProjectKey(key string) bool { return projectKeyPattern.MatchString(key) }
+
 var artifactSlugPattern = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 
 // versionPattern is a document version as a reference writes one: a positive decimal, with no sign
@@ -666,6 +668,56 @@ func DispatchSpans(value string) [][2]int {
 	return spans
 }
 
+// IssueList holds the selectors of a standalone issue query.
+type IssueList struct {
+	Projects   []string
+	Statuses   []string
+	Labels     []string
+	Priorities []string
+}
+
+// ParseIssueList reads a standalone dispatch://issues query. Its selectors are
+// unique and sorted by UTF-16 code unit, as in the browser.
+func ParseIssueList(source string) (IssueList, bool) {
+	query, prefixed := strings.CutPrefix(source, "dispatch://issues?")
+	if !prefixed || strings.ContainsRune(query, '#') || strings.ContainsFunc(query, unicode.IsSpace) || hasControl(query) {
+		return IssueList{}, false
+	}
+	decoder := textunicode.UTF8.NewDecoder()
+	fields := searchParams(query, func(value string) string {
+		decoded, _ := decoder.String(value)
+		return decoded
+	})
+	if len(fields) == 0 {
+		return IssueList{}, false
+	}
+	list := IssueList{Projects: []string{}, Statuses: []string{}, Labels: []string{}, Priorities: []string{}}
+	for name, values := range fields {
+		for _, value := range values {
+			if value == "" || hasControl(value) {
+				return IssueList{}, false
+			}
+			switch {
+			case name == "project" && projectKeyPattern.MatchString(value):
+				list.Projects = append(list.Projects, value)
+			case name == "status" && contracts.IsIssueStatus(value):
+				list.Statuses = append(list.Statuses, value)
+			case name == "label" && strings.TrimSpace(value) != "":
+				list.Labels = append(list.Labels, value)
+			case name == "priority" && (value == "none" || len(value) == 2 && value[0] == 'P' && value[1] >= '0' && value[1] <= '3'):
+				list.Priorities = append(list.Priorities, value)
+			default:
+				return IssueList{}, false
+			}
+		}
+	}
+	for _, values := range []*[]string{&list.Projects, &list.Statuses, &list.Labels, &list.Priorities} {
+		slices.SortFunc(*values, func(a, b string) int { return slices.Compare(utf16.Encode([]rune(a)), utf16.Encode([]rune(b))) })
+		*values = slices.Compact(*values)
+	}
+	return list, true
+}
+
 // parseDispatch reads a `dispatch://` reference, without its scheme, by the grammar the dashboard's
 // `parseDispatchReference` reads: a slug as written, an `@v` version, an agent's session id as
 // written, an item id decoded as `itemSegment` decodes it, a node of a kind addressed by its store
@@ -1014,7 +1066,7 @@ func parseBlock(document, fragment string) (Ref, bool) {
 		}
 		encoded, pin = unpinned, parsed
 	}
-	id, ok := blockID(encoded)
+	id, ok := DecodeBlockID(encoded)
 	if !ok {
 		return Ref{}, false
 	}
@@ -1032,7 +1084,8 @@ func parseBlock(document, fragment string) (Ref, bool) {
 	return ref, true
 }
 
-func blockID(encoded string) (string, bool) {
+// DecodeBlockID reads a block id as a reference's `#b-` fragment carries it, with no pin.
+func DecodeBlockID(encoded string) (string, bool) {
 	if encoded == "" || strings.Contains(encoded, "@") {
 		return "", false
 	}
@@ -1088,7 +1141,9 @@ func parseServer(raw string, origins Origins) (Ref, bool) {
 		}
 		path = strings.TrimPrefix(path, basePath)
 	}
-	query := searchParams(value.RawQuery)
+	query := searchParams(value.RawQuery, func(value string) string {
+		return strings.ToValidUTF8(value, "\uFFFD")
+	})
 	parts := strings.Split(strings.TrimPrefix(path, "/"), "/")
 	if len(parts) >= 2 && parts[0] == "issues" {
 		key := parts[1]
@@ -1155,14 +1210,14 @@ func documentPage(document Ref, query url.Values, versionParam string, page *url
 }
 
 // pageBlock is what a dashboard page showing ref - a document, or an ask, a comment or a message
-// - names: the block its `#b-<block id>` fragment names (blockID; a raw `@` is no pin here, since
+// - names: the block its `#b-<block id>` fragment names (DecodeBlockID; a raw `@` is no pin here, since
 // pins are written only as `dispatch://` references), else ref itself.
 func pageBlock(ref Ref, page *url.URL) Ref {
 	encoded, found := strings.CutPrefix(page.EscapedFragment(), "b-")
 	if !found {
 		return ref
 	}
-	id, ok := blockID(encoded)
+	id, ok := DecodeBlockID(encoded)
 	if !ok {
 		return ref
 	}
@@ -1230,17 +1285,12 @@ func documentItem(document Ref, query url.Values) (Ref, bool) {
 	return Ref{Kind: kind, IssueKey: document.IssueKey, Project: document.Project, ID: id, Document: slug}, true
 }
 
-// searchParams reads a query as the browser's URLSearchParams does, which is how the dashboard
-// reads one: pairs split on `&` alone, `+` a space, `%` and two hex digits a byte and any other
-// `%` itself, and the bytes UTF-8. net/url's ParseQuery is not that reading: it also splits on
-// `;`, and drops a pair holding one or holding a bad escape, so it names the document where the
-// dashboard names the item, or a version the dashboard refuses.
-func searchParams(rawQuery string) url.Values {
+func searchParams(rawQuery string, decodeUTF8 func(string) string) url.Values {
 	params := url.Values{}
 	for pair := range strings.SplitSeq(rawQuery, "&") {
 		if pair != "" {
 			name, value, _ := strings.Cut(pair, "=")
-			params.Add(formDecode(name), formDecode(value))
+			params.Add(decodeUTF8(formDecode(name)), decodeUTF8(formDecode(value)))
 		}
 	}
 	return params
@@ -1262,5 +1312,5 @@ func formDecode(value string) string {
 		}
 		decoded = append(decoded, char)
 	}
-	return strings.ToValidUTF8(string(decoded), "\uFFFD")
+	return string(decoded)
 }

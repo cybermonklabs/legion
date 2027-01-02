@@ -22,6 +22,7 @@ export function endsSession(world: World, isStop = false, withinMs = BOUND_MS): 
     world.judge.ends(now, now + withinMs, isStop);
   } else world.ended = { ...ended, isStop: false };
   world.take({ kind: isStop ? "close" : "end", withinMs });
+  world.take({ kind: "roles-ended" });
   world.settle();
   return true;
 }
@@ -48,10 +49,11 @@ export function startsAnew(world: World): void {
   world.program = "program-2";
   world.unanswered = new Map();
   world.beatBy = undefined;
+  world.regularAt = undefined;
   world.heardStore = "";
   world.leftStores = new Set();
   world.refusalLinks = new Map();
-  world.judge.startsAnew(world.host);
+  world.judge.startsAnew(world.host, world.now);
   const { at, topics, changes, isAsked, pathChangeSaved, projectRecord } = host;
   const options = {
     changes,

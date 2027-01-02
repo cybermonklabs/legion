@@ -21,11 +21,12 @@ import {
   createIssue,
   createProject,
   getIssueEvents,
-  patchIssue,
   replyToMessageDelivery,
 } from "./api";
 import { coveredPresses, wordsUnder } from "./design-audits";
+import { refuseChanges, refuseStartNext, seedRefusedMove } from "./foot-floats";
 import { expectFootClear } from "./foot-probe";
+import { resizeTo } from "./frames";
 import { pendingWrites } from "./keyed-writes";
 import { expectRailAgents } from "./rail";
 import { setEventCreatedAt } from "./seed";
@@ -487,7 +488,7 @@ test("on a phone the copy buttons of an agent row stand beside a short name, and
       [375, 3],
       [360, 2],
     ] as const) {
-      await page.setViewportSize({ height: 844, width });
+      await resizeTo(page, { height: 844, width });
       for (const [id, title] of named.slice(0, fitting)) {
         const row = agentRow(page, id);
         await row.evaluate((element) => element.scrollIntoView({ block: "center" }));
@@ -612,6 +613,7 @@ test("on a phone a refused copy leaves both copy buttons of an agent row whole a
   }
 });
 
+// SLOW(>=2s): fifteen sessions seeded and a write refused, then the foot settled at four sizes.
 test("scrolled to its end in a short window, the Agents page's broadcast composer and Pending changes do not meet @foot", async ({
   browser,
 }) => {
@@ -627,24 +629,15 @@ test("scrolled to its end in a short window, the Agents page's broadcast compose
   ]);
   await seedUnreadReply(ENDED);
   await setSessionLive(ENDED, false);
-  await createProject({ key: "CORE", name: "Core" });
-  const epic = await createIssue({ project: "CORE", title: "Parser rollout" });
-  await patchIssue(epic.key, { labels: ["epic"] });
-  const refused = await createIssue({ project: "CORE", parent: epic.key, title: "Refused move" });
+  const refused = await seedRefusedMove();
   const context = await asUser(browser, "alice");
   try {
     const page = await context.newPage();
     await page.setViewportSize({ width: 1280, height: 800 });
-    await page.route(`**/api/v1/issues/${refused.key}`, async (route) => {
-      if (route.request().method() === "PATCH")
-        await route.fulfill({ status: 403, json: { error: "Move refused" } });
-      else await route.continue();
-    });
+    await refuseChanges(page, refused.key);
     await page.goto("/projects/CORE/issues");
-    await page.getByRole("checkbox", { name: `Select ${refused.key}`, exact: true }).check();
-    await page.getByRole("toolbar").getByRole("button", { name: "Take out of epic" }).click();
+    await refuseStartNext(page, refused.key);
     const pending = pendingWrites(page);
-    await expect(pending).toContainText(refused.key);
     await page.goto("/agents");
     await expect(pending).toContainText(refused.key);
     for (const title of titles.slice(0, 3)) {

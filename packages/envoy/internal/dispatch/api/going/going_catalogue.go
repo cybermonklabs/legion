@@ -11,20 +11,21 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 
+	"encoding/json"
+	"encoding/json/jsontext"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
+	"net/url"
 )
 
 var GoingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_review", "a review records an approval or a changes request in a person's name"},
 	{"dispatch_parent_approve", "a parent approval records the parent architect's own decision"},
 	{"dispatch_answer", "an answer records a person's answer to an ask in their name"},
-	{"dispatch_settle", "dispatch_settle, written by a person's credential, records that the person settled a proposal, which is the person's own call"},
-	{"dispatch_state", "dispatch_state moves a node out of settled, which undoes a settle, or into gone, which is final"},
-	{"dispatch_premortem_convert", "dispatch_premortem_convert retires a document once and moves its address to the lens it writes in its place"},
 	{"dispatch_config", "dispatch_config changes project and deployment settings"},
 	{"dispatch_artifact_rename", "dispatch_artifact_rename renames a document"},
 	{"dispatch_accept_suggestion", "dispatch_accept_suggestion accepts a suggestion"},
@@ -40,20 +41,7 @@ func goingToolsLeftOutNames() string {
 	for index, left := range GoingToolsLeftOut {
 		tools[index] = left.Tool
 	}
-	return core.JoinAnd(tools)
-}
-
-func goingToolsAwaitingV2() string {
-	var tools []string
-	for _, tool := range toolspec.DispatchTools {
-		if rows, writes := goingtools.WritesV2()[tool.Name]; writes && len(rows) == 0 {
-			tools = append(tools, tool.Name)
-		}
-	}
-	if len(tools) == 0 {
-		return ""
-	}
-	return ", and not " + core.JoinAnd(tools) + ", whose /api/v1 routes have no /api/v2 route yet"
+	return checkkit.JoinAnd(tools)
 }
 
 func goingToolsLeftOutReasons() string {
@@ -64,10 +52,10 @@ func goingToolsLeftOutReasons() string {
 	return strings.Join(reasons, ", ") + ", and the loop that proposes operations must never propose any of them"
 }
 
-func mutatingRoutes(routes []core.ApiRoute, version core.ApiVersion) map[string]bool {
+func mutatingRoutes(routes []core.ApiRoute) map[string]bool {
 	mutating := make(map[string]bool, len(routes))
 	for _, route := range routes {
-		if route.Method == http.MethodGet || route.Version != version {
+		if route.Method == http.MethodGet || route.Version != core.ApiV2 {
 			continue
 		}
 		mutating[route.Method+" "+route.Pattern] = true
@@ -96,11 +84,15 @@ func goingPlaceholders(pattern string) []string {
 	}
 }
 
-func BuildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, table map[string][]goingtools.Route, refusals []string) (core.GoingCatalogue, error) {
-	mutating := mutatingRoutes(routes, version)
+func BuildGoingCatalogueWith(routes []core.ApiRoute, table map[string][]goingtools.Route) (core.GoingCatalogue, error) {
+	return buildGoingCatalogueOf(toolspec.DispatchTools, routes, table)
+}
+
+func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute, table map[string][]goingtools.Route) (core.GoingCatalogue, error) {
+	mutating := mutatingRoutes(routes)
 	served := make(map[string]bool, len(routes))
 	for _, route := range routes {
-		if route.Version == version {
+		if route.Version == core.ApiV2 {
 			served[route.Method+" "+route.Pattern] = true
 		}
 	}
@@ -109,14 +101,10 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 		ActionsForAPI: make([]core.GoingAction, 0, len(table)),
 		ByAction:      make(map[string]int, len(table)),
 	}
-	awaiting := map[string]bool{}
-	for _, tool := range toolspec.DispatchTools {
+	var refusals []string
+	for _, tool := range tools {
 		rows, writes := table[tool.Name]
 		if !writes {
-			continue
-		}
-		if len(rows) == 0 {
-			awaiting[tool.Name] = true
 			continue
 		}
 		takes := make(map[string]bool, len(tool.Arguments))
@@ -189,7 +177,7 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 		catalogue.ActionsForAPI = append(catalogue.ActionsForAPI, entry)
 	}
 	for name := range table {
-		if _, held := catalogue.ByAction[name]; !held && !awaiting[name] {
+		if _, held := catalogue.ByAction[name]; !held {
 			refusals = append(refusals, name+": no dispatch tool of that name (packages/contracts/src/dispatch-tools.ts)")
 		}
 	}
@@ -197,20 +185,8 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, version core.ApiVersion, ta
 		sort.Strings(refusals)
 		return core.GoingCatalogue{}, fmt.Errorf("%d catalogue entry problem(s):\n%s", len(refusals), strings.Join(refusals, "\n"))
 	}
-	if version == core.ApiV2 {
-		catalogue.ActionsV2 = goingActionsV2(catalogue)
-	}
+	catalogue.ActionsV2 = goingActionsV2(catalogue)
 	return catalogue, nil
-}
-
-type goingCatalogueBody struct {
-	Total   int                `json:"total"`
-	Actions []core.GoingAction `json:"actions"`
-}
-
-func (s *Server) getGoingCatalogue(w http.ResponseWriter, r *http.Request) {
-	actions := s.Going.Actions()
-	core.WriteJSON(w, http.StatusOK, goingCatalogueBody{Total: len(actions), Actions: actions})
 }
 
 func goingActionsV2(catalogue core.GoingCatalogue) []core.GoingActionV2 {
@@ -229,4 +205,166 @@ func goingActionsV2(catalogue core.GoingCatalogue) []core.GoingActionV2 {
 		}
 	}
 	return actions
+}
+
+var GoingCLIOnly = struct {
+	Action, Argument string `json:"-" dispatch:"private"`
+}{
+	Action: "dispatch_issue_update", Argument: "remove_external_link",
+}
+
+func GoingRequestBody(entry core.GoingAction, route core.GoingRoute, arguments goingtools.Arguments) goingtools.Arguments {
+	unsent := make(map[string]bool, len(route.Path))
+	for _, argument := range route.Path {
+		unsent[argument] = true
+	}
+	for _, row := range entry.Routes {
+		if row.WhenArgument != "" && row.WhenValue != nil {
+			unsent[row.WhenArgument] = true
+		}
+	}
+	body := goingtools.Arguments{}
+	for _, field := range entry.Request {
+		parent, _, nested := strings.Cut(route.Members[field.Name].To, ".")
+		if _, given := arguments[field.Name]; field.Required && nested && !given {
+			body[parent] = goingtools.Arguments{}.JSON()
+		}
+	}
+	var joining []string
+	for name, value := range arguments {
+		member, mapped := route.Members[name]
+		switch {
+		case mapped && member.Joins:
+			joining = append(joining, name)
+		case mapped && member.To != "":
+			setGoingMember(body, member.To, member.Sent(value))
+		case !mapped && !unsent[name]:
+			body[name] = value
+		}
+	}
+	for _, name := range joining {
+		if member := route.Members[name]; GoingJoinStarted(body, member.To) {
+			setGoingMember(body, member.To, member.Sent(arguments[name]))
+		}
+	}
+	if route.State != "" {
+		body["state"] = goingtools.ArgumentString(string(route.State))
+	}
+	return body
+}
+
+func GoingJoinStarted(body goingtools.Arguments, to string) bool {
+	parent, _, _ := strings.Cut(to, ".")
+	return goingtools.ArgumentKind(body[parent]) == jsontext.KindBeginObject
+}
+
+func setGoingMember(body goingtools.Arguments, path string, value json.RawMessage) {
+	name, rest, nested := strings.Cut(path, ".")
+	if nested {
+		object, held := goingtools.ArgumentObject(body[name])
+		if !held {
+			object = goingtools.Arguments{}
+		}
+		setGoingMember(object, rest, value)
+		value = object.JSON()
+	}
+	body[name] = value
+}
+
+var goingOneOfArguments = map[string][]string{
+	"dispatch_follow":   {"ask", "comment"},
+	"dispatch_unfollow": {"ask", "comment"},
+}
+
+func CheckGoingOneOf(action string, arguments goingtools.Arguments) string {
+	set, ruled := goingOneOfArguments[action]
+	if !ruled {
+		return ""
+	}
+	named := 0
+	for _, argument := range set {
+		if _, held := arguments[argument]; held {
+			named++
+		}
+	}
+	if named == 1 {
+		return ""
+	}
+	return fmt.Sprintf("name exactly one of %s; this call names %d", strings.Join(set, " and "), named)
+}
+
+var endedCloseArguments = []string{"issue", "ended", "status", "reason", "expected_sequence"}
+
+// CheckGoingEndedClose is the dispatch command's refusal of an ended close whose arguments it does
+// not send, or "" where the call keeps the command's rule.
+func CheckGoingEndedClose(action string, arguments goingtools.Arguments) string {
+	if action != "dispatch_issue_update" || !arguments.Picks("ended", goingtools.GuardTrue{}) {
+		return ""
+	}
+	var sequence int64
+	sequenced := json.Unmarshal(arguments["expected_sequence"], &sequence) == nil && sequence >= 1
+	alone := true
+	for name := range arguments {
+		option := name == "include_children" || name == "unlink_children"
+		alone = alone && (slices.Contains(endedCloseArguments, name) || option && !arguments.Picks(name, goingtools.GuardTrue{}))
+	}
+	_, reasoned := arguments["reason"]
+	switch {
+	case arguments.Text("status") != "done" || !reasoned || !sequenced || !alone:
+		return "ended goes with status done, reason and expected_sequence alone, and without folded_into: an ended close sends one close request " +
+			"to Dispatch for work that was abandoned or superseded, and names no carrier. Use folded_into alone for a fold, and send other fields in a call of their own."
+	case !core.VisibleText(arguments.Text("reason")):
+		return "an ended close's reason needs a visible character, a letter, digit, punctuation mark or symbol: " +
+			"Dispatch records it on the cancelled close for the person who reads why the work ended."
+	}
+	return ""
+}
+
+func ChooseGoingRoute(entry core.GoingAction, arguments goingtools.Arguments, session string) (core.GoingRoute, string, bool) {
+	for _, route := range entry.Routes {
+		if route.WhenArgument != "" && !arguments.Picks(route.WhenArgument, route.WhenValue) {
+			continue
+		}
+		path, filled := route.Pattern, true
+		for placeholder, argument := range route.Path {
+			value := session
+			if argument != goingtools.CallerSession {
+				value = arguments.Text(argument)
+			}
+			if value == "" {
+				filled = false
+				break
+			}
+			path = strings.ReplaceAll(path, "{"+placeholder+"}", url.PathEscape(value))
+		}
+		if filled {
+			return route, path, true
+		}
+	}
+	return core.GoingRoute{}, "", false
+}
+
+func GoingNoRouteReason(entry core.GoingAction) string {
+	wants := make([]string, 0, len(entry.Routes))
+	for _, route := range entry.Routes {
+		named := make([]string, 0, len(route.Path))
+		for _, argument := range route.Path {
+			if argument == goingtools.CallerSession {
+				argument = "the calling session"
+			}
+			named = append(named, argument)
+		}
+		sort.Strings(named)
+		want := route.Method + " " + route.Pattern
+		if len(named) > 0 {
+			want += " needs " + strings.Join(named, ", ")
+		}
+		if route.WhenValue != nil {
+			want += fmt.Sprintf(" with %s %v", route.WhenArgument, route.WhenValue)
+		} else if route.WhenArgument != "" {
+			want += " with " + route.WhenArgument
+		}
+		wants = append(wants, want)
+	}
+	return "these arguments name no route of this action: " + strings.Join(wants, "; ")
 }

@@ -7,11 +7,14 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 
@@ -35,7 +38,7 @@ type issueChecksV2Query struct {
 
 type checkV2 struct {
 	displaymodel.CheckBlock
-	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,read_failed,not_merged,no_pull_request_on_branches"`
+	ComparedNothing string `json:"compared_nothing,omitempty" enum:"no_pull_request,no_repository,repository_unreadable,no_github_reader,read_failed,not_merged,no_pull_request_on_branches"`
 }
 
 type issueChecksV2 struct {
@@ -51,6 +54,7 @@ type RetractResultStateInput struct {
 }
 
 func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
+	httpanswer.DeclareReadBound(w, apiissues.CheckResultsReadBound)
 	credential, ok := s.AdmittedCredential(w, r)
 	if !ok {
 		return
@@ -60,7 +64,7 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := core.V2Query[issueChecksV2Query](r)
-	view := core.ResultsView{Standing: query.Results != "", NoComparisons: query.Comparisons != "", QueueWriters: true}
+	view := checkkit.ResultsView{Standing: query.Results != "", NoComparisons: query.Comparisons != "", QueueWriters: true}
 	if query.Check != nil {
 		view.Check = *query.Check
 		if view.Standing || view.Check == "" {
@@ -72,12 +76,12 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "comparisons=none requires results=standing")
 		return
 	}
-	if query.At != core.NoCommitNamed && !commitid.Valid(query.At) {
+	if query.At != checkkit.NoCommitNamed && !commitid.Valid(query.At) {
 		core.WriteError(w, r, apicode.InvalidQuery, "at must be a commit of "+commitid.Words)
 		return
 	}
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, view)
+	read, reader, err := checkkit.Of(s.Server).ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, view)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -92,7 +96,7 @@ func (s *Server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func comparedNothingV2(ctx context.Context, reader *core.ComparisonReader, check displaymodel.CheckBlock) string {
+func comparedNothingV2(ctx context.Context, reader *checkkit.ComparisonReader, check displaymodel.CheckBlock) string {
 	if check.ComparedNothing != model.ReasonNoPullRequestOrBranch {
 		return check.ComparedNothing
 	}
@@ -120,14 +124,18 @@ func (s *Server) putResultStateV2(w http.ResponseWriter, r *http.Request) {
 	if _, ok := s.retractCheckResultAs(w, r, actor, id, body.Reason, RetractionUnchangedBy(body, actor)); !ok {
 		return
 	}
-	result, err := core.ScanCheckResult(s.Deps.Store.Pool.QueryRow(r.Context(), core.CheckResultSelect+` where id = $1`, id))
+	result, err := readCheckResult(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
-		s.WriteHandlerError(w, r, fmt.Errorf("read the retracted result %s: %w", id, err))
+		s.WriteHandlerError(w, r, err)
 		return
 	}
 	retraction, err := standingRetraction(r.Context(), s.Deps.Store.Pool, id)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if err := core.WithholdUnseenSupersession(r.Context(), s.Deps.Store.Pool, &result); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read the result that %s supersedes: %w", id, err))
 		return
 	}
 	result.Retracted = &retraction

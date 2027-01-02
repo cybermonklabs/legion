@@ -1,0 +1,25 @@
+# nats-lists-short-store-is-a-restore: mailboxes that end below a session's place count as restored, so a server that leads without its files brings a gap.
+# package: ./internal/catchup/
+# must fail: TestEachLossOfMailIsToldOnce/a_server_without_files_leads_the_mailboxes_for_a_moment
+--- a/packages/envoy/internal/catchup/lists/record.go
++++ b/packages/envoy/internal/catchup/lists/record.go
+@@ -140,7 +140,8 @@
+ 
+ func (k *Keeper) identities(ctx context.Context, c *call, r *reading) (bool, error) {
+ 	stated := [4]string{r.Record.MailboxID, r.Record.RecordsID, r.Record.LogID, r.Record.FanoutID}
+-	if !stands(r.RecordAt) || stated == [4]string{r.Mailboxes.Name, r.RecordAt.StoreID, r.Log.Name, r.FanoutID} {
++	short := r.Record.Place.Seq > r.Mailboxes.Info.State.LastSeq
++	if !stands(r.RecordAt) || !short && stated == [4]string{r.Mailboxes.Name, r.RecordAt.StoreID, r.Log.Name, r.FanoutID} {
+ 		return false, nil
+ 	}
+ 	next, gap, err := k.present(c, r, r.begun())
+@@ -163,6 +164,9 @@
+ 		known := !slices.ContainsFunc(parts, func(part mailrules.MailboxRecoveryPart) bool { return part.Before != part.PreviousPart })
+ 		finds = append(finds, *r.lost(c.start(known, r.Mailboxes)))
+ 	}
++	if len(finds) == 0 && old.Place.Seq > r.Mailboxes.Info.State.LastSeq {
++		finds = append(finds, *r.lost(mailrules.LostGapStart(c.now, nil)))
++	}
+ 	if log {
+ 		previous, through, named := r.Log.Previous()
+ 		since, open := c.start(named && previous == old.LogID, r.Log)

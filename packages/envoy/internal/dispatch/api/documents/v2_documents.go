@@ -12,14 +12,24 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
+	"github.com/jackc/pgx/v5"
+	apiasks "github.com/sjawhar/envoy/internal/dispatch/api/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
+	"mime"
+	"strconv"
+	"strings"
 )
 
 var (
@@ -43,7 +53,7 @@ const documentAtACut = "At a cut the route reads the artifact as it stood at the
 	"With include=text or include=blocks" + typelessVersionAtACut + " " + core.AsOfRemovedDocumentAtACut
 
 const documentListAtACut = "Each artifact has its name, its versions made by then, which latest_version and version_count count, and a document's approval at the cut, " +
-	"and include=blocks gives each document the blocks of its newest version at the cut. With include=blocks" + typelessVersionAtACut + " " + core.AsOfRemovedDocumentNotListed +
+	"and include=blocks gives each document the blocks of its newest version at the cut. With include=blocks" + typelessVersionAtACut + " " + AsOfRemovedDocumentNotListed +
 	" At a cut include=text is 400 " + contracts.DispatchAsOfNotServed + ": GET /api/v2/artifacts/{id} answers one document's text then."
 
 func documentAtACutRefusals(more ...apicode.Refusal) []apicode.Refusal {
@@ -52,7 +62,7 @@ func documentAtACutRefusals(more ...apicode.Refusal) []apicode.Refusal {
 		apicode.Refusal{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured})...)
 }
 
-const fileUploadPreconditionText = core.FileReplacementText + " " + core.UploadPreconditionRefusalText
+const fileUploadPreconditionText = FileReplacementText + " " + UploadPreconditionRefusalText
 
 const artifactUploadRoleText = "An issue's plan and Verification document are always documents: " +
 	"a file or an image under the name or the slug of one of them (plan.md, verification.md; plan-md, " +
@@ -103,11 +113,11 @@ type artifactListV2Query struct {
 type projectArtifactsV2Query struct {
 	core.AsOfQuery `dispatch:"private"`
 	core.PageQuery `dispatch:"private"`
-	Issue          core.QueryFilter[string] `query:"issue"`
-	Slug           string                   `query:"slug"`
-	Reference      *string                  `query:"reference"`
-	IncludeDeleted bool                     `query:"include_deleted"`
-	Include        []string                 `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
+	Issue          routing.QueryFilter[string] `query:"issue"`
+	Slug           string                      `query:"slug"`
+	Reference      *string                     `query:"reference"`
+	IncludeDeleted bool                        `query:"include_deleted"`
+	Include        []string                    `query:"include,comma" enum:"text,blocks" renders:"text,blocks"`
 }
 
 type agentArtifactsV2Query struct {
@@ -115,8 +125,8 @@ type agentArtifactsV2Query struct {
 	Slug           string `query:"slug"`
 }
 
-var agentArtifactListAuthority = core.AuthorityRuleForAPI{
-	Where: core.AuthorityWhereForAPI{In: core.PartQueryForAPI, Name: "slug"}, Absent: true, Scopes: core.RouteScopeSet{model.ScopePerson},
+var agentArtifactListAuthority = routing.AuthorityRule{
+	Where: routing.AuthorityWhere{In: routing.PartQuery, Name: "slug"}, Absent: true, Scopes: routing.Scopes{model.ScopePerson},
 }
 
 func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
@@ -135,12 +145,12 @@ func (s *Server) listAgentArtifactsV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	reads, err := s.ReadsRow(r.Context(), core.ProjectPathSessionForAPI, r)
+	reads, err := s.ReadsRow(r.Context(), routing.ProjectPathSession, r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var list core.ArtifactList
+	var list ArtifactList
 	list.Where("session_id = " + list.Argument(session))
 	if !reads {
 		list.Where("false")
@@ -171,7 +181,7 @@ func (s *Server) listIssueArtifactsV2(w http.ResponseWriter, r *http.Request) {
 	if !s.RequireIssueV2(w, r, key) {
 		return
 	}
-	var list core.ArtifactList
+	var list ArtifactList
 	list.Where("issue_key = " + list.Argument(key))
 	list.BySlugOrStanding(query.Slug)
 	if core.JudgeCalls(r.Context()) {
@@ -205,7 +215,7 @@ func (s *Server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	var list core.ArtifactList
+	var list ArtifactList
 	list.Where("project_key = " + list.Argument(key))
 	list.Where("not is_primary")
 	switch {
@@ -232,32 +242,33 @@ func (s *Server) listProjectArtifactsV2(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
+	core.DeclareReadBoundAtCut(w, r, artifactTextAtCutReadBound)
 	include := core.V2Query[artifactReadV2Query](r).Include
 	var shape core.ReadShape
 	shape.List("include", include)
 	core.NoteReadShape(r.Context(), shape)
 	ctx, pool := r.Context(), s.Deps.Store.Pool
-	artifact, err := core.LoadLiveArtifactRowByID(ctx, pool, r.PathValue("id"))
+	artifact, err := documentkit.LoadLiveArtifactRowByID(ctx, pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	heads, err := core.LoadArtifactHeads(ctx, pool, []*model.Artifact{&artifact})
+	heads, err := LoadArtifactHeads(ctx, pool, []*model.Artifact{&artifact})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	row, err := s.ArtifactRowV2(ctx, r, artifact, heads, core.ArtifactIncludeOf(include))
+	row, err := s.ArtifactRowV2(ctx, r, artifact, heads, ArtifactIncludeOf(include))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, row)
+	routing.WriteJSON(w, http.StatusOK, row)
 }
 
 func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[renameArtifactInput](r)
-	actor, ok := s.CorrectionActor(w, r, input.Actor)
+	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}
@@ -265,17 +276,17 @@ func (s *Server) renameArtifactV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	heads, err := core.ReadArtifactHeads(r.Context(), s.Deps.Store.Pool, []string{renamed.ID})
+	heads, err := documentkit.ReadArtifactHeads(r.Context(), s.Deps.Store.Pool, []string{renamed.ID})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	row, err := s.ArtifactRowV2(r.Context(), r, renamed, heads, core.ArtifactV2Include{})
+	row, err := s.ArtifactRowV2(r.Context(), r, renamed, heads, documentkit.ArtifactV2Include{})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, row)
+	routing.WriteJSON(w, http.StatusOK, row)
 }
 
 type ApprovalRequestV2 struct {
@@ -285,10 +296,11 @@ type ApprovalRequestV2 struct {
 	Approval       displaymodel.ArtifactApprovalWithTree `json:"approval"`
 	Coverage       []string                              `json:"coverage"`
 	CoverageUnread bool                                  `json:"coverage_unread,omitempty"`
+	IndexOwed      *displaymodel.IndexOwed               `json:"index_owed,omitempty"`
 }
 
 func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) {
-	artifact, err := core.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -307,7 +319,7 @@ func (s *Server) getArtifactBlockPathV2(w http.ResponseWriter, r *http.Request) 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, path)
+	routing.WriteJSON(w, http.StatusOK, path)
 }
 
 type artifactCommentsV2Query struct {
@@ -316,7 +328,7 @@ type artifactCommentsV2Query struct {
 
 const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/comments"
 
-func (s *Server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis core.CommentListBasis, query core.PageQuery, trees bool) string {
+func (s *Server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis conversationkit.CommentListBasis, query core.PageQuery, trees bool) string {
 	hash := sha256.New()
 	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
 		artifactID, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, query.Limit, query.Offset)
@@ -335,15 +347,16 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	query := core.V2Query[artifactCommentsV2Query](r).PageQuery
-	basis, err := s.ReadCommentListBasis(r.Context(), owner)
+	generation := s.ListAnswerGeneration()
+	basis, err := conversationkit.Of(s.Server).ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	trees := texttrees.Wanted(r)
 	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	s.AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
-		listed, err := s.CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
+	conversationkit.Of(s.Server).AnswerCommentListV2(w, r, generation, artifactCommentsV2Route, artifact.ID, etag, basis, func() (any, error) {
+		listed, err := conversationkit.Of(s.Server).CommentPageV2(r.Context(), core.EveryReader, who, owner, "", query)
 		if err != nil {
 			return nil, err
 		}
@@ -355,15 +368,15 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
-	owner, ok := s.DocumentOwnerForHandler(w, r, core.RefusesDeleted)
+	owner, ok := documentkit.Of(s.Server).DocumentOwnerForHandler(w, r, core.RefusesDeleted)
 	if !ok {
 		return
 	}
-	s.ValidateAndWriteComment(w, r, owner, core.V2Body[core.CommentInput](r))
+	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, owner, core.V2Body[core.CommentInput](r))
 }
 
 func (s *Server) editArtifactV2(w http.ResponseWriter, r *http.Request) {
-	s.ApplyEdits(w, r, core.V2Body[core.EditArtifactInput](r), core.V2BodyBytes(r))
+	s.ApplyEdits(w, r, core.V2Body[documentkit.EditArtifactInput](r), core.V2BodyBytes(r))
 }
 
 func (s *Server) createArtifactPlanReviewV2(w http.ResponseWriter, r *http.Request) {
@@ -392,7 +405,7 @@ type artifactReferenceV2 struct {
 	ExcerptTree displaymodel.DisplayTree `json:"excerpt_tree,omitempty"`
 	RefKey      string                   `json:"ref_key,omitempty"`
 	ToID        string                   `json:"to_id,omitempty"`
-	Artifact    *core.ArtifactV2         `json:"artifact,omitempty"`
+	Artifact    *documentkit.ArtifactV2  `json:"artifact,omitempty"`
 }
 
 func (s *Server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request) {
@@ -415,7 +428,7 @@ func (s *Server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 				cited = append(cited, edge.Artifact.ID)
 			}
 		}
-		heads, err := core.ReadArtifactHeads(r.Context(), s.Deps.Store.Pool, cited)
+		heads, err := documentkit.ReadArtifactHeads(r.Context(), s.Deps.Store.Pool, cited)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -425,7 +438,7 @@ func (s *Server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 		for index, edge := range outgoing {
 			items[index] = artifactReferenceV2{Kind: edge.Kind, ToID: edge.ToID}
 			if edge.Artifact != nil {
-				row := core.NewArtifactV2(r.Context(), *edge.Artifact, heads[edge.Artifact.ID])
+				row := documentkit.NewArtifactV2(r.Context(), *edge.Artifact, heads[edge.Artifact.ID])
 				items[index].Artifact = &row
 			}
 		}
@@ -455,7 +468,7 @@ func (s *Server) listArtifactReferencesV2(w http.ResponseWriter, r *http.Request
 			reader.TextIn(texttrees.ModeOfKind(row.Kind), &row.ExcerptTree, row.Excerpt)
 		}
 	})
-	core.WriteJSON(w, http.StatusOK, listed)
+	routing.WriteJSON(w, http.StatusOK, listed)
 }
 
 type artifactReviewsV2Query struct {
@@ -478,7 +491,7 @@ func (s *Server) listArtifactReviewsV2(w http.ResponseWriter, r *http.Request) {
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	reads := artifactReviewReads(listed.Items, reader)
 	reader.Resolve()
-	core.WriteJSON(w, http.StatusOK, core.NewPage(reads, listed.Total, query))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(reads, listed.Total, query))
 }
 
 type artifactReviewV2Input struct {
@@ -489,7 +502,7 @@ type artifactReviewV2Input struct {
 func (s *Server) createArtifactReviewV2(w http.ResponseWriter, r *http.Request) {
 	input := core.V2Body[artifactReviewV2Input](r)
 	actor, ok := s.ActingPerson(w, r)
-	if !ok || !s.RequireArtifactV2(w, r, r.PathValue("id")) {
+	if !ok || !documentkit.Of(s.Server).RequireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
 	actor, ok = s.ActSessionFromBody(w, r, actor, input.Actor)
@@ -517,11 +530,11 @@ func (s *Server) listArtifactSubscribersV2(w http.ResponseWriter, r *http.Reques
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	subscribers, ok := s.OwnerSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
+	subscribers, ok := conversationkit.Of(s.Server).OwnerSubscribersForAPI(w, r, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
 	if !ok {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row core.Subscriber) string { return row.SessionID }))
+	routing.WriteJSON(w, http.StatusOK, core.SessionPage(subscribers, position, func(row conversationkit.Subscriber) string { return row.SessionID }))
 }
 
 func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Request) {
@@ -529,16 +542,16 @@ func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 	if !ok {
 		return
 	}
-	actor, ok := s.SubscriptionRemover(w, r, core.V2Body[core.ActorInput](r).Actor)
+	actor, ok := conversationkit.Of(s.Server).SubscriptionRemover(w, r, core.V2Body[core.ActorInput](r).Actor)
 	if !ok || !s.requireProjectDocument(w, r, artifact) {
 		return
 	}
-	s.UnsubscribeSession(w, r, actor, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
+	conversationkit.Of(s.Server).UnsubscribeSession(w, r, actor, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
 }
 
 type artifactVersionsV2Query struct {
 	core.PageQuery `dispatch:"private"`
-	Sort           core.QuerySort `query:"sort" enum:"number" default:"number"`
+	Sort           routing.QuerySort `query:"sort" enum:"number" default:"number"`
 }
 
 func (s *Server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
@@ -578,14 +591,14 @@ func (s *Server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) 
 		versions[i].Authors = core.VisibleVersionAuthors(ctx, artifact.Project, versions[i].Authors)
 	}
 	model.StateFileTokens(artifact.Kind, versions)
-	core.WriteJSON(w, http.StatusOK, core.NewPage(versions, total, query.PageQuery))
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(versions, total, query.PageQuery))
 }
 
 func (s *Server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
-	if !s.RequireArtifactV2(w, r, r.PathValue("id")) {
+	if !documentkit.Of(s.Server).RequireArtifactV2(w, r, r.PathValue("id")) {
 		return
 	}
-	s.NameVersion(w, r, core.V2Body[core.CreateVersionInput](r))
+	s.NameVersion(w, r, core.V2Body[CreateVersionInput](r))
 }
 
 type artifactVersionV2Query struct {
@@ -601,18 +614,18 @@ func (s *Server) getArtifactVersionV2(w http.ResponseWriter, r *http.Request) {
 	shape.List("include", query.Include)
 	shape.Flag("task-identities", query.TaskIdentities)
 	core.NoteReadShape(r.Context(), shape)
-	artifact, err := core.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	artifact, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	missing := core.Errorf(apicode.VersionNotFound, "%s has no version %s", artifact.Name, r.PathValue("number"))
-	number, valid := core.ParseVersionNumber(r.PathValue("number"))
+	number, valid := ParseVersionNumber(r.PathValue("number"))
 	if !valid {
 		s.WriteHandlerError(w, r, missing)
 		return
 	}
-	s.ServeArtifactVersion(w, r, artifact, number, core.ArtifactVersionOptions{
+	s.ServeArtifactVersion(w, r, artifact, number, ArtifactVersionOptions{
 		Download:       query.Download,
 		Blocks:         slices.Contains(query.Include, "blocks"),
 		TaskIdentities: query.TaskIdentities,
@@ -641,7 +654,6 @@ func (s *Server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 	s.writeArtifactChanges(w, r, artifact.ID, *query.VersionFrom, *query.VersionTo)
 }
 
-// body was read (refuseUploadToAClosedIssue, the row's RefusesClosedOwner).
 func (s *Server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
 	s.UploadArtifactV2(w, r, core.ArtifactTarget{IssueKey: &key})
@@ -663,4 +675,274 @@ func (s *Server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.UploadArtifactV2(w, r, core.ArtifactTarget{Session: session})
+}
+
+var (
+	FileStoreDownRefusal = apicode.Refusal{Condition: apicode.FileStoreDown, Code: apicode.FileStoreUnavailable}
+)
+
+const ArtifactRowText = "Each artifact is one row: its own fields " +
+	"(kind doc, image or file), latest_version, the number of its newest " +
+	"version, latest_version_at, when that version was written, and latest_version_size, the bytes it stores (each " +
+	"null for an artifact with no version, and the size null for a version that records none), version_count, how " +
+	"many versions it holds, and a document's approval; " +
+	"its versions are GET /api/v2/artifacts/{id}/versions."
+
+const ArtifactIncludeText = "include=text adds to each document its canonical markdown, its whole-document token, " +
+	"its version, the newest version whose stored markdown is that markdown, and unsettled, false there; " +
+	UnsettledText + " (unsettled is null on a row read without include=text); and asks, one entry per ask block in " +
+	"document order, its state and answer read from its ask. A reader that sends Dispatch-Asks: 1 is served markdown " +
+	"with none of an ask block's eight server-owned attributes, which it can upload back unchanged; a request without " +
+	"that header is served the form kept for one release, with selected, answer and invalid taken off every ask block " +
+	"and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms " +
+	"answer the same token. include=blocks adds its blocks; " +
+	"include=text,blocks " +
+	"reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown " +
+	"they index. A file or an image carries neither."
+
+var ArtifactIncludeRead = core.ReadNoHistoryNoted("include=text or blocks reads live document text or blocks. " + core.DocsCompactionNote)
+
+const ArtifactUploadText = "JSON stores a markdown document, or " +
+	"multipart with a file part stores the file: a text/markdown " +
+	"file is a document, any other an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its " +
+	"bytes are, and otherwise a file under its declared type. An upload under a name or slug the owner already holds is " +
+	"that artifact's next version."
+
+const FileReplacementText = "To replace a file or a picture, precondition {document} names the latest version's " +
+	"token, which GET /api/v2/artifacts/{id}/versions?sort=-number&limit=1 answers on that version; a replacement " +
+	"naming none is taken unchecked."
+
+const UploadPreconditionRefusalText = "A stale token is 409 PRECONDITION_FAILED with the token and version that " +
+	"stand; a first upload or a version with no token also refuses a named token. A precondition naming blocks is " +
+	"400 INVALID_PRECONDITION."
+
+const ArtifactUploadPreconditionText = "To replace a document, precondition {document} names the token " +
+	"GET /api/v2/artifacts/{id}?include=text answers (multipart takes the same JSON in the precondition field), " +
+	"which Dispatch checks under the write lock; a replacement naming none is 400 PRECONDITION_REQUIRED and " +
+	"writes nothing. A repair of a document outside the Proof schema has no token to name and is counted " +
+	"(envoy_dispatch_document_repairs_total on /metrics). " +
+	FileReplacementText + " " + UploadPreconditionRefusalText
+
+const ArtifactUploadAnswerText = "Answers 201, artifact the artifact's row as it stands once the " +
+	"upload is stored and version the version the upload wrote, for a new artifact and for a new version alike."
+
+const DocumentLiveRefusalText = "A rebuild whose owner cannot confirm that no room is live is 409 DOCUMENT_LIVE."
+
+func ArtifactUploadRefusals(moreInput string) string {
+	return "A body that is neither JSON nor multipart is 415 JSON_CONTENT_TYPE, and an empty JSON body 400 " +
+		"INVALID_JSON; 400 ARTIFACT_INPUT (primary given, content beside a file, blank content under an existing " +
+		"document's name" + moreInput + "), ARTIFACT_KIND_MISMATCH, INVALID_ARTIFACT (no name, no " +
+		"file, a new name over " + strconv.Itoa(core.MaxNewArtifactNameBytes) + " bytes or a new key over " +
+		strconv.Itoa(documentkit.MaxNewArtifactKeyBytes) + " bytes), 413 REQUEST_TOO_LARGE past 25 MB or a markdown document past 1 MiB."
+}
+
+func UploadBodyRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return append([]apicode.Refusal{
+		core.UndeclaredKeyRefusal,
+		{Condition: apicode.UploadInvalid, Code: apicode.InvalidArtifact},
+		{Condition: apicode.UploadInputRefused, Code: apicode.ArtifactInput},
+		{Condition: apicode.UploadKindMismatch, Code: apicode.ArtifactKindMismatch},
+		{Condition: apicode.PreconditionMalformed, Code: apicode.InvalidPrecondition},
+		FileStoreDownRefusal,
+		{Condition: apicode.UploadTextNotUTF8, Code: apicode.InvalidUTF8},
+	}, more...)
+}
+
+func DocumentUploadRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return core.DocumentContentRefusals(UploadBodyRefusals(append(more, DocumentLiveRefusal,
+		apicode.Refusal{Condition: apicode.UploadTextHoldsNUL, Code: apicode.NULCharacter})...)...)
+}
+
+var V2ArtifactList = routing.ListBounds{}
+
+func ArtifactIncludeOf(include []string) documentkit.ArtifactV2Include {
+	return documentkit.ArtifactV2Include{Text: slices.Contains(include, "text"), Blocks: slices.Contains(include, "blocks")}
+}
+
+// ArtifactRowV2 is ArtifactRowsV2 for the one artifact that is the whole answer.
+func (s *Server) ArtifactRowV2(ctx context.Context, r *http.Request, artifact model.Artifact, heads map[string]documentkit.ArtifactHead, include documentkit.ArtifactV2Include) (documentkit.ArtifactV2, error) {
+	rows, err := documentkit.Of(s.Server).ArtifactRowsV2(ctx, r, []model.Artifact{artifact}, heads, include, func(int) string { return "" })
+	if err != nil {
+		return documentkit.ArtifactV2{}, err
+	}
+	return rows[0], nil
+}
+
+type ArtifactList struct {
+	conditions []string
+	arguments  []any
+}
+
+func (list *ArtifactList) Argument(value any) string {
+	list.arguments = append(list.arguments, value)
+	return "$" + strconv.Itoa(len(list.arguments))
+}
+
+func (list *ArtifactList) Where(condition string) {
+	list.conditions = append(list.conditions, condition)
+}
+
+func (list *ArtifactList) Standing() {
+	list.Where("not exists (select 1 from artifact_retirements r where r.artifact_id = artifacts.id)")
+}
+
+func (list *ArtifactList) BySlugOrStanding(slug string) {
+	if slug == "" {
+		list.Standing()
+		return
+	}
+	placeholder := list.Argument(slug)
+	list.Where("(slug = " + placeholder + " or (kind = 'doc' and name = " + placeholder + "))")
+}
+
+func (list *ArtifactList) Live() {
+	list.Where("not exists (select 1 from artifact_deletions d where d.artifact_id = artifacts.id and d.deleted_at is not null)")
+}
+
+func (s *Server) AnswerArtifactList(w http.ResponseWriter, r *http.Request, list ArtifactList, query core.PageQuery, include []string) {
+	ctx, pool := r.Context(), s.Deps.Store.Pool
+	clause := strings.Join(list.conditions, " and ")
+	var total int
+	if err := pool.QueryRow(ctx, `select count(*) from artifacts where `+clause, list.arguments...).Scan(&total); err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("count the artifacts: %w", err))
+		return
+	}
+	limit, offset := list.Argument(query.Limit), list.Argument(query.Offset)
+	rows, err := pool.Query(ctx, `
+		select `+docs.ArtifactColumns+`
+		from artifacts`+docs.ArtifactDeletionJoin+` where `+clause+`
+		order by created_at, id limit `+limit+` offset `+offset, list.arguments...)
+	if err != nil {
+		s.WriteHandlerError(w, r, fmt.Errorf("read the artifacts: %w", err))
+		return
+	}
+	artifacts, err := documentkit.CollectArtifacts(rows)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	heads, err := LoadArtifactHeads(ctx, pool, documentkit.ArtifactPointers(artifacts))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	items, err := documentkit.Of(s.Server).ArtifactRowsV2(ctx, r, artifacts, heads, ArtifactIncludeOf(include), asof.ElementsOf("/items"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	routing.WriteJSON(w, http.StatusOK, core.NewPage(items, total, query))
+}
+
+func (s *Server) UploadArtifactV2(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget) {
+	var body documentkit.JsonArtifactUpload
+	if agent, ok := core.V2BodyArm(r).(JsonAgentArtifactUpload); ok {
+		body = agent.upload()
+	} else {
+		body = core.V2Body[documentkit.JsonArtifactUpload](r)
+	}
+	apiform.WarnLoneCR(r.Context(), "name", body.Name)
+	var input documentkit.ArtifactUploadInput
+	var err error
+	if mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); mediaType == "multipart/form-data" {
+		input, err = FormUploadInput(body, v2Upload(r))
+	} else {
+		input, err = documentkit.JsonUploadInput(body)
+	}
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	s.storeUpload(w, r, input, target, s.answerUploadV2(r))
+}
+
+func (s *Server) answerUploadV2(r *http.Request) uploadAnswer {
+	return uploadAnswer{body: func(ctx context.Context, tx core.Queryer, stored model.Artifact, version model.Version) (any, error) {
+		artifact, err := core.LoadArtifactRowByID(ctx, tx, stored.ID)
+		if err != nil {
+			return nil, err
+		}
+		return s.uploadRowV2(ctx, tx, r, artifact, version)
+	}}
+}
+
+func (s *Server) ReplayedUploadV2(ctx context.Context, r *http.Request, point core.UploadRecovery) (any, error) {
+	pool := s.Deps.Store.Pool
+	artifact, err := core.LoadArtifactRowByID(ctx, pool, point.ArtifactID)
+	if err != nil {
+		return nil, err
+	}
+	version, err := loadVersionRow(ctx, pool, artifact, point.Version)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, core.Errorf(apicode.VersionNotFound, "%s has no version %d", artifact.Name, point.Version)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return s.uploadRowV2(ctx, pool, r, artifact, version)
+}
+
+func (s *Server) uploadRowV2(ctx context.Context, q core.Queryer, r *http.Request, artifact model.Artifact, version model.Version) (any, error) {
+	heads, err := LoadArtifactHeads(ctx, q, []*model.Artifact{&artifact})
+	if err != nil {
+		return nil, err
+	}
+	row, err := s.ArtifactRowV2(ctx, r, artifact, heads, documentkit.ArtifactV2Include{})
+	if err != nil {
+		return nil, err
+	}
+	return ArtifactUploadV2{Artifact: row, Version: version}, nil
+}
+
+type ArtifactUploadV2 struct {
+	Artifact documentkit.ArtifactV2 `json:"artifact"`
+	Version  model.Version          `json:"version"`
+}
+
+func FormUploadInput(body documentkit.JsonArtifactUpload, file *routing.UploadFile) (documentkit.ArtifactUploadInput, error) {
+	switch {
+	case body.Primary != nil:
+		return documentkit.ArtifactUploadInput{}, core.Errorf(apicode.ArtifactInput, "primary is fixed at issue creation")
+	case body.Content != nil:
+		return documentkit.ArtifactUploadInput{}, core.Errorf(apicode.ArtifactInput, "provide either a file or inline JSON content")
+	case file == nil:
+		return documentkit.ArtifactUploadInput{}, core.Errorf(apicode.InvalidArtifact, "artifact file is required")
+	}
+	name := strings.TrimSpace(body.Name)
+	return documentkit.ArtifactUploadInput{
+		Name:         name,
+		Content:      file.Content,
+		Precondition: body.Precondition,
+		DeleteCount:  body.DeleteCount,
+		ContentType:  documentkit.UploadContentType(file.ContentType, name),
+		Summary:      strings.TrimSpace(body.Summary),
+		Supplied:     body.Actor,
+		File:         true,
+	}, nil
+}
+
+func (s *Server) requestArtifactApprovalV2(w http.ResponseWriter, r *http.Request) {
+	document, err := documentkit.LoadLiveArtifactRowByID(r.Context(), s.Deps.Store.Pool, r.PathValue("id"))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	written := apiasks.Of(s.Server).AskRoutes().NewWritten(r)
+	status, answer, answered := (&Server{Server: s.Server}).RequestApproval(w, r, core.V2Body[ApprovalRequestInput](r), &document, written.ReadBack)
+	if !answered {
+		return
+	}
+	reply := ApprovalRequestV2{
+		ArtifactID: answer.ArtifactID, Version: answer.Version, Approval: answer.Approval,
+		Coverage: answer.Coverage, CoverageUnread: answer.CoverageUnread, IndexOwed: answer.IndexOwed,
+	}
+	if answer.Ask != nil {
+		ask, err := written.Row(r)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		reply.Ask = &ask
+	}
+	routing.WriteJSON(w, status, reply)
 }

@@ -7,13 +7,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodGet, Pattern: "/reference-reads", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI},
-		Sight: core.SightFilteredForAPI,
-		Read: core.ReadEntry{Writes: core.ReadWritesNothingForAPI, AsOf: core.AsOfMemberReadsForAPI,
+		Method: http.MethodGet, Pattern: "/reference-reads", Caller: routing.Caller{Kind: routing.CallerSignedIn},
+		Sight: routing.SightFiltered,
+		Read: routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfMemberReads,
 			WriteNote: "Writes nothing itself: each read runs the single read it names, whose own route " +
 				"states what that read writes."},
 		VariesOnAsks: true,
@@ -32,17 +34,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"read runs. A request that names no read at all is 400 INVALID_QUERY, and one that names more than %d is "+
 			"400 CAP_EXCEEDED. limit 1 to %d (default %d, so one read of at most the cap is one page) and offset page "+
 			"the members; total the count of reads named.",
-			core.ReferenceTargetsMax, strings.Join(ReferenceReadRoutes, ", "), strings.Join(ReferenceReadNames(), ", "), referenceReadsAtOnce,
-			core.ReferenceTargetsMax, core.ReferenceTargetsMax, core.ReferenceTargetsMax) + " " + asOfMemberReadsDescription,
+			graphkit.ReferenceTargetsMax, strings.Join(ReferenceReadRoutes, ", "), strings.Join(ReferenceReadNames(), ", "), referenceReadsAtOnce,
+			graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax, graphkit.ReferenceTargetsMax) + " " + asOfMemberReadsDescription,
 		Handler:  (&Server{Server: s}).ListReferenceReads,
-		Resource: "reference-reads", Kind: core.KindCollectionForAPI,
+		Resource: "reference-reads", Kind: routing.KindCollection,
 		Query: referenceReadsQuery{},
-		List:  core.ListBoundsForAPI{Default: core.ReferenceTargetsMax, Max: core.ReferenceTargetsMax},
+		List:  routing.ListBounds{Default: graphkit.ReferenceTargetsMax, Max: graphkit.ReferenceTargetsMax},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: core.Page[ReferenceRead]{}},
 		Refusals: core.ListRefusals(
 			apicode.Refusal{Condition: apicode.ReferenceReadsUnnamed, Code: apicode.InvalidQuery},
 			core.ValuePastBoundRefusal,
 		),
-		RefusalForm: core.RefusalProblem,
 	}
 })

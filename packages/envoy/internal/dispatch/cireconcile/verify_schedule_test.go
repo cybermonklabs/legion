@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 const (
@@ -557,6 +557,7 @@ type verifySim struct {
 	clock            *simClock
 	gitHub           *fakeGitHubLatency
 	gitHubAt         string
+	writers          *envoybustest.Client
 	sends            *simSends
 	answers          *simAnswers
 	processes        []*Reconciler
@@ -700,7 +701,7 @@ func (s *verifySim) openWriter(readWatchOpens time.Duration) func() (Writer, err
 				s.storage.advance("bind lookup")
 			}
 		}
-		writer, err := cirecord.OpenWriter(h.bus.Connection(), h.bus.JS(), logging.New("writer"), requests, options...)
+		writer, err := cirecord.OpenWriter(s.writers.Connection(), s.writers.JS(), logging.New("writer"), requests, options...)
 		if err != nil {
 			return nil, err
 		}
@@ -719,13 +720,14 @@ func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOp
 	h.github.setGrant(map[string]string{"checks": "read", "contents": "read", "metadata": "read", "pull_requests": "read", "statuses": "read"})
 	sim := &simClock{Fake: clocktest.New(harnessStart), running: map[*simBudget]bool{}, waiting: -1}
 	server := githubtest.Serve(t, githubtest.Spec{Handle: h.github.serve})
-	gitHub := &fakeGitHubLatency{base: inProcess{handler: server.Config.Handler}, clock: sim.Fake, paths: map[string]bool{}}
+	gitHub := &fakeGitHubLatency{base: roundtrip.Handler(server.Config.Handler), clock: sim.Fake, paths: map[string]bool{}}
 	s := &verifySim{
 		t:        t,
 		h:        h,
 		clock:    sim,
 		gitHub:   gitHub,
 		gitHubAt: server.URL,
+		writers:  h.bus,
 		sends:    &simSends{base: gitHub, sim: sim},
 		answers: &simAnswers{clock: sim, asked: map[contracts.CIHead]time.Time{}, readAsked: map[contracts.CIHead]time.Time{},
 			verified: map[contracts.CIHead]time.Time{}, held: map[contracts.CIHead]time.Time{}, heldWait: map[contracts.CIHead]time.Duration{},
@@ -772,18 +774,6 @@ func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOp
 		s.processes = append(s.processes, r)
 	}
 	return s
-}
-
-type inProcess struct {
-	handler http.Handler
-}
-
-func (p inProcess) RoundTrip(request *http.Request) (*http.Response, error) {
-	recorder := httptest.NewRecorder()
-	p.handler.ServeHTTP(recorder, request)
-	response := recorder.Result()
-	response.Request = request
-	return response, nil
 }
 
 func (s *verifySim) timed(pull fakePull) {

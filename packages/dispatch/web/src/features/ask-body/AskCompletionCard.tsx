@@ -1,24 +1,17 @@
 import { actorActText } from "@legion/contracts/actor-label";
+import { Button, PaletteScope } from "@legion/design/ui";
 import { Fragment, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
 
-import type {
-  Ask,
-  AskAnswerWithTrees,
-  AskEditWithTrees,
-  AskResolution,
-  AskWithTrees,
-} from "../../api/types";
+import type { Ask, AskAnswerWithTrees, AskEditWithTrees, AskWithTrees } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import {
-  badgeLow,
   calloutSuccessBg,
   calloutSuccessBorder,
   calloutSuccessText,
   calloutSuccessTimestampText,
   inlineWarningText,
   pageHairBorder,
-  pageLabelChip,
   pagePaneBg,
   pagePaperBg,
   pageStateText,
@@ -31,10 +24,10 @@ import {
   linkText,
   pageInkText,
   pageQuietText,
+  pressClearanceAbove,
   textMutedOnSurface,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
-import { askResolutionReason } from "../refs/actor";
 import { type DocumentOwner, issueArtifactItemPath } from "../refs/routes";
 import { askTextSource } from "../refs/text-references";
 import type { DwellRef } from "../shell/useDwell";
@@ -42,9 +35,9 @@ import type { QuoteRef } from "../threads/quote-reply";
 import { AskAnchorHeader } from "./AskAnchorLink";
 import { AskApprovalLink } from "./AskApprovalLink";
 import { AskBlockLink } from "./AskBlockLink";
-import { AskHeader, FramedAskHeaderContext, RECORD_DOT, useNotchRoom } from "./AskHeader";
+import { RecordAskHeader, useNotchRoom } from "./AskHeader";
 import { AskOptionList } from "./AskOptionList";
-import { AskAgent, AskResolutionActor } from "./ask-agent";
+import { AskAgent } from "./ask-agent";
 import { ASK_LINK_WORDS, ASK_RECORD_WORDS } from "./ask-body-words";
 import {
   type AskPalette,
@@ -62,7 +55,6 @@ const TONES = {
     answered: `${calloutSuccessBorder} ${calloutSuccessBg} ${calloutSuccessText}`,
     answeredInk: textPrimaryOnSuccessCallout,
     answeredQuiet: calloutSuccessTimestampText,
-    badge: `${badgeLow.bg} ${badgeLow.text}`,
     ink: textPrimaryOnSurface,
     link: `${linkText} ${linkHoverText}`,
     quiet: textMutedOnSurface,
@@ -73,7 +65,6 @@ const TONES = {
     answered: `${pageHairBorder} ${pagePaneBg} ${pageInkText}`,
     answeredInk: pageInkText,
     answeredQuiet: pageQuietText,
-    badge: pageLabelChip,
     ink: pageInkText,
     link: pageInkText,
     quiet: pageQuietText,
@@ -250,19 +241,18 @@ export function OrphanedAnchorNotice({
 }
 
 function AskRecordContext({
-  approvalState,
   artifactSlug,
   ask,
+  children,
   documentLink,
   framed,
   inBlock,
   palette,
   place,
 }: {
-  // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
-  approvalState: ReactNode;
   artifactSlug?: string | undefined;
   ask: Ask;
+  children: ReactNode;
   documentLink: boolean;
   framed: boolean;
   inBlock: boolean;
@@ -289,13 +279,28 @@ function AskRecordContext({
           <AskApprovalLink ask={ask} />
         </p>
       ) : null}
-      {approvalState === undefined ? null : (
+      {children === undefined ? null : (
         <div className="mt-2" data-quote-skip="">
-          {approvalState}
+          {children}
         </div>
       )}
     </>
   );
+}
+
+interface AskRecordProps {
+  readonly agentNames: AgentNames;
+  // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
+  readonly approvalState?: ReactNode;
+  readonly children?: ReactNode;
+  readonly documentLink: boolean;
+  readonly edits: AskEditWithTrees[];
+  readonly frame: AskFrame;
+  readonly framed: boolean;
+  readonly owner: DocumentOwner | undefined;
+  readonly palette: AskPalette;
+  readonly quoteRef?: QuoteRef;
+  readonly renderText: AskTextRenderer;
 }
 
 function AnsweredAsk({
@@ -304,8 +309,8 @@ function AnsweredAsk({
   approvalState,
   artifactSlug,
   ask,
+  children,
   documentLink,
-  documentPanel,
   edits,
   frame,
   framed,
@@ -315,25 +320,12 @@ function AnsweredAsk({
   palette,
   quoteRef,
   renderText,
-}: {
-  agentNames: AgentNames;
+}: AskRecordProps & {
   answers: AskAnswerWithTrees[];
-  // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
-  approvalState?: ReactNode;
   artifactSlug: string | undefined;
   ask: AskWithTrees;
-  documentLink: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
-  documentPanel?: ReactNode;
-  edits: AskEditWithTrees[];
-  frame: AskFrame;
-  framed: boolean;
   markRef?: DwellRef;
   onChangeAnswer?: () => void;
-  owner: DocumentOwner | undefined;
-  palette: AskPalette;
-  quoteRef?: QuoteRef;
-  renderText: AskTextRenderer;
 }): ReactNode {
   const recordRef = useCallback(
     (element: HTMLElement | null) => {
@@ -360,8 +352,7 @@ function AnsweredAsk({
       className={
         framed
           ? `text-sm ${tones.ink}`
-          : // biome-ignore lint/plugin/literal-style: main's answered record outside the card frame, kept as is; the framed card takes the card's own corner
-            `relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.answered}`
+          : `relative rounded-lg p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.answered}`
       }
       data-ask-record={ask.id}
       data-testid={`ask-${ask.id}`}
@@ -370,33 +361,15 @@ function AnsweredAsk({
       {}
       <div data-ask-body="">
         {}
-        <AskHeader
+        <RecordAskHeader
           agentNames={agentNames}
           ask={ask}
+          framed={framed}
           inBlock={inBlock}
-          labelTone={tones.badge}
           lineTone={tones.answeredQuiet}
           owner={owner}
           palette={palette}
-          place="answered"
-          trailing={
-            answer === null ? null : (
-              <>
-                {RECORD_DOT}
-                {`${ASK_RECORD_WORDS.answered_by} `}
-                <span
-                  className="font-semibold"
-                  data-ask-answer-at={answer.at}
-                  data-ask-answer-result={ask.id}
-                  {...{ elementtiming: "issue-answer-result" }}
-                  key={`${ask.id}:${answer.at}`}
-                >
-                  {actorActText(answer.user, answer.act)}
-                </span>{" "}
-                <Timestamp at={answer.at} />
-              </>
-            )
-          }
+          renderText={renderText}
         >
           {framed ? null : (
             <OrphanedAnchorNotice artifactSlug={artifactSlug} ask={ask} palette={palette} />
@@ -413,10 +386,11 @@ function AnsweredAsk({
             </div>
           )}
           <AskRecordContext
-            {...{ approvalState, ask, documentLink, framed, inBlock, palette }}
-            artifactSlug={artifactSlug}
+            {...{ artifactSlug, ask, documentLink, framed, inBlock, palette }}
             place="answered"
-          />
+          >
+            {approvalState}
+          </AskRecordContext>
           <AskEditHistory
             agentNames={agentNames}
             ask={ask}
@@ -454,19 +428,18 @@ function AnsweredAsk({
               })}
             </div>
           )}
-        </AskHeader>
+        </RecordAskHeader>
         <AskAnswerHistory answers={answers} ask={ask} palette={palette} renderText={renderText} />
         {onChangeAnswer === undefined ? null : (
-          <button
-            className={`mt-2 min-h-11 text-sm font-semibold underline ${tones.answeredInk}`}
-            data-ask-change-answer=""
-            onClick={onChangeAnswer}
-            type="button"
-          >
-            {ASK_RECORD_WORDS.change_answer}
-          </button>
+          <div className={`pt-2 ${pressClearanceAbove}`}>
+            <PaletteScope name={palette === "page" ? "page" : null}>
+              <Button data-ask-change-answer="" onClick={onChangeAnswer} variant="link">
+                {ASK_RECORD_WORDS.change_answer}
+              </Button>
+            </PaletteScope>
+          </div>
         )}
-        {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
+        {children}
       </div>
     </article>
   );
@@ -476,8 +449,8 @@ function ResolvedAsk({
   agentNames,
   approvalState,
   ask,
+  children,
   documentLink,
-  documentPanel,
   edits,
   frame,
   framed,
@@ -485,27 +458,10 @@ function ResolvedAsk({
   palette,
   quoteRef,
   renderText,
-}: {
-  agentNames: AgentNames;
-  // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
-  approvalState?: ReactNode;
-  ask: AskWithTrees & { resolution: AskResolution };
-  documentLink: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
-  documentPanel?: ReactNode;
-  edits: AskEditWithTrees[];
-  frame: AskFrame;
-  framed: boolean;
-  owner: DocumentOwner | undefined;
-  palette: AskPalette;
-  quoteRef?: QuoteRef;
-  renderText: AskTextRenderer;
-}): ReactNode {
-  const { resolution } = ask;
+}: AskRecordProps & { ask: AskWithTrees }): ReactNode {
   const inBlock = frame === "block";
   const heading = useQuestionHeading(ask.id);
   const notchRoom = useNotchRoom(ask, inBlock);
-  const reason = askResolutionReason(resolution);
   const tones = TONES[palette];
   const source = askTextSource(ask);
   return (
@@ -513,8 +469,7 @@ function ResolvedAsk({
       className={
         framed
           ? `text-sm ${tones.ink}`
-          : // biome-ignore lint/plugin/literal-style: main's resolved record outside the card frame, kept as is; the framed card takes the card's own corner
-            `relative rounded-xl p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.resolved}`
+          : `relative rounded-lg p-4 text-sm ${inBlock || notchRoom ? "mt-3" : ""} ${tones.resolved}`
       }
       data-ask-record={ask.id}
       data-testid={`ask-${ask.id}`}
@@ -523,40 +478,15 @@ function ResolvedAsk({
       {}
       <div data-ask-body="">
         {}
-        <AskHeader
+        <RecordAskHeader
           agentNames={agentNames}
           ask={ask}
+          framed={framed}
           inBlock={inBlock}
-          labelTone={tones.badge}
           lineTone={tones.quiet}
           owner={owner}
           palette={palette}
-          place="resolved"
-          trailing={
-            <>
-              {RECORD_DOT}
-              <AskResolutionActor agentNames={agentNames} resolution={resolution} />
-              {framed ? (
-                <>
-                  {" "}
-                  <Timestamp at={resolution.at} />
-                </>
-              ) : null}
-              {reason === undefined ? null : (
-                <>
-                  {" "}
-                  -{" "}
-                  {renderText({
-                    markdown: reason,
-                    source,
-                    surface: "resolved-ask",
-                    tree: ask.resolution.reason_tree,
-                    variant: "inline",
-                  })}
-                </>
-              )}
-            </>
-          }
+          renderText={renderText}
         >
           {inBlock ? null : (
             <div className={`font-medium ${tones.ink}`} {...heading}>
@@ -569,10 +499,9 @@ function ResolvedAsk({
               })}
             </div>
           )}
-          <AskRecordContext
-            {...{ approvalState, ask, documentLink, framed, inBlock, palette }}
-            place="resolved"
-          />
+          <AskRecordContext {...{ ask, documentLink, framed, inBlock, palette }} place="resolved">
+            {approvalState}
+          </AskRecordContext>
           <AskOptionList
             bare={framed}
             options={ask.options ?? []}
@@ -588,8 +517,8 @@ function ResolvedAsk({
             palette={palette}
             renderText={renderText}
           />
-        </AskHeader>
-        {documentPanel === undefined ? null : <div className="mt-4">{documentPanel}</div>}
+        </RecordAskHeader>
+        {children}
       </div>
     </article>
   );
@@ -597,89 +526,53 @@ function ResolvedAsk({
 
 export type AskFrame = "card" | "block" | "inset" | "outline";
 
-interface AskCompletionCardProps {
-  agentNames?: AgentNames;
-  answers?: AskAnswerWithTrees[];
-  // biome-ignore lint/plugin/free-element-prop: the approval's state lines, which the Inbox draws from its own row and hands to the card
-  approvalState?: ReactNode;
-  artifactSlug: string | undefined;
-  ask: AskWithTrees;
-  documentLink?: boolean;
-  // biome-ignore lint/plugin/free-element-prop: the document of a decision, which the Inbox's PaneDocument draws and the card places after the question
-  documentPanel?: ReactNode;
-  edits: AskEditWithTrees[];
-  frame?: AskFrame;
-  framed?: boolean;
-  markRef?: DwellRef;
-  onChangeAnswer?: () => void;
-  owner?: DocumentOwner;
-  palette?: AskPalette;
-  quoteRef?: QuoteRef;
-  renderText?: AskTextRenderer;
-}
+type AskCompletionCardProps = Partial<AskRecordProps> &
+  Pick<AskRecordProps, "edits"> & {
+    answers?: AskAnswerWithTrees[];
+    artifactSlug: string | undefined;
+    ask: AskWithTrees;
+    markRef?: DwellRef;
+    onChangeAnswer?: () => void;
+  };
 
 export function AskCompletionCard({
   agentNames = "live",
   answers = [],
-  approvalState,
   artifactSlug,
   ask,
   documentLink = true,
-  documentPanel,
-  edits,
   frame = "card",
   framed = false,
   markRef,
   onChangeAnswer,
   owner,
   palette = "main",
-  quoteRef,
   renderText = markdownText,
+  ...shared
 }: AskCompletionCardProps): ReactNode {
-  const record = (): ReactNode => {
-    if (ask.state === "resolved") {
-      if (ask.resolution === undefined) {
-        throw new Error("resolved ask is missing its resolution");
-      }
-      return (
-        <ResolvedAsk
-          agentNames={agentNames}
-          approvalState={approvalState}
-          ask={{ ...ask, resolution: ask.resolution }}
-          documentLink={documentLink}
-          documentPanel={documentPanel}
-          edits={edits}
-          frame={frame}
-          framed={framed}
-          owner={owner}
-          palette={palette}
-          quoteRef={quoteRef}
-          renderText={renderText}
-        />
-      );
-    }
-    return (
-      <AnsweredAsk
-        agentNames={agentNames}
-        answers={answers}
-        approvalState={approvalState}
-        artifactSlug={artifactSlug}
-        ask={{ ...ask, answer: ask.answer }}
-        documentLink={documentLink}
-        documentPanel={documentPanel}
-        edits={edits}
-        frame={frame}
-        framed={framed}
-        markRef={markRef}
-        onChangeAnswer={onChangeAnswer}
-        owner={owner}
-        palette={palette}
-        quoteRef={quoteRef}
-        renderText={renderText}
-      />
-    );
+  if (ask.state === "resolved" && ask.resolution === undefined) {
+    throw new Error("resolved ask is missing its resolution");
+  }
+  const record = {
+    ...shared,
+    agentNames,
+    ask,
+    documentLink,
+    frame,
+    framed,
+    owner,
+    palette,
+    renderText,
   };
-  return (
-    <FramedAskHeaderContext.Provider value={framed}>{record()}</FramedAskHeaderContext.Provider>
+  return ask.state === "resolved" ? (
+    <ResolvedAsk {...record} />
+  ) : (
+    <AnsweredAsk
+      {...record}
+      answers={answers}
+      artifactSlug={artifactSlug}
+      markRef={markRef}
+      onChangeAnswer={onChangeAnswer}
+    />
   );
 }

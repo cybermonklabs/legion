@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -62,7 +63,7 @@ type legionIssueRead struct {
 }
 
 func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.Issue) (LegionIssueResponse, error) {
-	tx, err := s.Deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.Deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return LegionIssueResponse{}, err
 	}
@@ -73,7 +74,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.
 		}
 	}
 	answer := LegionIssueResponse{Issue: key}
-	if err := tx.QueryRow(ctx, `select project_key from issues where key = $1`, key).Scan(&answer.Project); err != nil {
+	if answer.Project, err = issues.ProjectOf(ctx, tx, key); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return LegionIssueResponse{}, Errorf(apicode.NotFound, "not found")
 		}
@@ -87,7 +88,12 @@ func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.
 		return LegionIssueResponse{}, err
 	default:
 		answer.Configured = true
-		read, err := readDaemonRead(ctx, tx, answer.Project)
+		misses, err := CallerMissesProject(ctx, tx)
+		if err != nil {
+			return LegionIssueResponse{}, err
+		}
+		viewer, _ := ViewerFrom(ctx)
+		read, err := readDaemonRead(ctx, tx, answer.Project, viewer, misses)
 		if err != nil {
 			return LegionIssueResponse{}, err
 		}
@@ -111,7 +117,7 @@ func (s *Server) ReadLegionIssue(ctx context.Context, key string, detail *model.
 		(!current.Recorded || current.State.Phase == legion.PhaseUnrecorded || current.State.Phase == legion.PhaseHeld ||
 			(current.State.Phase == legion.PhaseAdmitted && current.State.Slot == nil)) {
 		var managed bool
-		err := tx.QueryRow(ctx, legionManagedStatusOfRowSQL, detail.Parent, detail.Labels, detail.Project).Scan(&managed)
+		err := tx.QueryRow(ctx, LegionManagedStatusOfRowSQL, detail.Parent, detail.Labels, detail.Project).Scan(&managed)
 		if err != nil {
 			return LegionIssueResponse{}, err
 		}
@@ -195,12 +201,14 @@ func holdLegionIssueToSight(ctx context.Context, q store.Queryer, key string, wa
 			state.WaitingLine = &legionIssueWaitingLine{Place: place + 1, Length: len(line)}
 		}
 	}
-	if state.WaitingOn != nil && state.WaitingOn.Ask != "" {
-		sees, err := askSeen(ctx, q, state.WaitingOn.Ask)
+	if state.WaitingOn != nil {
+		viewer, _ := ViewerFrom(ctx)
+		wait := &legion.WaitDetail{Ask: state.WaitingOn.Ask, ArtifactID: state.WaitingOn.ArtifactID}
+		waitSeen, err := LegionWaitsSeen(ctx, q, viewer, []*legion.WaitDetail{wait})
 		if err != nil {
 			return err
 		}
-		if !sees {
+		if !waitSeen(wait) {
 			state.WaitingOn = nil
 		}
 	}

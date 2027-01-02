@@ -1,0 +1,39 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "copies",
+    srcs = [
+        "entry.go",
+        "judge.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/catchup/copies",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/frameprojects",
+        "//packages/envoy/internal/visible",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "copies_test",
+    size = "small",
+    srcs = [
+        "entry_test.go",
+        "judge_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":copies"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/visible",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_stretchr_testify//require",
+    ],
+)

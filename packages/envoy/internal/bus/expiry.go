@@ -48,6 +48,9 @@ func (c *Client) streamInfo(ctx context.Context, request []byte) (*streamInfoAns
 		eventline.APIErrorCode("Client.streamInfo", "STREAM.INFO", int(info.Error.ErrorCode))
 		return nil, fmt.Errorf("bus: read the settings of %s: %w", Stream, info.Error)
 	}
+	if err := RefuseOtherStream(Stream, info.Config.Name); err != nil {
+		return nil, fmt.Errorf("bus: read the settings of %s: %w", Stream, err)
+	}
 	return &info, nil
 }
 

@@ -31,7 +31,7 @@ Find earlier answers, reviews and principle lines that bear on a question. Retur
    Link the file relative to the checkout root with its line; give that revision in `context`, not a read-tool snapshot tag.
    If the file differs from that revision, identify a working-copy source and read its modification date; do not claim the commit holds its words.
    Record an absent file as absent in the read log; do not invent principles or substitute an agent guide.
-3. **Read the person's history newest first; complete the project answer ledger before listing.** If `whoami` acts for that person, read both `/api/v1/me/answers` and `/api/v1/me/reviews` with `dispatch api --path`.
+3. **Read the person's history newest first; complete the project answer ledger before listing.** If `whoami` acts for that person, read both `/api/v2/me/answers` and `/api/v2/me/reviews` with `dispatch api --path`.
    Read `skill://dispatch-decision-support/references/history-reads.md` now and follow its complete-ledger procedure.
    Read the same project first, then the same issue tree, then all projects for similar items. Match the complete project ledger locally, not only search hits.
    Page with `limit` and `offset`; an empty page, unavailable route or failed query does not prove no earlier answer exists.

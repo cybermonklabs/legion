@@ -14,13 +14,15 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -41,7 +43,7 @@ func testHookAgentPublisher() core.AgentPublisher {
 		return nil
 	}
 	slog.Info("dispatch: targeted messages for a session no store holds go to the test hook's recorder")
-	return api.NewAgentPublishRecorder()
+	return conversations.NewAgentPublishRecorder()
 }
 
 const createStagedLine = "dispatch: this test process creates the elements its block schema stages for the next version"
@@ -59,6 +61,10 @@ func applyCoverageSettings(boot bootConfig) {
 	}
 }
 
+func openAPIAtBoot(boot bootConfig) bool {
+	return !boot.OpenAPIOnFirstRequest
+}
+
 func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	if testHooksOff {
 		return
@@ -66,6 +72,21 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 	built.TestHooks = true
 	built.SafeDeleteHooks = boot.SafeDeleteHooks
 	built.RoomFaults = boot.RoomFaults
+}
+
+func applyRoomSettings(boot bootConfig, documents *docs.Service) error {
+	if testHooksOff {
+		return nil
+	}
+	if boot.RoomOutageRenewalPeriod > 0 {
+		if err := documents.SetAwarenessOutageRenewalForTest(boot.RoomOutageRenewalPeriod); err != nil {
+			return err
+		}
+	}
+	if !boot.RoomOutageRenewalOff {
+		return nil
+	}
+	return documents.DisableAwarenessOutageRenewalForTest()
 }
 
 func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
@@ -77,6 +98,24 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 	built.TestHooks.SafeDelete = boot.SafeDeleteHooks
 	built.TestHooks.FrozenSearch = boot.GoingFrozenSearch
 	built.TestHooks.BeforeDeliveryCommit = beforeDeliveryCommit(boot.DeliveryCommit)
+}
+
+// processIDTestHook gives the forget hook this process's serving registration ID, by which each
+// process acknowledges a forget call.
+func processIDTestHook(registered func() string, built *routes.AppContextOptions) {
+	if testHooksOff {
+		return
+	}
+	built.TestHooks.ProcessID = registered
+}
+
+// registrationTestHooks makes the registration notify the test hooks' fanout at its
+// deregistration. Only the test hooks listen there, so a process without them sends nothing.
+func registrationTestHooks(registration *processes.Registration) {
+	if testHooksOff {
+		return
+	}
+	registration.AnnounceDeregistration()
 }
 
 const deliveryHoldMessage = "test hold: delivery write held before commit"
@@ -113,17 +152,26 @@ func repairTestHooks(deps *core.Deps) {
 	deps.TestHooks.Enabled = true
 }
 
+const (
+	outsideTurnLine  = "dispatch: a transaction waited for an owner's lock outside its turn"
+	outsideFenceLine = "dispatch: a transaction of a repeatable step committed outside the step's fence"
+)
+
 func logOutsideTurns() {
 	if testHooksOff {
 		return
 	}
 	var logged sync.Map
 	store.WatchOwnerLocksForTest(func(seen store.TurnSighting) {
-		if seen.InTurn {
+		line := outsideTurnLine
+		switch {
+		case seen.InTurn:
 			return
+		case seen.Unchecked:
+			line = outsideFenceLine
 		}
-		if _, known := logged.LoadOrStore(seen.Opener, true); !known {
-			slog.Info(outsideTurnLine, "opener", seen.Opener, "what", seen.What)
+		if _, known := logged.LoadOrStore([2]string{line, seen.Opener}, true); !known {
+			slog.Info(line, "opener", seen.Opener, "what", seen.What)
 		}
 	})
 }
@@ -163,6 +211,16 @@ func oidcGiveUpClock(boot bootConfig) clock.Timeouts {
 		return nil
 	}
 	return giveUpTimeouts{at: boot.OIDCGiveUp}
+}
+
+// brokerTokenGiveUpArm ends both waits of the broker-token check, the broker's introspection and the
+// spend of the token's DPoP proof, at DISPATCH_TEST_BROKER_TOKEN_GIVE_UP in place of their own
+// bounds; unset, it is nil and each wait keeps its bound.
+func brokerTokenGiveUpArm(boot bootConfig) func(context.Context, time.Duration) (context.Context, context.CancelFunc) {
+	if boot.BrokerTokenGiveUp.IsZero() {
+		return nil
+	}
+	return giveUpTimeouts{at: boot.BrokerTokenGiveUp}.WithTimeout
 }
 
 type giveUpTimeouts struct{ at clock.Deadline }

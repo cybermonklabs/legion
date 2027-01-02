@@ -1,0 +1,14 @@
+# nats-calls-one-call-tells-two-gaps: what a page finds is a gap beside the one that the same call has noted for a new identity
+# package: ./internal/catchup/calls/
+# must fail: TestWhatOneCallFindsForOneMailboxIsOneGap
+--- a/packages/envoy/internal/catchup/calls/page.go
++++ b/packages/envoy/internal/catchup/calls/page.go
+@@ -262,7 +262,7 @@
+ 	}
+ 	next.MustAsk = mailrules.StillToAsk(next.MustAsk, b.verdict.Settled, b.place().Seq, now)
+ 	noted := mailrules.NoteMailboxLoss(next, b.from, mailrules.MailboxLossFacts{
+-		Losses: b.losses, ID: newID(), JoinedID: newID(), First: first, Noted: m.noted[b.at.Session], Replaced: !b.own,
++		Losses: b.losses, ID: newID(), JoinedID: newID(), First: first, Replaced: !b.own,
+ 	})
+ 	if noted.GapsFull {
+ 		return next, false, true

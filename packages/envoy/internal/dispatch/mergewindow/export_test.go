@@ -14,6 +14,10 @@ func (e *Evaluator) PassSnapshot(ctx context.Context, repo string, now time.Time
 	return e.snapshot(ctx, repo, now)
 }
 
+func (e *Evaluator) Pass(ctx context.Context) time.Time {
+	return e.PassUnder(ctx, e.Pool, 2*time.Second)
+}
+
 var (
 	FingerprintOf = fingerprintOf
 	AdmissionLog  = admissionLog
@@ -35,19 +39,23 @@ func AddBotRefusal(t testing.TB, refusal BotRefusal, holds func(PullRequest) boo
 	t.Cleanup(func() { botRefusals = kept })
 }
 
-// EvaluateJudged is Evaluate without render's publication of a base-settled run as a conflict
-// with the default branch (window.judgedOnly): the verdicts and admissions the window judged, for
-// the tests that compare them with what it publishes.
-func EvaluateJudged(s Snapshot, a Answers) Evaluation {
-	w := newWindow(s)
-	w.judgedOnly = true
-	return w.evaluate(a)
-}
-
 // ConfirmedHoldersForTest returns the holders proved beside unread facts in the judgment.
 func ConfirmedHoldersForTest(v PullRequestVerdict) []Holder {
 	return slices.Clone(v.confirmed)
 }
+
+// PassWindow is one snapshot's window, built once, which a test asks (Needed) and then evaluates
+// (Evaluate) as an evaluator pass asks and evaluates one window (Evaluator.ask, window.evaluate),
+// so a table that asks and evaluates each of its inputs builds one window for each, not two.
+type PassWindow struct{ w *window }
+
+func NewPassWindow(s Snapshot) PassWindow { return PassWindow{newWindow(s)} }
+
+// Needed is Needed of the window's snapshot.
+func (p PassWindow) Needed() []conflicts.Question { return p.w.needed() }
+
+// Evaluate is Evaluate of the window's snapshot with a.
+func (p PassWindow) Evaluate(a Answers) Evaluation { return p.w.evaluate(a) }
 
 // JournalVerdicts is the verdict the decision journal records for each pull request of e
 // (decisionsOf), by pull request number, for those tests.
@@ -166,7 +174,7 @@ func QuestionsOf(s Snapshot, number int) []conflicts.Question {
 	w := newWindow(s)
 	var out []conflicts.Question
 	for i, p := range w.prs {
-		if p.Number != number {
+		if p.Number != number || !w.subject(i) {
 			continue
 		}
 		for _, q := range w.questions(i) {
@@ -176,4 +184,22 @@ func QuestionsOf(s Snapshot, number int) []conflicts.Question {
 		}
 	}
 	return out
+}
+
+// ReplayedFacts is the name of each fact the replay of the unread facts tries for pull request
+// number of s, alone at its head, read with answers a in a pass that holds every answer
+// (relevantFacts), for those tests: a question answered clean leaves the replay, as in
+// evaluateCompletions.
+func ReplayedFacts(s Snapshot, a Answers, number int) []string {
+	w := newWindow(s)
+	x := w.indexCompletions()
+	for i, qs := range x.questions {
+		x.questions[i] = slices.DeleteFunc(qs, func(q question) bool { return a[q.key].Verdict == conflicts.VerdictClean })
+	}
+	inputs, _ := w.relevantFacts(x, []int{w.byNumber(number)}, a, false)
+	var names []string
+	for _, f := range inputs {
+		names = append(names, f.key.name)
+	}
+	return names
 }

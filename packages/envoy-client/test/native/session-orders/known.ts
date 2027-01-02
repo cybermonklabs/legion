@@ -1,3 +1,4 @@
+import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import type { SessionRequest } from "../../../src/native/session";
 import { SESSION } from "../session-judge/context";
 import { gapName } from "../session-judge/host";
@@ -83,6 +84,7 @@ export function known(world: World, isHealing: boolean): string {
       [host.modes, world.copies.flatMap(({ id, mode }) => (mode && matters(id) ? [id] : []))],
       world.state.saving?.id === world.late.failed?.id && world.late.failed?.asked,
       [world.program, world.level, world.link !== undefined, world.beatBy, world.canJudgeTopics],
+      Math.max(world.regularAt ?? 0, world.now - SESSION_HEARTBEAT_MS),
       world.ended,
       [world.heardStore, world.leftStores],
       isHealing
@@ -142,6 +144,7 @@ function waysOf(world: World, calls: ReadonlyMap<number, string>, isHealing: boo
     return [
       connection === state.version,
       list.answeredCall === state.follows.answeredCall,
+      list.changedCall === state.follows.changedCall,
       toldSince(state.follows, list.savedNews),
       receipts === state.receipts,
       isAfterWaits(state, pages, world.now),

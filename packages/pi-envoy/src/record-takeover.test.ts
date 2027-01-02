@@ -1,13 +1,21 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { renderInbound } from "@legion/envoy-client/delivery";
 import { frameIdentity } from "@legion/envoy-client/host/frame-identity";
-import { decideDelivery, type HandledIdentity } from "@legion/envoy-client/host/identity";
+import {
+  decideDelivery,
+  exactName,
+  type HandledIdentity,
+  namesOf,
+} from "@legion/envoy-client/host/identity";
+import type { RecordRuntime } from "@legion/envoy-client/host/record-runtime";
+import { hostRecord, type RecordView } from "@legion/envoy-client/host/records";
 import { savedFollows } from "@legion/envoy-client/host/saved-follows";
-import { HANDLED_ATTEMPT_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
+import { HANDLED_ATTEMPT_ENTRY, HOST_RECORD_ENTRY } from "@legion/pi-shared/dispatch-user-turn";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import {
   ConfirmedJournal,
   earlierRow,
+  type JournalRow,
   personMail,
   RECORDED_AGENT,
   RECORDED_MESSAGE,
@@ -16,8 +24,10 @@ import {
   untoldOutage,
 } from "../test/confirmed-host";
 import { shownByEarlierBuild } from "../test/recorded-rows";
+import { COMMAND_RECEIPT_ENTRY } from "./dispatch-command-receipts";
+import type { RecordSlice } from "./host-records";
 import { CONSUMER_STATE_ENTRY, REPLAY_STATE_ENTRY } from "./missed-messages";
-import { createRecordRuntime, type RecordRuntime } from "./record-runtime";
+import { createEntryRuntime, type EntryRuntime } from "./record-runtime";
 import { STOP_WITHDRAWN_ENTRY } from "./stop-withdrawn";
 import { MESSAGE_TAKEN_ENTRY } from "./untaken-messages";
 
@@ -35,22 +45,43 @@ afterEach(() => {
 
 type SessionHeader = ReturnType<NonNullable<SessionContext["sessionManager"]["getHeader"]>>;
 
-function runtimeOver(journal: ConfirmedJournal, header: SessionHeader = null): RecordRuntime {
+interface Paced {
+  readonly partRecords?: number;
+  readonly slice?: () => RecordSlice;
+  readonly endsAfter?: number;
+  readonly session?: () => string;
+  readonly leaf?: () => string;
+}
+
+function runtimeOver(
+  journal: ConfirmedJournal,
+  header: SessionHeader = null,
+  paced: Paced = {}
+): EntryRuntime {
+  const { endsAfter, session, leaf, ...options } = paced;
+  let parts = 0;
   const manager = {
     ensureOnDisk: async () => undefined,
     flushSyncThenConfirm: () => journal.save(),
     getEntries: () => [...journal.rows],
     getHeader: () => header,
-    getLeafId: () => journal.rows.at(-1)?.id ?? null,
-    getSessionId: () => journal.sessionId,
+    getLeafId: leaf ?? (() => journal.rows.at(-1)?.id ?? null),
+    getSessionId: session ?? (() => journal.sessionId),
   } as unknown as SessionContext["sessionManager"];
-  const runtime = createRecordRuntime({
+  const runtime = createEntryRuntime({
     host: {
-      appendEntry: (customType, data) => void journal.append("custom", { customType, data }),
+      appendEntry: (customType, data) => {
+        if (customType === HOST_RECORD_ENTRY && endsAfter !== undefined) {
+          if (parts === endsAfter) throw new Error("the process ended");
+          parts += 1;
+        }
+        journal.append("custom", { customType, data });
+      },
     },
     manager,
     log: () => undefined,
     outage: untoldOutage(),
+    ...options,
   });
   open.push(runtime);
   return runtime;
@@ -401,6 +432,21 @@ test("a fork of a conversation begun on this build inherits its latest follows a
   expect(shown).toEqual([]);
 });
 
+test("a topic that was ended stays ended in a fork, where the record of its follow stands twice", async () => {
+  const journal = new ConfirmedJournal();
+  const first = await upgraded(journal);
+  await first.saveFollows({ topics: ["notifications.team.alpha"] });
+  const follow = journal.rows.find(({ customType }) => customType === HOST_RECORD_ENTRY);
+  await first.saveFollows({ topics: [], unfollowed: ["notifications.team.alpha"] });
+  journal.append("custom", { customType: HOST_RECORD_ENTRY, data: follow?.data });
+
+  const fork = await upgraded(new ConfirmedJournal(journal.reopened("all").rows, "ses_fork"));
+  expect(savedFollows(await fork.view()).state).toEqual({
+    topics: [],
+    unfollowed: ["notifications.team.alpha"],
+  });
+});
+
 test("a fork imports a legacy take and line that name that fork", async () => {
   const parent = new ConfirmedJournal();
   const original = await upgraded(parent);
@@ -507,4 +553,267 @@ test("an agent's chosen key cannot attribute its card to a person's attempt at a
   const afterRollback = await upgraded(journal.reopened("all"));
   expect(await decision(afterRollback, post(1))).toBe("unseen");
   expect(await decision(afterRollback, post(2))).toBe("unseen");
+});
+
+const cardRow = (raw: string): JournalRow => {
+  const { event_id, dedupe_key } = JSON.parse(raw) as Record<string, string>;
+  return earlierRow("custom_message", {
+    customType: "envoy-message",
+    content: renderInbound(raw, RECORDED_SESSION, RECORDED_AGENT).content,
+    display: true,
+    details: { event_id, dedupe_key },
+  });
+};
+
+const sharedEventCard = (label: string): JournalRow =>
+  cardRow(
+    sessionMail(label, {
+      event_id: "evt-shared",
+      source: "github",
+      source_session: undefined,
+      source_event_id: label,
+      dedupe_key: `github.${label}`,
+    })
+  );
+
+function olderSession(): ConfirmedJournal {
+  const at = Date.now() - HOUR;
+  const custom = (customType: string, data: object) =>
+    earlierRow("custom", { customType, data }, at);
+  return new ConfirmedJournal([
+    acceptedByAnOlderPlugin(at),
+    earlierRow("message", { message: typedWords }, at),
+    custom(HANDLED_ATTEMPT_ENTRY, {
+      message_id: "66666666-6666-4666-8666-666666666666",
+      attempt: 1,
+    }),
+    custom(COMMAND_RECEIPT_ENTRY, {
+      session_id: RECORDED_SESSION,
+      message_id: "77777777-7777-4777-8777-777777777777",
+      attempt: 1,
+      state: "answered",
+    }),
+    custom(REPLAY_STATE_ENTRY, { topics: ["notifications.team.alpha"] }),
+    custom(CONSUMER_STATE_ENTRY, {
+      session_id: RECORDED_SESSION,
+      resume: { stream_id: "stream-older", seq: 3 },
+      follows: { "notifications.team.alpha": at },
+    }),
+    ...["older-a", "older-b", "older-c"].map((label) => cardRow(sessionMail(label))),
+  ]);
+}
+
+const takeoverSummary = (view: RecordView) => {
+  const { state, position } = savedFollows(view);
+  return {
+    completions: view.completions
+      .map(({ identity }) => namesOf(identity).map(exactName).join(" "))
+      .toSorted(),
+    follows: { state, position },
+    relay: [...view.relayPositions],
+    attempts: [...view.attempts.keys()].toSorted(),
+    commands: [...view.commands].map(([key, { state: held }]) => `${key} ${held}`).toSorted(),
+    checkpoint: view.initialization?.checkpoint,
+    firstUpgradedAt: view.initialization?.firstUpgradedAt,
+  };
+};
+
+type TakeoverSummary = ReturnType<typeof takeoverSummary>;
+
+interface LeftSession {
+  readonly journal: ConfirmedJournal;
+  readonly header: SessionHeader;
+  readonly shows: (summary: TakeoverSummary) => void;
+}
+
+const LEFT: Record<string, () => Promise<LeftSession>> = {
+  "an older plugin's session": async () => ({
+    journal: olderSession(),
+    header: null,
+    shows: ({ attempts, commands, relay, follows }) => {
+      expect(attempts.length).toBeGreaterThan(0);
+      expect(commands.length).toBeGreaterThan(0);
+      expect(relay.length).toBeGreaterThan(0);
+      expect(follows.state?.topics).toEqual(["notifications.team.alpha"]);
+    },
+  }),
+  "a session that no older plugin wrote in": async () => ({
+    journal: new ConfirmedJournal(
+      ["plain-a", "plain-b", "plain-c"].map((label) => cardRow(sessionMail(label)))
+    ),
+    header: null,
+    shows: ({ checkpoint }) => expect(checkpoint?.sources).toEqual([]),
+  }),
+  "a fork whose follows came from its parent": async () => {
+    const parent = new ConfirmedJournal();
+    const first = await upgraded(parent);
+    await first.saveFollows({ topics: ["notifications.team.alpha"] });
+    await first.saveFollows({
+      topics: ["notifications.team.beta"],
+      unfollowed: ["notifications.team.alpha"],
+    });
+    parent.rows.push(...["fork-a", "fork-b", "fork-c"].map((label) => cardRow(sessionMail(label))));
+    await parent.save();
+    return {
+      journal: new ConfirmedJournal(parent.reopened().rows, "ses_fork"),
+      header: { parentSession: RECORDED_SESSION, timestamp: new Date().toISOString() },
+      shows: ({ follows }) =>
+        expect(follows.state).toMatchObject({
+          topics: ["notifications.team.beta"],
+          unfollowed: ["notifications.team.alpha"],
+        }),
+    };
+  },
+  "a session with two cards that share one name": async () => ({
+    journal: new ConfirmedJournal([
+      sharedEventCard("shared-one"),
+      sharedEventCard("shared-two"),
+      cardRow(sessionMail("unshared")),
+    ]),
+    header: null,
+    shows: ({ completions }) =>
+      expect(completions.filter((names) => names.includes("evt-shared"))).toHaveLength(2),
+  }),
+};
+
+const hostRows = (journal: ConfirmedJournal): JournalRow[] =>
+  journal.rows.filter(({ customType }) => customType === HOST_RECORD_ENTRY);
+
+test.each(
+  Object.keys(LEFT).flatMap((left) =>
+    ["the first part", "the last part but one"].map((stop) => [left, stop] as const)
+  )
+)(
+  "the takeover of %s, stopped after %s, ends at the next start where a takeover that was not stopped ends",
+  async (left, stop) => {
+    const built = LEFT[left];
+    if (built === undefined) throw new Error(`no session is built as ${left}`);
+    const { journal, header, shows } = await built();
+    const copy = () => new ConfirmedJournal(journal.reopened("all").rows, journal.sessionId);
+    const firstStart = Date.now();
+    try {
+      setSystemTime(firstStart);
+      const whole = runtimeOver(copy(), header, { partRecords: 1 });
+      expect((await whole.open()).kind).toBe("found");
+      const expected = takeoverSummary(await whole.view());
+      shows(expected);
+      expect(expected.firstUpgradedAt).toBe(firstStart);
+      const parts = expected.completions.length + 1;
+      expect(parts).toBeGreaterThan(3);
+
+      const endsAfter = stop === "the first part" ? 1 : parts - 1;
+      const stopped = copy();
+      const before = hostRows(stopped).length;
+      const ended = runtimeOver(stopped, header, { partRecords: 1, endsAfter });
+      expect((await ended.open()).kind).toBe("unavailable");
+      const written = hostRows(stopped).slice(before);
+      expect(written).toHaveLength(endsAfter);
+      expect(JSON.stringify(written)).not.toContain('"kind":"initialization"');
+      ended.close();
+
+      setSystemTime(firstStart + 2_000);
+      const next = runtimeOver(stopped.reopened("confirmed"), header, { partRecords: 1 });
+      expect((await next.open()).kind).toBe("found");
+      expect(takeoverSummary(await next.view())).toEqual(expected);
+    } finally {
+      setSystemTime();
+    }
+  }
+);
+
+const always =
+  (yielded: () => void = () => undefined): (() => RecordSlice) =>
+  () => ({
+    spent: true,
+    next: async () => yielded(),
+  });
+
+const initializations = (journal: ConfirmedJournal): number =>
+  hostRows(journal).filter((row) => JSON.stringify(row).includes('"kind":"initialization"')).length;
+
+test("the open releases the start at its first yield, before the takeover writes its initialization", async () => {
+  const journal = olderSession();
+  const runtime = runtimeOver(journal, null, { partRecords: 1, slice: always() });
+  const writtenAtRelease: number[] = [];
+  const opened = await runtime.open(() => writtenAtRelease.push(initializations(journal)));
+  expect(opened.kind).toBe("found");
+  expect(writtenAtRelease[0]).toBe(0);
+  expect(initializations(journal)).toBe(1);
+});
+
+test("a session switch during a yield of the takeover ends it at that yield, and it writes nothing more", async () => {
+  const journal = olderSession();
+  let session = RECORDED_SESSION;
+  let yields = 0;
+  let switchedAt: number | undefined;
+  const runtime = runtimeOver(journal, null, {
+    partRecords: 1,
+    session: () => session,
+    slice: always(() => {
+      yields += 1;
+      if (switchedAt === undefined && hostRows(journal).length > 0) {
+        session = "ses_other";
+        switchedAt = yields;
+      }
+    }),
+  });
+  expect((await runtime.open()).kind).toBe("unavailable");
+  expect(switchedAt).toBeDefined();
+  expect(yields).toBe(switchedAt ?? 0);
+  const written = hostRows(journal);
+  expect(written).toHaveLength(1);
+  expect(JSON.stringify(written)).not.toContain('"kind":"initialization"');
+});
+
+test("a /tree move during a yield of a read is not lost when the read ends", async () => {
+  const journal = new ConfirmedJournal([cardRow(sessionMail("moved"))]);
+  let moved: (() => void) | undefined;
+  const runtime = runtimeOver(journal, null, {
+    leaf: () => "the same leaf",
+    slice: always(() => {
+      const move = moved;
+      moved = undefined;
+      move?.();
+    }),
+  });
+  expect((await runtime.open()).kind).toBe("found");
+  const positionRow = (consumer: string, sequence: number) =>
+    journal.append("custom", {
+      customType: HOST_RECORD_ENTRY,
+      data: {
+        records: [
+          hostRecord(runtime.binding, "relay-position", { consumer, sequence }, Date.now()),
+        ],
+      },
+    });
+  positionRow("before-move", 5);
+  let didMove = false;
+  moved = () => {
+    positionRow("during-move", 7);
+    runtime.branchMoved();
+    didMove = true;
+  };
+  runtime.branchMoved();
+  expect((await runtime.view()).relayPositions.get("before-move")).toBe(5);
+  expect(didMove).toBe(true);
+  expect((await runtime.view()).relayPositions.get("during-move")).toBe(7);
+});
+
+test("a run that starts while the takeover is written begins after it, and no initialization comes between its parts", async () => {
+  const journal = olderSession();
+  let begun: Promise<void> | undefined;
+  const runtime: RecordRuntime = runtimeOver(journal, null, {
+    partRecords: 1,
+    slice: always(() => {
+      if (hostRows(journal).length > 0) begun ??= runtime.begin();
+    }),
+  });
+  expect((await runtime.open()).kind).toBe("found");
+  expect(begun).toBeDefined();
+  await begun;
+  const written = hostRows(journal);
+  expect(written.length).toBeGreaterThan(2);
+  expect(initializations(journal)).toBe(1);
+  expect(JSON.stringify(written.at(-1))).toContain('"kind":"initialization"');
+  expect((await runtime.view()).initialization?.firstUpgradedAt).toBeGreaterThan(0);
 });

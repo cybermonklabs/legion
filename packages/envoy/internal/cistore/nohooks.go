@@ -8,6 +8,8 @@ func (*storeTestHooks) beforeSwap(string) {}
 
 func (*storeTestHooks) queueChanged(string) {}
 
+func (*storeTestHooks) waitsForGap(string) {}
+
 func (*storeTestHooks) summaryScheduled(string, uint64, scheduleReason) {}
 
 func (*storeTestHooks) summaryPassEnded() {}

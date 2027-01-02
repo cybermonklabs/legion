@@ -203,7 +203,7 @@ func TestSecondLauncherLeavesTheFirstOneAlone(t *testing.T) {
 	}
 	defer func() { _ = kept.Close() }()
 
-	if err := agentrun.Run(t.Context(), r.settings, r.program(), r.host, r.daemon); !errors.Is(err, journal.ErrInUse) {
+	if err := agentrun.Run(t.Context(), r.settings, r.program(), r.host, r.daemon, r.daemon); !errors.Is(err, journal.ErrInUse) {
 		t.Fatalf("a second launcher of the agent returned %v, want ErrInUse", err)
 	}
 	if len(r.host.commands) != 0 || len(r.daemon.states) != 0 {
@@ -232,7 +232,7 @@ func TestARunIsRefusedWhereTheDirectoryOfItsSocketIsASymlink(t *testing.T) {
 	r.settings.Socket = filepath.Join(link, "agent.sock")
 	ctx, end := context.WithTimeout(t.Context(), 10*time.Second)
 	defer end()
-	if err := agentrun.Run(ctx, r.settings, program, r.host, r.daemon); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
+	if err := agentrun.Run(ctx, r.settings, program, r.host, r.daemon, r.daemon); err == nil || !strings.Contains(err.Error(), link+" is a symlink") {
 		t.Errorf("the run returned %v, want a refusal that names the symlink %s", err, link)
 	}
 	if info, err := os.Lstat(there); err != nil || !info.Mode().IsRegular() {

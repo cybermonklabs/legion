@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -31,44 +32,35 @@ func requireWrite(t *testing.T, handler http.Handler, method, target string, bod
 }
 
 // Every event an API write commits is counted once under its type: after writes that commit events
-// of at least ten types, each type's count equals the rows it gained in the events table. A write
-// whose commit fails after it appended its event (a deferred trigger refuses the comment at commit)
-// adds neither a row nor a count, and a second server on the same database, whose relay carries
-// every one of those events to its subscribers, counts none of them.
+// of at least ten types, each type's count equals the rows it gained in the events table. Two of
+// them, a priority change and a close, also give the project's controller a feed, which the database
+// stores as they commit. A write whose commit fails after it appended its event (a deferred trigger
+// refuses a comment and an issue at commit) adds neither a row nor a count, and a second server on
+// the same database, whose relay carries every one of those events to its subscribers, counts none
+// of them.
 func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
-	registry := metrics.New()
-	deps.Events.Count(registry)
 	_, _, relayDeps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
 	relayRegistry := metrics.New()
-	relayDeps.Events.Count(relayRegistry)
+	t.Cleanup(relayDeps.Events.Count(relayRegistry, database.Pool))
 	relay := api.NewEventStreamRelayForTest(testserver.DirectServer(relayDeps), t.Context())
 	subscription, err := relay.Subscribe(t.Context(), access.LiveEventsBufferForTest)
 	if err != nil {
 		t.Fatalf("subscribe to the second server's relay: %v", err)
 	}
 	defer subscription.Cancel()
-	if _, err := database.Pool.Exec(ctx, `
-		create function refuse_marked_comment() returns trigger language plpgsql as $$
-		begin
-			if new.payload::text ilike '%refused at its commit%' then
-				raise exception 'the test refuses this event at its commit';
-			end if;
-			return new;
-		end $$;
-		create constraint trigger refuse_marked_comment after insert on events
-			deferrable initially deferred for each row execute function refuse_marked_comment();
-	`); err != nil {
-		t.Fatalf("install the commit's refusal: %v", err)
-	}
-	before := apitest.EventTypeRows(t, database)
+	apitest.RefuseEventsAtCommit(t, database, "refused at its commit")
+	tally, end := apitest.TallyEvents(t, deps.Events, database)
+	t.Cleanup(end)
 
 	key := testserver.CreatePlainIssue(t, handler, "COUNT")
+	apitest.PublishControllers(t, database, "COUNT")
 	comment := testserver.CreatedID(t, requireWrite(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "First."}, http.StatusCreated))
 	requireWrite(t, handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "First, edited."}, http.StatusOK)
 	requireWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"title": "Renamed"}, http.StatusOK)
+	requireWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"priority": 1}, http.StatusOK)
 	requireWrite(t, handler, http.MethodPost, "/api/v1/priorities", map[string]any{"id": "count-the-events", "title": "Count the events", "description": "Counted."}, http.StatusCreated)
 	ask := testserver.CreatedID(t, requireWrite(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/asks", map[string]any{
 		"question": "Count them?", "options": []map[string]string{{"label": "Yes"}, {"label": "No"}},
@@ -78,21 +70,21 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 	requireWrite(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/claim", map[string]any{}, http.StatusOK)
 	requireWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+comment, nil, http.StatusOK)
 	requireWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, map[string]any{"status": "done"}, http.StatusOK)
-	if refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/comments", map[string]any{"body": "Refused at its commit."}, "alice"); refused.Code < 500 {
-		t.Fatalf("the comment refused at its commit answered %d %s, want a server error", refused.Code, refused.Body.String())
+	for path, body := range map[string]map[string]any{
+		"/api/v1/issues/" + key + "/comments": {"body": "Refused at its commit."},
+		"/api/v1/issues":                      {"project": "COUNT", "title": "Refused at its commit"},
+	} {
+		if refused := apitest.DispatchRequest(t, handler, http.MethodPost, path, body, "alice"); refused.Code < 500 {
+			t.Fatalf("the write to %s refused at its commit answered %d %s, want a server error", path, refused.Code, refused.Body.String())
+		}
 	}
 
-	var gained map[string]int64
-	testwait.Until(t, "each type's count to equal the rows it gained", func() (string, bool) {
-		gained = apitest.GainedSince(before, apitest.EventTypeRows(t, database))
-		counted := apitest.CommittedCounts(t, registry)
-		return fmt.Sprintf("rows gained %v, counted %v", gained, counted), maps.Equal(gained, counted)
-	})
+	_, gained := tally.AwaitCounted(t, "after every write")
 	if len(gained) < 10 {
 		t.Fatalf("the writes committed events of %d types (%v), want at least 10", len(gained), slices.Sorted(maps.Keys(gained)))
 	}
-	if gained["comment.created"] != 1 {
-		t.Fatalf("the events table gained %d comment.created rows, want the one committed comment's: the refused one rolled back", gained["comment.created"])
+	if gained["comment.created"] != 1 || gained["issue.created"] != 1 || gained[model.ControllerFeedEventType] != 2 {
+		t.Fatalf("the events table gained %v, want one comment.created and one issue.created, since the refused ones rolled back, and the two feeds of the priority change and the close", gained)
 	}
 
 	var last int64
@@ -136,10 +128,10 @@ func TestARemoveRequestCountsItsEvent(t *testing.T) {
 			listener.FailUnsubscribe = failing
 			broker := events.NewBroker()
 			registry := metrics.New()
-			broker.Count(registry)
+			t.Cleanup(broker.Count(registry, database.Pool))
 			handler := testserver.SubscribersHandlerOn(t, database, envoyURL, broker)
 
-			requireWrite(t, handler, http.MethodDelete, "/api/v1/issues/"+key+"/subscribers/planner", nil, http.StatusAccepted)
+			requireWrite(t, handler, http.MethodDelete, "/api/v2/issues/"+key+"/subscribers/planner", nil, http.StatusAccepted)
 			counts := apitest.CommittedCounts(t, registry)
 			if counts["subscription.remove_requested"] != 1 || counts["subscription.removed"] != 0 {
 				t.Fatalf("counted %v, want subscription.remove_requested 1 and subscription.removed 0", counts)
@@ -152,10 +144,10 @@ func TestARemoveRequestCountsItsEvent(t *testing.T) {
 // the ledger that committed it, and a create refused before its commit counts nothing.
 func TestIssueCreateCountsOnceOnCommit(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	requireWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ONCE", "name": "Once"}, http.StatusCreated)
 	registry := metrics.New()
-	deps.Events.Count(registry)
+	t.Cleanup(deps.Events.Count(registry, database.Pool))
 	requireWrite(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "ONCE", "title": "Created on v1"}, http.StatusCreated)
 	requireWrite(t, handler, http.MethodPost, "/api/v2/issues", map[string]any{"project": "ONCE", "title": "Created on v2", "force": true}, http.StatusCreated)
 	if refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{"project": "NOWHERE", "title": "No project"}, "alice"); refused.Code == http.StatusCreated {

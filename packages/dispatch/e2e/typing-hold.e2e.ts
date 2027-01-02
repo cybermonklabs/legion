@@ -62,6 +62,7 @@ import { gotoIssue, phase } from "./issue-page";
 import { blockNode, focusRow, nodeRow } from "./issue-page-g";
 import { composerField } from "./issue-page-l";
 import { issueHeader } from "./issue-page-p";
+import { openView, viewPanel } from "./issue-views";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { PHONE_LAYOUT_WIDTH } from "./reading-pane";
@@ -143,6 +144,13 @@ async function typeInTheText(page: Page, artifactId: string, line: string): Prom
 async function openWithCaret(page: Page, spec = SPEC, line = "Last line."): Promise<Opened> {
   await createProject({ key: "CORE", name: "Core" });
   return openIssueWithCaret(page, await createIssue({ project: "CORE", spec, title: TITLE }), line);
+}
+
+async function clickBesideTheDocument(page: Page): Promise<void> {
+  const row = viewPanel(page, "Spec").locator("[data-spec-toolbar]");
+  const box = await row.boundingBox();
+  if (box === null) throw new Error("the Spec panel draws no row of version controls");
+  await row.click({ position: { x: box.width - 4, y: box.height / 2 } });
 }
 
 async function openIssueWithCaret(
@@ -268,7 +276,7 @@ test("no key that acts on an issue page acts while the document is gone for ten 
   await page.keyboard.type("A post.");
   await page.keyboard.press("Escape");
   await expect.poll(() => postsOf(page, issue.key)).toEqual(["live"]);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await openView(page, "Spec");
   await expect(connectedDot(page)).toHaveText("connected");
   await typeInTheText(page, issue.primary_artifact_id, "Last line.");
 
@@ -311,12 +319,17 @@ async function fallBehind(page: Page, transport: DocumentTransport): Promise<voi
   await admitReadOnly(page, transport);
 }
 
-async function reloadByTheLine(page: Page): Promise<void> {
-  await sql(`delete from server_processes where instance = '${olderProcess}'`);
+// Once the older process is gone, the server's next check closes the page's read-only connection, and
+// the page comes back writable and without the line. So the process goes after the press, and before
+// the loaded page reaches the server.
+async function reloadByTheLine(page: Page, transport: DocumentTransport): Promise<void> {
   await page.unroute("**/api/v2/dashboard-builds");
+  transport.hold();
   const loaded = page.waitForEvent("load");
   await heldLine(page).getByRole("button", { name: "Reload" }).click();
   await loaded;
+  await sql(`delete from server_processes where instance = '${olderProcess}'`);
+  await transport.release();
 }
 
 const CAUSES: readonly {
@@ -353,8 +366,8 @@ const CAUSES: readonly {
     name: "it was admitted read-only",
   },
   {
-    after: async (page, { artifactId }) => {
-      await reloadByTheLine(page);
+    after: async (page, { artifactId, transport }) => {
+      await reloadByTheLine(page, transport);
       await typesOnInTheText(page, artifactId, "Last line. Typed.");
     },
     come: (page, { transport }) => fallBehind(page, transport),
@@ -949,7 +962,7 @@ test("a person who reloads by the line in a row of an issue's page reads why the
     await fallBehind(page, transport);
     await page.keyboard.press("c");
     await expectLine(page, lineWords.retired);
-    await reloadByTheLine(page);
+    await reloadByTheLine(page, transport);
     const row = nodeRow(page, blockNode(seeded.slug, "note")).first();
     await expect(row).toBeVisible();
     await expect(documentEditor(page)).toHaveCount(0);
@@ -1140,7 +1153,7 @@ for (const { lose, name, words } of [
 
 for (const { leave, name } of [
   {
-    leave: (page: Page) => page.getByRole("tab", { name: "Spec" }).click(),
+    leave: clickBesideTheDocument,
     name: "a click beside the document",
   },
   {
@@ -1289,7 +1302,7 @@ for (const { lose, name } of [
       for (const pressed of ["s", "d", "2"]) await page.keyboard.press(pressed);
     });
 
-    await page.getByRole("tab", { name: "Spec" }).click();
+    await clickBesideTheDocument(page);
     await page.keyboard.press("2");
     await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
   });
@@ -1376,7 +1389,7 @@ test("the page's keys act while a document in which nobody has the cursor is gon
   page,
 }) => {
   const { key, transport } = await openWithCaret(page);
-  await page.getByRole("tab", { name: "Spec" }).click();
+  await clickBesideTheDocument(page);
   await loseTheEditor(page, transport);
   await page.keyboard.press("2");
   await expect.poll(() => issueValues(key)).toMatchObject({ priority: 2 });
@@ -1800,9 +1813,7 @@ test("Tab stays in a priority's description, and Control+M and then Tab leads ou
   await page.keyboard.press("Tab");
   await expect(description).not.toBeFocused();
   await expect
-    .poll(
-      async () => (await listPriorities()).priorities?.find((row) => row.id === id)?.description
-    )
+    .poll(async () => (await listPriorities()).find((row) => row.id === id)?.description)
     .toContain(`Some words.${WORDS}`);
 });
 

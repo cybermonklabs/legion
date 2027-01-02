@@ -3,8 +3,12 @@
 # must fail: TestAConfirmedLossIsNotToldAgainWhenItsCopyReturnsAndIsLostAgain
 --- a/packages/envoy/internal/catchup/mailrules/gap.go
 +++ b/packages/envoy/internal/catchup/mailrules/gap.go
-@@ -193,3 +193,3 @@
--		if GapAlreadyNoted(cause) {
-+		if GapAlreadyNoted(cause) && len(record.Gaps) != 0 {
- 			continue
+@@ -234,7 +234,7 @@
+ 			lost = mailboxLossRange(max(place, after.Seq), loss.Previous, loss.LostThrough, loss.Fanout)
+ 			named = append(named, lost)
+ 			cause := GapCauseFacts{MailboxID: loss.Gap.MailboxID, RecordMailboxID: record.MailboxID, Previous: loss.Previous, LostThrough: loss.LostThrough, Fanout: loss.Fanout, Place: place, PageStart: after.Seq, NotedLost: record.NotedLost}
+-			if GapAlreadyNoted(cause) {
++			if GapAlreadyNoted(cause) && len(record.Gaps) != 0 {
+ 				continue
+ 			}
  		}

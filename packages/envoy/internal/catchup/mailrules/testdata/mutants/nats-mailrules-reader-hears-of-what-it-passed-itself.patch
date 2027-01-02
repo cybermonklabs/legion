@@ -1,0 +1,14 @@
+# nats-mailrules-reader-hears-of-what-it-passed-itself: a reader hears of the copy that it has passed unseen itself.
+# package: ./internal/catchup/mailrules/
+# must fail: TestTheNextReaderIsToldWhatTheOneBeforeCouldNotSee/the_one_that_passed_it
+--- a/packages/envoy/internal/catchup/mailrules/unseen.go
++++ b/packages/envoy/internal/catchup/mailrules/unseen.go
+@@ -83,7 +83,7 @@
+ 		return nil
+ 	}
+ 	for _, at := range []*UnseenCopy{record.OthersPassedUnseen, record.PassedUnseen} {
+-		if at != nil && !at.Told && at.By != reader {
++		if at != nil && !at.Told {
+ 			numbers = append(numbers, at.Seq)
+ 		}
+ 	}

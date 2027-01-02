@@ -7,8 +7,6 @@ import (
 	"strings"
 	"sync/atomic"
 
-	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -68,12 +66,6 @@ func holdRoutes(cfg config.Config, login *loginDatabase, services []config.NATSS
 		hold.OperatorToken, hold.OperatorAccount, hold.OperatorIssuers = tokens.Verify, operator.Account, operator.Issuers
 	}
 	return hold
-}
-
-func holdReader(pool *pgxpool.Pool, schema string) func(ctx context.Context) (natshold.Reading, bool, error) {
-	return func(ctx context.Context) (natshold.Reading, bool, error) {
-		return natshold.Read(ctx, pool, schema)
-	}
 }
 
 // hubHolds is true while a process that has yet to make its policy generation current must not: until it

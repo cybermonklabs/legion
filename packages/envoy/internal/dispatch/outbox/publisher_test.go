@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -60,7 +61,7 @@ type deadlineWindow struct {
 	deadline func() time.Time
 }
 
-func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
+func (w deadlineWindow) PublishBatchAsync(ctx context.Context, items []envoybustest.BatchItem) envoybustest.BatchSends {
 	if w.passed() {
 		answer := make(chan envoybustest.BatchOutcome, 1)
 		answer <- envoybustest.BatchOutcome{Err: fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline)}
@@ -94,6 +95,15 @@ func (w deadlineWindow) PublishStoredAsync(subject string, item contracts.Envelo
 		return answered(fmt.Errorf("test window: %w", envoybustest.ErrWindowDeadline))
 	}
 	return w.Sender.PublishStoredAsync(subject, item, msgID, identity)
+}
+
+func storedEnvelopes(items []envoybustest.BatchItem) []contracts.Envelope {
+	stored := make([]contracts.Envelope, len(items))
+	for i, item := range items {
+		stored[i] = item.Item
+		stored[i].Topic = item.Subject
+	}
+	return stored
 }
 
 func relayBatch(sends envoybustest.BatchSends, act func(envoybustest.BatchOutcome)) envoybustest.BatchSends {
@@ -141,7 +151,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	}
 	want := newWanted()
 	_, _ = eventDestinations(single, want)
-	found, err := loadLookups(ctx, deps.Store.Pool, want)
+	found, err := loadLookups(ctx, deps.Store.Pool, deps.relaying, want)
 	if err != nil {
 		return err
 	}
@@ -203,7 +213,7 @@ func routeTopics(t *testing.T, database *store.Store, event model.Event, add fun
 	t.Helper()
 	want := newWanted()
 	_ = add(event, routing{}, want, &destinations{seen: map[string]struct{}{}})
-	found, err := loadLookups(context.Background(), database.Pool, want)
+	found, err := loadLookups(context.Background(), database.Pool, nil, want)
 	if err != nil {
 		t.Fatalf("read the lookups: %v", err)
 	}
@@ -547,6 +557,97 @@ func TestAddAuthorRoutesNotifiesTheAddedOrRemovedFollowerDirectly(t *testing.T) 
 				t.Fatalf("%s routes = %#v, want the named session's own topic only", eventType, got)
 			}
 		})
+	}
+}
+
+func TestACheckInChangeReachesTheNamedAndThePreviousSessionAlone(t *testing.T) {
+	t.Parallel()
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	named := model.Actor{Kind: "session", ID: "s-new"}
+	change := func(actor model.Actor, kind, previous string) model.Event {
+		return model.Event{IssueKey: new("T-1"), Type: model.CheckInChanged, Actor: actor, Payload: model.CheckInChangedPayload{
+			CheckInID: "6b1f0c7e-2a4d-4c55-9a1e-0f3b8d2c7a10", ThreadID: "2d7c4f1a-8b3e-4e6d-a0c9-5f1e7b3d9c22",
+			SessionID: named.ID, PreviousSessionID: previous, State: "active", Change: kind,
+		}}
+	}
+	moved := func(previous string) model.Event {
+		event := change(alice, model.CheckInChangeMoved, previous)
+		payload := event.Payload.(model.CheckInChangedPayload)
+		payload.PreviousThreadID = "9e4a1b2c-3d5f-4a6b-8c7d-0e1f2a3b4c5d"
+		event.Payload = payload
+		return event
+	}
+	for _, tc := range []struct {
+		name    string
+		route   *string
+		arrange func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck
+	}{
+		{
+			name: "a person's move reaches the named session, and the former session too where the move changed it",
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
+				same := appendEvent(t, database, broker, moved(""))
+				other := appendEvent(t, database, broker, moved("s-old"))
+				return []recipientCheck{{event: same, want: []string{"s-new"}}, {event: other, want: []string{"s-new", "s-old"}}}
+			},
+		},
+		{
+			name: "a claim takeover that the new session wrote reaches it and the session that lost the check-in",
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
+				takeover := appendEvent(t, database, broker, change(named, "claim_takeover", "s-old"))
+				return []recipientCheck{{event: takeover, want: []string{"s-new", "s-old"}}}
+			},
+		},
+		{
+			name:  "a person's change on a routed issue reaches the named session and not the issue's route",
+			route: new("session:s-route"),
+			arrange: func(t *testing.T, database *store.Store, broker *events.Broker) []recipientCheck {
+				paused := appendEvent(t, database, broker, change(alice, "paused", ""))
+				control := appendEvent(t, database, broker, model.Event{IssueKey: new("T-1"), Type: "thread.follower_added", Actor: alice,
+					Payload: model.ThreadFollowerEventPayload{CommentID: "2d7c4f1a-8b3e-4e6d-a0c9-5f1e7b3d9c22", SessionID: named.ID, By: alice}})
+				return []recipientCheck{{event: paused, want: []string{"s-new"}}, {event: control, want: []string{"s-route", "s-new"}}}
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			broker := events.NewBroker()
+			seedIssue(t, database, "T-1", tc.route)
+			checks := tc.arrange(t, database, broker)
+			checkSessionRecipients(t, database, checks)
+			for _, check := range checks {
+				topics := readEventRow(t, database, check.event.ID).destinations
+				others := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return strings.HasPrefix(topic, contracts.AgentTopicPrefix) })
+				switch {
+				case check.event.Type == model.CheckInChanged && len(others) != 0:
+					t.Fatalf("the check-in change was published to %v beside its sessions' topics, want its sessions' topics alone", others)
+				case check.event.Type != model.CheckInChanged && len(others) == 0:
+					t.Fatalf("the %s event was published to %v, want its issue's topics too", check.event.Type, topics)
+				}
+			}
+		})
+	}
+}
+
+func TestACheckInReminderReachesNoSessionOrPerson(t *testing.T) {
+	t.Parallel()
+	person := model.Actor{Kind: "user", ID: "p@example.com"}
+	follower := model.Actor{Kind: "session", ID: "s-b"}
+	database := storetest.Open(t)
+	broker := events.NewBroker()
+	seedIssue(t, database, "T-1", nil)
+	root := seedThreadComment(t, database, "T-1", "", person, nil)
+	chooseThread(t, database, root, follower.ID, true)
+	reminder := appendEvent(t, database, broker, model.Event{Type: model.CheckInReminded,
+		Actor: model.Actor{Kind: "session", ID: "s-a"}, Payload: model.CheckInRemindedPayload{
+			Issue: "T-1", CheckInID: "6b1f0c7e-2a4d-4c55-9a1e-0f3b8d2c7a10", ThreadID: root, SessionID: "s-a",
+			DueAt: fixtureTime, RecordedAt: fixtureTime.Add(time.Minute), Text: "Ask s-b and p@example.com what merged.",
+		}})
+	reply := seedThreadComment(t, database, "T-1", "", person, &root)
+	control := appendCommentEvent(t, database, broker, "comment.created", person, model.Comment{ID: reply, ReplyTo: &root})
+	checkSessionRecipients(t, database, []recipientCheck{{event: reminder}, {event: control, want: []string{follower.ID}}})
+	if topics := readEventRow(t, database, reminder.ID).destinations; len(topics) != 0 {
+		t.Fatalf("the reminder was published to %v, want no topic at all", topics)
 	}
 }
 
@@ -1038,7 +1139,6 @@ func TestRunRoutesHumanAnsweredReplyToRouteAndMessageAuthor(t *testing.T) {
 	if quiet.Notify {
 		t.Fatalf("a targeted answer must not notify")
 	}
-	broker.Publish(quiet)
 	waitFor(t, "targeted answer publication", func() bool {
 		return len(publisher.all()) == 6 && publishedAt(t, database, quiet.ID) != nil
 	})
@@ -2107,6 +2207,9 @@ func appendEvents(t *testing.T, database *store.Store, broker *events.Broker, wr
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatalf("commit event: %v", err)
 	}
+	for _, event := range appended {
+		broker.Publish(event)
+	}
 	return appended
 }
 
@@ -2225,7 +2328,7 @@ func TestMain(m *testing.M) {
 	if err := flag.Set("test.parallel", strconv.Itoa(outboxTestParallelism)); err != nil {
 		panic("set this package's default -parallel: " + err.Error())
 	}
-	os.Exit(storetest.Main(m))
+	os.Exit(storetest.Run(func() int { return cmdtest.Main(m) }))
 }
 
 func waitFor(t testing.TB, what string, condition func() bool) {

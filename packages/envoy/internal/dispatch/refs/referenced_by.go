@@ -213,13 +213,13 @@ func ReferencedByRows(ctx context.Context, q BatchQueryer, who model.Actor, quer
 // candidates.
 //
 // q is a pool, one connection or the caller's transaction. On a pool or a connection the count
-// reads in a read-only transaction of its own, which opens, sets its plan, counts and rolls back in
-// one pipeline (BatchQueryer), one round trip on a connection that has the statement prepared and
+// reads in a transaction of its own, which opens, sets its plan, counts and commits in one
+// pipeline (BatchQueryer), one round trip on a connection that has the statement prepared and
 // two on its first count, where pgx prepares it; in a transaction, the caller's snapshot, which
 // holds the reader's grants too, it sets its plan and counts in one pipeline and leaves the
 // transaction open, its settings set for the rest of it. A count that fails on a pool or a
 // connection leaves that connection in its failed transaction, since the pipeline skips the
-// rollback after a failed statement: the pool closes such a connection as it takes it back, and a
+// commit after a failed statement: the pool closes such a connection as it takes it back, and a
 // caller that passes one connection rolls it back. The statement is pgx's cached one, planned once
 // for each connection under force_generic_plan and read again under that plan until an analyze
 // invalidates it.
@@ -235,7 +235,7 @@ func ReferencedByCount(ctx context.Context, q BatchQueryer, who model.Actor, que
 	var count int
 	batch := &pgx.Batch{}
 	if !inTransaction {
-		store.QueueExec(batch, "begin the count's read", "begin transaction read only")
+		store.QueueExec(batch, "begin the count's read", "begin")
 	}
 	store.QueueExec(batch, "turn jit off for the count", "set local jit = off")
 	store.QueueExec(batch, "plan the count generically", "set local plan_cache_mode = force_generic_plan")
@@ -246,7 +246,7 @@ func ReferencedByCount(ctx context.Context, q BatchQueryer, who model.Actor, que
 		return nil
 	})
 	if !inTransaction {
-		store.QueueExec(batch, "end the count's read", "rollback")
+		store.QueueExec(batch, "end the count's read", "commit")
 	}
 	if err := q.SendBatch(ctx, batch).Close(); err != nil {
 		return 0, err
@@ -387,7 +387,7 @@ func referencedByCandidateArms(test func(referencedByArm) (string, bool)) []stri
 			and `+blockRefListed("r", "r.to_id"))
 	add(referencedByArm{kind: `r.kind`, fromKind: graphstore.AddressKindSQL(`r.from_kind`, `r.from_id`), fromID: edgeFrom("r")},
 		`r.at`, `''`, `(`+graphstore.CurrentTupleRead(`t.kind, t.from_kind, t.from_id`, `t.kind, t.from_kind, t.from_id, t.at, t.legacy_source_seq, t.asserted`,
-			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam)+`) r`, `r.asserted`)
+			`t.to_kind = 'issue' and t.to_id = `+nodeIDParam+` and (t.kind not in (`+storeSourcedKinds+`) or `+storeSourced("t")+`)`)+`) r`, `r.asserted`)
 	for _, item := range itemKinds {
 		tables, _ := item.tables()
 		add(referencedByArm{kind: `r.kind`, fromKind: `'` + item.BlockKind() + `'`, fromID: `r.from_node`, literalKind: item.BlockKind()},

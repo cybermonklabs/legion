@@ -269,7 +269,7 @@ func (w *world) hearsUnfit(c call, isOpen bool) {
 		}
 		return
 	}
-	p.open, p.unfit, p.mayGoAnew, p.free, p.goes = nil, true, false, false, 0
+	p.open, p.unfit, p.mayGoAnew, p.free, p.goes, p.least = nil, true, false, false, 0, 0
 	if isTold {
 		w.unfit[c.verb] = true
 	}

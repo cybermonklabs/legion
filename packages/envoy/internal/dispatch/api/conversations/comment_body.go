@@ -15,10 +15,15 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 var (
@@ -27,18 +32,28 @@ var (
 )
 
 type commentBodyV2 struct {
-	ID       string               `json:"id"`
-	Body     string               `json:"body"`
-	Indexed  bool                 `json:"indexed"`
-	Blocks   []commentBodyBlockV2 `json:"blocks"`
+	ID       string                   `json:"id"`
+	Body     string                   `json:"body"`
+	BodyTree displaymodel.DisplayTree `json:"body_tree,omitempty"`
+	Indexed  bool                     `json:"indexed"`
+	Blocks   []commentBodyBlockV2     `json:"blocks"`
 	revision int
 }
 
 type commentBodyBlockV2 struct {
-	ID   string `json:"id"`
-	From int    `json:"from"`
-	To   int    `json:"to"`
-	Text string `json:"text"`
+	ID       string                   `json:"id"`
+	From     int                      `json:"from"`
+	To       int                      `json:"to"`
+	Text     string                   `json:"text"`
+	TextTree displaymodel.DisplayTree `json:"text_tree,omitempty"`
+}
+
+func (answer *commentBodyV2) Shape(reader *texttrees.Reader) {
+	reader.Body(&answer.BodyTree, answer.Body)
+	for index := range answer.Blocks {
+		block := &answer.Blocks[index]
+		reader.Body(&block.TextTree, pmdoc.PieceMarkdown(block.Text))
+	}
 }
 
 func (answer commentBodyV2) etag() string {
@@ -98,7 +113,7 @@ func readCommentBody(ctx context.Context, q core.Queryer, id string) (commentBod
 
 func writeCommentBody(w http.ResponseWriter, answer commentBodyV2) {
 	w.Header().Set("ETag", answer.etag())
-	core.WriteJSON(w, http.StatusOK, answer)
+	routing.WriteJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
@@ -107,7 +122,7 @@ func (s *Server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var answer commentBodyV2
-	err := pgx.BeginTxFunc(r.Context(), s.Deps.Store.Pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
 		var err error
 		answer, err = readCommentBody(r.Context(), tx, id)
 		return err
@@ -116,10 +131,14 @@ func (s *Server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if core.AnswerTagNotModified(w, r, answer.etag()) {
+	trees := texttrees.Wanted(r)
+	if !trees && core.AnswerTagNotModified(w, r, answer.etag()) {
 		return
 	}
-	core.WriteJSON(w, http.StatusOK, answer)
+	reader := s.ReadDisplayTrees(r.Context(), trees)
+	answer.Shape(reader)
+	reader.Resolve()
+	writeCommentBody(w, answer)
 }
 
 func (s *Server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
@@ -133,7 +152,7 @@ func (s *Server) putCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	input := core.V2Body[commentBodyInput](r)
-	actor, ok := s.CorrectionActor(w, r, input.Actor)
+	actor, ok := conversationkit.Of(s.Server).CorrectionActor(w, r, input.Actor)
 	if !ok {
 		return
 	}

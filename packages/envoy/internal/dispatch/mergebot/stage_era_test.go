@@ -47,19 +47,21 @@ func TestMergeBotLandsDirectOnlyAStagingStartedInLandMode(t *testing.T) {
 				beyond = append(beyond, mergebot.LeftOut{Number: m.Number, Head: m.Head, Reason: mergebot.LeftOutBeyondSize})
 			}
 			moveToLandAtSizeTwo(t, r, r.group.Members[:2], beyond)
+			finish := useBuildTesterForLanding(t, r)
 			g.members = 2
 			r.g.mu.Lock()
 			delete(r.g.jobs, 100)
 			r.g.mu.Unlock()
-			for range 4 {
-				r.step(t)
-			}
+			r.landSteps(t, g, 4)
 
 			all := r.all(t)
 			if len(all) != 2 {
 				t.Fatalf("stagings = %+v; want the stage staging and one land staging; logs %s", all, r.logs.String())
 			}
 			stage, land := all[0], all[1]
+			finish(land, nil)
+			r.landSteps(t, g, 2)
+			land = r.all(t)[1]
 			var journalled int
 			if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_merges where repo=$1 and staging=$2`, stagingRepo, stage.ID).Scan(&journalled); err != nil {
 				t.Fatal(err)
@@ -129,7 +131,7 @@ func TestMergeBotLandsDirectSettlesStageEraHalves(t *testing.T) {
 		if ok, err := r.s.StartStaging(t.Context(), stalled, nil); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
-		if ok, err := r.s.EndStalledStaging(t.Context(), stagingRepo, stalled.ID, stalled.Progress(), "temporary worker outage", mergebot.ModeStage); err != nil || !ok {
+		if ok, err := r.s.EndStalledStaging(t.Context(), stagingRepo, stalled.ID, stalled.Progress(), "temporary worker outage", mergebot.ModeStage, nil); err != nil || !ok {
 			t.Fatal(ok, err)
 		}
 
@@ -158,9 +160,9 @@ func TestMergeBotLandsDirectSettlesStageEraHalves(t *testing.T) {
 		if err != nil || !slices.Equal(excluded[1], []string{"head-1"}) {
 			t.Fatalf("#1's exclusion was lost: %v %v", excluded, err)
 		}
-		cooldown, err := r.s.StagingUnitCooldown(t.Context(), stagingRepo, m[1:2])
-		if err != nil || !cooldown.Active {
-			t.Fatalf("#2's cooldown was lost: %+v %v", cooldown, err)
+		cooldowns, err := r.s.StagingMemberCooldowns(t.Context(), stagingRepo, m[1:2])
+		if err != nil || !cooldowns[m[1].Number].Active {
+			t.Fatalf("#2's cooldown was lost: %+v %v", cooldowns, err)
 		}
 		var cancels int
 		if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_staging_cancels where repo=$1`, stagingRepo).Scan(&cancels); err != nil || cancels != 0 {

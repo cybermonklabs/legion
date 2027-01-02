@@ -9,6 +9,7 @@ export function ModalForm({
   noValidate,
   onCancel,
   onSubmit,
+  restoreFocusTo,
   title,
 }: {
   children: ReactNode;
@@ -16,6 +17,7 @@ export function ModalForm({
   noValidate?: boolean;
   onCancel: () => void;
   onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  restoreFocusTo?: () => HTMLElement | undefined;
   title: string;
 }): ReactNode {
   return (
@@ -27,10 +29,10 @@ export function ModalForm({
       onClose={onCancel}
       placement="top"
       render={<form noValidate={noValidate} onSubmit={onSubmit} />}
+      restoreFocusTo={restoreFocusTo}
       width="lg"
     >
-      {/* biome-ignore lint/plugin: the titles of the app's dialogs are 16 px, a step the scale does not have */}
-      <h2 className={`text-base font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}>
+      <h2 className={`text-xl font-semibold [overflow-wrap:anywhere] ${textPrimaryOnSurface}`}>
         {title}
       </h2>
       {children}

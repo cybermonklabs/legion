@@ -9,9 +9,13 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -43,7 +47,7 @@ func (rig *PrivateProjectRig) Issue(t *testing.T, project, title string, fields 
 	for name, value := range fields {
 		body[name] = value
 	}
-	return apitest.CreatedIssue(t, "file "+title, rig.AsPerson(t, http.MethodPost, "/api/v1/issues", body)).Key
+	return apitest.CreatedIssue(t, "file "+title, rig.AsPerson(t, http.MethodPost, "/api/v2/issues", body)).Key
 }
 
 const (
@@ -58,7 +62,7 @@ func PrivatePlanProducer(t *testing.T, rig *PrivateProjectRig, task string) stri
 	CreateIssueDocument(t, rig.Handler, issue, "plan.md",
 		":::plan_task{#"+task+" role=\"implementer\"}\n"+privatePlanBody+"\n:::\n")
 	apitest.RequireTaken(t, "set the producer's state",
-		rig.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+issue, map[string]any{"status": PrivatePlanState}), http.StatusOK)
+		rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"status": PrivatePlanState}), http.StatusOK)
 	return issue
 }
 
@@ -77,21 +81,16 @@ func AssertPrivatePlanDetailsHidden(t *testing.T, answer string, seesPrivate boo
 func (rig *PrivateProjectRig) MakePrivate(t *testing.T) {
 	t.Helper()
 	ctx := context.Background()
-	tx, err := rig.Database.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the visibility write: %v", err)
-	}
-	defer tx.Rollback(ctx)
 	by := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}
-	if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, apitest.PrivateTestProject, apitest.BrokerTestPerson, by); err != nil {
-		t.Fatalf("give %s to %s: %v", apitest.PrivateTestProject, apitest.BrokerTestPerson, err)
-	}
-	if _, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPrivate, by); err != nil {
-		t.Fatalf("make %s private: %v", apitest.PrivateTestProject, err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		t.Fatalf("commit the visibility write: %v", err)
-	}
+	apitest.AccessWrite(t, rig.Database, "make the project private", func(tx pgx.Tx) error {
+		if _, _, err := access.SetOwner(ctx, tx, rig.Deps.Events, apitest.PrivateTestProject, apitest.BrokerTestPerson, by); err != nil {
+			return err
+		}
+		if _, _, err := access.SetVisibility(ctx, tx, rig.Deps.Events, apitest.PrivateTestProject, model.ProjectPrivate, by); err != nil {
+			return err
+		}
+		return nil
+	})
 }
 
 func (rig *PrivateProjectRig) Send(t *testing.T, token, method, path string, body any) *httptest.ResponseRecorder {
@@ -146,7 +145,7 @@ func (rig *PrivateProjectRig) UnmarkKeptRefusals(t *testing.T, keys ...string) {
 	unmarked, err := rig.Database.Pool.Exec(t.Context(), `
 		update request_keys set headers = headers - $2::text[]
 		where idempotency_key = any($1) and headers ?& $2::text[]
-	`, keys, []string{api.StoredProblemRepresentationForTest, api.StoredOwnRefusalForTest})
+	`, keys, []string{requestkit.StoredProblemRepresentationForTest, core.StoredOwnRefusalForTest})
 	if err != nil {
 		t.Fatalf("take this build's marks off the kept refusals: %v", err)
 	}
@@ -162,7 +161,7 @@ func (rig *PrivateProjectRig) KeepFullProblemRefusals(t *testing.T, answers map[
 			update request_keys set response = $2,
 				headers = (headers - $3::text) || '{"Content-Type":["application/problem+json"]}'::jsonb
 			where idempotency_key = $1 and headers ? $3::text
-		`, key, body, api.StoredProblemRepresentationForTest)
+		`, key, body, requestkit.StoredProblemRepresentationForTest)
 		if err != nil {
 			t.Fatalf("keep the full problem refusal: %v", err)
 		}

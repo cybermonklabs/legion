@@ -4,7 +4,8 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { api, apiErrorMessage } from "../../api/client";
+import { api, apiErrorMessage, credentialDismissalRequest } from "../../api/client";
+import { type CredentialRequests, credentialPendingQuery } from "../../api/credential-pending";
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useListReadBound } from "../../api/read-bound";
 import type { CredentialPendingRow } from "../../api/types";
@@ -28,7 +29,6 @@ import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { CredentialSessionLines } from "./CredentialSessionLines";
 import { brokerPage } from "./logic/brokerPage";
 import { useMachineCodePage } from "./logic/capabilities";
-import { type CredentialRequests, credentialPendingQuery } from "./pending";
 
 const rowLineClass = "flex flex-wrap items-center gap-2 text-sm";
 const rowLinkClass = `${rowLineClass} rounded-lg outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
@@ -112,7 +112,8 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
         invalidateWaitingForPaused(queryClient, credentialPendingQuery().queryKey),
         press
       ),
-    method: "POST",
+    request: ({ recordId }) => credentialDismissalRequest(recordId),
+    target: () => undefined,
     write: ({ recordId }, bounds) => api.dismissCredentialRequest(recordId, bounds),
   });
 

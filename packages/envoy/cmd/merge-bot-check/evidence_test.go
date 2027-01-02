@@ -213,7 +213,7 @@ func TestLiveEmptyEnumerationsAreUnknown(t *testing.T) {
 			args := []string{sub, "--repo", "acme/widgets", "--github-api", server.URL}
 			switch sub {
 			case "staging":
-				args = append(args, "--run", "101", "--sha", fixture.ExpectedSHA)
+				args = append(args, "--run", "101", "--sha", fixture.ExpectedSHA, "--shared-cache", "required")
 			case "required-set":
 				args = append(args, "--profile", "cutover", "--before", filepath.Join("testdata", "required-set", "profile-cutover.json"))
 				args = append(args, legionRequiredSetFlags()...)
@@ -432,7 +432,7 @@ func TestStagingSingleJobSharesBazelBEPValidation(t *testing.T) {
 			defer server.Close()
 
 			var stdout, stderr bytes.Buffer
-			code := run(t.Context(), []string{"staging", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
+			code := run(t.Context(), []string{"staging", "--shared-cache", "required", "--repo", "acme/widgets", "--run", "101", "--sha", fixture.ExpectedSHA, "--github-api", server.URL}, &stdout, &stderr)
 			checkResult(t, fixtureCase{tc.name, tc.code, tc.fault}, code, stdout.String()+stderr.String())
 		})
 	}
