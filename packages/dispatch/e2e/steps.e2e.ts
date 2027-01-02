@@ -6,12 +6,12 @@ import { BATCH_WINDOW_MS } from "../web/src/api/event-feed";
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 import { listedSession, seedUnreadReply, setLiveSessions, setSessionLive } from "./agents";
 import {
+  agentHeaders,
   baseUrl,
   createIssue,
   createIssueArtifact,
   createMessage,
   createProject,
-  e2eAgentToken,
   patchIssue,
   putStep,
   recordCheckResult,
@@ -527,7 +527,7 @@ test("a visible run loses its conversation link when the private grant is revoke
 async function putFinishedRecord(path: string, body: object): Promise<void> {
   const response = await fetch(new URL(path, baseUrl), {
     body: JSON.stringify({ actor: daemonOf("HISTORY").actor, ...body }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "PUT",
   });
   if (!response.ok) {

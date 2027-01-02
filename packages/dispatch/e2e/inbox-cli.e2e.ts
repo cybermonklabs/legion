@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { type FakeSession, setLiveSessions } from "./agents";
 import {
+  agentHeaders,
   baseUrl,
   createAgentMessage,
   createArtifactAsk,
@@ -130,7 +131,7 @@ function withToken(path: string, token: string, body: object): Promise<Response>
   url.searchParams.set("session", cliSession);
   return fetch(url, {
     body: JSON.stringify(body),
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(token), "Content-Type": "application/json" },
     method: "POST",
   });
 }

@@ -7,10 +7,10 @@ import { setTimeout as sleep } from "node:timers/promises";
 
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import {
+  agentHeaders,
   baseUrl,
   createIssue,
   createProject,
-  e2eAgentToken,
   listMyReplies,
   userHeaders,
 } from "./api";
@@ -37,7 +37,7 @@ async function comment(
   const response = await fetch(new URL(`/api/v2/issues/${key}/comments`, baseUrl), {
     body: JSON.stringify(agent ? { actor: SESSION, ...place } : place),
     headers: agent
-      ? { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" }
+      ? { ...agentHeaders(), "Content-Type": "application/json" }
       : { ...(await userHeaders("alice")), "Content-Type": "application/json" },
     method: "POST",
   });

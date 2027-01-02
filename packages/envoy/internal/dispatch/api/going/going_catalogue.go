@@ -87,10 +87,11 @@ func BuildGoingCatalogueWith(routes []core.ApiRoute, table map[string][]goingtoo
 
 func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute, table map[string][]goingtools.Route) (core.GoingCatalogue, error) {
 	mutating := mutatingRoutes(routes)
-	served := make(map[string]bool, len(routes))
+	served, ended := make(map[string]bool, len(routes)), map[string]bool{}
 	for _, route := range routes {
 		if route.Version == core.ApiV2 {
-			served[route.Method+" "+route.Pattern] = true
+			name := route.Method + " " + route.Pattern
+			served[name], ended[name] = true, route.HasEnded()
 		}
 	}
 	families := edgeFamilies()
@@ -182,19 +183,23 @@ func buildGoingCatalogueOf(tools []toolspec.DispatchTool, routes []core.ApiRoute
 		sort.Strings(refusals)
 		return core.GoingCatalogue{}, fmt.Errorf("%d catalogue entry problem(s):\n%s", len(refusals), strings.Join(refusals, "\n"))
 	}
-	catalogue.ActionsV2 = goingActionsV2(catalogue)
+	catalogue.ActionsV2 = goingActionsV2(catalogue, ended)
 	return catalogue, nil
 }
 
-func goingActionsV2(catalogue core.GoingCatalogue) []core.GoingActionV2 {
+func goingActionsV2(catalogue core.GoingCatalogue, ended map[string]bool) []core.GoingActionV2 {
 	actions := make([]core.GoingActionV2, len(catalogue.ActionsForAPI))
 	for index, action := range catalogue.ActionsForAPI {
-		routes := make([]core.GoingRouteV2, len(action.Routes))
-		for at, route := range action.Routes {
-			routes[at] = core.GoingRouteV2{Method: route.Method, Pattern: route.Pattern}
-			if route.State != "" {
-				routes[at].Body = goingtools.Arguments{"state": goingtools.ArgumentString(string(route.State))}
+		routes := make([]core.GoingRouteV2, 0, len(action.Routes))
+		for _, route := range action.Routes {
+			if ended[route.Method+" "+route.Pattern] {
+				continue
 			}
+			named := core.GoingRouteV2{Method: route.Method, Pattern: route.Pattern}
+			if route.State != "" {
+				named.Body = goingtools.Arguments{"state": goingtools.ArgumentString(string(route.State))}
+			}
+			routes = append(routes, named)
 		}
 		actions[index] = core.GoingActionV2{
 			Action: action.Action, Description: action.Description, Routes: routes,

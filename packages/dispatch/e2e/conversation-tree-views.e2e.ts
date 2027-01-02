@@ -8,13 +8,13 @@
  *  of a statement stands beside it in Spec and as a quiet line under it in Conversation */
 
 import {
+  agentHeaders,
   answerAsk,
   baseUrl,
   createAsk,
   createComment,
   createIssue,
   createProject,
-  e2eAgentToken,
   userHeaders,
 } from "./api";
 import { selectWords } from "./ask-card";
@@ -42,7 +42,7 @@ async function personPost(key: string, body: string, under = `dispatch://${key}`
 async function operate(key: string, op: object): Promise<string> {
   const response = await fetch(new URL(`/api/v2/issues/${key}/node-operations`, baseUrl), {
     body: JSON.stringify({ actor: SESSION, ops: [op] }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "POST",
   });
   expect(response.status, `the session's operation: ${await response.clone().text()}`).toBe(200);

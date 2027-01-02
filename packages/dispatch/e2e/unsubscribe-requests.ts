@@ -1,5 +1,5 @@
 import { type Result, routeUrl } from "../web/src/api/paths";
-import { baseUrl, e2eAgentToken, userHeaders } from "./api";
+import { agentHeaders, baseUrl, userHeaders } from "./api";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect } from "./test";
@@ -32,7 +32,7 @@ export async function requestElsewhere(owner: SubscriptionOwner, sessionId: stri
 }
 
 const asProgram = {
-  Authorization: `Bearer ${e2eAgentToken}`,
+  ...agentHeaders(),
   "Content-Type": "application/json",
 } as const;
 

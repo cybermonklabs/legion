@@ -73,15 +73,32 @@ export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWork
     { auto: true },
   ],
   context: async ({ context, conversation, signedIn, freshDatabase: _resetFirst }, use) => {
-    markTestCalls(context.request);
     if (signedIn !== false) {
       await signIn(context, signedIn, { conversation });
     }
     await use(context);
   },
+  browser: [
+    async ({ browser }, use) => {
+      const open = browser.newContext.bind(browser);
+      browser.newContext = async (options) => {
+        const context = await open(options);
+        markTestCalls(context.request);
+        return context;
+      };
+      await use(browser);
+    },
+    { scope: "worker" },
+  ],
   playwright: [
     async ({ playwright }, use) => {
       const undo = launchFirefoxInMemory(playwright.firefox);
+      const open = playwright.request.newContext.bind(playwright.request);
+      playwright.request.newContext = async (options) => {
+        const requests = await open(options);
+        markTestCalls(requests);
+        return requests;
+      };
       try {
         await use(playwright);
       } finally {

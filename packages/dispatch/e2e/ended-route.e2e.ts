@@ -1,10 +1,12 @@
 /** @stack real the server itself decides who gets the answer of an ended route, where the stubbed
  *  layer answers each request from a recording */
-import { baseUrl, createIssue, createProject, userHeaders } from "./api";
+import { agentHeaders, baseUrl, createIssue, createProject, userHeaders } from "./api";
 import { expect, test } from "./test";
 
 test("an ended route answers a page's fetch and picture with 410, and a test's own request with its old handler", async ({
+  browser,
   page,
+  playwright,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "An issue with no lens" });
@@ -24,8 +26,21 @@ test("an ended route answers a page's fetch and picture with 410, and a test's o
   }, address);
   expect((await picture).status()).toBe(410);
 
-  const byPlaywright = await page.request.get(address);
-  const byFetch = await fetch(new URL(address, baseUrl), { headers: await userHeaders() });
-  expect([byPlaywright.status(), byFetch.status]).toEqual([200, 200]);
-  expect((await byPlaywright.json()).lenses).toEqual([]);
+  const signedIn = { baseURL: baseUrl, storageState: await page.context().storageState() };
+  const ownContext = await browser.newContext(signedIn);
+  const noBrowser = await playwright.request.newContext(signedIn);
+  try {
+    const byPage = await page.request.get(address);
+    const url = new URL(address, baseUrl);
+    expect({
+      agent: (await fetch(url, { headers: agentHeaders() })).status,
+      context: (await ownContext.request.get(address)).status(),
+      noBrowser: (await noBrowser.get(address)).status(),
+      page: byPage.status(),
+      person: (await fetch(url, { headers: await userHeaders() })).status,
+    }).toEqual({ agent: 200, context: 200, noBrowser: 200, page: 200, person: 200 });
+    expect((await byPage.json()).lenses).toEqual([]);
+  } finally {
+    await Promise.all([ownContext.close(), noBrowser.dispose()]);
+  }
 });

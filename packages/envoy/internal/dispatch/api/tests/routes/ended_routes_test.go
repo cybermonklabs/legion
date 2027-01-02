@@ -278,6 +278,11 @@ func routesNamed(t *testing.T, registries core.RouteRegistriesForTest) map[strin
 	}
 	lists["GET /api/v1"], lists["GET /api/v2"] = indexedRoutes(t, read("/api/v1")), indexedRoutes(t, read("/api/v2"))
 	lists["GET /api/v2/openapi"] = documentedRoutes(t, read("/api/v2/openapi"))
+	for _, action := range apitest.DecodeAnswer[core.PageForTest[core.GoingActionV2ForTest]](t, read("/api/v2/going-actions")).Items {
+		for _, route := range action.Routes {
+			lists["GET /api/v2/going-actions"] = append(lists["GET /api/v2/going-actions"], route.Method+" "+route.Pattern)
+		}
+	}
 	for list, refusal := range map[string]string{
 		"the refusal of a results token": rig.Served.ResultsRefusal, "the refusal of a deploys token": rig.Served.DeploysRefusal,
 		"the refusal of an approve token": rig.Served.ApproveRefusal, "the refusal of a read-only token": rig.Served.ReadOnlyRefusal,

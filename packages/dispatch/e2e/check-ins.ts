@@ -1,8 +1,7 @@
 import type { IssueCheckInPart } from "../web/src/api/client";
 import { type Result, routeUrl } from "../web/src/api/paths";
-import { baseUrl, e2eAgentToken, userHeaders } from "./api";
+import { agentHeaders, baseUrl, userHeaders } from "./api";
 import { type DispatchProcess, pinnedTo } from "./harness-processes";
-import { testCall } from "./test-call";
 
 function processHeaders(process: DispatchProcess | undefined): Record<string, string> {
   return process === undefined ? {} : pinnedTo(process);
@@ -68,8 +67,7 @@ export async function recordReminder(
       check_in_id: checkInId,
     }),
     headers: {
-      ...testCall,
-      Authorization: `Bearer ${e2eAgentToken}`,
+      ...agentHeaders(),
       "Content-Type": "application/json",
       ...processHeaders(process),
     },

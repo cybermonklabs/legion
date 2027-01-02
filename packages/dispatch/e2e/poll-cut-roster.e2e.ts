@@ -26,6 +26,7 @@ import {
   threadsPath,
 } from "./issue-page-threads";
 import { expect, type Locator, test } from "./test";
+import { testCall } from "./test-call";
 import { asUser } from "./users";
 import {
   AGENTS,
@@ -176,13 +177,13 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
     }
 
     const listed = await page.evaluate(
-      async ({ buildHeader, entryChunk }) => {
+      async ({ buildHeader, entryChunk, mark }) => {
         const entry = new RegExp(entryChunk);
         const build =
           [...document.querySelectorAll<HTMLScriptElement>("script[src]")]
             .map((script) => new URL(script.src).pathname)
             .find((path) => entry.test(path)) ?? "";
-        const headers = new Headers({ "Dispatch-Trees": "1" });
+        const headers = new Headers({ ...mark, "Dispatch-Trees": "1" });
         if (build !== "") headers.set(buildHeader, build);
         const response = await fetch("/api/v1/agents", { credentials: "same-origin", headers });
         return {
@@ -190,7 +191,11 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
           status: response.status,
         };
       },
-      { buildHeader: DISPATCH_WEB_BUILD_HEADER, entryChunk: DASHBOARD_ENTRY_CHUNK_PATTERN.source }
+      {
+        buildHeader: DISPATCH_WEB_BUILD_HEADER,
+        entryChunk: DASHBOARD_ENTRY_CHUNK_PATTERN.source,
+        mark: testCall,
+      }
     );
     expect(listed.status, "step 5: the agents list's status").toBe(200);
     expect(listed.body.map((row) => row.session_id).sort()).toEqual(

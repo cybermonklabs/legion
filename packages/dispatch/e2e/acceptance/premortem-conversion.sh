@@ -58,7 +58,7 @@ trap 'exit 143' TERM
 send() {
   local -a data=()
   [[ $# -lt 3 ]] || data=(-H 'Content-Type: application/json' --data-binary "$3")
-  status="$(curl -sS --max-time 60 -X "$1" -o "$work/body" -w '%{http_code}' -H @- "${data[@]}" \
+  status="$(curl -sS --max-time 60 -X "$1" -o "$work/body" -w '%{http_code}' -H 'X-Dispatch-Test-Call: 1' -H @- "${data[@]}" \
     "$base$2" 2>"$work/curl" < <(bearer))" || status="curl failed: $(<"$work/curl")"
 }
 

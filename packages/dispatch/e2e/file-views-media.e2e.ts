@@ -9,6 +9,7 @@ import { databaseAddress } from "./pg-url";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Page, test } from "./test";
+import { testCall } from "./test-call";
 import { expectQueriesSettled, watchLoad } from "./traffic";
 import { withAlice } from "./users";
 import { testTone } from "./wav-fixture";
@@ -607,7 +608,12 @@ for (const number of [1, 2]) {
       expect(
         (await page.context().request.get(new URL("/auth/whoami", baseUrl).href)).status()
       ).toBe(401);
-      expect(await page.evaluate(async (url) => (await fetch(url)).status, path)).toBe(401);
+      expect(
+        await page.evaluate(async ({ headers, url }) => (await fetch(url, { headers })).status, {
+          headers: testCall,
+          url: path,
+        })
+      ).toBe(401);
       await focusAfterStale(page);
       await expect(page.locator("audio")).toHaveCount(0);
       await expect

@@ -212,6 +212,10 @@ export async function userHeaders(
   return { ...testCall, Cookie: `${cookie.name}=${cookie.value}`, Origin: dashboardOrigin };
 }
 
+export function agentHeaders(token = e2eAgentToken): Record<string, string> {
+  return { ...testCall, Authorization: `Bearer ${token}` };
+}
+
 export class ApiError extends Error {
   constructor(
     readonly status: number,
@@ -238,7 +242,7 @@ async function requestResponse(
         : body;
 
   if (as === "agent") {
-    headers.Authorization = `Bearer ${options.token ?? e2eAgentToken}`;
+    Object.assign(headers, agentHeaders(options.token));
   } else {
     const session = options.session ?? (await userHeaders(options.login, options.process));
     Object.assign(headers, session);

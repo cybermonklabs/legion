@@ -16,7 +16,15 @@ import { everyRow } from "@legion/contracts/whole-list";
 
 import * as scopeChoices from "../web/src/lib/dispatch-scope-choices";
 import { inlineWarningText } from "../web/src/theme/classes";
-import { baseUrl, createIssue, createProject, e2eAgentToken, getIssue, userHeaders } from "./api";
+import {
+  agentHeaders,
+  baseUrl,
+  createIssue,
+  createProject,
+  e2eAgentToken,
+  getIssue,
+  userHeaders,
+} from "./api";
 import { pressFaults } from "./design-audits";
 import { type CliRun, runDispatch } from "./dispatch-cli";
 import { dismissBanner, offerReload, serveNextBuild } from "./foot-floats";
@@ -31,14 +39,14 @@ async function createAskWithToken(issue: string, token: string): Promise<Respons
       actor: { id: "architect-session", kind: "session", origin: { session_title: "Architect" } },
       question: "Which release gate should we use?",
     }),
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(token), "Content-Type": "application/json" },
     method: "POST",
   });
 }
 
 async function whoamiWithToken(token: string): Promise<Response> {
   return fetch(new URL("/api/v1/whoami", baseUrl), {
-    headers: { Authorization: `Bearer ${token}` },
+    headers: agentHeaders(token),
   });
 }
 
@@ -48,7 +56,7 @@ async function createCommentWithToken(issue: string, token: string): Promise<Res
       actor: { id: "reader-session", kind: "session" },
       body: "Written with a read-only token.",
     }),
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(token), "Content-Type": "application/json" },
     method: "POST",
   });
 }

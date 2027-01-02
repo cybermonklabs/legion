@@ -9,13 +9,13 @@
 
 import { setLiveSessions } from "./agents";
 import {
+  agentHeaders,
   baseUrl,
   createAsk,
   createComment,
   createIssue,
   createIssueArtifact,
   createProject,
-  e2eAgentToken,
   getArtifactText,
   patchIssue,
   userHeaders,
@@ -68,7 +68,7 @@ async function requirementIn(key: string, text: string): Promise<string> {
       actor: { id: sessionIds.planner, kind: "session" },
       ops: [{ kind: "requirement", op: "create", text, under: `dispatch://${key}/comment/${id}` }],
     }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "POST",
   });
   expect(written.status, `a requirement in ${key}: ${await written.clone().text()}`).toBe(200);
@@ -667,7 +667,7 @@ async function questionUnder(key: string, post: string, question: string): Promi
       question,
       under: `dispatch://${key}/comment/${post}`,
     }),
-    headers: { Authorization: `Bearer ${e2eAgentToken}`, "Content-Type": "application/json" },
+    headers: { ...agentHeaders(), "Content-Type": "application/json" },
     method: "POST",
   });
   expect(asked.ok, `a question in ${key}: ${await asked.clone().text()}`).toBe(true);
