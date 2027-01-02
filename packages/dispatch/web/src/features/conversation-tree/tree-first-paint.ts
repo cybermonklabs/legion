@@ -92,7 +92,7 @@ export function useReaderFirst(
   const replaces = useReplacesList();
   const atVisit = useVisitFocus();
   const [first] = useState(() => {
-    const open = atVisit === undefined ? document.activeElement : atVisit;
+    const open = document.activeElement;
     const seen: Seen = { actedIn: new Set(), over: false, scrolled: new Set() };
     const chose = (): boolean => {
       const now = document.activeElement;
