@@ -1,6 +1,7 @@
 package mergebot_test
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -69,13 +70,13 @@ func TestMergeBotTellsAMemberThatLeavesNotReadyAtItsStagingsEnd(t *testing.T) {
 	}
 }
 
-func TestMergeBotTellsTheMemberWhoseChangeEndsALanding(t *testing.T) {
+func TestMergeBotTellsTheMemberWhoseChangeTakesItOutOfALanding(t *testing.T) {
 	r, g := newLandingRig(t)
 	linkGate(t, r, gateCase{"closed", true, true, new(false)}, 2)
-	r.step(t)
+	r.landSteps(t, g, 3)
 	staging := r.first(t)
-	if staging.Verdict != mergebot.StagingNotReady || len(g.merges()) != 0 {
-		t.Fatalf("staging = %+v merges = %v, want the landing ended before any merge", staging, g.merges())
+	if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1", "merge #3 head-3", "merge #4 head-4"}) || !landed(t, r) {
+		t.Fatalf("staging = %+v merges = %v, want #2 out and the others merged", staging, got)
 	}
 	r.step(t)
 	got := departures(t, r, staging.ID)

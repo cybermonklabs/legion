@@ -37,6 +37,10 @@ const (
 // base, but with no conflict result: GitHub drops that answer at each push to the base.
 const UnreadMergeability = "mergeable"
 
+func conflictResultOf(number int) string {
+	return fmt.Sprintf("GitHub's conflict result for #%d", number)
+}
+
 func (p AdmissionProducer) ownsName(name string) bool {
 	return p.App > 0 && p.Check != "" && name == p.Check
 }
@@ -106,7 +110,7 @@ func GitHubAdmission(pr PullRequest, base string, producer AdmissionProducer, po
 		return Readiness{Reason: "GitHub reports changes requested"}
 	}
 	if o.Conflict != MergeableYes {
-		return pr.unreadAs(UnreadMergeability, fmt.Sprintf("GitHub's conflict result for #%d", pr.Number))
+		return pr.unreadAs(UnreadMergeability, conflictResultOf(pr.Number))
 	}
 	ref := pr.BaseRef
 	if pr.Stack != nil {

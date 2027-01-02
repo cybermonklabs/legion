@@ -174,6 +174,7 @@ A member of a staging that passed has no such exception: it is about to land, so
 On another base branch, a test merge of an older commit gives no result either.
 An `UNKNOWN` answer replaces the last result and leaves that pull request’s conflict result unread.
 Where nothing else that GitHub answers keeps the pull request out, the readiness repair asks GitHub again 5 seconds later, and then later each time, at most 5 minutes apart, until GitHub answers.
+A new head or base commit, and an event that makes the pull request's facts unread again, as a title edit or a review request does, start the questions again at 5 seconds.
 While a release rolls, the release before still owes GitHub's mergeable answer under the repair reason `mergeable`, in the same table, `merge_window_repairs`, and its write of that reason replaces the reason of a row already there, a real one too.
 The snapshot takes a row's owed time, which decides when a pull request is overdue and Not judged, where `read_owed or reason <> 'mergeable'` (`read_owed` is true on each row this release writes or takes over): a row only the release before wrote whose reason is `mergeable` never makes a pull request overdue.
 The repair pass reads every row, since that reason can hide a real repair, and ends it after a whole read.
@@ -216,6 +217,10 @@ A required check run that a CI record of the head holds and the rollup does not 
 A readiness repair or sweep that writes late can clear the retry mark that a newer read set.
 This does no harm: no admission reads the mark, and the next sweep reads the pull request again.
 A sweep that leaves a retry mark wakes the readiness repair, which can run in another process and sleeps while nothing is owed.
+Where GitHub fails a batch of the readiness repair's reads, the repair still reads the repository's other batches, unless GitHub refused the batch for its rate limit or the run is out of time.
+It then runs again within a minute: the failure also takes away the run after 2 seconds that a member of a landing in that repository asks for.
+A read that succeeds and still keeps facts unread marks the pull request for the readiness repair to read again, at a time it records: a minute later, and after each such read in a row twice as long, at most an hour.
+Those recorded times and the ones of the questions for a conflict result count apart: the first such read after a run of conflict questions records a minute, and the first conflict question after such a read records 5 seconds.
 The first sweep that lists every open pull request records the repository's coverage also where GitHub's answer left a pull request out.
 For such a pull request, that sweep removes the positive evidence from an observation older than the sweep (its review, conflict result and check sets), so the pull request stays unread on its own until a read answers it.
 

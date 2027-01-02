@@ -1,6 +1,7 @@
 package mergebot
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +21,8 @@ const (
 	CancelLimit               = 3
 	StagingTransitionsPerStep = 8
 )
+
+const noticeBudget = landUnitBudget
 
 // CancelledInFailedTargetsWork is the lost work of a run that runs again because its failed
 // targets name a cancelled job, when the jobs read shows no job cancelled: the run is counted
@@ -100,7 +103,8 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 			}
 		}()
 	}
-	if err := b.finishStagings(ctx, repo); err != nil {
+	noticesBy := time.Now().Add(cmp.Or(b.noticeBudget, noticeBudget))
+	if err := b.finishStagings(ctx, repo, noticesBy); err != nil {
 		b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 	}
 	// The sweep settles recorded merges and takes back successes no merge holds, whatever the
@@ -115,6 +119,9 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: read staging", "repo", repo, "error", err)
 			return
+		}
+		if clock := b.landingClocks[repo]; clock != nil && (!ok || clock.staging != s.ID) {
+			delete(b.landingClocks, repo)
 		}
 		var moved bool
 		if !ok {
@@ -138,7 +145,7 @@ func (b *Bot) stageStep(ctx context.Context, repo string) {
 				if ended.Tester == TesterBuild && b.BuildTester != nil {
 					b.BuildTester.retire(ended)
 				}
-				if err := b.finishStagings(ctx, repo); err != nil {
+				if err := b.finishStagings(ctx, repo, noticesBy); err != nil {
 					b.log().Warn("dispatch: merge bot: finish staging", "repo", repo, "error", err)
 				}
 				return
@@ -164,14 +171,18 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if err := b.Stagings.SettleStageEraHalves(ctx, repo); err != nil {
 			return false, err
 		}
-		if b.judgedLandingAllowed(repo) {
-			if held, err := b.stackMergeInDoubt(ctx, repo); err != nil || held {
-				return false, err
-			}
+		if b.landingStartHeld(repo) {
+			return false, nil
+		}
+		if held, err := b.stackMergeInDoubt(ctx, repo); err != nil || held {
+			return false, err
 		}
 	}
 	group, ok, err := b.Store.LastGroup(ctx, repo)
 	if err != nil || !ok || group.Mode != mode {
+		return false, err
+	}
+	if passed, err := b.mergedPastGroupBase(ctx, repo, seen, group); err != nil || passed {
 		return false, err
 	}
 	inspect, fresh := b.stagingHalfPullReaders(repo, budget)
@@ -603,7 +614,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		state = RunRed
 	}
 	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run)
+		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run, state == RunGreen)
 		if pending {
 			return false, errPeerReadPending
 		}
@@ -865,14 +876,53 @@ func (b *Bot) mainMovedFrom(ctx context.Context, repo, mode string, seen evaluat
 	return false
 }
 
-func (b *Bot) finishStagings(ctx context.Context, repo string) error {
+func (b *Bot) mergedPastGroupBase(ctx context.Context, repo string, seen evaluated, group Group) (bool, error) {
+	records, ok := b.Stagings.(LandStore)
+	if !ok || group.BaseSHA == "" {
+		return false, nil
+	}
+	if merged, err := records.MergedOnto(ctx, repo, group.BaseSHA); err != nil || !merged {
+		return false, err
+	}
+	reads, ok := b.StagingGitHub.(LandReads)
+	if !ok || seen.snapshot.DefaultBranch == "" {
+		return true, nil
+	}
+	head, err := reads.BranchHead(ctx, repo, seen.snapshot.DefaultBranch)
+	if err != nil {
+		return false, err
+	}
+	return head != group.BaseSHA, nil
+}
+
+func (b *Bot) finishStagings(ctx context.Context, repo string, noticesBy time.Time) error {
+	notices, cancel := context.WithDeadline(ctx, noticesBy)
+	defer cancel()
 	var pending error
-	if b.Teller != nil {
-		left, err := b.Stagings.UntoldLeft(ctx, repo, 100)
+	if notices.Err() == nil {
+		pending = b.compareMerges(notices, repo)
+	}
+	if b.Teller != nil && notices.Err() == nil {
+		left, err := b.Stagings.UntoldLeft(notices, repo, 100)
 		pending = errors.Join(pending, err)
 		for _, l := range left {
-			if _, err := b.Teller.Tell(ctx, l); err != nil {
+			if notices.Err() != nil {
+				break
+			}
+			if _, err := b.Teller.Tell(notices, l); err != nil {
 				pending = errors.Join(pending, fmt.Errorf("tell #%d in staging %s: %w", l.Number, l.Staging, err))
+			}
+		}
+		if records, ok := b.Stagings.(LandStore); ok && notices.Err() == nil {
+			owed, err := records.UntoldMerges(notices, repo, 100)
+			pending = errors.Join(pending, err)
+			for _, n := range owed {
+				if notices.Err() != nil {
+					break
+				}
+				if _, err := b.Teller.TellMerge(notices, n); err != nil {
+					pending = errors.Join(pending, fmt.Errorf("tell #%d about merge %d: %w", n.Number, n.Merge, err))
+				}
 			}
 		}
 	}

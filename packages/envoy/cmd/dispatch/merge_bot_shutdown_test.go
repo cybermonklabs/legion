@@ -43,6 +43,11 @@ func (h *heldTeller) Tell(ctx context.Context, left mergebot.StagingLeft) (bool,
 	return err == nil, err
 }
 
+// TellMerge owes nothing: this test merges nothing, so the bot has no merge to tell.
+func (*heldTeller) TellMerge(context.Context, mergebot.MergeNotice) (bool, error) {
+	return false, nil
+}
+
 func seedUntoldDeparture(t *testing.T, database *store.Store) mergebot.StagingLeft {
 	t.Helper()
 	ctx := t.Context()

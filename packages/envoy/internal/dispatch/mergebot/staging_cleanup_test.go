@@ -69,6 +69,10 @@ func TestStagingRecoverySurvivesAPermanentTellError(t *testing.T) {
 	}
 }
 
+func (permanentlyRefusingTeller) TellMerge(context.Context, mergebot.MergeNotice) (bool, error) {
+	return false, errors.New("issue was deleted")
+}
+
 type refusingRefDeletion struct{ mergebot.StagingBuilder }
 
 func (refusingRefDeletion) DeleteStagingRefs(context.Context, conflicts.DeleteRefsRequest) error {
