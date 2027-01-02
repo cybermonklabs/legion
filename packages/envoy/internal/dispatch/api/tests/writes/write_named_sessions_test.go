@@ -93,17 +93,18 @@ func TestACloseHoldsTheSessionThatActsForAPersonToThatPerson(t *testing.T) {
 func TestARestoreRefusesAnotherPersonsSessionBeforeAMissingDocument(t *testing.T) {
 	t.Parallel()
 	base := testserver.NewWriteRig(t, testserver.TestServerOptions{})
-	rig := writeMatrixRig{WriteRig: base, class: base.Class(t, "writing-personal")}
+	class := base.Class(t, "writing-personal")
 	leaveNoPrivateProject(t, base)
 	proveWriteSessions(t, base)
-	restore := writeMatrixCase{tool: "dispatch_artifact_restore", targets: map[string]string{"artifact": writeMissingID}}
 	unread := apitest.CallAnswers(http.StatusNotFound, "ARTIFACT_NOT_FOUND")
 	for _, named := range []writeNamedSession{
 		{"own-session", apitest.BrokerTestSession, unread},
 		{"session-of-another-person", apitest.SessionPersonOtherSession, apitest.CallRefused("ACTOR_SESSION_MISMATCH")},
 	} {
 		t.Run(named.state, func(t *testing.T) {
-			rig.runNaming(t, restore, named)
+			call := base.SendCall(t, class, http.MethodPost, "/api/v2/artifacts/{id}/restores",
+				"/api/v2/artifacts/"+writeMissingID+"/restores", map[string]any{"actor": apitest.NamedSession(named.session)})
+			apitest.RequireCall(t, "a restore of a missing document by "+named.state, call, named.want)
 		})
 	}
 }

@@ -139,7 +139,7 @@ async function readPages(client: DispatchClient, issueKey: string): Promise<Issu
       const stale =
         cursor !== undefined &&
         error instanceof DispatchServiceError &&
-        error.code === "INVALID_QUERY";
+        (error.code === "INVALID_QUERY" || error.code === "INVALID_INPUT");
       if (!stale) throw error;
       if (attempt === READS) {
         throw new Error(

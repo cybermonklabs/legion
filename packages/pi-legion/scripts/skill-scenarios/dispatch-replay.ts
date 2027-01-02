@@ -116,14 +116,17 @@ function callOf(
 ): Call {
   if (method === "GET" || method === "HEAD") return { kind: "read" };
   if (pathname.endsWith("/asks") && searchParams.has("dry_run")) return { kind: "ask comparison" };
-  const roundTrip =
+  const named =
     method === "POST" && Object.hasOwn(ROUND_TRIPS, pathname)
       ? ROUND_TRIPS[pathname as keyof typeof ROUND_TRIPS]
       : undefined;
-  if (roundTrip === undefined) return { kind: "write" };
+  if (named === undefined) return { kind: "write" };
+  const asked = body === undefined ? undefined : parsedJson(body);
+  const roundTrip =
+    isV2(pathname) && isJson(asked) && asked.file !== undefined ? FILE_ROUND_TRIP : named;
   if (writes !== undefined)
     return { kind: "round trip", writes, parserRoute: roundTrip.parserRoute };
-  const stored = body === undefined ? undefined : roundTrip.stored.safeParse(parsedJson(body));
+  const stored = body === undefined ? undefined : roundTrip.stored.safeParse(asked);
   return stored?.success ? { kind: "round trip", stored: stored.data } : { kind: "write" };
 }
 
@@ -327,8 +330,6 @@ function issueReadForm(
   };
 }
 
-// Answers the captured whole list, as a Dispatch older than versions=latest does: a read of an older
-// version then needs no route that the case did not capture.
 function withoutLatestVersions(route: string): string {
   const [api, v1, kind, key, sub, ...rest] = goPathSegments(route.split("?")[0] ?? "") ?? [];
   if (api !== "api" || v1 !== "v1" || kind !== "issues" || key === undefined || rest.length > 0)

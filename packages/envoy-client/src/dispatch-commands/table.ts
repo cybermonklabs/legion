@@ -33,7 +33,7 @@ import {
 import { checkCommand, requirementCommand } from "./conversation-nodes";
 import { deliveryRankCommand } from "./delivery-rank";
 import { deployCommand, deploysCommand } from "./deploy";
-import { artifactDeleteCommand, artifactRestoreCommand } from "./document-delete";
+import { artifactDeleteCommand } from "./document-delete";
 import {
   artifactCommand,
   artifactDryRun,
@@ -181,7 +181,6 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
     hostless: "named session",
   },
   dispatch_artifact_delete: acting(artifactDeleteCommand),
-  dispatch_artifact_restore: acting(artifactRestoreCommand),
   dispatch_artifact_rename: acting(artifactRenameCommand),
   dispatch_handoff_write: acting(handoffWriteCommand),
   dispatch_handoff_read: acting(handoffReadCommand),

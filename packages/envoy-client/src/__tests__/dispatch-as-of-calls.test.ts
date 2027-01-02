@@ -463,13 +463,13 @@ const TABLE: readonly TableRow[] = [
     kind: "answers",
     calledBy: ["read: a picture at an agent address", "doc-read: an agent's upload"],
   },
-  { routes: ["GET /api/v1/artifacts/{id}"], kind: "answers" },
   {
-    routes: ["GET /api/v1/artifacts/{id}/text"],
+    routes: ["GET /api/v2/artifacts/{id}"],
     kind: "answers",
     calledBy: [
       "doc-read: an issue's primary document",
       "doc-read: an issue named owner/repo#n",
+      "doc-read: --version",
       "doc-read: --blocks",
       "doc-read: a project document",
     ],
@@ -478,13 +478,31 @@ const TABLE: readonly TableRow[] = [
   {
     routes: ["GET /api/v1/artifacts/{id}/versions/{number}"],
     kind: "answers",
-    calledBy: [
+    calledAtACutBy: [
       "read: a picture at an issue address",
       "read: a picture at a project address",
       "read: a picture at an agent address",
-      "doc-read: --version",
       "doc-read: an uploaded file",
       "doc-read: an agent's upload",
+    ],
+  },
+  {
+    routes: ["GET /api/v2/artifacts/{id}/versions/{number}"],
+    kind: "answers",
+    calledAtThePresentBy: [
+      "read: a picture at an issue address",
+      "read: a picture at a project address",
+      "read: a picture at an agent address",
+      "doc-read: an uploaded file",
+      "doc-read: an agent's upload",
+    ],
+  },
+  {
+    routes: ["GET /api/v2/artifacts/{id}/versions"],
+    kind: "answers",
+    calledAtThePresentBy: [
+      "read: an issue document's summary",
+      "read: a project document's summary",
     ],
   },
   {
@@ -830,23 +848,26 @@ function answerFor(
           ? AGENT_UPLOAD
           : undefined
       );
-    case "GET /api/v1/artifacts/{id}/text": {
+    case "GET /api/v2/artifacts/{id}": {
+      const include = query.get("include")?.split(",") ?? [];
       const document = DOCUMENTS.get(id);
-      if (document === undefined) return NOT_FOUND();
+      if (document === undefined || !include.includes("text")) return NOT_FOUND();
+      if (query.has("version")) {
+        return Response.json({ selected_version: versionBody(), markdown: document.markdown });
+      }
       const text = { markdown: document.markdown, token: `sha256:${id}`, version: 1 };
-      if (query.get("blocks") !== "true") return Response.json(text);
+      if (!include.includes("blocks")) return Response.json(text);
       if (!atACut) return Response.json({ ...text, blocks: document.blocks });
       const { blocks, absent } = blocksAtTheCut(document.blocks);
       const answered = Response.json({ ...text, blocks });
       answered.headers.set(DISPATCH_AS_OF_ABSENT_HEADER, absent.join(","));
       return answered;
     }
-    case "GET /api/v1/artifacts/{id}/versions/{number}": {
+    case "GET /api/v2/artifacts/{id}/versions":
+      return Response.json({ items: [versionBody()], limit: 5, offset: 0, total: 1 });
+    case "GET /api/v1/artifacts/{id}/versions/{number}":
+    case "GET /api/v2/artifacts/{id}/versions/{number}": {
       if (params["number"] !== "1") return NOT_FOUND();
-      const document = DOCUMENTS.get(id);
-      if (document !== undefined) {
-        return Response.json({ ...versionBody(), markdown: document.markdown });
-      }
       if (id === NOTES) {
         return new Response("Notes.\n", { headers: { "Content-Type": "text/plain" } });
       }

@@ -1,4 +1,5 @@
 import type { Artifact } from "@legion/contracts";
+import type { Version } from "@legion/contracts/dispatch-api-v2";
 import type { AsOfRead, DispatchClient, DocumentArtifact } from "../dispatch-http";
 import { shownPictureLine } from "../dispatch-picture-tools";
 import {
@@ -23,39 +24,39 @@ export function versionsOf(artifact: DocumentArtifact): Artifact["versions"] | u
   return "versions" in artifact ? artifact.versions : undefined;
 }
 
-export function leavesOutVersion(artifact: DocumentArtifact, number: number): boolean {
-  const listed = versionsOf(artifact);
-  if (listed === undefined) return artifact.kind === "doc";
-  const versions = listed ?? [];
-  return (
-    "version_count" in artifact &&
-    artifact.version_count > versions.length &&
-    !versions.some((version) => version.number === number)
-  );
+export function latestVersionOf(artifact: DocumentArtifact): number | undefined {
+  const latest =
+    "latest_version" in artifact
+      ? artifact.latest_version
+      : newestVersion(versionsOf(artifact) ?? [])?.number;
+  return latest ?? undefined;
 }
 
 export async function readUploadedFile(
   client: DispatchClient,
-  artifact: Artifact,
+  artifact: DocumentArtifact,
   details: Record<string, unknown>,
   requested: number | undefined,
   owner: string,
   shown: Set<string> | undefined,
   read: AsOfRead = {},
-  notes: readonly string[] = []
+  notes: readonly string[] = [],
+  selected?: Version
 ): Promise<DispatchToolResult> {
-  const versions = artifact.versions ?? [];
-  const latest = newestVersion(versions)?.number ?? 0;
+  const latest = latestVersionOf(artifact) ?? 0;
   const number = requested ?? latest;
   const of = number === latest ? "" : ` of ${latest}`;
-  const bytesRoute = `GET /api/v1/artifacts/${artifact.id}/versions/${number} serves its bytes.`;
-  const stated = versions.find((version) => version.number === number);
+  const bytesRoute = `GET /api/v2/artifacts/${artifact.id}/versions/${number} serves its bytes.`;
+  const stated =
+    selected ??
+    versionsOf(artifact)?.find((version) => version.number === number) ??
+    (await client.artifactVersion(artifact.id, number, read)).selected_version;
   const hashLine =
     (requested === undefined
-      ? stated?.token === undefined
+      ? stated.token === undefined
         ? ""
         : `\nDocument token: ${stated.token}`
-      : stated?.sha256 === undefined
+      : stated.sha256 === undefined
         ? ""
         : `\nContent: sha256:${stated.sha256}`) + notes.map((note) => `\n${note}`).join("");
   const tooLarge = (mime: string, bytes: number): DispatchToolResult => ({
@@ -66,7 +67,7 @@ export async function readUploadedFile(
   });
   if (
     artifact.kind === "image" &&
-    stated?.size !== undefined &&
+    stated.size !== undefined &&
     stated.size > PICTURE_SHOWN_MAX_BYTES
   ) {
     return tooLarge(stated.mime ?? "image", stated.size);

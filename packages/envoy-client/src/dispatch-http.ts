@@ -9,8 +9,6 @@ import type {
   ArtifactBlock,
   ArtifactReview,
   ArtifactReviewRead,
-  ArtifactText,
-  ArtifactVersionText,
   AskMentionResponse,
   AskRead,
   AskVerdict,
@@ -47,7 +45,6 @@ import type {
   DocumentAdvised,
   EditArtifactInput,
   EditAskInput,
-  FileRoundTripInput,
   GraphEdge,
   GraphEdgeKind,
   GraphNode,
@@ -62,7 +59,6 @@ import type {
   IssueSummary,
   IssueSummaryPage,
   ItemBlocks,
-  MarkdownRoundTripInput,
   MarkdownRoundTripResponse,
   Message,
   MessageRead,
@@ -134,6 +130,7 @@ import {
   type AgentStateRow,
   type AnswerAskStateInput,
   type ArchitectureSource,
+  type ArtifactReadV2,
   type ArtifactUploadV2,
   type ArtifactV2,
   type AskFollower,
@@ -151,6 +148,7 @@ import {
   type IssueReadV2,
   type IssueRuns,
   type IssueTreeRead,
+  type MarkdownRoundTripV2Input,
   type MeInbox,
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
@@ -166,6 +164,7 @@ import {
   type PageOfFinishedIssue,
   type PageOfHandoffV2,
   type PageOfReferenceRowV2,
+  type PageOfVersion,
   type PrioritiesV2,
   type ProjectV2,
   type paths,
@@ -177,6 +176,7 @@ import {
   type SessionCheckInsView,
   type VerifiedCloseRecord,
   type VerifiedCloseRequest,
+  type Version,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -200,6 +200,20 @@ import { everyRow, type ListPage } from "@legion/contracts/whole-list";
 import { z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
 import { type ApproveRoute, credentialDeadline, type RequestCredential } from "./bearer";
+import {
+  DOCUMENT_SIZE_REFUSALS,
+  EDIT_REFUSALS,
+  FILE_STORE_REFUSALS,
+  inWords,
+  LIVE_TEXT_REFUSALS,
+  missingIssueRefusal,
+  missingMessageRefusals,
+  PLAN_DOCUMENT_REFUSALS,
+  type RefusalWording,
+  ROUND_TRIP_REFUSALS,
+  UPLOAD_REFUSALS,
+  VERSION_REFUSALS,
+} from "./dispatch-refusal-words";
 import {
   type IssueNeedsAnswer,
   rowStores,
@@ -752,8 +766,22 @@ export interface ArtifactListOptions {
 
 export type DocumentArtifact = Artifact | ArtifactV2;
 
+export type DocumentText = ArtifactReadV2 & { readonly markdown: string };
+
+export type ArtifactVersionRead = ArtifactReadV2 & { readonly selected_version: Version };
+
 function newestVersionsOf(read: AsOfRead): { readonly versions?: "latest" } {
   return read.asOf === undefined ? { versions: "latest" } : {};
+}
+
+function notDocument(): DispatchServiceError {
+  return new DispatchServiceError("NOT_DOCUMENT", 400, "artifact is not a document");
+}
+
+function documentText(read: ArtifactReadV2): DocumentText {
+  const { markdown } = read;
+  if (markdown === undefined) throw notDocument();
+  return { ...read, markdown };
 }
 
 export interface ProjectDocumentListOptions extends ArtifactListOptions {
@@ -797,6 +825,10 @@ export class AsOfNotAnswered extends Error {
   }
 }
 
+function refusesTheCut({ code, message }: DispatchServiceError): boolean {
+  return code === "INVALID_INPUT" && /\bas_of\b/.test(message);
+}
+
 function asOfRefusalWords(
   refusal: DispatchServiceError,
   route: string,
@@ -804,7 +836,8 @@ function asOfRefusalWords(
   filledThrough: string | null
 ): string | undefined {
   const said = `Dispatch said: ${refusal.message}`;
-  switch (refusal.code) {
+  const code = refusesTheCut(refusal) ? DISPATCH_INVALID_AS_OF : refusal.code;
+  switch (code) {
     case DISPATCH_AS_OF_NOT_SERVED:
       return `${route} gives no answer as of ${cut}: it holds no history, or it cannot read one of its parameters at a past time. ${said}`;
     case DISPATCH_INVALID_AS_OF:
@@ -1271,68 +1304,6 @@ function refusalIn(json: ParsedJson): DispatchRefusal | undefined {
     dueAt: typeof shape.due_at === "string" ? shape.due_at : undefined,
     now: typeof shape.now === "string" ? shape.now : undefined,
   };
-}
-
-interface RefusalWording {
-  readonly answered: {
-    readonly code: string;
-    readonly error?: string;
-    readonly errorHolds?: string;
-  };
-  readonly printed: { readonly code: string; readonly error?: string };
-}
-
-const PLAN_DOCUMENT_REFUSALS: readonly RefusalWording[] = [
-  { answered: { code: "RUN_REPORT_CONFLICT" }, printed: { code: "STATE_STALE" } },
-  { answered: { code: "RUN_REPORT_FORBIDDEN" }, printed: { code: "ROLE_HOLDER_FORBIDDEN" } },
-];
-
-const ROUND_TRIP_REFUSALS: readonly RefusalWording[] = [
-  { answered: { code: "REQUEST_TOO_LARGE" }, printed: { code: "CAP_EXCEEDED" } },
-];
-
-const DOCUMENT_SIZE_REFUSALS: readonly RefusalWording[] = [
-  {
-    answered: { code: "REQUEST_TOO_LARGE", errorHolds: "document too large to store" },
-    printed: { code: "CAP_EXCEEDED" },
-  },
-];
-
-const EDIT_REFUSALS: readonly RefusalWording[] = [
-  ...PLAN_DOCUMENT_REFUSALS,
-  ...DOCUMENT_SIZE_REFUSALS,
-];
-
-const UPLOAD_REFUSALS: readonly RefusalWording[] = [
-  ...PLAN_DOCUMENT_REFUSALS,
-  ...ROUND_TRIP_REFUSALS,
-];
-
-function missingIssueRefusal(issue: string, error: string): RefusalWording {
-  return {
-    answered: { code: "ISSUE_NOT_FOUND", error: `no issue ${issue}` },
-    printed: { code: "NOT_FOUND", error },
-  };
-}
-
-function missingMessageRefusals(id: string): readonly RefusalWording[] {
-  return [
-    {
-      answered: { code: "MESSAGE_NOT_FOUND", error: `no message has the id ${id}` },
-      printed: { code: "NOT_FOUND", error: "not found" },
-    },
-    { answered: { code: "MESSAGE_NOT_FOUND" }, printed: { code: "NOT_FOUND" } },
-  ];
-}
-
-function inWords(refusal: DispatchRefusal, words: readonly RefusalWording[]): DispatchRefusal {
-  const wording = words.find(
-    ({ answered }) =>
-      answered.code === refusal.code &&
-      (answered.error ?? refusal.error) === refusal.error &&
-      refusal.error.includes(answered.errorHolds ?? "")
-  );
-  return { ...refusal, ...wording?.printed };
 }
 
 const WAIT_OUT_RETRIES = 2;
@@ -1959,34 +1930,19 @@ export class DispatchClient {
   }
 
   async markdownRoundTrip(markdown: string, newDocument = false): Promise<string> {
-    return this.#roundTrip(
-      ["api", "v2", "markdown-round-trips"],
-      WRITE_ROWS.markdownRoundTrip,
-      { markdown },
-      newDocument
-    );
+    return this.#roundTrip({ markdown }, newDocument);
   }
 
   async fileRoundTrip(bytes: Uint8Array, newDocument = false): Promise<string> {
     const file = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString("base64");
-    return this.#roundTrip(
-      ["api", "v2", "markdown-file-round-trips"],
-      WRITE_ROWS.fileRoundTrip,
-      { file },
-      newDocument
-    );
+    return this.#roundTrip({ file }, newDocument);
   }
 
-  async #roundTrip(
-    path: readonly string[],
-    row: WriteRow,
-    body: MarkdownRoundTripInput | FileRoundTripInput,
-    newDocument: boolean
-  ): Promise<string> {
+  async #roundTrip(body: MarkdownRoundTripV2Input, newDocument: boolean): Promise<string> {
     const answer: MarkdownRoundTripResponse = await this.#writingNothing(
       "POST",
-      path,
-      row,
+      ["api", "v2", "markdown-round-trips"],
+      WRITE_ROWS.markdownRoundTrip,
       newDocument ? { ...body, new_document: true } : body,
       { refusals: ROUND_TRIP_REFUSALS }
     );
@@ -3010,8 +2966,36 @@ export class DispatchClient {
     );
   }
 
-  async getArtifact(id: string, read: DocumentRead = {}): Promise<Artifact> {
-    return this.#read(["api", "v1", "artifacts", id], undefined, read);
+  async getArtifact(id: string, read: DocumentRead = {}): Promise<ArtifactV2> {
+    return this.#read(["api", "v2", "artifacts", id], undefined, read);
+  }
+
+  async artifactVersion(
+    id: string,
+    version: number,
+    read: AsOfRead = {}
+  ): Promise<ArtifactVersionRead> {
+    return this.#read(
+      ["api", "v2", "artifacts", id],
+      { version, include: "text" },
+      read,
+      undefined,
+      undefined,
+      VERSION_REFUSALS
+    );
+  }
+
+  async newestArtifactVersions(
+    id: string,
+    limit: number
+  ): Promise<{ readonly versions: readonly Version[]; readonly total: number }> {
+    const { items, total }: PageOfVersion = await this.#json(
+      "GET",
+      ["api", "v2", "artifacts", id, "versions"],
+      undefined,
+      { sort: "-number", limit }
+    );
+    return { versions: items ?? [], total };
   }
 
   async deleteArtifact(id: string, actor: Actor): Promise<undefined | WriteValue<null>> {
@@ -3024,49 +3008,40 @@ export class DispatchClient {
     );
   }
 
-  async restoreArtifact(id: string, actor: Actor): Promise<WithWriteRecipients<Artifact>> {
-    return this.#write(
-      "POST",
-      ["api", "v2", "artifacts", id, "restores"],
-      WRITE_ROWS.restoreArtifact,
-      { actor }
-    );
-  }
-
-  async docRead(id: string, version?: undefined, read?: AsOfRead): Promise<ArtifactText>;
-  async docRead(id: string, version: number, read?: AsOfRead): Promise<ArtifactVersionText>;
-  async docRead(
-    id: string,
-    version?: number,
-    read?: AsOfRead
-  ): Promise<ArtifactText | ArtifactVersionText>;
-  async docRead(
-    id: string,
-    version?: number,
-    read: AsOfRead = {}
-  ): Promise<ArtifactText | ArtifactVersionText> {
+  async docRead(id: string, version?: number, read: AsOfRead = {}): Promise<DocumentText> {
     return version === undefined
-      ? this.#liveText(id, undefined, read)
-      : this.#read(["api", "v1", "artifacts", id, "versions", String(version)], undefined, read);
+      ? this.#liveText(id, "text", read)
+      : documentText(await this.artifactVersion(id, version, read));
   }
 
   async specForm(id: string, version?: number): Promise<SpecFormRead> {
     return this.#json(
       "GET",
-      ["api", "v1", "artifacts", id, "spec-form"],
+      ["api", "v2", "artifacts", id, "spec-form"],
       undefined,
       version === undefined ? undefined : { version }
     );
   }
 
-  async docReadWithBlocks(id: string, read: AsOfRead = {}): Promise<ArtifactText> {
-    return this.#liveText(id, { blocks: true }, read);
+  async docReadWithBlocks(id: string, read: AsOfRead = {}): Promise<DocumentText> {
+    return this.#liveText(id, "text,blocks", read);
   }
 
-  async #liveText(id: string, query: object | undefined, read: AsOfRead): Promise<ArtifactText> {
-    const path = ["api", "v1", "artifacts", id, "text"];
-    const headers = { [DISPATCH_ASKS_HEADER]: "1" };
-    return this.#read<ArtifactText>(path, query, read, undefined, headers);
+  async #liveText(
+    id: string,
+    include: "text" | "text,blocks",
+    read: AsOfRead
+  ): Promise<DocumentText> {
+    return documentText(
+      await this.#read<ArtifactReadV2>(
+        ["api", "v2", "artifacts", id],
+        { include },
+        read,
+        undefined,
+        { [DISPATCH_ASKS_HEADER]: "1" },
+        LIVE_TEXT_REFUSALS
+      )
+    );
   }
 
   async fileVersion(
@@ -3075,8 +3050,9 @@ export class DispatchClient {
     read: AsOfRead = {}
   ): Promise<ArtifactFileVersion> {
     const { method, writes } = UNKEYED_REQUESTS.GET;
+    const api = read.asOf === undefined ? "v2" : "v1";
     const url = this.#url(
-      ["api", "v1", "artifacts", id, "versions", String(version)],
+      ["api", api, "artifacts", id, "versions", String(version)],
       undefined,
       read.asOf
     );
@@ -3093,7 +3069,8 @@ export class DispatchClient {
         repeat
       );
       return this.#answerAtCut(url, response, read, async () => {
-        if (!response.ok) return this.#response<never>(method, url, response, writes);
+        if (!response.ok)
+          return this.#response<never>(method, url, response, writes, FILE_STORE_REFUSALS);
         return {
           mime: response.headers.get("Content-Type") ?? "application/octet-stream",
           bytes: new Uint8Array(await response.arrayBuffer()),
@@ -3109,8 +3086,7 @@ export class DispatchClient {
       undefined,
       { include: "blocks" }
     );
-    if (blocks === undefined)
-      throw new DispatchServiceError("NOT_DOCUMENT", 400, "artifact is not a document");
+    if (blocks === undefined) throw notDocument();
     return blocks;
   }
 
@@ -4014,7 +3990,8 @@ export class DispatchClient {
     query?: object,
     signal?: AbortSignal,
     read: RequestRead = {},
-    headers?: Readonly<Record<string, string>>
+    headers?: Readonly<Record<string, string>>,
+    refusals?: readonly RefusalWording[]
   ): Promise<T> {
     const { method, writes } = UNKEYED_REQUESTS[request];
     const url = this.#url(path, query, read.asOf);
@@ -4033,7 +4010,7 @@ export class DispatchClient {
         repeat
       );
       return this.#answerAtCut(url, response, read, () =>
-        this.#response<T>(method, url, response, writes)
+        this.#response<T>(method, url, response, writes, refusals)
       );
     };
     return read.noRouteStands ? attempt() : this.#noRoute(attempt, signal);
@@ -4044,9 +4021,10 @@ export class DispatchClient {
     query: object | undefined,
     read: RequestRead,
     signal?: AbortSignal,
-    headers?: Readonly<Record<string, string>>
+    headers?: Readonly<Record<string, string>>,
+    refusals?: readonly RefusalWording[]
   ): Promise<T> {
-    return await this.#json<T>("GET", path, undefined, query, signal, read, headers);
+    return await this.#json<T>("GET", path, undefined, query, signal, read, headers, refusals);
   }
 
   async #answerAtCut<T>(
@@ -5094,7 +5072,13 @@ export class DispatchClient {
     return url.toString();
   }
 
-  async #response<T>(method: string, url: string, response: Response, writes: boolean): Promise<T> {
+  async #response<T>(
+    method: string,
+    url: string,
+    response: Response,
+    writes: boolean,
+    refusals?: readonly RefusalWording[]
+  ): Promise<T> {
     if (response.ok && isAttachment(response.headers)) {
       await response.body?.cancel();
       throw new Error(
@@ -5112,7 +5096,8 @@ export class DispatchClient {
         text,
         json: parsedJson(response, text, this.#sent.with(this.token), { unkeyedWrite: writes }),
       },
-      writes
+      writes,
+      refusals
     );
   }
 

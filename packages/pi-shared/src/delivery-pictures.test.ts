@@ -20,7 +20,7 @@ async function client(): Promise<DispatchClient> {
         versions: [{ number: 1, mime: "image/png", size: png.length }],
       });
     }
-    if (pathname === "/api/v1/artifacts/pic-1/versions/1") {
+    if (pathname === "/api/v2/artifacts/pic-1/versions/1") {
       return new Response(png, { headers: { "Content-Type": "image/png" } });
     }
     if (pathname === `/api/v1/agents/${session}/artifacts/gone-png`) {
