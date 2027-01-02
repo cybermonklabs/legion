@@ -188,6 +188,8 @@ ROUTE_CENSUSES = {
     '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_4_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_5_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:second_addresses_6_test',
+    # The dispatch command has words for each field that the server's absent-fields.json names
+    '//packages/envoy-client:bun_test_dispatch',
 }
 GRAPH_TESTS = {LEGIOND_TEST, *ROUTE_CENSUSES}
 # Files that the graph must show as inputs of these tests, as it must hold each row of DISPATCH_TEST_INPUTS.
