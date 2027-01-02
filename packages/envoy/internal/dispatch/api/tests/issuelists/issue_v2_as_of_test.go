@@ -697,7 +697,7 @@ func TestAV2IssueReadAtACutHidesAPrivateProjectsIssues(t *testing.T) {
 		row := pageOf(t, rows).Items[0]
 		progress, _ := row["progress"].(map[string]any)
 		if row["parent"] != nil || row["priority_from"] != nil || row["eligible"] != false || progress["children"] != nil ||
-			apitest.AbbreviateValue(row["blocked_by"]) != "[]" || apitest.AbbreviateValue(row["unmet_blockers"]) != "[]" {
+			apitest.AbbreviateValue(row["needs"]) != "[]" || apitest.AbbreviateValue(row["unmet_blockers"]) != "[]" {
 			t.Errorf("the row of %s at a cut %s is %s, want no parent, no source of its priority, no child, no blocker named and not eligible", shown, when, apitest.AbbreviateValue(row))
 		}
 	}

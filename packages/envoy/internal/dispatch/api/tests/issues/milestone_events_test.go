@@ -313,7 +313,7 @@ func TestMilestoneReplayConcealsAFormerlyVisibleWriter(t *testing.T) {
 	const requestKey = "read-kept-milestone"
 	firstReply := send(requestKey)
 	first := milestoneAnswer(t, "repeat the existing deadline", firstReply)
-	if blocked := apitest.DecodeBody[model.Issue](t, firstReply).BlockedBy; !slices.Contains(blocked, hidden) || !slices.Contains(blocked, visible) {
+	if blocked := apitest.DecodeBody[model.Issue](t, firstReply).Needs; !slices.Contains(blocked, hidden) || !slices.Contains(blocked, visible) {
 		t.Fatalf("the first issue answer did not name both visible blockers: %v", blocked)
 	}
 	if len(first.Milestones) != 1 || first.Milestones[0].UpdatedBy.ID != writer.Session ||
@@ -332,8 +332,8 @@ func TestMilestoneReplayConcealsAFormerlyVisibleWriter(t *testing.T) {
 	}
 	for _, reply := range []*httptest.ResponseRecorder{response, send("read-current-milestone")} {
 		issue := apitest.DecodeBody[model.Issue](t, apitest.WantStatus(t, "read the issue beside the milestone change", reply, http.StatusOK))
-		if !slices.Equal(issue.BlockedBy, []string{visible}) || !slices.Equal(issue.Needs, []string{visible}) {
-			t.Errorf("the issue answer did not keep just the visible blocker: blocked_by=%v needs=%v", issue.BlockedBy, issue.Needs)
+		if !slices.Equal(issue.Needs, []string{visible}) {
+			t.Errorf("the issue answer did not keep just the visible blocker: needs=%v", issue.Needs)
 		}
 	}
 	for _, row := range []readMilestone{replayed.Milestones[0], replayed.Change[firstMilestone]} {

@@ -162,7 +162,6 @@ type builtIssueItem struct {
 	LastEventID      *int64   `json:"last_event_id"`
 	ResolvedPriority *int     `json:"resolved_priority"`
 	PriorityFrom     *string  `json:"priority_from"`
-	BlockedBy        []string `json:"blocked_by"`
 	Needs            []string `json:"needs"`
 	Advances         []struct {
 		ID        string `json:"id"`
@@ -345,7 +344,6 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 				}
 				slices.Sort(wantThrice)
 				for _, item := range page.Items {
-					blocked := slices.Sorted(slices.Values(item.BlockedBy))
 					needs := slices.Sorted(slices.Values(item.Needs))
 					switch item.Key {
 					case corpus.AboveHidden:
@@ -353,12 +351,12 @@ func TestTheV2IssueFiltersAnswerOnABuiltServer(t *testing.T) {
 							t.Errorf("%s as %s: %s counts children %+v, want %d", route, reader.login, item.Key, item.Progress.Children, wantChildren)
 						}
 					case corpus.BlockedByHidden:
-						if !slices.Equal(blocked, wantBlocked) || !slices.Equal(needs, wantBlocked) {
-							t.Errorf("%s as %s: %s answers blocked_by %v and needs %v, want %v", route, reader.login, item.Key, item.BlockedBy, item.Needs, wantBlocked)
+						if !slices.Equal(needs, wantBlocked) {
+							t.Errorf("%s as %s: %s answers needs %v, want %v", route, reader.login, item.Key, item.Needs, wantBlocked)
 						}
 					case corpus.BlockedThrice:
-						if !slices.Equal(blocked, wantThrice) || !slices.Equal(needs, wantThrice) {
-							t.Errorf("%s as %s: %s answers blocked_by %v and needs %v, want %v", route, reader.login, item.Key, item.BlockedBy, item.Needs, wantThrice)
+						if !slices.Equal(needs, wantThrice) {
+							t.Errorf("%s as %s: %s answers needs %v, want %v", route, reader.login, item.Key, item.Needs, wantThrice)
 						}
 					case corpus.VisibleChild:
 						parent, priority, from := "", "", ""

@@ -234,8 +234,8 @@ func TestTheIssueChildrenCarryWhatBlocksThemAndWhoHoldsThem(t *testing.T) {
 
 	for _, child := range []model.IssueChild{blocked, claimed} {
 		own := apitest.ReadIssue(t, fixture.handler, child.Key, "alice")
-		if !slices.Equal(child.Needs, own.BlockedBy) {
-			t.Errorf("%s needs %v as a child and is blocked by %v as an issue", child.Key, child.Needs, own.BlockedBy)
+		if !slices.Equal(child.Needs, own.Needs) {
+			t.Errorf("%s needs %v as a child and %v as an issue", child.Key, child.Needs, own.Needs)
 		}
 		if !reflect.DeepEqual(child.Claim, own.Claim) {
 			t.Errorf("%s is claimed by %#v as a child and %#v as an issue", child.Key, child.Claim, own.Claim)

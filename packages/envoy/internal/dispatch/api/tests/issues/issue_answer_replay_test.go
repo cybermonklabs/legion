@@ -292,8 +292,8 @@ func TestARepeatReadsTheNeedsThatAnIssueWriteMovedAsItReadsTheNeeds(t *testing.T
 				t.Helper()
 				apitest.RequireTaken(t, what, answer, http.StatusOK)
 				got := apitest.DecodeBody[core.IssuePatchAnswer](t, answer)
-				if got.NeedsChange == nil || !sameKeys(got.NeedsChange.Added, added) || !sameKeys(got.NeedsChange.Removed, removed) || !sameKeys(got.BlockedBy, added) {
-					t.Errorf("%s: needs_change %+v and blocked_by %v, want %v added, %v removed, blocked by %v", what, got.NeedsChange, got.BlockedBy, added, removed, added)
+				if got.NeedsChange == nil || !sameKeys(got.NeedsChange.Added, added) || !sameKeys(got.NeedsChange.Removed, removed) || !sameKeys(got.Needs, added) {
+					t.Errorf("%s: needs_change %+v and needs %v, want %v added, %v removed, needs %v", what, got.NeedsChange, got.Needs, added, removed, added)
 				}
 			}
 			first := write.asPerson(t)

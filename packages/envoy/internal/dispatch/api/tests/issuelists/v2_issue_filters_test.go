@@ -194,8 +194,8 @@ func checkReadableFields(t *testing.T, label string, items []apitest.V2IssueList
 				blockedBy = append(blockedBy, blocker)
 			}
 		}
-		if !slices.Equal(item.BlockedBy, blockedBy) || !slices.Equal(item.Needs, blockedBy) {
-			t.Errorf("%s: %s answers blocked_by %v and needs %v, want %v", label, item.Key, item.BlockedBy, item.Needs, blockedBy)
+		if !slices.Equal(item.Needs, blockedBy) {
+			t.Errorf("%s: %s answers needs %v, want %v", label, item.Key, item.Needs, blockedBy)
 		}
 	}
 }
@@ -322,7 +322,7 @@ func newFakeListenerServer(t *testing.T, roster *apitest.FakeRoster) string {
 // ancestor=p and gets g2 with no parent from the plain list and from key=g2, while the member gets
 // g2 under ancestor=p with parent c3; parent=c3 and ancestor=c3 answer the non-member as a key of
 // no issue does and the member c3's children and subtree. No row names or counts c3 to the
-// non-member: p's progress, the blocked_by and needs of an issue blocked by c3 alone and of one
+// non-member: p's progress, the needs of an issue blocked by c3 alone and of one
 // blocked by c3 and two issues of PA, and g2's priority_from. g2, which holds no priority of its
 // own, answers both readers c3's priority as resolved_priority, with priority_from c3 to the member
 // and null to the non-member, and priority= of c3's level answers it and priority=none does not, on
@@ -743,8 +743,8 @@ func ancestorFilterAnswersWhatTheReaderMayRead(t *testing.T, member bool) {
 				want []string
 			}{{corpus.BlockedByHidden, wantBlocked}, {corpus.BlockedThrice, wantThrice}} {
 				item := byKey[blocked.key]
-				if !slices.Equal(slices.Sorted(slices.Values(item.BlockedBy)), blocked.want) || !slices.Equal(slices.Sorted(slices.Values(item.Needs)), blocked.want) {
-					t.Errorf("%s as %s: %s answers blocked_by %v and needs %v, want %v", route.name, reader.name, blocked.key, item.BlockedBy, item.Needs, blocked.want)
+				if !slices.Equal(slices.Sorted(slices.Values(item.Needs)), blocked.want) {
+					t.Errorf("%s as %s: %s answers needs %v, want %v", route.name, reader.name, blocked.key, item.Needs, blocked.want)
 				}
 			}
 			g2 := byKey[corpus.VisibleChild]

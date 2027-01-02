@@ -65,10 +65,10 @@ func TestV2Refusals(t *testing.T) {
 				t.Fatalf("%s: GET /api/v2/issues/%s answered %d %s", loop, key, read.Code, read.Body.String())
 			}
 			if issue := apitest.DecodeBody[struct {
-				Parent    *string  `json:"parent"`
-				BlockedBy []string `json:"blocked_by"`
-			}](t, read); issue.Parent != nil || len(issue.BlockedBy) != 0 {
-				t.Errorf("%s: %s reads %s after the refusal, want it as it stood, with no parent and no blocked_by", loop, key, read.Body.String())
+				Parent *string  `json:"parent"`
+				Needs  []string `json:"needs"`
+			}](t, read); issue.Parent != nil || len(issue.Needs) != 0 {
+				t.Errorf("%s: %s reads %s after the refusal, want it as it stood, with no parent and no needs", loop, key, read.Body.String())
 			}
 		}
 		root := create("A loop's root", nil)

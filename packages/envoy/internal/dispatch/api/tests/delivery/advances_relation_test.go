@@ -169,8 +169,8 @@ func TestAdvancesRelation(t *testing.T) {
 		"parent": parent.Key, "blocked_by": []string{blocker.Key}, "repo": "acme/widgets",
 		"components": map[string]any{"mode": "none", "reason": "process"},
 	}, "alice")
-	if child.Parent == nil || *child.Parent != parent.Key || !slices.Equal(child.BlockedBy, []string{blocker.Key}) {
-		t.Fatalf("the child stands under %v behind %v, want %s and %s", child.Parent, child.BlockedBy, parent.Key, blocker.Key)
+	if child.Parent == nil || *child.Parent != parent.Key || !slices.Equal(child.Needs, []string{blocker.Key}) {
+		t.Fatalf("the child stands under %v behind %v, want %s and %s", child.Parent, child.Needs, parent.Key, blocker.Key)
 	}
 	if child.Repo == nil || *child.Repo != "acme/widgets" || child.Components.Mode != "none" {
 		t.Fatalf("the child's repository is %v and its components %+v, want acme/widgets and mode none", child.Repo, child.Components)
@@ -181,9 +181,9 @@ func TestAdvancesRelation(t *testing.T) {
 	if got := apitest.AdvanceEntries(written.Advances); !slices.Equal(got, []string{priority + " own"}) {
 		t.Fatalf("the child advances %v, want its own relation to %s", got, priority)
 	}
-	if !apicore.StringPointersEqualForTest(written.Parent, child.Parent) || !slices.Equal(written.BlockedBy, child.BlockedBy) {
+	if !apicore.StringPointersEqualForTest(written.Parent, child.Parent) || !slices.Equal(written.Needs, child.Needs) {
 		t.Fatalf("the write moved the parent to %v and the blockers to %v, want %v and %v",
-			written.Parent, written.BlockedBy, child.Parent, child.BlockedBy)
+			written.Parent, written.Needs, child.Parent, child.Needs)
 	}
 	if !apicore.StringPointersEqualForTest(written.Repo, child.Repo) || !apicore.StringPointersEqualForTest(written.ResolvedRepo, child.ResolvedRepo) {
 		t.Fatalf("the write moved the repository to %v (resolved %v), want %v (%v)",

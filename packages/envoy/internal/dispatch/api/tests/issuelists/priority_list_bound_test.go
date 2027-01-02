@@ -180,7 +180,7 @@ func (request priorityListRequest) runViolations(t *testing.T, corpus listCorpus
 	if request.v2 {
 		links := 0
 		for _, issue := range listed {
-			links += len(issue.BlockedBy)
+			links += len(issue.Needs)
 		}
 		return corpus.bufferViolations(t, readingOf(readings), priorityListV2PageShape, len(listed), links)
 	}

@@ -489,8 +489,8 @@ func TestTheLimitOfBlockersCountsTheOnesItsWriterSees(t *testing.T) {
 	}
 	read := func(login string) []string {
 		return apitest.DecodeAnswer[struct {
-			BlockedBy []string `json:"blocked_by"`
-		}](t, []byte(reads.read(t, target, login))).BlockedBy
+			Needs []string `json:"needs"`
+		}](t, []byte(reads.read(t, target, login))).Needs
 	}
 	const secondTitle = "A second hidden blocker"
 	second := apitest.CreatedIssue(t, secondTitle, apitest.DispatchRequest(t, reads.Rig.Handler, http.MethodPost, "/api/v1/issues",
@@ -524,17 +524,12 @@ func TestAWriteOfTheBlockersKeepsTheOnesItsWriterDoesNotSee(t *testing.T) {
 	t.Parallel()
 	reads := newHiddenIssueReads(t)
 	type blockers struct {
-		BlockedBy []string `json:"blocked_by"`
-		Needs     []string `json:"needs"`
+		Needs []string `json:"needs"`
 	}
 	for _, version := range []string{"v1", "v2"} {
 		target := "/api/" + version + "/issues/" + reads.waitingChild
 		read := func(login string) []string {
-			answer := apitest.DecodeAnswer[blockers](t, []byte(reads.read(t, target, login)))
-			if !slices.Equal(answer.BlockedBy, answer.Needs) {
-				t.Errorf("GET %s answers blocked_by %v and needs %v, want one list", target, answer.BlockedBy, answer.Needs)
-			}
-			return answer.BlockedBy
+			return apitest.DecodeAnswer[blockers](t, []byte(reads.read(t, target, login))).Needs
 		}
 		for _, write := range []struct {
 			what   string
@@ -562,8 +557,8 @@ func TestAWriteOfTheBlockersKeepsTheOnesItsWriterDoesNotSee(t *testing.T) {
 			if strings.Contains(answer, reads.Hidden.Issue) {
 				t.Errorf("PATCH %s with %s names %s to an outsider: %.900s", target, write.what, reads.Hidden.Issue, answer)
 			}
-			if got := apitest.DecodeAnswer[blockers](t, []byte(answer)); !slices.Equal(got.BlockedBy, write.seen) || !slices.Equal(got.Needs, write.seen) {
-				t.Errorf("PATCH %s with %s answers blocked_by %v and needs %v, want %v", target, write.what, got.BlockedBy, got.Needs, write.seen)
+			if got := apitest.DecodeAnswer[blockers](t, []byte(answer)); !slices.Equal(got.Needs, write.seen) {
+				t.Errorf("PATCH %s with %s answers needs %v, want %v", target, write.what, got.Needs, write.seen)
 			}
 			if got := read(apitest.SightOutsider); !slices.Equal(got, write.seen) {
 				t.Errorf("after %s an outsider reads %v at %s, want %v", write.what, got, target, write.seen)
@@ -623,7 +618,7 @@ func TestTheAnswerOfAWriteAndItsRepeatNameNoHiddenBlocker(t *testing.T) {
 		if fields := apitest.LeakedFields(answer, reads.HiddenMarkers(), apitest.SightCall{}); len(fields) != 0 {
 			t.Errorf("%s names HIDDEN to an outsider in %v: %.900s", what, fields, answer)
 		}
-		if !strings.Contains(answer, `"blocked_by":["`+reads.belowHidden+`"]`) || !strings.Contains(answer, `"needs":["`+reads.belowHidden+`"]`) {
+		if !strings.Contains(answer, `"needs":["`+reads.belowHidden+`"]`) {
 			t.Errorf("%s answers without the blocker %s that an outsider sees: %.900s", what, reads.belowHidden, answer)
 		}
 	}

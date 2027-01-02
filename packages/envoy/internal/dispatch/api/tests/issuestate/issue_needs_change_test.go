@@ -28,7 +28,7 @@ func TestANeedsAddKeepsEveryLinkTheIssueHoldsAndNamesOnlyTheKeysItAdded(t *testi
 	before := apitest.ReadIssue(t, handler, issue, "alice")
 	added := sendBlockerChange(t, handler, "v1", issue, map[string]any{"needs_add": []string{c}})
 	requireBlockerChange(t, "the add of a key the issue does not hold", added, []string{a, b, c}, []string{c}, nil)
-	if stored := apitest.ReadIssue(t, handler, issue, "alice").BlockedBy; !sameBlockerKeys(stored, []string{a, b, c}) {
+	if stored := apitest.ReadIssue(t, handler, issue, "alice").Needs; !sameBlockerKeys(stored, []string{a, b, c}) {
 		t.Errorf("%s is blocked by %v after the add, want %v", issue, stored, []string{a, b, c})
 	}
 	requireOneBlockerEvent(t, handler, issue, before.LastSeq, []string{a, b, c})
@@ -36,7 +36,7 @@ func TestANeedsAddKeepsEveryLinkTheIssueHoldsAndNamesOnlyTheKeysItAdded(t *testi
 	before = apitest.ReadIssue(t, handler, issue, "alice")
 	both := sendBlockerChange(t, handler, "v2", issue, map[string]any{"needs_add": []string{b, d}})
 	requireBlockerChange(t, "the add of a held key and a new one on /api/v2", both, []string{a, b, c, d}, []string{d}, nil)
-	if stored := apitest.ReadIssue(t, handler, issue, "alice").BlockedBy; !sameBlockerKeys(stored, []string{a, b, c, d}) {
+	if stored := apitest.ReadIssue(t, handler, issue, "alice").Needs; !sameBlockerKeys(stored, []string{a, b, c, d}) {
 		t.Errorf("%s is blocked by %v after the second add, want %v", issue, stored, []string{a, b, c, d})
 	}
 	requireOneBlockerEvent(t, handler, issue, before.LastSeq, []string{a, b, c, d})
@@ -52,7 +52,7 @@ func TestANeedsRemoveKeepsEveryOtherLinkAndNamesOnlyTheKeysItRemoved(t *testing.
 	before := apitest.ReadIssue(t, handler, issue, "alice")
 	removed := sendBlockerChange(t, handler, "v1", issue, map[string]any{"needs_remove": []string{b, unheld}})
 	requireBlockerChange(t, "the remove of a held key and a key the issue does not hold", removed, []string{a, c}, nil, []string{b})
-	if stored := apitest.ReadIssue(t, handler, issue, "alice").BlockedBy; !sameBlockerKeys(stored, []string{a, c}) {
+	if stored := apitest.ReadIssue(t, handler, issue, "alice").Needs; !sameBlockerKeys(stored, []string{a, c}) {
 		t.Errorf("%s is blocked by %v after the remove, want %v", issue, stored, []string{a, c})
 	}
 	requireOneBlockerEvent(t, handler, issue, before.LastSeq, []string{a, c})
@@ -80,9 +80,9 @@ func TestANeedsChangeThatChangesNoLinkAppendsNoEvent(t *testing.T) {
 			if answer.LastSeq != before.LastSeq {
 				t.Errorf("%s answered last_seq %d, want %d as it was", row.name, answer.LastSeq, before.LastSeq)
 			}
-			if after := apitest.ReadIssue(t, handler, issue, "alice"); after.LastSeq != before.LastSeq || !sameBlockerKeys(after.BlockedBy, []string{held}) {
+			if after := apitest.ReadIssue(t, handler, issue, "alice"); after.LastSeq != before.LastSeq || !sameBlockerKeys(after.Needs, []string{held}) {
 				t.Errorf("after %s %s reads last_seq %d and blocked_by %v, want %d and %v as they were",
-					row.name, issue, after.LastSeq, after.BlockedBy, before.LastSeq, []string{held})
+					row.name, issue, after.LastSeq, after.Needs, before.LastSeq, []string{held})
 			}
 			if events := blockerEventsAfter(t, handler, issue, before.LastSeq); len(events) != 0 {
 				t.Errorf("%s appended %+v, want no event", row.name, events)
@@ -201,9 +201,9 @@ func TestEachRefusalOfANeedsChangeLeavesTheLinksAndTheSequenceAsTheyWere(t *test
 			if code, text := testserver.RefusalOf(t, response); response.Code != row.status || code != row.code || (row.text != "" && text != row.text) {
 				t.Errorf("%s answered %d %s %q, want %d %s %q", row.name, response.Code, code, text, row.status, row.code, row.text)
 			}
-			if after := apitest.ReadIssue(t, handler, row.subject, "alice"); !sameBlockerKeys(after.BlockedBy, before.BlockedBy) || after.LastSeq != before.LastSeq {
+			if after := apitest.ReadIssue(t, handler, row.subject, "alice"); !sameBlockerKeys(after.Needs, before.Needs) || after.LastSeq != before.LastSeq {
 				t.Errorf("after %s %s reads blocked_by %v and last_seq %d, want %v and %d as they were",
-					row.name, row.subject, after.BlockedBy, after.LastSeq, before.BlockedBy, before.LastSeq)
+					row.name, row.subject, after.Needs, after.LastSeq, before.Needs, before.LastSeq)
 			}
 		})
 	}
@@ -258,9 +258,9 @@ func TestANullListBesideANeedsChangeIsAbsentAndAnEmptyListIsRefused(t *testing.T
 				if code, text := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "BLOCKED_BY_INPUT" || text != want {
 					t.Errorf("%s beside an empty %s answered %d %s %q, want 400 BLOCKED_BY_INPUT %q", change, list, response.Code, code, text, want)
 				}
-				if after := apitest.ReadIssue(t, handler, issue, "alice"); !sameBlockerKeys(after.BlockedBy, before.BlockedBy) || after.LastSeq != before.LastSeq {
+				if after := apitest.ReadIssue(t, handler, issue, "alice"); !sameBlockerKeys(after.Needs, before.Needs) || after.LastSeq != before.LastSeq {
 					t.Errorf("after %s beside an empty %s %s reads blocked_by %v and last_seq %d, want %v and %d as they were",
-						change, list, issue, after.BlockedBy, after.LastSeq, before.BlockedBy, before.LastSeq)
+						change, list, issue, after.Needs, after.LastSeq, before.Needs, before.LastSeq)
 				}
 			}
 		})
@@ -329,7 +329,7 @@ func TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange(t *testing.T) {
 		t.Errorf("the three answers added %v and removed %v, want %v and %v", added, removed, []string{c, d}, []string{a})
 	}
 	want := []string{b, c, d}
-	if stored := apitest.ReadIssue(t, handler, issue, "alice").BlockedBy; !sameBlockerKeys(stored, want) {
+	if stored := apitest.ReadIssue(t, handler, issue, "alice").Needs; !sameBlockerKeys(stored, want) {
 		t.Fatalf("%s is blocked by %v after the three writes, want %v", issue, stored, want)
 	}
 	events := blockerEventsAfter(t, handler, issue, before.LastSeq)
@@ -407,15 +407,14 @@ func TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheTreeLock(t *testing.T
 		t.Fatalf("the two adds of %v took %v, want exactly one of them: the second to take the lock must count the first one's link", adds, taken)
 	}
 	want := slices.Concat(held, taken)
-	if stored := apitest.ReadIssue(t, handler, issue, "alice").BlockedBy; !sameBlockerKeys(stored, want) {
+	if stored := apitest.ReadIssue(t, handler, issue, "alice").Needs; !sameBlockerKeys(stored, want) {
 		t.Fatalf("%s is blocked by %d links %v after the two adds, want the %d links %v", issue, len(stored), stored, len(want), want)
 	}
 	requireOneBlockerEvent(t, handler, issue, before.LastSeq, want)
 }
 
 type blockerChangeAnswer struct {
-	Needs       *[]string       `json:"needs"`
-	BlockedBy   []string        `json:"blocked_by"`
+	Needs       []string        `json:"needs"`
 	LastSeq     int             `json:"last_seq"`
 	NeedsChange json.RawMessage `json:"needs_change"`
 }
@@ -458,8 +457,8 @@ func blockerEventsAfter(t *testing.T, handler http.Handler, key string, seq int)
 
 func requireBlockerChange(t *testing.T, what string, answer blockerChangeAnswer, links, added, removed []string) {
 	t.Helper()
-	if !sameBlockerKeys(answer.BlockedBy, links) || answer.Needs == nil || !sameBlockerKeys(*answer.Needs, links) {
-		t.Errorf("%s answered needs %v and blocked_by %v, want both %v", what, answer.Needs, answer.BlockedBy, links)
+	if !sameBlockerKeys(answer.Needs, links) {
+		t.Errorf("%s answered needs %v, want %v", what, answer.Needs, links)
 	}
 	if len(answer.NeedsChange) == 0 {
 		t.Errorf("%s answered no needs_change", what)
