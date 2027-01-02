@@ -3,18 +3,15 @@ package daemon
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -42,27 +39,6 @@ func newTestShim(t *testing.T, conn net.Conn) *shim {
 	s := &shim{t: t, conn: conn, lines: bufio.NewReader(conn), writer: shimwire.NewWriter(conn), stopping: make(chan struct{})}
 	t.Cleanup(s.end)
 	return s
-}
-
-func registerReady(t *testing.T, d *daemon, spec runtime.SpawnSpec) {
-	t.Helper()
-	session := "ses_" + string(spec.Claim)
-	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: spec.BootToken, SessionID: session, OmpSessionFile: "/sessions/" + string(spec.Claim) + ".jsonl",
-		AgentID: "agent", PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if status != http.StatusOK {
-		t.Fatalf("register %s at generation %d = %d; body %s", spec.Claim, spec.Generation, status, body)
-	}
-	var registered claim.RegisterResponse
-	if err := json.Unmarshal(body, &registered); err != nil {
-		t.Fatalf("decode the registration: %v", err)
-	}
-	if status, body := d.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: spec.Claim, SessionID: session, Secret: registered.Secret, Generation: spec.Generation,
-	}, false); status != http.StatusNoContent {
-		t.Fatalf("ready %s at generation %d = %d; body %s", spec.Claim, spec.Generation, status, body)
-	}
 }
 
 func wantRelaunchedReady(t *testing.T, d *daemon, token claim.Token) {
@@ -138,8 +114,7 @@ func TestABootAnswersHealthzBeforeItRelaunchesAnUnfinishedLaunchAndTheRelaunchRe
 	if spec.Claim != token || spec.Generation != 2 {
 		t.Fatalf("the runtime started %s at generation %d, want %s at generation 2", spec.Claim, spec.Generation, token)
 	}
-	dialShim(t, record.address, spec.BootToken)
-	registerReady(t, d, spec)
+	d.answers(token, spec.Generation, "ses_"+string(token))
 	wantRelaunchedReady(t, d, token)
 	if spawns := rt.CallsOf("Spawn"); len(spawns) != 1 {
 		t.Fatalf("spawns = %d, want the one relaunch", len(spawns))
@@ -194,9 +169,6 @@ func TestABootWaitsForNoneOfItsUnfinishedLaunches(t *testing.T) {
 	if left := rt.left.Load(); left != 0 {
 		t.Fatalf("%d relaunches left the runtime, their launch ended, before every relaunch waited in it: they are run one after another", left)
 	}
-	first := waiting[tokens[0]]
-	dialShim(t, record.address, first.BootToken)
-
 	letThrough()
 	for _, token := range tokens {
 		spec := waiting[token]
@@ -207,130 +179,7 @@ func TestABootWaitsForNoneOfItsUnfinishedLaunches(t *testing.T) {
 			c := d.claim(token)
 			return !claimHeldIn(c, supervise.StateQueued, nil) && c.Locator != nil
 		})
-		registerReady(t, d, spec)
+		d.answers(token, spec.Generation, "ses_"+string(token))
 		wantRelaunchedReady(t, d, token)
 	}
-}
-
-type stopsEarlierRuntime struct {
-	*fake.Runtime
-	mu      sync.Mutex
-	earlier map[claim.Token]net.Conn
-}
-
-func (r *stopsEarlierRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
-	r.mu.Lock()
-	if conn, ok := r.earlier[spec.Claim]; ok {
-		_ = conn.Close()
-		delete(r.earlier, spec.Claim)
-	}
-	r.mu.Unlock()
-	return r.Runtime.Spawn(ctx, spec)
-}
-
-func dialShimUntilAcked(t *testing.T, address, bootToken string) *shim {
-	t.Helper()
-	return dialHelloUntilAcked(t, address, shimwire.Hello2{BootToken: bootToken})
-}
-
-func dialHelloUntilAcked(t *testing.T, address string, hello shimwire.Hello2) *shim {
-	t.Helper()
-	acked, err := ackedHello(t, address, hello)
-	if err != nil {
-		t.Fatalf("no hello with %s was acked: %v", hello.BootToken, err)
-	}
-	return acked
-}
-
-func ackedHello(t *testing.T, address string, hello shimwire.Hello2) (*shim, error) {
-	t.Helper()
-	network, target := "unix", strings.TrimPrefix(address, "unix://")
-	if bound, ok := strings.CutPrefix(address, "tcp://"); ok {
-		network, target = "tcp", bound
-	}
-	var last error
-	var acked *shim
-	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
-		conn, err := net.Dial(network, target)
-		if err != nil {
-			last = err
-			return false
-		}
-		s := newTestShim(t, conn)
-		if err := s.writer.WriteFrame(hello); err != nil {
-			conn.Close()
-			last = err
-			return false
-		}
-		if err := conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
-			t.Fatalf("set the read deadline: %v", err)
-		}
-		line, err := s.lines.ReadBytes('\n')
-		if err == nil {
-			if frame, decodeErr := shimwire.Decode(line); decodeErr == nil && frame.FrameType() == shimwire.TypeHelloAck {
-				acked = s
-				return true
-			}
-		}
-		conn.Close()
-		last = fmt.Errorf("hello refused: %v", err)
-		return false
-	}) {
-		return nil, last
-	}
-	return acked, nil
-}
-
-func TestAPreRestartProcessAdmittedBeforeItsRelaunchNeitherMovesItsClaimNorLocksOutTheNext(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	cfg.ProbeInterval = refusedWriteWindow
-	token, oldBootToken := putUnfinished(t, cfg, "LEGION-3", claim.RolePlanner)
-	letRelease := refuseRelease(t, cfg, token)
-	rt := &stopsEarlierRuntime{Runtime: fake.NewRuntime(), earlier: map[claim.Token]net.Conn{}}
-	var record built
-	o := fakeRuntime(rt, &record)
-	o.orphanSweep = 20 * time.Millisecond
-	d := startDaemon(t, cfg, o)
-
-	old := dialShim(t, record.address, oldBootToken)
-	status, body := d.request(http.MethodPost, "/legion/v1/claims/register", claim.RegisterRequest{
-		BootToken: oldBootToken, SessionID: "old-session", OmpSessionFile: "/sessions/old.jsonl", AgentID: "old-agent", PluginContract: api.DaemonAPIVersion(),
-	}, false)
-	if status != http.StatusConflict || !strings.Contains(string(body), "the launch records no process") {
-		t.Fatalf("the pre-restart process's registration = %d %s, want a named 409", status, body)
-	}
-	if c := storedClaim(t, cfg, token); c.State != supervise.StateLaunching || c.Locator != nil || c.Generation != 1 {
-		t.Fatalf("the admitted pre-restart hello left the claim stored %s at generation %d with locator %+v, want launching at 1 with none",
-			c.State, c.Generation, c.Locator)
-	}
-	rt.mu.Lock()
-	rt.earlier[token] = old.conn
-	rt.mu.Unlock()
-
-	letRelease()
-	testwait.Eventually(t, "the claim to relaunch once the store takes its release", func() bool {
-		c := d.claim(token)
-		return claimHeldIn(c, supervise.StateLaunching, nil) && c.Locator != nil
-	})
-	spec := lastLaunch(t, rt.Runtime, token)
-	if spec.Generation != 2 {
-		t.Fatalf("the relaunch is at generation %d, want 2", spec.Generation)
-	}
-	dialShimUntilAcked(t, record.address, spec.BootToken)
-	registerReady(t, d, spec)
-	wantRelaunchedReady(t, d, token)
-
-	stale := dialRaw(t, record.address)
-	stale.send(shimwire.Hello2{BootToken: oldBootToken})
-	stale.closed()
-}
-
-func dialRaw(t *testing.T, address string) *shim {
-	t.Helper()
-	conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
-	if err != nil {
-		t.Fatalf("dial the worker stream %s: %v", address, err)
-	}
-	return newTestShim(t, conn)
 }

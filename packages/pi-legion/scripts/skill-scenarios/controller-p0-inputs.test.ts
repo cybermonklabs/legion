@@ -176,8 +176,6 @@ const SCORED_RUN_DECLARED: Readonly<Record<string, string>> = {
     "find in rig.sh profile, which lists the whole tree below it for the skills digest, so skills stands for each directory under it",
   "packages/contracts/fixtures/daemon-api/contracts":
     "daemon-standin.ts, the daemon's contract entries",
-  "packages/contracts/fixtures/daemon-api/released-contracts.json":
-    "daemon-standin.ts, the released contracts",
   "packages/daemon/internal/api/rig_plan_test.go": LABEL_TEST,
   "packages/daemon/internal/daemon/rig_daemon_live_test.go": LABEL_TEST,
   "packages/daemon/internal/daemon/rig_daemon_test.go": LABEL_TEST,

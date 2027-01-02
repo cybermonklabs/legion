@@ -92,15 +92,6 @@ export function hostAgentRoster(): readonly AgentRef[] {
   return hostAgentRegistry?.global().list() ?? [];
 }
 
-export function liveSessionCompacting(session: string): boolean {
-  const live = liveAgentSession(session);
-  return (
-    live !== undefined &&
-    (("isCompacting" in live && live.isCompacting === true) ||
-      ("compactionSpeculation" in live && live.compactionSpeculation === "running"))
-  );
-}
-
 export function subagentSessionCheck(): (context: SessionIdentityContext) => Promise<boolean> {
   let settled: boolean | undefined;
   return async (context) => {

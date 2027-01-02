@@ -33,7 +33,6 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
 	"github.com/sjawhar/legion/daemon/internal/redact"
@@ -221,7 +220,7 @@ const testRoleReferencesJSON = `{"LEGION_PROMPT_AGENTS":{"oracle":["roles/planne
 
 func probeOptions(t *testing.T) ImageProbe {
 	return ImageProbe{
-		Contract: 3, Budget: 10 * time.Second, RoleReferences: testRoleReferences,
+		Budget: 10 * time.Second, RoleReferences: testRoleReferences,
 		commandReserve: time.Millisecond, startupBudget: unfinishedBudget,
 		Retry: bootprobe.Retry{Initial: time.Millisecond, Max: time.Millisecond, Attempts: 2},
 	}
@@ -276,8 +275,8 @@ func wantContains(t *testing.T, err error, wants ...string) {
 	}
 }
 
-func okLine(contract int) string {
-	return bootprobe.OKLine("/opt/omp/bin/omp", contract, bootprobe.SessionStorageSkipped, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken)
+func okLine() string {
+	return bootprobe.OKLine("/opt/omp/bin/omp", bootprobe.SessionStorageSkipped, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken)
 }
 
 func TestProbeImageRefusesRoleReferencesTheImageWouldRefuseBeforeAnyPod(t *testing.T) {
@@ -303,7 +302,7 @@ func TestProbeImageRefusesRoleReferencesTheImageWouldRefuseBeforeAnyPod(t *testi
 				want = decoded.Error()
 			}
 			g := newProbeRig(t, nil)
-			g.succeeds(okLine(3) + "\n")
+			g.succeeds(okLine() + "\n")
 			p := probeOptions(t)
 			p.RoleReferences = testCase.references
 
@@ -315,17 +314,11 @@ func TestProbeImageRefusesRoleReferencesTheImageWouldRefuseBeforeAnyPod(t *testi
 	}
 }
 
-func TestProbeImagePassesOnTheOKLineConfirmingTheContract(t *testing.T) {
+func TestProbeImagePassesOnTheOKLine(t *testing.T) {
 	t.Parallel()
 	probe := probeOptions(t)
-	probe.Contract = api.DaemonAPIVersion()
-	t.Run("previous contract", func(t *testing.T) {
-		g := newProbeRig(t, nil)
-		g.succeeds(okLine(probe.Contract - 1))
-		wantContains(t, g.probe(probe), fmt.Sprintf("confirmed daemon API contract %d, this daemon requires %d", probe.Contract-1, probe.Contract))
-	})
 	g := newProbeRig(t, nil)
-	g.succeeds("[legion] OMP pi.agents probe failed transiently\n" + okLine(probe.Contract) + "\n")
+	g.succeeds("[legion] OMP pi.agents probe failed transiently\n" + okLine() + "\n")
 
 	if err := g.probe(probe); err != nil {
 		t.Fatalf("ProbeImage = %v, want a pass", err)
@@ -351,7 +344,7 @@ func TestProbeImagePassesTheRemainingAttemptBudgetToItsCommand(t *testing.T) {
 	g := newProbeRig(t, nil)
 	now := time.Date(2026, 10, 28, 13, 30, 0, 0, time.UTC)
 	g.now.Store(&now)
-	g.succeeds(okLine(3) + "\n")
+	g.succeeds(okLine() + "\n")
 	probe := probeOptions(t)
 	probe.Budget = 300 * time.Second
 	probe.startupBudget = 0
@@ -476,8 +469,8 @@ func TestProbeImageReportsTheModelFallbackMark(t *testing.T) {
 		t.Run(mark, func(t *testing.T) {
 			g := newProbeRig(t, nil)
 			g.succeeds("probe-image: capability eval-js: present (Oh My Pi is its JavaScript runtime, and the launch probes ran it)\n" +
-				"probe-image: capability model-fallback: reported (the daemon reports it from the image probe's read at boot, or the plugin gate's under tmux)\n" +
-				bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, mark, "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken) + "\n")
+				"probe-image: capability model-fallback: reported (the daemon reports it from the image probe's read at boot, or the boot gate's under tmux)\n" +
+				bootprobe.OKLine("/opt/omp/bin/omp", bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, mark, "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken) + "\n")
 
 			report, err := g.r.ProbeImage(g.ctx, probeOptions(t))
 
@@ -499,7 +492,7 @@ func TestProbeImagePassesTheLinesOfEitherRun(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			g := newProbeRig(t, nil)
 			g.succeeds("probe-image: capability eval-js: present (Oh My Pi is its JavaScript runtime, and the launch probes ran it)\n" +
-				bootprobe.OKLine("/opt/omp/bin/omp", 3, testCase.sessionStorage, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, bootprobe.ModelFallbackOff, "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken) + "\n")
+				bootprobe.OKLine("/opt/omp/bin/omp", testCase.sessionStorage, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, bootprobe.ModelFallbackOff, "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken) + "\n")
 
 			report, err := g.r.ProbeImage(g.ctx, probeOptions(t))
 
@@ -525,7 +518,7 @@ func TestADaemonPassesTheBootRunLinesOfAnImageBuiltBeforeTheBootSignal(t *testin
 	}
 	pod := &corev1.Pod{Status: corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{terminated(probeContainer, 0, "Completed")}}}
 
-	outcome := r.judge("legion-probe", "sha256:00", pod, probeTranscript{evidence: string(fixture)}, nil, ImageProbe{Contract: 256, image: testImage})
+	outcome := r.judge("legion-probe", "sha256:00", pod, probeTranscript{evidence: string(fixture)}, nil, ImageProbe{image: testImage})
 
 	if !outcome.Passed {
 		t.Fatalf("judge = %+v, want a pass", outcome)
@@ -540,7 +533,7 @@ func ompLine(version, sessionID string) string {
 }
 
 func resumeLine(version, sessionID, resumeInCWD string) string {
-	return bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, "off", version, sessionID, resumeInCWD)
+	return bootprobe.OKLine("/opt/omp/bin/omp", bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesAll, "off", version, sessionID, resumeInCWD)
 }
 
 const lineBeforeTheOmpMarks = "probe-image: OK (/opt/omp/bin/omp) session-storage=probed extensions=discovered agent-models=resolved capabilities=checked model-fallback=off daemon-api-version=3"
@@ -694,8 +687,6 @@ func TestProbeImageRefusesWhatTheProbePodAnswered(t *testing.T) {
 			[]string{"Succeeded without printing probe-image: OK", "hello"}},
 		{"a CLI that predates the session-storage probe", func(g *probeRig) { g.succeeds("probe-image: OK (/opt/omp/bin/omp)") },
 			[]string{"without confirming daemon API contract 3 (its legion CLI predates the check)"}},
-		{"another contract", func(g *probeRig) { g.succeeds(okLine(2)) },
-			[]string{"confirmed daemon API contract 2, this daemon requires 3"}},
 		{"a CLI that predates the agent-model check", func(g *probeRig) {
 			g.succeeds("probe-image: OK (/opt/omp/bin/omp) session-storage=probed daemon-api-version=3")
 		}, []string{"without resolving the prompt-named agents' models (its OK line's agent-models mark: none, where the daemon's probe requires resolved)"}},
@@ -713,11 +704,11 @@ func TestProbeImageRefusesWhatTheProbePodAnswered(t *testing.T) {
 				"legion probe-image: capability browser is missing: /nonexistent/chromium (PUPPETEER_EXECUTABLE_PATH) --version: fork/exec /nonexistent/chromium: no such file or directory")
 		}, []string{"Failed (container probe terminated", "exit code 1", "capability browser is missing"}},
 		{"a build-time probe's result", func(g *probeRig) {
-			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsSkipped, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken))
+			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", bootprobe.SessionStorageProbed, bootprobe.AgentModelsSkipped, bootprobe.CapabilitiesAll, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken))
 		},
 			[]string{"without resolving the prompt-named agents' models (its OK line's agent-models mark: skipped, where the daemon's probe requires resolved)"}},
 		{"a probe that left the browser row unchecked", func(g *probeRig) {
-			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", 3, bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesBrowserSkipped, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken))
+			g.succeeds(bootprobe.OKLine("/opt/omp/bin/omp", bootprobe.SessionStorageProbed, bootprobe.AgentModelsResolved, bootprobe.CapabilitiesBrowserSkipped, "off", "omp/18.18.6", bootprobe.OmpFlagTaken, bootprobe.OmpFlagTaken))
 		},
 			[]string{"Succeeded without checking the whole capability list (its OK line's capabilities mark: browser-skipped, where the daemon's probe requires checked)"}},
 		{"a CLI that predates the discovery-on pod lane", func(g *probeRig) {
@@ -758,12 +749,12 @@ func TestProbeImageHoldsTheProvidersSecretToTheDaemonsSeed(t *testing.T) {
 		log  string
 		want []string
 	}{
-		{"the daemon's user", bootprobe.NATSUserLine(daemons) + "\n" + okLine(3), nil},
-		{"no user", okLine(3), []string{
+		{"the daemon's user", bootprobe.NATSUserLine(daemons) + "\n" + okLine(), nil},
+		{"no user", okLine(), []string{
 			"pod " + probeSandboxName + " named no nkey user, where the pane seed the daemon hands every pod is user " + daemons +
 				": its legion CLI predates the probe's nats-nkey-user line: build the image from this daemon's commit — log tail: ",
 		}},
-		{"another user", bootprobe.NATSUserLine(other) + "\n" + okLine(3),
+		{"another user", bootprobe.NATSUserLine(other) + "\n" + okLine(),
 			[]string{"read nkey user " + other + " through its NATS_NKEY_SEED_FILE, the providers Secret legion-" + testProject + "-providers's NATS_NKEY_SEED", "where the pane seed the daemon hands every pod is user " + daemons}},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -980,7 +971,7 @@ func TestProbeImageRunsAnotherAttemptAfterAProbeThatExits75(t *testing.T) {
 			}}}
 			return
 		}
-		g.with(func() { g.log = okLine(3) + "\n" })
+		g.with(func() { g.log = okLine() + "\n" })
 		p.Status = corev1.PodStatus{Phase: corev1.PodSucceeded, ContainerStatuses: []corev1.ContainerStatus{{
 			Name: probeContainer, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0, Reason: "Completed"}},
 		}}}
@@ -1082,13 +1073,13 @@ func TestProbeImageClassifiesTheAPIsAnswers(t *testing.T) {
 			g.with(func() { g.createErr = apierrors.NewInternalError(errors.New("etcd leader changed")) })
 		}, false, "etcd leader changed"},
 		{"the log forbidden", func(g *probeRig) {
-			g.succeeds(okLine(3))
+			g.succeeds(okLine())
 			g.with(func() {
 				g.logErr = apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, probeSandboxName, errors.New("no pods/log"))
 			})
 		}, true, "read probe pod " + probeSandboxName + "'s log"},
 		{"the log failing on the server", func(g *probeRig) {
-			g.succeeds(okLine(3))
+			g.succeeds(okLine())
 			g.with(func() { g.logErr = apierrors.NewServiceUnavailable("kubelet unreachable") })
 		}, false, "kubelet unreachable"},
 	} {
@@ -1120,7 +1111,7 @@ func TestProbeImageReplacesOnlyItsOwnProjectsLeftover(t *testing.T) {
 			sandboxObject(t, probeSandboxName, "uid-leftover", modeRunning, labels),
 			podObject(probeSandboxName, "uid-leftover-pod", "uid-leftover", labels, corev1.PodStatus{Phase: corev1.PodSucceeded}),
 		})
-		g.succeeds(okLine(3))
+		g.succeeds(okLine())
 
 		if err := g.probe(probeOptions(t)); err != nil {
 			t.Fatalf("ProbeImage = %v, want the leftover replaced and a pass", err)
@@ -1159,7 +1150,7 @@ func TestProbeImageReplacesOnlyItsOwnProjectsLeftover(t *testing.T) {
 func TestEveryBootProbesTheImage(t *testing.T) {
 	t.Parallel()
 	g := newProbeRig(t, nil)
-	g.succeeds(okLine(3))
+	g.succeeds(okLine())
 	if err := g.probe(probeOptions(t)); err != nil {
 		t.Fatalf("the first boot's probe = %v, want a pass", err)
 	}
@@ -1734,7 +1725,7 @@ func TestProbeImageWaitsOnAProbePodThePoolCannotPlace(t *testing.T) {
 		t.Parallel()
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged) }), withTestBootTimeout())
-		g.with(func() { g.log = okLine(3) + "\n" })
+		g.with(func() { g.log = okLine() + "\n" })
 		var pods atomic.Int32
 		g.finishes(func(p *corev1.Pod) {
 			if pods.Add(1) == 1 {
@@ -1805,7 +1796,7 @@ func TestProbeImagesCapacityStopNeedsTheBudgetToOutliveTheBootTimeout(t *testing
 		t.Parallel()
 		logged := &lockedLog{}
 		g := newProbeRig(t, nil, withOptions(func(o *Options) { o.Log = slogTo(logged); o.BootTimeout = bootTimeout }))
-		g.with(func() { g.log = okLine(3) + "\n" })
+		g.with(func() { g.log = okLine() + "\n" })
 		var pods atomic.Int32
 		g.finishes(func(p *corev1.Pod) {
 			if pods.Add(1) == 1 {
@@ -1895,12 +1886,12 @@ func TestTheProbeRunsAsAWorkerRuns(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			command := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate.Spec.Containers[0].Command
-			base := []string{opts.Tools.Legion, "probe-image", "--daemon-api-version", "3", "--plugin-root", legionPlugin, "--envoy-plugin-root", envoyPlugin, "--pod-safety"}
+			command := r.probeManifest(probeSandboxName, ImageProbe{RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate.Spec.Containers[0].Command
+			base := []string{opts.Tools.Legion, "probe-image", "--pod-safety"}
 			if want := append(base, testCase.want...); !slices.Equal(command, want) {
 				t.Errorf("the probe's command = %q, want %q", command, want)
 			}
-			pod := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate.Spec
+			pod := r.probeManifest(probeSandboxName, ImageProbe{RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate.Spec
 			if mount := mountHolding(pod.Containers[0], RoleProbeDir); mount == nil || mount.MountPath != RoleProbeDir || mount.Name != roleProbeVolume {
 				t.Errorf("the probe's %s is on mount %+v, want the %s volume's own", RoleProbeDir, mount, roleProbeVolume)
 			}
@@ -1980,7 +1971,7 @@ func TestTheProbeIsToldTheOperatorsVariablesAsWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := envOf(r.probeManifest(probeSandboxName, ImageProbe{Contract: 3}, time.Now()).Spec.PodTemplate.Spec.Containers[0])
+	env := envOf(r.probeManifest(probeSandboxName, ImageProbe{}, time.Now()).Spec.PodTemplate.Spec.Containers[0])
 	if seen := kubeExpand(env["PI_CONFIG_FILES"], env); seen != literal {
 		t.Errorf("the probe process is told PI_CONFIG_FILES = %q, want %q", seen, literal)
 	}
@@ -1995,7 +1986,7 @@ func TestTheProbeNamesNoSettingsFileWhereTheOperatorNamesNone(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		env := envOf(r.probeManifest(probeSandboxName, ImageProbe{Contract: 3}, time.Now()).Spec.PodTemplate.Spec.Containers[0])
+		env := envOf(r.probeManifest(probeSandboxName, ImageProbe{}, time.Now()).Spec.PodTemplate.Spec.Containers[0])
 		if got := env["PI_CONFIG_FILES"]; got != ":" {
 			t.Errorf("%s: the probe is told PI_CONFIG_FILES = %q, want %q: Oh My Pi fills an empty list from an .env file, and no role does", name, got, ":")
 		}
@@ -2012,7 +2003,7 @@ func TestTheProbeIsToldItIsTheDaemonsBootRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env := r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate.Spec.Containers[0].Env
+	env := r.probeManifest(probeSandboxName, ImageProbe{RoleReferences: testRoleReferences}, time.Now()).Spec.PodTemplate.Spec.Containers[0].Env
 	var names []string
 	for _, variable := range env {
 		names = append(names, variable.Name)
@@ -2031,7 +2022,7 @@ func TestProbeManifestGoldenAndSchema(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	u, err := encodeProbe(r.probeManifest(probeSandboxName, ImageProbe{Contract: 3, Resources: probeReservation(), RoleReferences: testRoleReferences}, time.Date(2026, 9, 23, 12, 5, 30, 0, time.UTC)))
+	u, err := encodeProbe(r.probeManifest(probeSandboxName, ImageProbe{Resources: probeReservation(), RoleReferences: testRoleReferences}, time.Date(2026, 9, 23, 12, 5, 30, 0, time.UTC)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2073,7 +2064,7 @@ func TestLastBytesKeepsTheEndOfTheTail(t *testing.T) {
 		log.WriteString(line)
 		log.WriteByte('\n')
 	}
-	ok := okLine(3)
+	ok := okLine()
 	log.WriteString(ok)
 	log.WriteByte('\n')
 	full := log.String()
@@ -2226,7 +2217,7 @@ func TestProbeImagePassesOnALongLogWithTheOKLineLast(t *testing.T) {
 		log.WriteString(line)
 		log.WriteByte('\n')
 	}
-	log.WriteString(okLine(3))
+	log.WriteString(okLine())
 	log.WriteByte('\n')
 	g.succeeds(log.String())
 
@@ -2265,7 +2256,7 @@ func (k probeLogPods) GetLogs(name string, options *corev1.PodLogOptions) *rest.
 func TestProbeImageUsesTheReturnedLogStreamForItsVerdict(t *testing.T) {
 	t.Parallel()
 	const limit = 1 << 20
-	line := okLine(3) + "\n"
+	line := okLine() + "\n"
 	oldTail := strings.Repeat("noise "+strings.Repeat("x", 700)+"\n", 105)
 	sized := func(size int) string {
 		return strings.Repeat("x", size-len(line)-1) + "\n" + line

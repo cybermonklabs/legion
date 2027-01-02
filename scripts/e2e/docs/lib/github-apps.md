@@ -25,7 +25,7 @@ Each item below names an input, then what it names.
 
   The key route requires this input and gives it no default, and one App working both roles refuses it (`require_app_inputs`, below).
   This repository is public (`AGENTS.md`), so it names no store that holds the key.
-  [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) alone reads its absence as a choice: that of its proxy route, on which no review App runs and the review role acts as the implement App (`write_github_apps --proxy`, below).
+  [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh) alone reads its absence as a choice: that of its proxy route, on which no review App runs and the review role acts as the implement App (`write_github_apps --proxy`, below).
 
   `require_app_inputs review` refuses a value that is unset, empty or whitespace alone.
   A key command is arbitrary shell text — a `cat` of a file, an `awk` between two markers, a deployment's own secret-store client — so no shape every legitimate command has exists and no positive test can stand.
@@ -84,7 +84,7 @@ A call naming both routes is refused before it writes anything.
 this call runs `LEGION_E2E_REVIEW_APP_KEY_COMMAND` once, on the driver, in the caller's own environment, into `DIR/review/key.pem` (0600, in a directory of mode 0700, through `app_token_mint_key`), before a line of the block is written, so a key command that fails leaves no block behind either, and the implement App's `token_command` still runs `agent-secrets`.
 `DIR` must be a path the caller's cleanup removes unconditionally, on every exit, since the App's private key is in it:
 a directory in `/dev/shm`, not the evidence directory, and not a workspace a failing run keeps for debugging — the rule [`lib/install-key-file-model-route.sh`](./install-key-file-model-route.md#libinstall-key-file-model-routesh)'s own `--key-dir` states for the model key, and the reason is the same.
-`--proxy OWNER/REPO` is the proxy route, for a run whose secrets broker serves no review App, as a Legion issue pod's serves none, which [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) takes where no review App key command is given:
+`--proxy OWNER/REPO` is the proxy route, for a run whose secrets broker serves no review App, as a Legion issue pod's serves none, which [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh) takes where no review App key command is given:
 every role acts as the implement App, whose inputs alone the last `require_app_inputs` must have read.
 That App's `token_command` is `app_proxy_token_command`'s: for the account `OWNER`, which `LEGION_GITHUB_OWNER` names in any case or leaves empty for every installation, it runs a nested `agent-secrets GITHUB_WRITE --target OWNER/REPO --ttl <lifetime>` run, or `GITHUB_READ` under `LEGION_GITHUB_READ_ONLY`, and prints `{"installations":{"OWNER":{"installation_id":1,"token":<that run's placeholder>,"expires_at":<end>}}}`, and for any other account `{"installations":{}}`, asking the broker nothing.
 The broker hands a nested run the session's live grant of the same profile, target and lifetime where one is left, with that grant's own end, so a placeholder can be nearly as old as its lifetime.
@@ -98,7 +98,7 @@ A placeholder works only through the airlock proxy of a run that holds it, its o
 It refuses, writing nothing, a role the last `require_app_inputs` did not read, and the block it writes names commands, never a token and never a key.
 A call that writes both roles as one App, on the proxy route or after a `require_app_inputs` that read one id for both roles, writes the implement App alone and sets `one_app_for_both_roles: true`, the daemon's setting that gives a review role the block leaves out that App (`stage3.go`, `readGitHubApps`), and resolves no review key.
 
-On the key route, [`claude-backend-tmux.sh`](../claude-backend-tmux.md#claude-backend-tmuxsh) writes `$secrets/app-key/review/key.pem` with mode 0600 in a directory of mode 0700, and `$secrets` is a `mktemp -d` in `/dev/shm`.
+On the key route, [`multi-task-release.sh`](../multi-task-release.md#multi-task-releasesh) writes `$secrets/app-key/review/key.pem` with mode 0600 in a directory of mode 0700, and `$secrets` is a `mktemp -d` in `/dev/shm`.
 Owner-only there is the operator's own uid, so every process of that uid can read the key, the proof's agent panes included:
 a pane runs as the operator, and an agent's own bash can `cat` that file.
 The proof's `EXIT` trap removes the key directory first and unconditionally, before anything slower in the teardown can hang, and `app_key_left`, which the trap calls at its end, is what holds it to that:
@@ -106,7 +106,7 @@ the lib's own check that the directory the removal was to take is gone, failing 
 A private key never expires, so a run that leaves one behind leaves a usable credential on the driver whatever else its teardown did, and fails itself for it.
 A run killed outright — `SIGKILL`, a crashed host — runs no trap at all, so the key stays where it was written until a person removes it or the machine restarts:
 nothing later in that run removes it, that check never runs, and no run after it removes it either, since [`lib/leftovers.sh`](./leftovers.md#libleftoverssh) refuses an earlier driver's leftovers by naming what is still running and removes no directory.
-An operator whose run died that way removes that run's directory in `/dev/shm` themselves: its name starts with the run's, `legion-e2ecc.` for this one.
+An operator whose run died that way removes that run's directory in `/dev/shm` themselves: its name starts with the run's, `legion-e2emt.` for this one.
 The model key command under `$work/model-gateway-key` has had that same lifetime and that same reach all along ([`lib/install-key-file-model-route.sh`](./install-key-file-model-route.md#libinstall-key-file-model-routesh)):
 it bakes in `--key-file`'s resolved path, so anyone who can run it reads that key, it sits in the run's `$work` under the same uid, and the trap of each proof that installs that route removes it first and unconditionally, just above the key directory.
 This is the same exposure an operator already takes for the model key, written here for the App key too.

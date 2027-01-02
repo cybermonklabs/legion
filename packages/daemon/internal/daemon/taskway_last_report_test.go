@@ -240,14 +240,12 @@ func TestALaunchStaysOpenUntilDispatchHasAnsweredTheReportThatItsProcessLeft(t *
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newLastReportRig(t)
-			r.w.agentProgramOf = everyRoleOnClaudeCode
 			launcher := r.startsAgain(1)
 			if r.m.View().Claim.ProcessEndedAt().IsZero() {
 				t.Fatal("the process still runs before the pending report is checked")
 			}
 			if tc.restart {
 				r.restart()
-				r.w.agentProgramOf = everyRoleOnClaudeCode
 			}
 			for _, elapsed := range []time.Duration{0, time.Minute, 5 * time.Minute} {
 				r.clock.advance(elapsed)
@@ -346,7 +344,6 @@ func TestATaskWhoseLauncherIsAwayKeepsItsLaunchOpen(t *testing.T) {
 	t.Parallel()
 	r := newLastReportRig(t)
 	r.startsAgain(0).known = false
-	r.w.agentProgramOf = everyRoleOnClaudeCode
 	r.reconcile("the launcher has not connected again")
 	r.saw(1)
 	if !r.w.taskIssues.owesRetry() {
@@ -368,7 +365,6 @@ func TestATaskOfAPlansRoleWaitsForItsLauncherWhereItsProcessRanByCommand(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newLastReportRigOf(t, ofPlan("tuner", stepplan.TypeImplementation))
-			r.w.agentProgramOf = agentPrograms(claim.ByCommand, onClaudeCode)
 			if tc.byCommand {
 				run := store.TaskwayRun{Claim: r.launch.Claim, Generation: r.launch.ProcessGeneration}
 				if err := r.w.bootStore.RecordTaskwayRun(t.Context(), run, time.Now()); err != nil {
@@ -382,23 +378,6 @@ func TestATaskOfAPlansRoleWaitsForItsLauncherWhereItsProcessRanByCommand(t *test
 				t.Errorf("the daemon looks at the task again: %t, want %t", owes, tc.byCommand)
 			}
 		})
-	}
-}
-
-func TestALaterProcessOfTodaysWayIsNoneOfTheRecordedRun(t *testing.T) {
-	t.Parallel()
-	r := newLastReportRig(t)
-	const recorded = 4
-	run := store.TaskwayRun{Claim: r.launch.Claim, Generation: recorded}
-	if err := r.w.bootStore.RecordTaskwayRun(t.Context(), run, time.Now()); err != nil {
-		t.Fatal(err)
-	}
-	for generation, want := range map[uint64]bool{recorded - 1: true, recorded: true, recorded + 1: false} {
-		launch := r.launch
-		launch.ProcessGeneration = generation
-		if got, err := r.w.ranByCommand(t.Context(), launch); err != nil || got != want {
-			t.Errorf("the process of generation %d beside the record of run %d ran by command: %t, %v, want %t", generation, recorded, got, err, want)
-		}
 	}
 }
 

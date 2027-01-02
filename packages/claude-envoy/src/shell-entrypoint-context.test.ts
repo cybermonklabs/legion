@@ -18,7 +18,6 @@ import {
   type CodexShellState,
   createCodexShellAdapter,
 } from "./codex/codex-shell-adapter"
-import { codexRoleBindingPath } from "./legion/codex-role-binding"
 import { runTestShellLine, scratch, stopAllCommands } from "./shell-entrypoint-helpers"
 
 describe("Codex no-wake context: production entrypoint with real inbox", () => {
@@ -568,8 +567,6 @@ test.skipIf(nativeBinary === undefined)(
         HOME: home,
         PATH: process.env["PATH"] ?? "",
         CODEX_HOME: home,
-        LEGION_CODEX_THREAD_FILE: marker,
-        LEGION_GENERATION: "1",
       },
       stdin: "pipe",
       stdout: "pipe",
@@ -611,20 +608,11 @@ test.skipIf(nativeBinary === undefined)(
         JSON.stringify({ threadId: thread.id, transcriptPath: thread.path }),
         { mode: 0o600 },
       )
-      await writeFile(
-        codexRoleBindingPath(marker),
-        JSON.stringify({
-          threadId: thread.id,
-          claimToken: "fixture-natural-claim",
-        }),
-        { mode: 0o600 },
-      )
 
       const inbox = codexInboxDirectory(pluginData, thread.id)
       delivery = createCodexDelivery({
         sessionId: () => thread.id,
         inboxDirectory: (sid) => codexInboxDirectory(pluginData, sid),
-        managed: undefined,
         synchronize: async () => () => true,
         queue: async () => {},
         passOn: () => undefined,
@@ -803,8 +791,6 @@ test.skipIf(nativeBinary === undefined)(
         HOME: home,
         PATH: process.env["PATH"] ?? "",
         CODEX_HOME: home,
-        LEGION_CODEX_THREAD_FILE: marker,
-        LEGION_GENERATION: "1",
       },
       stdin: "pipe",
       stdout: "pipe",
@@ -833,7 +819,6 @@ test.skipIf(nativeBinary === undefined)(
       delivery = createCodexDelivery({
         sessionId: () => thread.id,
         inboxDirectory: (sid) => codexInboxDirectory(pluginData, sid),
-        managed: undefined,
         synchronize: async () => () => true,
         queue: async () => {},
         passOn: () => undefined,

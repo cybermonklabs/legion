@@ -25,7 +25,6 @@ const (
 
 type bootProbeIdentity struct {
 	Project, Image, Revision, ConfigSHA256, ProbeSHA256, Cluster, Namespace string
-	Contract                                                                int
 }
 
 type bootProbeVerdict struct {
@@ -42,13 +41,13 @@ func probeIdentity(cfg config.Config, reads sandboxReads, probe sandbox.ImagePro
 	}
 	return bootProbeIdentity{
 		Project: cfg.Project, Image: reads.opts.Image, Revision: cfg.Revision, ConfigSHA256: hash,
-		ProbeSHA256: probeSHA, Cluster: reads.client.Host, Namespace: reads.opts.Namespace, Contract: probe.Contract,
+		ProbeSHA256: probeSHA, Cluster: reads.client.Host, Namespace: reads.opts.Namespace,
 	}
 }
 
 func (key bootProbeIdentity) complete() bool {
 	return key.Project != "" && key.Image != "" && key.Revision != "" && key.ConfigSHA256 != "" &&
-		key.ProbeSHA256 != "" && key.Cluster != "" && key.Namespace != "" && key.Contract > 0
+		key.ProbeSHA256 != "" && key.Cluster != "" && key.Namespace != ""
 }
 
 func writeProbeVerdict(path string, key bootProbeIdentity, report bootprobe.ImageReport, now time.Time) error {

@@ -208,7 +208,6 @@ function setUpRow(): void {
   delete process.env.DISPATCH_TOKEN_FILE;
   delete process.env.ENVOY_MACHINE_ID;
   delete process.env.ENVOY_MACHINE_LABEL;
-  delete process.env.LEGION_ROLE_PROFILE;
   delete process.env.LEGION_ROLE;
   delete process.env.ENVOY_SESSION_ROLE;
   delete process.env.ENVOY_SESSION_ROLE_SESSION;
@@ -340,7 +339,6 @@ async function tearDownRow(): Promise<void> {
 
 export function useExtensionHarness(): void {
   restoreEnvironment([
-    "LEGION_ROLE_PROFILE",
     "LEGION_ROLE",
     ...rowSetVariables,
     "ENVOY_MACHINE_ID",

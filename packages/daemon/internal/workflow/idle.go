@@ -88,7 +88,7 @@ func LeftPodClose(view pods.IdleView) IdleDecision {
 		if !c.Live() {
 			continue
 		}
-		switch claim.ReadSessionWork(c.ActivityAt, c.LastTurnAt, c.ActivityBackground) {
+		switch claim.ReadSessionWork(c.ActivityAt, c.ActivityBackground) {
 		case claim.WorkUnreported:
 			return IdleDecision{Hold: IdleHoldUnreported}
 		case claim.WorkRunning:

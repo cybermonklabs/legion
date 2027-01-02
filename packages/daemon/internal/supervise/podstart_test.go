@@ -84,7 +84,7 @@ func (h *harness) postAsync(m *Machine, ev Event) <-chan error {
 func (h *harness) registered(r *podRole) {
 	h.t.Helper()
 	h.mustPostTo(r.m, RequestRegister{Claim: r.token, Generation: r.m.View().Claim.Generation, Session: r.session,
-		SessionFile: r.sessionFile, CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+		SessionFile: r.sessionFile, CapabilityHash: []byte("capability")})
 }
 
 func (h *harness) loadEnds(r *podRole) {

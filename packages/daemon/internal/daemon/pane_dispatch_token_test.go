@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -53,7 +52,7 @@ func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 	if err != nil {
 		t.Fatalf("settle the daemon's Dispatch credential: %v", err)
 	}
-	if _, err := dispatch.New(cfg.DispatchURL, api.DaemonAPIVersion(), transport).ListIssues(context.Background(), cfg.Project, nil); err != nil {
+	if _, err := dispatch.New(cfg.DispatchURL, transport).ListIssues(context.Background(), cfg.Project, nil); err != nil {
 		t.Fatalf("list the project's issues: %v", err)
 	}
 	requests := dispatchServer.received()
@@ -81,23 +80,21 @@ func TestATmuxPanesDispatchBearerIsNeverTheDaemonsTradedToken(t *testing.T) {
 	}
 }
 
-func TestPrepareTmuxOnlyCopiesTheSharedDispatchBearerForLegacyOrClaude(t *testing.T) {
+func TestPrepareTmuxOnlyCopiesTheSharedDispatchBearerForAProgramThatReadsIt(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		backends       map[claim.Role]runtime.Backend
-		acpRoles       []claim.Role
 		existing, want string
 	}{
-		{"Codex and Oh My Pi", map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex}, nil, "", ""},
-		{"Codex and Oh My Pi with an existing file", map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex}, nil, "existing-fixture", "existing-fixture"},
-		{"Codex and Oh My Pi over ACP", map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex}, []claim.Role{claim.RoleTester}, "", "fixture-bearer"},
-		{"Codex and Claude", map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex, claim.RoleReviewer: runtime.BackendClaude}, nil, "", "fixture-bearer"},
-		{"legacy Oh My Pi", nil, nil, "", "fixture-bearer"},
+		{"Codex and Oh My Pi", map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex}, "", "fixture-bearer"},
+		{"Codex and Oh My Pi with an existing file", map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex}, "existing-fixture", "fixture-bearer"},
+		{"Codex and Claude", map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendCodex, claim.RoleReviewer: runtime.BackendClaude}, "", "fixture-bearer"},
+		{"Oh My Pi alone", nil, "", "fixture-bearer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := testConfig(t)
-			cfg.DispatchURL, cfg.DispatchTokenBroker, cfg.WorkerBackends, cfg.ACPRoles = "https://dispatch.example", true, tc.backends, tc.acpRoles
+			cfg.DispatchURL, cfg.DispatchTokenBroker, cfg.WorkerBackends = "https://dispatch.example", true, tc.backends
 			path := runtime.SecretFilePath(cfg.StateDir, runtime.DispatchTokenFileName)
 			if tc.existing != "" {
 				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
@@ -109,7 +106,7 @@ func TestPrepareTmuxOnlyCopiesTheSharedDispatchBearerForLegacyOrClaude(t *testin
 			}
 			reads := tmuxReads{launches: map[runtime.Backend]launchReads{}}
 			for _, backend := range cfg.Backends() {
-				reads.launches[backend] = launchReads{launcher: tmux.NewOmpLauncher(nil, "omp")}
+				reads.launches[backend] = launchReads{launcher: tmux.NewOmpLauncher(nil, "omp", "omp")}
 			}
 			o := fakeRuntime(fake.NewRuntime(), &built{})
 			if err := prepareTmux(cfg, quietLogger(), o, "fixture-bearer", reads, &plan{}); err != nil {

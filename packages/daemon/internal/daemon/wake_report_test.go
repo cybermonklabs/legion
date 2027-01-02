@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"testing"
 	"time"
@@ -15,24 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
-
-type storedWakeReport struct {
-	Kind    string `json:"kind"`
-	Role    string `json:"role"`
-	Session string `json:"session"`
-	Kept    bool   `json:"kept"`
-}
-
-func decodeWakeReport(data []byte) (storedWakeReport, bool) {
-	var envelope struct {
-		Payload string `json:"payload"`
-	}
-	var report storedWakeReport
-	if json.Unmarshal(data, &envelope) != nil || json.Unmarshal([]byte(envelope.Payload), &report) != nil {
-		return storedWakeReport{}, false
-	}
-	return report, true
-}
 
 func wakeAcked(ctx context.Context, js jetstream.JetStream, project string, sequence uint64) bool {
 	consumer, err := js.Consumer(ctx, "ENVOY_NOTIFICATIONS", consumernames.DaemonConsumerName(project, consumernames.DaemonWake))

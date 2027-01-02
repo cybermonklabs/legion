@@ -47,7 +47,7 @@ func (r *lateCompletionLive) rollbackSupportSchema(selected []migrations.Migrati
 
 func (r *lateCompletionLive) rollbackRegistration(pane twoTreePane) claim.RegisterRequest {
 	r.t.Helper()
-	if pane.Claim.PluginContract != r.twoTreeInputs.Client.Contract || pane.PluginCommit != r.twoTreeInputs.Client.Commit ||
+	if pane.PluginCommit != r.twoTreeInputs.Client.Commit ||
 		!twoTreeClaimHeldIn(pane.Claim, supervise.StateIdle) {
 		r.t.Fatalf("idle-h-before-support: expected an actual idle H pane, got %+v", twoTreePaneEvidence(pane))
 	}
@@ -70,7 +70,7 @@ func (r *lateCompletionLive) rollbackRegistration(pane twoTreePane) claim.Regist
 	}
 	r.twoTree.observe("rollback-idle-h", twoTreePaneEvidence(pane))
 	return claim.RegisterRequest{BootToken: bootToken, SessionID: pane.Session, OmpSessionFile: pane.Claim.SessionFile,
-		AgentID: pane.Session, PluginContract: pane.Claim.PluginContract}
+		AgentID: pane.Session, PluginContract: r.twoTreeInputs.Client.Contract}
 }
 
 func (r *lateCompletionLive) rollbackQueuedWake(token claim.Token) (map[string]any, time.Time) {
@@ -110,10 +110,10 @@ func (r *lateCompletionLive) rollbackIdleReplacement(before twoTreePane, registr
 	})
 	status, body := r.d.request(http.MethodPost, "/legion/v1/claims/register", registration, false)
 	var refusal claim.Refusal
-	want := claim.StalePluginContract(before.Claim.PluginContract, support.Contract)
+	want := claim.StalePluginContract(r.twoTreeInputs.Client.Contract, support.Contract)
 	if status != http.StatusConflict || json.Unmarshal(body, &refusal) != nil || refusal.Message != want.Message {
 		r.t.Fatalf("idle-h-refusal: same-session H re-registration answered %d; want native 409 StalePluginContract(%d,%d); response not copied because an unexpected success can contain a secret",
-			status, before.Claim.PluginContract, support.Contract)
+			status, r.twoTreeInputs.Client.Contract, support.Contract)
 	}
 	afterRefusal := h.pane(before.Claim.Token)
 	if !sameRollbackPane(before, afterRefusal) || !twoTreeClaimHeldIn(afterRefusal.Claim, supervise.StateIdle) {
@@ -133,7 +133,7 @@ func (r *lateCompletionLive) rollbackIdleReplacement(before twoTreePane, registr
 	r.note("original idle H session %s generation %d re-registration: %d %s; not a fresh H launch", before.Session, before.Claim.Generation, status, refusal.Message)
 	r.await("R's normal supervision to register the replacement on its own bundle", 3*time.Minute, func() bool {
 		c := r.claim(before.Claim.Token)
-		return c.Session != "" && c.PluginContract == support.Contract && c.Generation > before.Claim.Generation &&
+		return c.Session != "" && c.Generation > before.Claim.Generation &&
 			c.Locator != nil && c.Locator.Incarnation != before.Claim.Locator.Incarnation &&
 			(twoTreeClaimHeldIn(c, supervise.StateIdle) || twoTreeClaimHeldIn(c, supervise.StateReady))
 	})
@@ -144,7 +144,7 @@ func (r *lateCompletionLive) rollbackIdleReplacement(before twoTreePane, registr
 		r.t.Fatalf("r-replacement-identity: H %+v; replacement %+v", twoTreePaneEvidence(before), twoTreePaneEvidence(replacement))
 	}
 	if !slices.ContainsFunc(daemonMessages(r.t, h.logs.String(), "supervise: the process speaks another plugin contract; relaunching it onto the current plugin"), func(line map[string]any) bool {
-		return line["claim"] == string(before.Claim.Token) && line["pluginContract"] == float64(before.Claim.PluginContract) &&
+		return line["claim"] == string(before.Claim.Token) && line["pluginContract"] == float64(r.twoTreeInputs.Client.Contract) &&
 			line["daemonApiVersion"] == float64(support.Contract)
 	}) {
 		r.t.Fatal("r-replacement-identity: no native H-to-R stale-plugin relaunch was logged for the original tester")
@@ -159,7 +159,7 @@ func sameRollbackPane(before, after twoTreePane) bool {
 	return before.Session == after.Session && before.PanePID == after.PanePID && before.ShimPID == after.ShimPID &&
 		before.BridgePID == after.BridgePID && before.HostPID == after.HostPID && before.HostStart == after.HostStart &&
 		before.ShimDigest == after.ShimDigest && before.BridgeDigest == after.BridgeDigest &&
-		before.Claim.Generation == after.Claim.Generation && before.Claim.PluginContract == after.Claim.PluginContract &&
+		before.Claim.Generation == after.Claim.Generation &&
 		before.Claim.Locator.Incarnation == after.Claim.Locator.Incarnation && before.PluginCommit == after.PluginCommit &&
 		reflect.DeepEqual(before.PluginPaths, after.PluginPaths) && reflect.DeepEqual(before.PluginDigests, after.PluginDigests)
 }
@@ -173,9 +173,9 @@ func (r *lateCompletionLive) rollbackRetained(checkpoint string, before twoTreeP
 	}
 	after := r.twoTree.pane(before.Claim.Token)
 	if !sameRollbackPane(before, after) || !twoTreeClaimHeldIn(after.Claim, supervise.StateWorking) {
-		r.t.Fatalf("%s: before session=%s pane=%d shim=%d bridge=%d host=%d@%s generation=%d contract=%d digests=%s/%s plugins=%v; after session=%s pane=%d shim=%d bridge=%d host=%d@%s generation=%d contract=%d digests=%s/%s plugins=%v",
-			checkpoint, before.Session, before.PanePID, before.ShimPID, before.BridgePID, before.HostPID, before.HostStart, before.Claim.Generation, before.Claim.PluginContract, before.ShimDigest, before.BridgeDigest, before.PluginDigests,
-			after.Session, after.PanePID, after.ShimPID, after.BridgePID, after.HostPID, after.HostStart, after.Claim.Generation, after.Claim.PluginContract, after.ShimDigest, after.BridgeDigest, after.PluginDigests)
+		r.t.Fatalf("%s: before session=%s pane=%d shim=%d bridge=%d host=%d@%s generation=%d digests=%s/%s plugins=%v; after session=%s pane=%d shim=%d bridge=%d host=%d@%s generation=%d digests=%s/%s plugins=%v",
+			checkpoint, before.Session, before.PanePID, before.ShimPID, before.BridgePID, before.HostPID, before.HostStart, before.Claim.Generation, before.ShimDigest, before.BridgeDigest, before.PluginDigests,
+			after.Session, after.PanePID, after.ShimPID, after.BridgePID, after.HostPID, after.HostStart, after.Claim.Generation, after.ShimDigest, after.BridgeDigest, after.PluginDigests)
 	}
 	r.twoTree.observe("rollback-retained", map[string]any{
 		"checkpoint": checkpoint, "before": twoTreePaneEvidence(before), "after": twoTreePaneEvidence(after),
@@ -274,20 +274,6 @@ func (r *lateCompletionLive) rollbackReleaseCompletion(call *paneCall, role clai
 		"phase":   issue.Phase, "handoffRecord": issue.Workers[role].HandoffRecord,
 	})
 	return handoff
-}
-
-func (r *lateCompletionLive) rollbackDelivered(role claim.Role, want phase.Phase) {
-	r.t.Helper()
-	c := r.claim(r.token(role))
-	if c.Pending == nil || c.Pending.Phase != want || c.Pending.QueuedAt.IsZero() || c.Pending.ConfirmedAt == nil {
-		r.t.Fatalf("next-start-queued-and-confirmed: %s session %s pending=%+v, want %s queued and confirmed by the turn it started", c.Token, c.Session, c.Pending, want)
-	}
-	r.note("next start claim=%s session=%s generation=%d delivery=%s phase=%s queued=%s acknowledged=%v confirmed=%s", c.Token, c.Session, c.Generation,
-		c.Pending.ID, c.Pending.Phase, c.Pending.QueuedAt, c.Pending.DeliveredAt, c.Pending.ConfirmedAt)
-	r.twoTree.observe("rollback-next-start", map[string]any{
-		"claim": twoTreeClaimEvidence(c), "phase": want, "delivery": c.Pending.ID,
-		"queuedAt": c.Pending.QueuedAt, "deliveredAt": c.Pending.DeliveredAt, "confirmedAt": c.Pending.ConfirmedAt,
-	})
 }
 
 func (r *lateCompletionLive) rollbackRows(query string) []string {

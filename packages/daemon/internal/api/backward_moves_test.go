@@ -72,7 +72,7 @@ func backwardMovesServed(t *testing.T, body []byte) map[string]struct {
 
 func TestTheStateRouteServesTheBackwardMoveCounts(t *testing.T) {
 	t.Parallel()
-	body := stateFrom(t, backwardMovesState(), "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
+	body := stateFrom(t, backwardMovesState(), "10.1.24.9:4100", podClaims())
 	served := backwardMovesServed(t, body)
 
 	counted := served["LEGION-20/implementer"]

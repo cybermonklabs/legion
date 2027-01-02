@@ -29,6 +29,9 @@ func (s *Store) RetireObsoleteWorkAtBoot(ctx context.Context, project string, at
 		batch.Queue(`delete from outbox where project = upper($1) and kind in ('notice', 'controller_notice') and payload->>'kind' = 'pod-wait-held'
 			and (payload->>'reason' like '%No path in the pod can read its workspace%'
 				or payload->>'reason' like '%The last read of its workspace%')`, project)
+		batch.Queue(`delete from outbox where project = upper($1) and kind = 'notice' and payload->>'kind' = 'refresh-held'`, project)
+		batch.Queue(`update outbox set payload = payload - 'minPluginContract'
+			where project = upper($1) and kind = 'supervise' and payload ? 'minPluginContract'`, project)
 		batch.Queue(queueSandboxCheckCloses, project, at.UTC())
 		batch.Queue(retireSandboxCheckBundles, project)
 		batch.Queue(`update pod_holds set ended = true
@@ -92,10 +95,9 @@ const queueSandboxCheckCloses = `with closes as (
 			select 1 from project_pauses p where p.project = b.project and p.ended_at is null
 		)
 		and not exists (
-			select 1 from claims c left join pending_task_deliveries d on d.claim_token = c.token
+			select 1 from claims c
 			where c.issue = b.issue and c.project = lower(b.project) and c.state not in ('queued', 'failed')
-				and (c.activity_background or c.activity_at is null
-					or c.activity_at < greatest(d.delivered_at, d.confirmed_at))
+				and (c.activity_background or c.activity_at is null)
 		)
 		and not exists (
 			select 1 from outbox s where s.issue = b.issue and s.project = b.project and s.kind = 'issue_suspend'

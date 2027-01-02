@@ -43,14 +43,11 @@ type HTTPClient struct {
 	httpClient   *http.Client
 	readBack     *http.Client
 	session      string
-	contract     string
 	encode       func(any) ([]byte, error)
 	decode       func([]byte, any) error
 }
 
 type Option func(*HTTPClient)
-
-const DaemonContractHeader = "Legion-Daemon-Contract"
 
 func WritesAs(session string) Option {
 	return func(c *HTTPClient) { c.session = session }
@@ -70,7 +67,7 @@ func WithRequestClock(selectClock func(method, path string) clock.Clock) Option 
 	return func(c *HTTPClient) { c.requestClock = selectClock }
 }
 
-func New(baseURL string, contract int, transport http.RoundTripper, options ...Option) *HTTPClient {
+func New(baseURL string, transport http.RoundTripper, options ...Option) *HTTPClient {
 	c := &HTTPClient{
 		baseURL:    strings.TrimRight(baseURL, "/"),
 		userAgent:  unstampedUserAgent,
@@ -79,9 +76,8 @@ func New(baseURL string, contract int, transport http.RoundTripper, options ...O
 		readBack: &http.Client{Transport: transport, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
-		contract: strconv.Itoa(contract),
-		encode:   json.Marshal,
-		decode:   json.Unmarshal,
+		encode: json.Marshal,
+		decode: json.Unmarshal,
 	}
 	for _, option := range options {
 		option(c)
@@ -850,12 +846,12 @@ func (c *HTTPClient) Approval(ctx context.Context, artifactID string) (Approval,
 		issueKey = *response.IssueKey
 	}
 	approved := Approval{
-		IssueKey:       issueKey,
-		State:          response.Approval.State,
-		LatestVersion:  response.Approval.LatestVersion,
-		Version:        response.Approval.Version,
-		Reason:         response.Approval.Reason,
-		Primary:        response.Primary,
+		IssueKey:      issueKey,
+		State:         response.Approval.State,
+		LatestVersion: response.Approval.LatestVersion,
+		Version:       response.Approval.Version,
+		Reason:        response.Approval.Reason,
+
 		Role:           response.Role,
 		Slug:           response.Slug,
 		CurrentSHA256:  response.Approval.CurrentSHA256,
@@ -1176,7 +1172,6 @@ func (c *HTTPClient) open(ctx context.Context, client *http.Client, method, path
 	}
 	request.Header.Set("Accept", "application/json")
 	request.Header.Set("User-Agent", c.userAgent)
-	request.Header.Set(DaemonContractHeader, c.contract)
 	if encoded != nil {
 		request.Header.Set("Content-Type", "application/json")
 	}

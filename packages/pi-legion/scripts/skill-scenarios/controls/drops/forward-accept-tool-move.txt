@@ -1,4 +1,0 @@
-Phase workers can move only their own issue. The owning architect specifies `issue` to move a task from `accepting`. " +
-    "The architect must specify `task` if multiple tasks have started steps that have not ended, or if multiple tasks are in `accepting`. " +
-    "If multiple earlier steps have phase `step`, set `return_to` to the target step's position, counting from 1. " +
-    "A backward move does not count as a review round.

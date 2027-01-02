@@ -8,7 +8,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -56,8 +55,6 @@ type commandArchitect struct {
 	storedMessages
 	registry *taskway.Registry
 	ahead    time.Duration
-	// settingEnds takes the role out of the setting: 0 leaves it there, and n takes it out after n-1 answers.
-	settingEnds atomic.Int32
 }
 
 const aFactOfTheTree = "that is a fact of the same tree"
@@ -67,23 +64,11 @@ func newCommandArchitect(t *testing.T) *commandArchitect {
 	r := &commandArchitect{registry: taskway.NewRegistry()}
 	rig := newHeldTaskRig(t, func(rig *heldTaskRig) {
 		var p plan
-		cfg := config.Config{ACPRoles: []claim.Role{claim.RoleImplementer},
-			WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}}
+		cfg := config.Config{WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleImplementer: runtime.BackendClaude}}
 		if err := prepareAgentRuns(rig.ctx, cfg, &p, rig.trees, nil, quietLogger()); err != nil {
 			t.Fatal(err)
 		}
 		p.agentRuns.serve(taskway.NewAgents(), r.registry, rig.sup.post, rig.trees, time.Now, quietLogger())
-		rig.sup.deps.TaskByCommand = func(c supervise.Claim) bool {
-			configured := p.agentProgramOf(c.Role) != ""
-			switch left := r.settingEnds.Load(); left {
-			case 0:
-			case 1:
-				configured = false
-			default:
-				r.settingEnds.Store(left - 1)
-			}
-			return supervise.TaskByCommand(c, configured, p.agentRuns.ordered(c.Token, c.Generation))
-		}
 		checks := &workflowRuntime{pool: rig.pool, records: rig.records, engine: rig.engine, dispatchProject: heldTaskProject,
 			gatedSteps: rig.engine.GatedSteps()}
 		rig.sup.deps.StepStands, rig.sup.deps.LookHolds = checks.stepStands, checks.lookHolds
@@ -114,7 +99,7 @@ func (r *commandArchitect) startTheImplementersProcess() {
 	r.t.Helper()
 	m := r.architect()
 	r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
-	if err := m.StartTaskProcess(r.ctx, "", false, supervise.EndsWithIssue, nil); err != nil {
+	if err := m.StartTaskProcess(r.ctx, "", "", false, supervise.EndsWithIssue, nil); err != nil {
 		r.t.Fatalf("start the process of the implementer's task: %v", err)
 	}
 	r.answerAs("ses-implementer")
@@ -132,9 +117,6 @@ func (r *commandArchitect) answerAs(session string) {
 	r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
 	r.recordTheRun()
 	answerLaunch(r.t, r.ctx, m, r.token, session)
-	if !m.TakesTasksByCommand() {
-		r.t.Fatalf("the architect with the implementer's program takes its tasks by typed words: %+v", m.Claim())
-	}
 }
 
 func answerLaunch(t *testing.T, ctx context.Context, m *supervise.Machine, token claim.Token, session string) {
@@ -650,7 +632,6 @@ func TestWhatOnlyAStartRowSaysReachesAWorkerByCommand(t *testing.T) {
 			r := newRetroOutboxRig(t, []record.Issue{root})
 			wireTheChecks(r)
 			told := &storedMessages{}
-			r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return supervise.TaskByCommand(c, true, true) }
 			r.runner.reportSender = told.send
 			machine, token := r.claimOf(root, tc.role, supervise.StateQueued)
 			payload := tc.start(r, root, token)
@@ -682,7 +663,6 @@ func TestAWorkersStepSaysNothingBesideItsTask(t *testing.T) {
 			r := newRetroOutboxRig(t, []record.Issue{root})
 			wireTheChecks(r)
 			told := &storedMessages{}
-			r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return supervise.TaskByCommand(c, true, true) }
 			r.runner.reportSender = told.send
 			machine, token := r.claimOf(root, claim.RoleImplementer, supervise.StateQueued)
 			var entry int64
@@ -788,7 +768,7 @@ func TestTheWordsOfAStartGoToTheSessionThatRuns(t *testing.T) {
 		t.Fatalf("while no process runs, the words were sent as %+v and the claim is at launch %d after %d; want them to wait and launch nothing", r.sent, m.Claim().Generation, launch)
 	}
 	r.sup.deps.Conns.(*fake.Conns).Register(r.token, r.conn)
-	if err := m.StartTaskProcess(r.ctx, "", false, supervise.EndsWithIssue, nil); err != nil {
+	if err := m.StartTaskProcess(r.ctx, "", "", false, supervise.EndsWithIssue, nil); err != nil {
 		t.Fatal(err)
 	}
 	r.answerAs("ses-second")

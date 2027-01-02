@@ -60,7 +60,7 @@ func parkedRelaunchCauses() []parkedRelaunchCause {
 func workingUnderAParkedRelaunch(t *testing.T, h *harness, observation runtime.Observation) claim.Token {
 	t.Helper()
 	park := pacedUntilParked(h)
-	token := idleOnTheLadder(t, h)
+	token := idleImplementer(t, h)
 	conn := connected(h, token)
 	release := conn.HoldCompact()
 	defer release()
@@ -161,66 +161,6 @@ func TestAFreshSessionRefusedWhileTheRelaunchWaitsItsTurnSaysTheClaimIsUnsettled
 	}
 }
 
-func workingUnderAParkedRefresh(t *testing.T, h *harness) claim.Token {
-	t.Helper()
-	park := pacedUntilParked(h)
-	token := idleOnTheLadder(t, h)
-
-	park()
-	m, _ := h.supervisor.Machine(token)
-	stale := m.Claim()
-	stale.PluginContract = DaemonAPIVersion() - 1
-	if _, err := h.store.PutClaim(h.ctx, stale); err != nil {
-		t.Fatalf("seed %s at an earlier plugin contract: %v", token, err)
-	}
-	m = h.supervisor.restart(t, token)
-	if err := m.Handle(h.ctx, supervise.StalePlugin{Claim: token, Trigger: "sweep"}); err != nil {
-		t.Fatalf("the sweep's post of %s's stale plugin: %v", token, err)
-	}
-	testwait.Returns(t, "the machine's decisions in flight to end", m.Wait)
-	if err := m.Handle(h.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
-		t.Fatalf("the turn %s's live process takes under the park: %v", token, err)
-	}
-	settled(h, token)
-
-	view := m.View()
-	if view.State != supervise.StateWorking {
-		t.Fatalf("the claim is %s, want the working claim the park kept over the process it records", view.State)
-	}
-	if view.WakeWaiting == nil || view.WakeWaiting.Kind != supervise.WakePluginRefresh {
-		t.Fatalf("the claim's waiting wake is %+v, want the refresh lane's relaunch the pacing holds", view.WakeWaiting)
-	}
-	return token
-}
-
-func TestARecoveryRefusedWhileTheStalePluginRefreshWaitsItsTurnNamesTheLaunchInFlight(t *testing.T) {
-	t.Parallel()
-	for _, door := range compactDoors() {
-		t.Run("the compaction: "+door.name, func(t *testing.T) {
-			t.Parallel()
-			h := compactHarness(t, nil)
-			token := workingUnderAParkedRefresh(t, h)
-
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer)
-
-			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled,
-				parkedRelaunchRefusal(token, wantCompactionReaches))
-		})
-	}
-	for _, door := range freshSessionDoors() {
-		t.Run("the fresh session: "+door.name, func(t *testing.T) {
-			t.Parallel()
-			h := compactHarness(t, nil)
-			token := workingUnderAParkedRefresh(t, h)
-
-			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
-
-			refusedSaying(t, recorder, http.StatusConflict, claimUnsettled,
-				parkedRelaunchRefusal(token, wantFreshSessionReaches))
-		})
-	}
-}
-
 type refusingCheckLaunchStore struct {
 	supervise.Store
 	refusing atomic.Bool
@@ -269,7 +209,7 @@ func workingAfterTheRelaunchWasRefused(t *testing.T, h *harness, cause refusedRe
 	t.Helper()
 	store := &refusingCheckLaunchStore{Store: h.supervisor.deps.Store}
 	h.supervisor.deps.Store = store
-	token := idleOnTheLadder(t, h)
+	token := idleImplementer(t, h)
 	conn := connected(h, token)
 	release := conn.HoldCompact()
 	defer release()
@@ -361,35 +301,13 @@ func deadProcessWindows() []deadProcessWindow {
 	}
 }
 
-func owedAndSent(t *testing.T, h *harness, token claim.Token) (string, int) {
-	t.Helper()
-	pending := h.stored(token).Pending
-	if pending == nil {
-		t.Fatalf("%s holds no task, want the task it owes on the ladder", token)
-	}
-	return pending.ID, len(claimConn(t, h, token).Prompts())
-}
-
-func wantGivenBack(t *testing.T, h *harness, token claim.Token, owed string, sent int) {
+func wantGivenBack(t *testing.T, h *harness, token claim.Token) {
 	t.Helper()
 	settled(h, token)
 	if after := h.stored(token); after.State != supervise.StateIdle || after.Session != "ses_implementer" {
 		t.Errorf("the claim the read gave back is %s recording session %q, want it idle, as the compaction found it, on the session it had",
 			after.State, after.Session)
 	}
-	if prompts := claimConn(t, h, token).Prompts()[sent:]; len(prompts) != 1 || prompts[0].DeliveryID != owed {
-		t.Errorf("the connection was sent %#v by the request, want one prompt of the task the claim owes, %s", prompts, owed)
-	}
-}
-
-func claimConn(t *testing.T, h *harness, token claim.Token) *fake.Conn {
-	t.Helper()
-	registered, ok := h.conns.Conn(token)
-	conn, isFake := registered.(*fake.Conn)
-	if !ok || !isFake {
-		t.Fatalf("%s has connection %#v registered, want the fake connection the window registered", token, registered)
-	}
-	return conn
 }
 
 type processVerdict struct {
@@ -498,10 +416,7 @@ func TestARecoveryRefusedOverALiveProcessNamesTheTurn(t *testing.T) {
 					token := window.build(t, h)
 					h.runtime.ScriptProbe(verdict.result)
 					reads := processReads(h)
-					var owed string
-					var sent int
 					if givenBack {
-						owed, sent = owedAndSent(t, h, token)
 					}
 
 					recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer)
@@ -517,7 +432,7 @@ func TestARecoveryRefusedOverALiveProcessNamesTheTurn(t *testing.T) {
 						t.Errorf("the request read the claim's process %d times, want the one read its answer turns on", got)
 					}
 					if givenBack {
-						wantGivenBack(t, h, token, owed, sent)
+						wantGivenBack(t, h, token)
 					} else if after := h.stored(token); after.State != supervise.StateWorking || after.Session != "ses_implementer" {
 						t.Errorf("the refused claim is %s recording session %q, want the working claim the refusal left on the session it had",
 							after.State, after.Session)
@@ -592,9 +507,9 @@ func workingController(t *testing.T, h *harness) claim.Token {
 	generation := m.Claim().Generation
 	for _, ev := range []supervise.Event{
 		supervise.RequestRegister{Claim: token, Generation: generation, Session: "ses_controller",
-			SessionFile: "/sessions/ses_controller.jsonl", CapabilityHash: capabilityHash("secret"), PluginContract: DaemonAPIVersion()},
-		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses_controller"},
-		supervise.StreamTurnStart{Claim: token},
+			CapabilityHash: capabilityHash("secret"), Launcher: true},
+		supervise.RequestReady{Claim: token, Generation: generation, Session: "ses_controller", Launcher: true},
+		supervise.StreamTurnStart{Claim: token, Generation: generation},
 	} {
 		if err := m.Handle(h.ctx, ev); err != nil {
 			t.Fatalf("%T for %s: %v", ev, token, err)
@@ -799,7 +714,6 @@ func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInIts
 			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
 			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive})
 			reads := processReads(h)
-			owed, sent := owedAndSent(t, h, token)
 
 			recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
 
@@ -808,7 +722,7 @@ func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInIts
 			if got := processReads(h) - reads; got != 1 {
 				t.Errorf("the request read the claim's process %d times, want the one read its answer turns on", got)
 			}
-			wantGivenBack(t, h, token, owed, sent)
+			wantGivenBack(t, h, token)
 		})
 	}
 }

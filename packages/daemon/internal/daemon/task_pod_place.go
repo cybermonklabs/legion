@@ -127,7 +127,7 @@ func (w *workflowRuntime) leftPodPlace(ctx context.Context, snapshot dispatch.Wo
 }
 
 func mayLeavePodPlace(c supervise.Claim) bool {
-	if c.Pending != nil || c.StopHolds() || supervise.ClaimOver(&c) {
+	if c.StopHolds() || supervise.ClaimOver(&c) {
 		return false
 	}
 	return c.State == supervise.StateReady || c.State == supervise.StateIdle || c.State == supervise.StateQueued && !c.ProcessEndedAt().IsZero()

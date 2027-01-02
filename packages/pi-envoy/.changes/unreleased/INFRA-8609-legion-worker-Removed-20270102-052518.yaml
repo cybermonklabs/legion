@@ -1,0 +1,8 @@
+kind: Removed
+body: |-
+  The plugin no longer shows its heartbeat as owed work while a saved Legion task report waits,
+  and no longer tells the Legion plugin that the session got a role back after an outage. Both
+  served only the Legion worker, which is gone.
+time: 2027-01-02T05:25:18Z
+custom:
+    Issue: INFRA-8609

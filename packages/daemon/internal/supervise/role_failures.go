@@ -37,9 +37,6 @@ func (m *Machine) roleFailed(kind RoleFailureKind, cause FailureCause, detail st
 		return
 	}
 	var task string
-	if HoldsTask(m.claim.Pending) {
-		task = m.claim.Pending.PlanTask
-	}
 	m.awaitRecord(afterRecord{failures: []RoleFailure{{Claim: m.current(), Kind: kind, Cause: cause, Detail: detail,
 		Task: task, Launch: m.claim.Generation, At: m.deps.Clock.Now()}}})
 }

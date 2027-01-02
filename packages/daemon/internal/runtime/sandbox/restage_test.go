@@ -28,7 +28,6 @@ const (
 func secondRuntime(t *testing.T, g *rig, move func(*Options)) (restarted func() *Runtime) {
 	t.Helper()
 	opts := testOptions()
-	opts.Conns = g.conns
 	opts.Now = func() time.Time { return *g.now.Load() }
 	opts.BootTimeout = g.opts.BootTimeout
 	opts.MarkClient = g.opts.MarkClient
@@ -148,8 +147,8 @@ func TestAnIssuePodDialingAStaleStreamIsReplacedAndEveryRoleResumesIntoTheNewPod
 	if dialed := connectOf(t, pod, workerContainer); dialed != movedStreamURL {
 		t.Errorf("the replaced pod's launcher dials %q, want the new stream %q", dialed, movedStreamURL)
 	}
-	if start := lastStart(t, g, workerToken); start.ResumeFile != resumeSession || start.Generation != 2 {
-		t.Errorf("the tester started generation %d resuming %q, want generation 2 resuming its saved session", start.Generation, start.ResumeFile)
+	if start := lastStart(t, g, workerToken); start.Generation != 2 {
+		t.Errorf("the tester started generation %d, want generation 2", start.Generation)
 	}
 	if obs, err := r2.Probe(g.ctx, newTester); err != nil || obs.Kind != runtime.Alive {
 		t.Fatalf("Probe the replaced pod's tester: %+v, %v; want Alive", obs, err)

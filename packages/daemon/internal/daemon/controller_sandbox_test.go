@@ -276,7 +276,7 @@ func (r *controllerSandboxRig) runtimeFor(cfg config.Config) runtimeFactory {
 		if err != nil {
 			return nil, fmt.Errorf("sandboxOptions: %w", err)
 		}
-		opts.Conns, opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = listener, address, st, roleApps, held
+		opts.StreamURL, opts.Store, opts.RoleApps, opts.ProjectReleaseHolds = address, st, roleApps, held
 		opts.Tokens = idleRigTokens{}
 		opts.GitHubBundles = appauth.BundlesOver(func(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 			app, err := opts.RoleApps.Of(ctx, issue, role)
@@ -852,7 +852,7 @@ func (s *controllerSandboxShim) register() error {
 		asked = true
 		status, err = s.post("/legion/v1/claims/register", claim.RegisterRequest{
 			BootToken: s.bootToken, SessionID: controllerSandboxSession, OmpSessionFile: controllerSandboxSessionFile,
-			AgentID: controllerSandboxSession, PluginContract: api.DaemonAPIVersion(),
+			AgentID: controllerSandboxSession, PluginContract: api.DaemonAPIVersion,
 		}, &registration)
 		return err == nil && status == http.StatusOK
 	}) {

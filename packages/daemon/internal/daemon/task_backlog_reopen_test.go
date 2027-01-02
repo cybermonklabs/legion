@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -189,7 +188,7 @@ func TestDispatchAgentsResumeTheirOwnWorkAfterThePodHoldIsReleased(t *testing.T)
 		c := m.Claim()
 		sup.deps.Conns.(*fake.Conns).Register(c.Token, fake.NewConn())
 		handle(m, supervise.RequestRegister{Claim: c.Token, Generation: c.Generation, Session: session,
-			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: sup.deps.PluginContract})
+			SessionFile: "/sessions/" + session + ".jsonl"})
 		handle(m, supervise.RequestReady{Claim: c.Token, Generation: c.Generation, Session: session})
 	}
 	r.reconcile("to take both tasks")
@@ -320,7 +319,6 @@ func TestDispatchAgentsResumeTheirOwnWorkAfterThePodHoldIsReleased(t *testing.T)
 		}
 		req := httptest.NewRequestWithContext(r.ctx, http.MethodPost, route, bytes.NewReader(data))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set(dispatch.DaemonContractHeader, strconv.Itoa(api.DaemonAPIVersion()))
 		req.Header.Set("Authorization", "Bearer "+operator)
 		resp := httptest.NewRecorder()
 		handler.ServeHTTP(resp, req)
@@ -1208,7 +1206,7 @@ func TestAClosedIssuesReleaseLeavesItsTaskClosed(t *testing.T) {
 		}
 	}))
 	t.Cleanup(server.Close)
-	client := dispatch.New(server.URL, 1, server.Client().Transport)
+	client := dispatch.New(server.URL, server.Client().Transport)
 	work := &workflowRuntime{}
 	release := func(issueOpen bool) error {
 		closed, owned, err := closeOwnedTaskGrant(t.Context(), client, issue, dispatch.WorkflowTaskSlot{

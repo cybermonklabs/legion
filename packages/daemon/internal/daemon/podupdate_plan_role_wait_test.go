@@ -5,18 +5,15 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
-	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -98,104 +95,15 @@ func TestAFailedReadOfARoleLeavesItsWaitsInItsOwnSlotJudged(t *testing.T) {
 		asked = append(asked, role)
 		return record.PlanRole{}, false, errors.New("the store did not answer")
 	}
-	rt := podRolesRuntime{podFacts: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}, made: belowReviewCommits(podUpdatePod)}}
+	rt := podRolesRuntime{podFacts: podFacts{lacks: map[claim.Role]string{checkerRole: podUpdatePod}}}
 	s := &supervision{log: quietLogger(), runtime: rt, supervisor: &supervisor{}, planRole: read}
-	plans := s.readPodPlanRoles(context.Background(), podUpdateIssue, waiting, nil)
+	plans := s.readPodPlanRoles(context.Background(), podUpdateIssue, waiting)
 	if plans.err() == nil || !slices.Equal(asked, []claim.Role{checkerRole}) {
 		t.Fatalf("the reading asked the plan for %v and failed with %v, want one read of the checker, which fails", asked, plans.err())
 	}
 	want := runtime.DriftReasons{{Kind: runtime.DriftRoles, Text: waitingStartReason(own, checkerRole, checkerRole, runtime.PodLack{Role: true}, podUpdatePod)}}
 	if got := s.waitingStartDrift(podUpdateIssue, podUpdatePod, waiting, plans); !slices.Equal(got, want) {
 		t.Errorf("waitingStartDrift = %+v, want the reason of the start in the checker's own slot alone, %+v", got, want)
-	}
-}
-
-func TestAWaitingStartOfAPlanReviewRoleWaitsForThePodsReviewCommits(t *testing.T) {
-	t.Parallel()
-	var unread error
-	_, read := planRolesFixture(podUpdateIssue,
-		map[claim.Role]stepplan.Type{"critic": stepplan.TypeReview, "prober": stepplan.TypeTesting}, &unread)
-	waiting := []record.WaitingStart{{Role: "critic", Slot: "critic"}, {Role: "prober", Slot: "prober"}}
-	made := belowReviewCommits(podUpdatePod)
-	s := &supervision{log: quietLogger(), runtime: podRolesRuntime{Runtime: fake.NewRuntime(), podFacts: podFacts{made: made}}, supervisor: &supervisor{},
-		planRole: read}
-	reasonOf := func(role claim.Role) runtime.DriftReason {
-		reason, _ := sandboxContracts().ReviewRolesGap(made, role)
-		return reason
-	}
-	for _, tc := range []struct {
-		issue string
-		want  runtime.DriftReasons
-	}{
-		{podUpdateIssue, runtime.DriftReasons{reasonOf("critic")}},
-	} {
-		plans := s.readPodPlanRoles(t.Context(), tc.issue, waiting, nil)
-		if err := plans.err(); err != nil {
-			t.Fatalf("the reading of %s failed: %v", tc.issue, err)
-		}
-		if got := s.waitingStartDrift(tc.issue, podUpdatePod, waiting, plans); !slices.Equal(got, tc.want) {
-			t.Errorf("the waiting starts of %s give %+v, want %+v", tc.issue, got, tc.want)
-		}
-	}
-	unread = errors.New("the store did not answer")
-	plans := s.readPodPlanRoles(t.Context(), podUpdateIssue, waiting, nil)
-	if err := plans.err(); !errors.Is(err, unread) {
-		t.Errorf("the reading with the plan unread failed with %v, want %v", err, unread)
-	}
-	if got := s.waitingStartDrift(podUpdateIssue, podUpdatePod, waiting, plans); len(got) != 0 {
-		t.Errorf("the waiting starts with the plan unread give %+v, want none", got)
-	}
-}
-
-func TestAPlanReviewRoleInAnOlderPodOpensItsRoundByItsClaimsRole(t *testing.T) {
-	t.Parallel()
-	numbered := readyWorker("critic")
-	numbered.agent = "critic-2"
-	for _, tc := range []struct {
-		name     string
-		critic   podUpdateRole
-		launched stepplan.Type
-	}{
-		{name: "a numbered agent of the plan's review role", critic: numbered},
-		{name: "a role the plan makes a review role after its launch", critic: readyWorker("critic"), launched: stepplan.TypeTesting},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			made := belowReviewCommits(podUpdatePod)
-			rig := newPodUpdateRigWith(t, podUpdateRigOptions{pod: podFacts{made: made}}, readyWorker(claim.RoleImplementer), tc.critic)
-			var typ atomic.Value
-			typ.Store(stepplan.TypeReview)
-			if tc.launched != "" {
-				typ.Store(tc.launched)
-			}
-			rig.s.planRole = func(_ context.Context, issue string, role claim.Role) (record.PlanRole, bool, error) {
-				if issue != podUpdateIssue || role != "critic" {
-					return record.PlanRole{}, false, nil
-				}
-				return record.PlanRole{Issue: issue, Role: "critic", Type: typ.Load().(stepplan.Type), Prompt: "# critic"}, true, nil
-			}
-			rig.s.reviewRolePods = newSupervision(rig.s.cfg, quietLogger(), rig.s.plan, rig.s.runtime, rig.sup, nil, nil).reviewRolePods
-			rig.s.holdReviewDeliveries(rig.sup)
-			if tc.launched != "" {
-				rig.sweepsSettled(2)
-				rig.wantNoRound("sweeps while the plan gives the critic the type " + string(tc.launched))
-				typ.Store(stepplan.TypeReview)
-				rig.clock.advance(time.Minute)
-			}
-			rig.sweepsSettled(1)
-			rig.wantNoRound("a sweep while no delivery to the critic is held")
-			heldDelivery(t, rig, rig.claimOf("critic"), outboxHoldSource(1), "a delivery")
-			rig.sweepsSettled(1)
-			reason, lacks := sandboxContracts().ReviewRolesGap(made, "critic")
-			if !lacks {
-				t.Fatalf("a pod made at %s lacks no review commits, so the case proves nothing", made.Recorded)
-			}
-			for _, role := range []claim.Role{claim.RoleImplementer, "critic"} {
-				if c := rig.claimOf(role); c.UpdateRound != podUpdateRound || c.UpdateReasons != reason.Text {
-					t.Errorf("the %s records round %q for %q, want the round %s for %q", role, c.UpdateRound, c.UpdateReasons, podUpdateRound, reason.Text)
-				}
-			}
-		})
 	}
 }
 

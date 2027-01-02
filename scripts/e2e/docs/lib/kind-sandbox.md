@@ -1,7 +1,7 @@
 # lib/kind-sandbox.sh
 
 A throwaway kind cluster running Agent Sandbox's controller under gVisor, for a live proof of the Sandbox runtime on an amd64 Linux host.
-`burstable-kind.sh`, `controller-exec-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `claude-plugin-layout-kind.sh`, `automatic-upgrade-kind.sh`, `first-message-pod-kind.sh`, `host-records-pod-kind.sh`, `hub-file-restart-kind.sh` and `issue-create-production-kind.sh` source it.
+`burstable-kind.sh`, `controller-exec-kind.sh`, `controller-sweep-kind.sh`, `share-volumes-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `sandbox-patch-answers-kind.sh`, `gateway-class-kind.sh`, `cache-remake-kind.sh`, `issue-pod-start-kind.sh`, `role-profile-kind.sh`, `host-records-pod-kind.sh`, `hub-file-restart-kind.sh` and `issue-create-production-kind.sh` source it.
 
 ```sh
 . "$root/scripts/e2e/lib/kind-sandbox.sh"     # sourced, never run
@@ -14,14 +14,13 @@ A step that fails makes a run that had passed fail, and a run that had failed, o
 A caller that ends with [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh)'s `run_verdict` then sets its check to the step, so the `FAIL` line names what remains:
 `the teardown of kind cluster NAME`, `the removal of container NAME`, `the removal of image NAME`, `the removal of the work directory PATH`, or `issue-pod-start-kind.sh`'s `the removal of the arm's volumes in PATH`;
 a run that had failed keeps its check and status, and the step's own line names what remains.
-`first-message-pod-kind.sh`, `host-records-pod-kind.sh`, `issue-create-production-kind.sh` and `controller-exec-kind.sh` exit 1 instead when the run had passed.
+`host-records-pod-kind.sh`, `issue-create-production-kind.sh` and `controller-exec-kind.sh` exit 1 instead when the run had passed.
 A step reports a removal only after it has seen the thing gone.
 What a cleanup reads after a failure for the evidence, such as pod lists and logs, is best effort:
 a read that fails or passes its deadline is named on standard error or in its evidence file, and it changes no status.
 `issue-pod-start-kind.sh` and `cache-remake-kind.sh` also delete each arm's cluster during the run, and a teardown that returns 1 there fails the arm's `<arm>-teardown` check.
 So does an arm's volume directory that `issue-pod-start-kind.sh` could not remove there, and the exit cleanup then tries to remove it again.
 Ordinary callers pass the status [`lib/run-verdict.sh`](./run-verdict.md#librun-verdictsh)'s `run_status` gives the run, so a run a signal ended keeps the cluster's evidence as a failed run does.
-`claude-plugin-layout-kind.sh` saves failure metadata and logs itself and passes zero to teardown, to exclude credential-bearing specs from the shared failure dump.
 `LEGION_E2E_KIND` names the kind binary when it is not on `PATH`.
 
 A signal that comes outside any call of `kind_sandbox_deadline` ends the shell through its `EXIT` trap with no trap of the library's, and each call of that cleanup would then set the call's own trap for its length.
@@ -102,7 +101,7 @@ Each item below names a function, then what it does.
   Ending the group can add up to 5 seconds to the stop, and a group that still runs then is named on standard error.
   It then removes the output file of a `kind_sandbox_capture` call that did not finish.
   It clears what it read only once it is done, so a second signal whose trap stops again repeats the stop.
-  `kind_sandbox_teardown` calls it first, and `first-message-pod-kind.sh` and `host-records-pod-kind.sh` call it first in their exit cleanup, as `host-records-pod-kind.sh` does in the cleanup of its image preflight
+  `kind_sandbox_teardown` calls it first, and `host-records-pod-kind.sh` calls it first in its exit cleanup and in the cleanup of its image preflight
 
 - `kind_sandbox_end_group GROUP`
 
@@ -161,8 +160,7 @@ Each item below names a function, then what it does.
   It looks up `test-<full commit SHA>` first, then the production tag `sha-<first 12 hex>`.
   The anonymous pull token reaches `curl` on standard input, not the command line.
   If neither tag resolves, or no pull token comes, the command returns 1 and prints nothing on standard output.
-  `automatic-upgrade-kind.sh`, `role-profile-kind.sh`, `gateway-class-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `cache-remake-kind.sh`, `issue-create-production-kind.sh` and `first-message-pod-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, `host-records-pod-kind.sh` where neither `LEGION_E2E_IMAGE` nor `LEGION_E2E_LOCAL_IMAGE` is set, and `issue-pod-start-kind.sh` for each arm's commit.
-  `claude-plugin-layout-kind.sh` asks it for `HEAD`, or for the ancestor that `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT` names when the checkout differs from that commit only in the driver package's Go tests and under `scripts/e2e` (see [its doc](../claude-plugin-layout-kind.md)).
+  `role-profile-kind.sh`, `gateway-class-kind.sh`, `shared-clone-kind.sh`, `shared-review-kind.sh`, `cache-remake-kind.sh` and `issue-create-production-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, `host-records-pod-kind.sh` where neither `LEGION_E2E_IMAGE` nor `LEGION_E2E_LOCAL_IMAGE` is set, and `issue-pod-start-kind.sh` for each arm's commit.
 
 - `kind_sandbox_remove_container NAME`
 
@@ -170,7 +168,7 @@ Each item below names a function, then what it does.
   It returns 0 only when that listing succeeds and shows no container.
   When the listing fails, or still shows the container, it returns 1 and prints, on standard error, the container, what `docker rm` said or its exit status, and the command that removes the container.
   A container that was never made is no failure: `docker rm` then fails, and the listing shows none.
-  The exit cleanups of `first-message-pod-kind.sh`, `host-records-pod-kind.sh`, `issue-create-production-kind.sh` and each caller of `run_verdict` that starts containers call it for each container by name, and `host-records-pod-kind.sh` also for each container of its image preflight.
+  The exit cleanups of `host-records-pod-kind.sh`, `issue-create-production-kind.sh` and each caller of `run_verdict` that starts containers call it for each container by name, and `host-records-pod-kind.sh` also for each container of its image preflight.
 
 - `kind_sandbox_teardown STATUS EVIDENCE`
 

@@ -85,7 +85,7 @@ def scripts() -> list:
 
 def bazel_scripts() -> set:
     """The scripts that a Bazel test runs: a test's test, src or script, or a key of a dict of
-    scripts (DAEMON_PROOFS)."""
+    scripts."""
     by_name = {}
     for path in scripts():
         by_name.setdefault(path.name, []).append(path)

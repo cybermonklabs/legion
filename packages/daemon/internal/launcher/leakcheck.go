@@ -3,6 +3,7 @@ package launcher
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -119,6 +120,18 @@ func (c *checkInstall) bytecodeChecker() string {
 		return *bytecode
 	}
 	return ""
+}
+
+func (c *checkInstall) installedEnv(env []string) ([]string, error) {
+	dir := ""
+	if c != nil {
+		dir = c.dir
+	}
+	check, err := leakguard.Installed(env, dir)
+	if err != nil || check == "" || shimwire.EnvValue(env, leakguard.CheckVar) != "" {
+		return env, err
+	}
+	return append(slices.Clone(env), leakguard.CheckVar+"="+check), nil
 }
 
 func bytecodeCheckerEnv(env []string, bytecode string) []string {

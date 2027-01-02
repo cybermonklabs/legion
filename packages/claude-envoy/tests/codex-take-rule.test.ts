@@ -80,7 +80,14 @@ const queued = (isUnserved: boolean): Extract<Whereabouts, { readonly spot: "que
   isUnserved,
   thread: "thread",
   input: { id: "queued-1", clientId: undefined, text: "words" },
-  held: undefined,
+  held: {
+    id: "run-1",
+    at: 1,
+    identity: { sessionId: "session", source: "dispatch" },
+    thread: "thread",
+    digest: "digest",
+    process: { pid: 1 },
+  },
 })
 const inbox = (lane: "waiting" | "taken"): Whereabouts => ({
   kind: "in our inbox",

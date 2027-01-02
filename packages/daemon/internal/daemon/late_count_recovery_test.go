@@ -19,7 +19,6 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -48,7 +47,7 @@ func TestDeliveredEndRecoveryCountsAnotherIssueWhenTheFirstTimesOut(t *testing.T
 		t.Fatalf("recovery order = %+v, error %v, want %s before %s", legacy, err, first.Record.ID, second.Record.ID)
 	}
 	reader := &deadlineStepEndReader{
-		HTTPClient: dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil)),
+		HTTPClient: dispatch.New(board.base, dispatch.BearerTransport(board.token, nil)),
 		heldIssue:  first.Issue,
 		entered:    make(chan context.Context, 1),
 	}
@@ -101,7 +100,7 @@ func TestDeliveredEndRecoveryCommitsWhileAnotherReadConsumesTheWindow(t *testing
 		r.heldOutbox.hold(count.Issue, record.OutboxKindStepRecord)
 	}
 	reader := &deadlineStepEndReader{
-		HTTPClient: dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil)),
+		HTTPClient: dispatch.New(board.base, dispatch.BearerTransport(board.token, nil)),
 		heldIssue:  slow.Issue,
 		entered:    make(chan context.Context, 1),
 	}
@@ -178,7 +177,7 @@ func testDeliveredEndRecoveryWakesAtExpiry(t *testing.T, failRetry bool) {
 	}
 	cfg := engineConfig(r.cfg, "", nil)
 	cfg.RecoverDeliveredEnds = true
-	recovery := &workflowRuntime{pool: r.st.Pool(), dispatch: dispatch.New(server.URL, api.DaemonAPIVersion(), nil),
+	recovery := &workflowRuntime{pool: r.st.Pool(), dispatch: dispatch.New(server.URL, nil),
 		dispatchProject: r.cfg.Project, log: quietLogger(), engine: workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)}
 	window := time.Until(expires.Add(700 * time.Millisecond))
 	finished := make(chan struct{})
@@ -264,7 +263,7 @@ func TestDeliveredEndRecoveryRetriesAtTheLaterExpiryAfterAReadFailure(t *testing
 	cfg.RecoverDeliveredEnds = true
 	recovery := &workflowRuntime{pool: r.st.Pool(), dispatchProject: r.cfg.Project, log: quietLogger(),
 		engine: workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)}
-	reader := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	reader := dispatch.New(server.URL, nil)
 	window, cancel := context.WithDeadline(t.Context(), secondExpiry.Add(1500*time.Millisecond))
 	defer cancel()
 	done := make(chan error, 1)
@@ -342,7 +341,7 @@ func TestDeliveredEndRecoveryKeepsExpiryThroughAmbiguousRetainedEnds(t *testing.
 	cfg.RecoverDeliveredEnds = true
 	recovery := &workflowRuntime{pool: r.st.Pool(), dispatchProject: r.cfg.Project, log: quietLogger(),
 		engine: workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)}
-	reader := dispatch.New(server.URL, api.DaemonAPIVersion(), nil)
+	reader := dispatch.New(server.URL, nil)
 	recover := func(counts []legacyEndCount) ([]legacyEndCount, error) {
 		return recovery.recoverLegacyIssue(t.Context(), t.Context(), reader, legacyEndIssue{key: issue, counts: counts})
 	}
@@ -685,7 +684,7 @@ func TestDeliveredEndRecoveryKeepsCountsWithoutAnExpiredProvenAbsence(t *testing
 			})
 			count := seedDeliveredRecoveryCount(t, r, r.issues[0].key, "805d47c9-89ee-55be-8799-b8af898d4e20", "fixture/preserved", 3)
 			r.heldOutbox.hold(count.Issue, record.OutboxKindStepRecord)
-			client := dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil))
+			client := dispatch.New(board.base, dispatch.BearerTransport(board.token, nil))
 			runs, err := client.IssueStepEnds(t.Context(), count.Issue)
 			ends := slices.DeleteFunc(slices.Clone(runs), func(run report.StepRecord) bool { return run.ID != count.Record.ID })
 			if err != nil || len(ends) != 1 || ends[0].EndedAt == nil || !ends[0].EndedAt.Equal(count.endedAt) {
@@ -761,13 +760,13 @@ func TestDeliveredEndRecoveryRequiresACompleteRunList(t *testing.T) {
 			t.Cleanup(badList.Close)
 			cfg := engineConfig(r.cfg, "", nil)
 			cfg.RecoverDeliveredEnds = true
-			recovery := &workflowRuntime{pool: r.st.Pool(), dispatch: dispatch.New(badList.URL, api.DaemonAPIVersion(), nil),
+			recovery := &workflowRuntime{pool: r.st.Pool(), dispatch: dispatch.New(badList.URL, nil),
 				dispatchProject: r.cfg.Project, log: quietLogger(), engine: workflow.New(r.records, cfg, quietLogger(), workflowtest.Core)}
 			err = recovery.recoverDeliveredLateCounts(t.Context(), t.Context(), false)
 			if pending, amendments := count.pending(t, r), count.amendments(t, r); pending != 1 || len(amendments) != 0 || err == nil {
 				t.Fatalf("incomplete HTTP reply left %d pending rows and %d amendments, error %v; want a retry and one exact pending count", pending, len(amendments), err)
 			}
-			recovery.dispatch = dispatch.New(board.base, api.DaemonAPIVersion(), dispatch.BearerTransport(board.token, nil))
+			recovery.dispatch = dispatch.New(board.base, dispatch.BearerTransport(board.token, nil))
 			if err := recovery.recoverDeliveredLateCounts(t.Context(), t.Context(), false); err != nil {
 				t.Fatal(err)
 			}
@@ -783,7 +782,7 @@ func TestTheDaemonReadsATakenRunOfItsHiddenProject(t *testing.T) {
 	issue := createScratchDispatchIssue(t, board.base, dispatch.LegionLabel)
 	setDispatchStatus(t, board.base, issue, "in_progress")
 	daemonOf := func(project string) *dispatch.HTTPClient {
-		return dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+		return dispatch.New(board.base, signedScratchDaemonTransport(t, project, nil))
 	}
 	client := daemonOf("LEGION")
 	if _, err := client.PutTaskPlan(ctx, issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{Generation: 1, Source: "default", Group: "owner",

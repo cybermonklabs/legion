@@ -173,19 +173,10 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 	// soft hyphen), and the _ and * of `REQUEST_CHANGES` and Markdown.
 	gap := `[\s\x{0B}\x{85}\pZ\p{Pd}\x{2053}\x{207B}\x{208B}\x{2212}\x{10D6E}\p{Cf}_*]`
 	words := regexp.MustCompile(`(?i)approv\w*|\brequest(?:s|ed|ing)?` + gap + `*(?:for` + gap + `+)?changes\b|\bchanges` + gap + `*request(?:s|ed|ing)?\b`)
-	var modes []Options
 	for _, review := range reviews {
-		modes = append(modes, Options{Review: review}, Options{Review: review, TaskByCommand: true})
-	}
-	for _, options := range modes {
-		mode := string(options.Review)
-		backends := []string{"claude-mechanics.md", "codex-mechanics.md"}
-		if options.TaskByCommand {
-			mode += " by command"
-		}
-		t.Run(mode, func(t *testing.T) {
+		t.Run(string(review), func(t *testing.T) {
 			t.Parallel()
-			composer, err := NewFor(t.TempDir(), options)
+			composer, err := NewFor(t.TempDir(), review)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -198,7 +189,7 @@ func TestTheReviewersTextUsesNoFormOfApproveAndNoRequestChanges(t *testing.T) {
 				t.Fatal(err)
 			}
 			text := string(body)
-			for _, backend := range backends {
+			for _, backend := range []string{"claude-mechanics.md", "codex-mechanics.md"} {
 				part, err := os.ReadFile(composer.Part(backend))
 				if err != nil {
 					t.Fatal(err)

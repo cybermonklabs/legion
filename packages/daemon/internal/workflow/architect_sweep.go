@@ -51,11 +51,6 @@ func ArchitectStartPending(root record.Issue, entry int64, run record.RoleRun) (
 		}
 		return "", false
 	}
-	if p := run.Claim.Pending; p != nil && p.Role == "" && p.SupersededBy(root.TreeRun(), entry) {
-		held := *run.Claim
-		held.Pending = nil
-		run.Claim = &held
-	}
 	return owed(run)
 }
 

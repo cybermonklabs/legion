@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"slices"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
@@ -45,7 +44,7 @@ func prepareTmux(cfg config.Config, log *slog.Logger, o overrides, paneDispatchT
 		}
 	}
 	dispatchTokenFile := ""
-	if paneDispatchToken != "" && !(cfg.DispatchTokenBroker && cfg.PanesUseOnlyTheBroker()) {
+	if paneDispatchToken != "" {
 		var err error
 		if dispatchTokenFile, err = runtime.WriteDispatchTokenFile(cfg.StateDir, paneDispatchToken, p.paneModes); err != nil {
 			return fmt.Errorf("write the pane Dispatch token file: %w", err)
@@ -110,14 +109,13 @@ func (p *plan) gateOhMyPi(cfg config.Config, log *slog.Logger, providerEnvDir, i
 	if pane != nil {
 		probesIn = paneuser.PaneStateDir(cfg.StateDir)
 	}
-	gate := pluginGate{
+	gate := ompGate{
 		env:            env,
 		workDir:        probesIn,
 		invocation:     invocation,
 		prefix:         cfg.OmpLaunchPrefix,
 		timeout:        cfg.SlowCommandTimeout,
 		retry:          bootprobe.Daemon,
-		contract:       api.DaemonAPIVersion(),
 		roleReferences: p.roleReferences,
 		pane:           pane,
 		log:            log,
@@ -212,7 +210,7 @@ func tmuxRuntime(cfg config.Config, p *plan, launchers map[runtime.Backend]tmux.
 		repository func(context.Context, string) (ghrepo.Repository, string, error), st *store.Store, _ func() []ghrepo.Repository,
 		_ func() bool) (runtime.Runtime, error) {
 		opts := tmuxOptions(cfg, project, launchers, providerEnvDir, dispatchTokenFile, reads, log, paneLegion)
-		opts.StreamAddress, opts.Conns, opts.LaunchGate, opts.AgentRuns = streamAddress, listener, launchGate, *runs
+		opts.StreamAddress, opts.LaunchGate, opts.AgentRuns = streamAddress, launchGate, *runs
 		opts.ProvisionTask = p.provisionTask
 		if tokens != nil {
 			opts.GitHubBundles, opts.GH = appauth.GitHubBundles(tokens, served, cfg.RepositoryRenames, installed, left, roleApps, log), reads.tools["gh"]

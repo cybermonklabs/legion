@@ -832,7 +832,6 @@
     "parked-decision",
     "phase-finished",
     "plan-not-taken",
-    "plugin-refresh",
     "pod-wait-held",
     "pr-closed-others-open",
     "pr-closed-unmerged",
@@ -1962,6 +1961,34 @@
       "verdict": "no longer needed",
       "basis": "decision",
       "cites": "the coordinator of INFRA-3570, 29 December 2026, comment eae12f10-be55-420a-bce1-ec86f408db02: \"only to role_message bodies with this exact prefix\"."
+    },
+    {
+      "id": "boot.outbox.refresh-held",
+      "table": "outbox",
+      "difference": "deleted",
+      "match": {
+        "kind": "notice",
+        "notice": "refresh-held"
+      },
+      "migration": "boot: RetireObsoleteWorkAtBoot",
+      "reason": "It tells the architect that an agent keeps an older plugin until the end of its turn. The new daemon starts no agent again for its plugin.",
+      "verdict": "no longer needed",
+      "basis": "source",
+      "cites": "legion 993265ea, packages/daemon/internal/daemon/refresh_held_notice.go, noticeHeldRefresh: it only reports that a refresh waits, and it asks for nothing."
+    },
+    {
+      "id": "boot.outbox.start-floor",
+      "table": "outbox",
+      "difference": "changed",
+      "columns": ["payload.minPluginContract"],
+      "match": {
+        "kind": "supervise"
+      },
+      "after": "old->'payload' ?| array['minPluginContract'] and not new->'payload' ?| array['minPluginContract']",
+      "migration": "boot: RetireObsoleteWorkAtBoot",
+      "reason": "The start stays queued and loses only the least plugin contract of the process that takes it. The new daemon compares the plugin contract of no process.",
+      "verdict": "kept elsewhere",
+      "basis": "rows"
     },
     {
       "id": "boot.outbox.pod-wait-held",

@@ -123,7 +123,7 @@ func newSharedReviewProof(t *testing.T, fixture, evidence, source, control strin
 		neutral := t.TempDir()
 		adjust = append(adjust, func(opts *Options) {
 			ordinary := opts.Launchers[runtime.BackendOmp].(ompLauncher)
-			opts.Launchers[runtime.BackendOmp] = NewOmpLauncher([]string{"/bin/sh", "-c", `cd "$1" && shift && exec "$@"`, "neutral-reviewer", neutral}, ordinary.invocation)
+			opts.Launchers[runtime.BackendOmp] = NewOmpLauncher([]string{"/bin/sh", "-c", `cd "$1" && shift && exec "$@"`, "neutral-reviewer", neutral}, ordinary.invocation, ordinary.invocation)
 		})
 	}
 	pythonLinkDir, python := hosttool.LinkDir(t, "python3")
@@ -332,7 +332,7 @@ func newSessionID(t *testing.T) string {
 
 func realOmp(omp string, prefix []string) func(*Options) {
 	return func(opts *Options) {
-		opts.Launchers[runtime.BackendOmp] = NewOmpLauncher(prefix, shellprefix.Word(omp))
+		opts.Launchers[runtime.BackendOmp] = NewOmpLauncher(prefix, shellprefix.Word(omp), omp)
 		opts.Environ = append(slices.DeleteFunc(slices.Clone(opts.Environ), func(entry string) bool {
 			return strings.HasPrefix(entry, "OMP_PROFILE=") || strings.HasPrefix(entry, "PI_PROFILE=")
 		}), "OMP_PROFILE=legion")

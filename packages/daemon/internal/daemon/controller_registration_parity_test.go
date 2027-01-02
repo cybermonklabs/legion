@@ -40,7 +40,7 @@ func endedControllerRegistrationOutcome(t *testing.T, keep, launched bool, sessi
 	server := api.NewServer("127.0.0.1", 0, api.Options{Supervisor: sup, Project: "legion", DispatchProject: "LEGION",
 		BootTokens: api.NewBootTokens(st), ControllerLaunched: launched, Pool: pool, Record: record.NewStore(), Trees: st, Log: quietLogger()})
 	body, err := json.Marshal(claim.RegisterRequest{BootToken: bootToken, SessionID: session, OmpSessionFile: "/sessions/stale.jsonl",
-		AgentID: "agent", PluginContract: api.DaemonAPIVersion()})
+		AgentID: "agent", PluginContract: api.DaemonAPIVersion})
 	if err != nil {
 		t.Fatal(err)
 	}

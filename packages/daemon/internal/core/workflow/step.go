@@ -826,10 +826,6 @@ func Superseded(superseding, entry int64) bool {
 	return superseding > entry
 }
 
-func StepStands(p ReportPlace, superseding, entry int64) bool {
-	return !Superseded(superseding, entry) && ReportPlaced(p)
-}
-
 func reportPlaced(s State, t Task, place int64, r Report) bool {
 	step, ok := stepAt(t, place)
 	run, found := reportedRun(s, r)

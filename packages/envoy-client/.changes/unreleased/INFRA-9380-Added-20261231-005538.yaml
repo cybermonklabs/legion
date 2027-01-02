@@ -1,7 +1,0 @@
-kind: Added
-body: |-
-  A native Codex role starts with `AGENT_SECRETS_MACHINE_IDENTITY=oidc` as it starts with `kubernetes`: it needs `AGENT_SECRETS_URL`, an absolute `AGENT_SECRETS_MACHINE_TOKEN_FILE` and an absolute `AGENT_SECRETS_KEY_DIR`, and it trades the token file as `urn:ietf:params:oauth:token-type:jwt`.
-  Any other kind is refused with "the Codex role requires a kubernetes or oidc machine identity with its token file and key directory, and Dispatch broker settings".
-time: 2026-12-31T00:55:38Z
-custom:
-  Issue: INFRA-9380

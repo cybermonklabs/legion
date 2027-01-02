@@ -77,8 +77,6 @@ const (
 	defaultAgent    = "/opt/omp/bin/omp"
 	claudeBun       = "/usr/local/bin/bun"
 	claudePluginDir = "/opt/legion/claude-envoy"
-	envoyPlugin     = "/opt/legion/pi-envoy"
-	legionPlugin    = launcher.PiLegionRoot
 	initTempDir     = "/tmp"
 )
 
@@ -300,8 +298,6 @@ func labelValue(key string) string {
 func generationDir(generation uint64) string {
 	return LauncherPrivateDir + "/" + shimwire.GenerationDir(generation)
 }
-
-const claudeMCPFile = "claude-mcp.json"
 
 func systemPromptPath(generation uint64) string {
 	return generationDir(generation) + "/" + runtime.SystemPromptFile

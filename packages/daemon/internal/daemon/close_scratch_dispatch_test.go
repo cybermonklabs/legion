@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/admit"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -112,7 +111,7 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 	})
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaimOn(t, sup, issue, supervise.StateWorking, session)
-	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	client := dispatch.New(board.base, signedScratchDaemonTransport(t, project, nil))
 	closes := scratchCloses(t, board.base)
 	runner := &outbox{
 		pool: pool, records: records, project: "legion", dispatchProject: project, supervisor: sup, notices: publisher,
@@ -297,7 +296,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 	})
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
 	architectClaimOn(t, sup, issue, supervise.StateWorking, session)
-	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	client := dispatch.New(board.base, signedScratchDaemonTransport(t, project, nil))
 	if err := client.PutRoleHolders(ctx, issue, []dispatch.RoleHolder{{Role: string(claim.RoleArchitect), Session: session, Claim: string(token)}}); err != nil {
 		t.Fatalf("publish the architect's role: %v", err)
 	}
@@ -566,7 +565,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 		return
 	}
 	var successor int64
-	firstRead.dispatch = dispatch.New(board.base, api.DaemonAPIVersion(), roundtrip.Func(func(req *http.Request) (*http.Response, error) {
+	firstRead.dispatch = dispatch.New(board.base, roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+issue+"/close" || req.URL.Query().Get("verification") != "all" {
 			t.Fatalf("first finalized read requested %s %s", req.Method, req.URL)
 		}
@@ -726,7 +725,7 @@ func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testin
 		for attempt, status := range statuses {
 			reads := 0
 			r := runner()
-			r.dispatch = dispatch.New(board.base, api.DaemonAPIVersion(), roundtrip.Func(func(req *http.Request) (*http.Response, error) {
+			r.dispatch = dispatch.New(board.base, roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 				if req.Method != http.MethodGet || req.URL.RequestURI() != "/api/v2/issues/"+issue+"/close?verification=all" {
 					t.Fatalf("unexpected Dispatch request during verification publication: %s %s", req.Method, req.URL.RequestURI())
 				}
@@ -991,7 +990,7 @@ func TestTheDaemonsCloseRequestIsAskedAgainOnScratchDispatchAfterAnEventOvertake
 			engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 			tc.close(t, pool, records, engine, issue, baseURL)
 
-			direct := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
+			direct := dispatch.New(baseURL, signedScratchDaemonTransport(t, "LEGION", nil))
 			client := &interleaving{Client: direct, act: func() {
 				dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/messages", map[string]any{"body": "any news?"}, nil)
 			}}
@@ -1043,7 +1042,7 @@ func TestAReopenedIssueKeepsTheStatusThePersonGaveItAndTheCloseAsksNothing(t *te
 	reopenTheIssue(t, pool, records, issue)
 	setDispatchStatus(t, baseURL, issue, "in_progress")
 
-	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
+	client := dispatch.New(baseURL, signedScratchDaemonTransport(t, "LEGION", nil))
 	closes := scratchCloses(t, baseURL)
 	runner := &outbox{dispatchProject: "LEGION", pool: pool, records: records, dispatch: client,
 		requestClose: closes.request, closeState: client.ReadCloseState, handlers: []intake.Handler{engine}, now: time.Now, log: quietLogger(), owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
@@ -1496,7 +1495,7 @@ func TestACloseWhoseAttemptFailedAsksNothingOverAReopen(t *testing.T) {
 	engine := workflow.New(records, workflow.Config{Project: "LEGION", Repositories: testRepositories, Linger: time.Hour}, quietLogger(), workflowtest.Core)
 	architectClosesTheRoot(t, pool, records, engine, issue, baseURL)
 
-	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, "LEGION", nil))
+	client := dispatch.New(baseURL, signedScratchDaemonTransport(t, "LEGION", nil))
 	failing := &closeAsks{ask: func(context.Context, string, dispatch.CloseRequest) (dispatch.CloseRecord, error) {
 		return dispatch.CloseRecord{}, &dispatch.Error{Status: http.StatusBadGateway, Code: "BAD_GATEWAY"}
 	}}

@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The daemon API has one form for every caller. An answer no longer depends on the release of the `legion` or the plugin that asks, and no request or answer carries a number of its own.
+  The daemon no longer relaunches a session because its plugin is older than the daemon, so `legion state --json` has no `claimsToRefresh` key and no wake of the kind `plugin-refresh`.
+  `legion version --contracts` is gone: `legion version` prints the release and the commit, and `scripts/daemon-contract.sh` prints the API number of a checkout.
+  `legion probe-image` takes `--role-files` in place of `--plugin-root`, `--envoy-plugin-root` and `--claude-root`.
+  An update round still replaces a pod that a daemon below API number 481 made.
+time: 2027-01-02T10:05:56Z
+custom:
+  Issue: INFRA-8609

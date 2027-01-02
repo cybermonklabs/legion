@@ -54,7 +54,7 @@ a mint that fails is said in the transcript and tried again 30 s later.
 The driver's counting proxy reads the key file at each model request of part two and adds the key to the request it forwards, so a request made late carries the token minted last.
 Each pane holds only a placeholder, so a session that prints its environment shows no key.
 No key and no token is printed.
-Part one's broker is the run's own, as for [`child-adoption.sh`](./child-adoption.md#child-adoptionsh).
+Part one's broker is the run's own: a NATS server with JetStream on a loopback port.
 A measured run of part one in a Legion worker pod took 146 s, 74 s of it the driver and most of the rest building the driver and Dispatch.
 A measured run of both parts took 2774 s.
 Part two's eighteen runs took 103 s to 178 s each, 2645 s in all, and made 248 model calls.

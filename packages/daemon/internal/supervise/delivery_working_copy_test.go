@@ -76,35 +76,3 @@ func TestATaskDeliveryAsksTheRuntimeForNothingButThePrompt(t *testing.T) {
 		})
 	}
 }
-
-func TestReregisterReleasingAPluginRoundRecordsABusyAgentWorking(t *testing.T) {
-	h := newHarness(t)
-	h.restart()
-	h.reach(StateReady)
-
-	round := PluginRoundPrefix + "24"
-	h.openUpdate(round, "plugin drift")
-	h.signalUpdate("c0ffee")
-	h.must(RequestDeliver{Claim: testToken, Task: "implement the plan", Phase: phase.Implementing, Generation: 5})
-	h.wantPrompts(0)
-
-	h.conn.SetStreaming(true)
-	h.conn.FailPrompt(busyRefusal())
-	h.must(RequestRegister{
-		Claim: testToken, Generation: h.generation(), Session: session, SessionFile: sessionFile,
-		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract,
-	})
-
-	h.wantState(StateWorking)
-	if p := h.pending(); !p.ConfirmedAt.IsZero() {
-		t.Fatalf("pending %+v, want the task unconfirmed: the agent answered it busy", p)
-	}
-
-	h.conn.FailPrompt(nil)
-	h.conn.SetStreaming(false)
-	h.mustQuiet(StreamTurnEnd{Claim: testToken})
-	prompts := h.prompts()
-	if len(prompts) == 0 || prompts[len(prompts)-1].Message != "implement the plan" {
-		t.Fatalf("sent %+v, want the phase task once the agent's turn ended", prompts)
-	}
-}

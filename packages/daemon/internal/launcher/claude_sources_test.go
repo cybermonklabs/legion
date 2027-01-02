@@ -219,7 +219,7 @@ func TestClaudeKeeperAcquisitionWaitsForSourcesWithoutSavingTranscriptBytes(t *t
 	if _, err := tx.Exec(ctx, "SELECT FROM public.omp_session_files WHERE path = $1 FOR UPDATE", c.sources); err != nil {
 		t.Fatal(err)
 	}
-	k, err := newClaudeKeeper(c.env, c.transcript, "", c.log)
+	k, err := newKeeper(claudeProgram, c.env, "", c.log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -425,7 +425,7 @@ func TestClaudeKeeperSourceRestoreRefusesANonregularFile(t *testing.T) {
 	if err := syscall.Mkfifo(c.sources, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	k, err := newClaudeKeeper(c.env, c.transcript, "", c.log)
+	k, err := newKeeper(claudeProgram, c.env, "", c.log)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -448,7 +448,7 @@ func TestClaudeKeeperRestoreRetainsSourceGrowthAfterItsLocalSnapshot(t *testing.
 				write(t, c.sources, first, time.Now())
 				write(t, c.transcript, "{\"n\":1}\n", time.Now())
 				c.save()
-				k, err := newClaudeKeeper(c.env, c.transcript, "", c.log)
+				k, err := newKeeper(claudeProgram, c.env, "", c.log)
 				if err != nil {
 					t.Fatal(err)
 				}

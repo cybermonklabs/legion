@@ -221,7 +221,6 @@
                 "generation": 2
               }
             },
-            "pluginContract": 193,
             "updateState": "none",
             "lastTurnStart": "2126-09-22T09:14:00Z",
             "wake": {
@@ -252,7 +251,6 @@
                 "generation": 2
               }
             },
-            "pluginContract": 193,
             "updateState": "none",
             "lastTurnStart": "2126-09-22T09:14:00Z",
             "wake": {
@@ -343,7 +341,6 @@
             "generation": 4
           }
         },
-        "pluginContract": 193,
         "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
         "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
         "updateState": "asked",
@@ -400,7 +397,6 @@
               ]
             },
             "servingGeneration": 3,
-            "pluginContract": 193,
             "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
             "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
             "updateState": "asked",
@@ -431,7 +427,6 @@
             "session": "ses_planner_208",
             "state": "queued",
             "inTurn": false,
-            "pluginContract": 193,
             "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
             "updateHead": "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
             "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
@@ -467,7 +462,6 @@
                 "generation": 4
               }
             },
-            "pluginContract": 193,
             "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
             "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
             "updateState": "asked",
@@ -524,7 +518,6 @@
               ]
             },
             "servingGeneration": 3,
-            "pluginContract": 193,
             "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
             "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
             "updateState": "asked",
@@ -551,7 +544,6 @@
             "session": "ses_planner_208",
             "state": "queued",
             "inTurn": false,
-            "pluginContract": 193,
             "updateRound": "pod:7f0c2f9a-6a4b-4f2e-9a1c-2f0d5a3b7e11",
             "updateHead": "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
             "updateReasons": "the pod template changed: image ghcr.io/cybermonklabs/legion-worker moved",
@@ -696,7 +688,6 @@
             "session": "ses_implementer_210",
             "state": "failed to start",
             "inTurn": false,
-            "pluginContract": 0,
             "updateState": "none",
             "failure": {
               "cause": "died",
@@ -722,7 +713,6 @@
             "session": "ses_implementer_210",
             "state": "failed to start",
             "inTurn": false,
-            "pluginContract": 0,
             "updateState": "none",
             "failure": {
               "cause": "died",
@@ -814,7 +804,6 @@
             "session": "ses_implementer_211",
             "state": "queued",
             "inTurn": false,
-            "pluginContract": 0,
             "updateState": "none",
             "pendingTask": {
               "phase": "implementing",
@@ -833,7 +822,6 @@
             "session": "ses_implementer_211",
             "state": "queued",
             "inTurn": false,
-            "pluginContract": 0,
             "updateState": "none",
             "pendingTask": {
               "phase": "implementing",
@@ -925,7 +913,6 @@
             "session": "ses_tester_212",
             "state": "queued",
             "inTurn": false,
-            "pluginContract": 0,
             "updateState": "none"
           },
           "pass": 0
@@ -938,7 +925,6 @@
             "session": "ses_tester_212",
             "state": "queued",
             "inTurn": false,
-            "pluginContract": 0,
             "updateState": "none"
           }
         }
@@ -1113,7 +1099,6 @@
         "session": "ses_architect_218",
         "state": "queued",
         "inTurn": false,
-        "pluginContract": 0,
         "updateState": "none"
       },
       "priority": null,
@@ -1135,7 +1120,6 @@
                 "generation": 1
               }
             },
-            "pluginContract": 193,
             "updateState": "none"
           },
           "handoffCommit": "6c2f8a0d4b7e13952a8c0f6d3b5e9172c4a8d063",
@@ -1158,7 +1142,6 @@
                 "generation": 1
               }
             },
-            "pluginContract": 193,
             "updateState": "none"
           },
           "pass": 1
@@ -1171,7 +1154,6 @@
             "session": "ses_architect_218",
             "state": "queued",
             "inTurn": false,
-            "pluginContract": 0,
             "updateState": "none"
           }
         },
@@ -1193,7 +1175,6 @@
                 "generation": 1
               }
             },
-            "pluginContract": 193,
             "updateState": "none"
           }
         },
@@ -1215,7 +1196,6 @@
                 "generation": 1
               }
             },
-            "pluginContract": 193,
             "updateState": "none"
           }
         }
@@ -1284,7 +1264,6 @@
         "session": "ses_architect_219",
         "state": "queued",
         "inTurn": false,
-        "pluginContract": 0,
         "updateState": "none"
       },
       "priority": null,
@@ -1306,7 +1285,6 @@
                 "generation": 3
               }
             },
-            "pluginContract": 193,
             "updateState": "none",
             "registrationDeadline": "2126-09-22T09:21:02Z",
             "launchFailures": 1,
@@ -1335,7 +1313,6 @@
                 "generation": 3
               }
             },
-            "pluginContract": 193,
             "updateState": "none"
           },
           "pass": 2
@@ -1348,7 +1325,6 @@
             "session": "ses_architect_219",
             "state": "queued",
             "inTurn": false,
-            "pluginContract": 0,
             "updateState": "none"
           }
         },
@@ -1370,7 +1346,6 @@
                 "generation": 3
               }
             },
-            "pluginContract": 193,
             "updateState": "none",
             "registrationDeadline": "2126-09-22T09:21:02Z",
             "launchFailures": 1,
@@ -1395,7 +1370,6 @@
                 "generation": 3
               }
             },
-            "pluginContract": 193,
             "updateState": "none"
           }
         }
@@ -1470,7 +1444,6 @@
         "session": "ses_architect_220",
         "state": "failed to start",
         "inTurn": false,
-        "pluginContract": 0,
         "updateState": "none",
         "failure": {
           "cause": "died",
@@ -1503,7 +1476,6 @@
                 "generation": 1
               }
             },
-            "pluginContract": 193,
             "updateState": "none",
             "pendingTask": {
               "phase": "implementing",
@@ -1520,7 +1492,6 @@
             "session": "ses_architect_220",
             "state": "failed to start",
             "inTurn": false,
-            "pluginContract": 0,
             "updateState": "none",
             "failure": {
               "cause": "died",
@@ -1553,7 +1524,6 @@
                 "generation": 1
               }
             },
-            "pluginContract": 193,
             "updateState": "none",
             "pendingTask": {
               "phase": "implementing",
@@ -1714,7 +1684,6 @@
             "session": "ses_checker_241",
             "state": "failed to start",
             "inTurn": false,
-            "pluginContract": 0,
             "updateState": "none",
             "failure": {
               "cause": "died",
@@ -1738,7 +1707,6 @@
             "session": "ses_checker_241",
             "state": "failed to start",
             "inTurn": false,
-            "pluginContract": 0,
             "updateState": "none",
             "failure": {
               "cause": "died",
@@ -1820,7 +1788,6 @@
       "dueAt": "2126-09-22T09:18:11Z"
     }
   ],
-  "claimsToRefresh": 1,
   "paused": {
     "id": 1,
     "since": "2126-09-22T09:18:00Z",
@@ -2102,16 +2069,11 @@
           }
         },
         "session_store": "postgres",
-        "capture_session_evidence": true,
         "agent_secrets": {
           "url": "https://agent-secrets.internal.example",
           "audience": "fixture-broker-audience",
           "token_expiry_seconds": 1800,
           "exchange_audience": "fixture-exchange-audience"
-        },
-        "plugins": {
-          "pi_legion": "10.4.0",
-          "pi_envoy": "https://[a URL with credentials]/pi-envoy-10.4.0.tgz"
         },
         "setup": [
           "/bin/sh",
@@ -2316,7 +2278,6 @@
       "unavailable": "read the consumer's info: context deadline exceeded"
     }
   ],
-  "lowestPluginContract": 193,
   "intakeGiveUps": {
     "consumers": [
       {

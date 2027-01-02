@@ -66,36 +66,6 @@ test("with Dispatch configured, puts the plugin's dispatch-first skill into the 
   }
 })
 
-test("a daemon role under profile omitted gets the dispatch-first skill", async () => {
-  const home = await mkdtemp(join(tmpdir(), "claude-envoy-profile-"))
-  try {
-    const result = await runHook({
-      HOME: home,
-      CLAUDE_PLUGIN_ROOT: pluginRoot,
-      ...withDispatch,
-      LEGION_ROLE: "tester",
-      LEGION_BOOT_TOKEN_FILE: "/launch/boot-token",
-    })
-    expect(result.exitCode).toBe(0)
-    expect(
-      JSON.parse(result.stdout).hookSpecificOutput.additionalContext.startsWith(
-        DISPATCH_FIRST_MARKER,
-      ),
-    ).toBe(true)
-    const ordinary = await runHook({
-      HOME: home,
-      CLAUDE_PLUGIN_ROOT: pluginRoot,
-      ...withDispatch,
-    })
-    expect(ordinary.exitCode).toBe(0)
-    expect(JSON.parse(ordinary.stdout).hookSpecificOutput.additionalContext).toEqual(
-      expect.any(String),
-    )
-  } finally {
-    await rm(home, { recursive: true, force: true })
-  }
-})
-
 test("a subagent gets the skill under its own SubagentStart event", async () => {
   const home = await mkdtemp(join(tmpdir(), "claude-envoy-dispatch-first-subagent-"))
   try {

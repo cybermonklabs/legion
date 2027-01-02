@@ -388,20 +388,6 @@ func (r *busRig) recorded(key string) record.Issue {
 	return *issue
 }
 
-func (r *busRig) rootAsk(key, ask string) record.RootAsk {
-	r.t.Helper()
-	var row *record.RootAsk
-	r.seed("a read of the ask "+ask+" of "+key, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		row, err = r.records.RootAsk(ctx, tx, key, ask)
-		return err
-	})
-	if row == nil {
-		r.t.Fatalf("the store holds no mirror row of %s's ask %s", key, ask)
-	}
-	return *row
-}
-
 func (r *busRig) handoverPending(key string) bool {
 	r.t.Helper()
 	var pending bool

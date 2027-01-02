@@ -3,7 +3,6 @@ package rolestart
 import (
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -11,85 +10,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
-func pluginsRoot(stateHome string) string {
-	return stateHome + "/legion-plugins"
-}
-
-// PluginGenDir is the directory that the start script of the generation installs the role's
-// plugins into.
-func PluginGenDir(stateHome string, generation uint64) string {
-	return pluginsRoot(stateHome) + "/" + shimwire.GenerationDir(generation)
-}
-
-func bunSpec(pkg, source string) string {
-	if strings.HasPrefix(source, "/") || hasSchemeFold(source, "http://") || hasSchemeFold(source, "https://") {
-		return source
-	}
-	return pkg + "@" + source
-}
-
-func hasSchemeFold(source, scheme string) bool {
-	return len(source) >= len(scheme) && strings.EqualFold(source[:len(scheme)], scheme)
-}
-
-const pluginCheckScript = `
-const fs = require('fs');
-const path = process.argv[1];
-const want = Number(process.argv[2]);
-let pkg;
-try {
-  pkg = JSON.parse(fs.readFileSync(path, 'utf8'));
-} catch (e) {
-  console.error('legion plugins: reading ' + path + ': ' + e.message);
-  process.exit(1);
-}
-const got = pkg.legion && pkg.legion.daemonApiVersion;
-if (typeof got !== 'number') {
-  console.error('legion plugins: ' + path + ' names no legion.daemonApiVersion');
-  process.exit(1);
-}
-if (got !== want) {
-  console.error('legion plugins: @sjawhar/pi-legion@' + pkg.version + ' declares daemon API contract ' + got + '; this daemon requires ' + want);
-  process.exit(1);
-}
-`
-
 const startName = "legion-start"
 
 // InstallLockWait is how many seconds an install in the start script waits for the shared cache's
 // lock: a third of the registration deadline, and at least one.
 func InstallLockWait(boot time.Duration, intervals int) int {
 	return max(int(runtime.RegistrationDeadline(boot, intervals, 0)/3/time.Second), 1)
-}
-
-func installBlock(stateHome string, generation uint64, plugins *runtime.PluginInstall, lockWait int) string {
-	root, genDir := pluginsRoot(stateHome), PluginGenDir(stateHome, generation)
-	legionSpec := bunSpec(runtime.PiLegionPackage, plugins.PiLegion)
-	envoySpec := bunSpec(runtime.PiEnvoyPackage, plugins.PiEnvoy)
-	failMsg := fmt.Sprintf("legion plugins: installing %s and %s failed", legionSpec, envoySpec)
-	return fmt.Sprintf(`(
-  rm -rf -- %s/g*
-  mkdir -p -- %s && cd -- %s
-  cache="$BUN_INSTALL_CACHE_DIR"
-  legion_install() {
-    [ -d "$cache" ] || rm -f -- "$cache"
-    mkdir -p -- "$cache"
-    /usr/bin/flock -w %d -- "$cache" /usr/local/bin/bun add --backend=copyfile --exact %s %s
-  }
-  legion_install || legion_install \
-    || { echo %s; exit 1; }
-  node -e %s %s/node_modules/@sjawhar/pi-legion/package.json %d
-) 1>&2
-`,
-		shellprefix.Literal(root),
-		shellprefix.Literal(genDir), shellprefix.Literal(genDir),
-		lockWait,
-		shellprefix.Literal(legionSpec), shellprefix.Literal(envoySpec),
-		shellprefix.Literal(failMsg),
-		shellprefix.Literal(pluginCheckScript),
-		shellprefix.Literal(genDir),
-		plugins.Contract,
-	)
 }
 
 const setupBlock = `n=$1
@@ -199,15 +125,12 @@ func runtimeDirLines(dir string) string {
 		"chmod 00700 -- " + shellprefix.Literal(dir) + "\n"
 }
 
-func startScript(stateHome string, generation uint64, plugins *runtime.PluginInstall, claudeDir string, lockWait int) string {
+func startScript(stateHome string, generation uint64, claudeDir string, lockWait int) string {
 	script := "set -eu\n"
 	if claudeDir != "" {
 		script += "mkdir -p -- " + shellprefix.Literal(claudeDir) + "\n"
 		script += runtimeDirLines(ClaudeRuntimeDir)
 		script += claudeCodeBlock(stateHome, generation, lockWait)
-	}
-	if plugins != nil {
-		script += installBlock(stateHome, generation, plugins, lockWait)
 	}
 	return script + setupBlock + "exec \"$@\"\n"
 }
@@ -215,10 +138,10 @@ func startScript(stateHome string, generation uint64, plugins *runtime.PluginIns
 // StartArgv is the argv that starts the role's agent: the agent's own argv when there is nothing to
 // install and no setup to run, else the start script with the setup's word count, the setup and the
 // agent's argv as its arguments.
-func StartArgv(stateHome string, generation uint64, plugins *runtime.PluginInstall, claudeDir string, setup, agent []string, lockWait int) []string {
-	if plugins == nil && claudeDir == "" && len(setup) == 0 {
+func StartArgv(stateHome string, generation uint64, claudeDir string, setup, agent []string, lockWait int) []string {
+	if claudeDir == "" && len(setup) == 0 {
 		return agent
 	}
-	argv := []string{"/bin/sh", "-c", startScript(stateHome, generation, plugins, claudeDir, lockWait), startName, strconv.Itoa(len(setup))}
+	argv := []string{"/bin/sh", "-c", startScript(stateHome, generation, claudeDir, lockWait), startName, strconv.Itoa(len(setup))}
 	return append(append(argv, setup...), agent...)
 }

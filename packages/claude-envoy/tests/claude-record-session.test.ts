@@ -50,7 +50,6 @@ import { isolatePaneEnvironment } from "./pane-environment"
 import {
   type ClaudeProcess,
   claudeProcess,
-  HOSTS,
   Machine,
   MESSAGE,
   personMail,
@@ -163,9 +162,8 @@ test("a store that stays closed is reported once for each reason, not at each re
       sessionOptions(new SessionIdentity(FIRST, "/tmp"), scratch(), {
         heartbeatMs: 25,
         hostRecords: {
-          configDir: scratch(),
-          requiresKeeper: false,
-          ready: async () => {
+          file: () => join(scratch(), "records.jsonl"),
+          open: async () => {
             tries += 1
             throw new Error(reason)
           },
@@ -525,7 +523,7 @@ test.each(["capability", "save", "acknowledgeTakeover"] as const)(
   "a start whose %s finds another process in charge of the session registers nothing and claims no role",
   async (operation) => {
     const pod = await launcherPod()
-    let openings = 0
+    let refusals = 0
     const keeper: ClaudeKeeper = {
       ...pod.keeper,
       async capability() {
@@ -533,7 +531,10 @@ test.each(["capability", "save", "acknowledgeTakeover"] as const)(
         const unfencedWrite = { id: "rollback", previousByteLen: 0, currentByteLen: 1 }
         return ready.kind === "ready" ? { ...ready, unfencedWrite } : ready
       },
-      [operation]: async () => REPLACED,
+      [operation]: async () => {
+        refusals += 1
+        return REPLACED
+      },
     }
     const stateDirectory = scratch()
     await writePersistedRole(roleStateFile(stateDirectory, FIRST), {
@@ -558,9 +559,6 @@ test.each(["capability", "save", "acknowledgeTakeover"] as const)(
             configDir: pod.configDir,
             requiresKeeper: true,
             keeper,
-            ready: async () => {
-              openings += 1
-            },
           },
         }),
       ),
@@ -570,13 +568,13 @@ test.each(["capability", "save", "acknowledgeTakeover"] as const)(
       expect({
         relays: nats.subscribes,
         writes: writes(),
-        openings,
+        refusals,
         shown: contents(pod.shown),
         log: log.lines,
       }).toEqual({
         relays: 0,
         writes: [],
-        openings: 1,
+        refusals: 1,
         shown: [],
         log: [expect.stringContaining(REPLACED.reason)],
       })
@@ -1036,8 +1034,6 @@ test("a person's message that comes before the terminal's mod connects waits for
       },
       hostRecords: { configDir, requiresKeeper: false },
       claudeStop: {
-        inboxSocket: undefined,
-        stopSocket: undefined,
         tmux: {
           pane: { verify: never, key: never },
           mod: {
@@ -1313,7 +1309,7 @@ test("a refused registration retries silently and recovers without an outage row
   const raw = personMail()
   const machine = await new Machine().create()
   machine.dispatch.stores(raw)
-  const process = await claudeProcess("a terminal", machine, { heartbeatMs: 10 })
+  const process = await claudeProcess(machine, { heartbeatMs: 10 })
   await process.endTurn()
   process.refuseRegistrations(true)
   await until("at least one registration to be refused", () => process.registrationRefusals > 0)
@@ -1325,7 +1321,7 @@ test("a refused registration retries silently and recovers without an outage row
   expect(await process.settled(process.relay(raw))).toBe("done")
 
   await process.kill()
-  const back = await claudeProcess("a terminal", machine)
+  const back = await claudeProcess(machine)
   expect(await back.settled(back.relay(raw))).toBe("done")
   expect(await machine.shown()).toBe(1)
   expect(await machine.shown("Envoy inbound")).toBe(0)
@@ -1342,58 +1338,50 @@ interface Effects {
 }
 const SHOWN_ONCE: Effects = { rows: 1, ran: 0, told: [] }
 const command = (): string => personMail({ body: "/version" })
-test.each(HOSTS)(
-  "on %s, a direct post corrected after the agent had it shows as a card",
-  async (host) => {
-    const machine = await new Machine().create()
-    const process = await claudeProcess(host, machine)
-    const raw = personMail({ post: true })
-    machine.dispatch.stores(raw)
-    expect(await process.settled(process.relay(raw))).toBe("done")
-    expect(await machine.texts()).toEqual([WORDS])
+test("on a terminal, a direct post corrected after the agent had it shows as a card", async () => {
+  const machine = await new Machine().create()
+  const process = await claudeProcess(machine)
+  const raw = personMail({ post: true })
+  machine.dispatch.stores(raw)
+  expect(await process.settled(process.relay(raw))).toBe("done")
+  expect(await machine.texts()).toEqual([WORDS])
 
-    const body = "Look at the tests."
-    const corrected = personMail({ post: true, body, editedAt: "2026-09-30T00:01:00Z" })
-    machine.dispatch.stores(corrected)
-    expect(await process.settled(process.relay(corrected, 2))).toBe("done")
-    expect(await machine.texts()).toEqual([WORDS, expect.stringContaining(body)])
-    expect(await machine.texts()).not.toContain(body)
-  },
-)
+  const body = "Look at the tests."
+  const corrected = personMail({ post: true, body, editedAt: "2026-09-30T00:01:00Z" })
+  machine.dispatch.stores(corrected)
+  expect(await process.settled(process.relay(corrected, 2))).toBe("done")
+  expect(await machine.texts()).toEqual([WORDS, expect.stringContaining(body)])
+  expect(await machine.texts()).not.toContain(body)
+})
 
-test.each(HOSTS)(
-  "on %s, a message that showed as a card shows as a card again when its person sends it in the other mode",
-  async (host) => {
-    const machine = await new Machine().create()
-    const process = await claudeProcess(host, machine)
-    const raw = personMail()
-    machine.dispatch.stores(raw)
-    machine.dispatch.refusesTakes = { status: 503, code: "UNAVAILABLE" }
-    expect(await process.settled(process.relay(raw))).toBe("done")
+test("on a terminal, a message that showed as a card shows as a card again when its person sends it in the other mode", async () => {
+  const machine = await new Machine().create()
+  const process = await claudeProcess(machine)
+  const raw = personMail()
+  machine.dispatch.stores(raw)
+  machine.dispatch.refusesTakes = { status: 503, code: "UNAVAILABLE" }
+  expect(await process.settled(process.relay(raw))).toBe("done")
 
-    machine.dispatch.refusesTakes = undefined
-    const again = personMail({ attempt: 2, mode: "aside" })
-    machine.dispatch.stores(again)
-    expect(await process.settled(process.relay(again, 2, { delivered: 1 }))).toBe("done")
-    expect(await machine.shown()).toBe(2)
-    expect(await machine.texts()).not.toContain(WORDS)
-  },
-)
+  machine.dispatch.refusesTakes = undefined
+  const again = personMail({ attempt: 2, mode: "aside" })
+  machine.dispatch.stores(again)
+  expect(await process.settled(process.relay(again, 2, { delivered: 1 }))).toBe("done")
+  expect(await machine.shown()).toBe(2)
+  expect(await machine.texts()).not.toContain(WORDS)
+})
 
 test.each([
-  ["a terminal", 45_000, "as the person's own words", true],
-  ["a terminal", 150_000, "as a card", false],
-  ["the bridge of a pod", 45_000, "as a card", false],
-  ["the bridge of a pod", 150_000, "as a card", false],
+  [45_000, "as the person's own words", true],
+  [150_000, "as a card", false],
 ] as const)(
-  "on %s, words that an earlier process took %d ms ago and never showed come %s",
-  async (host, takenMsAgo, _, isOwn) => {
+  "on a terminal, words that an earlier process took %d ms ago and never showed come %s",
+  async (takenMsAgo, _, isOwn) => {
     const machine = await new Machine().create()
     machine.takenMsAgo = takenMsAgo
     const raw = personMail()
     machine.dispatch.storesAccepted(raw)
     await machine.begun(raw)
-    const process = await claudeProcess(host, machine)
+    const process = await claudeProcess(machine)
     expect(await process.settled(process.relay(raw))).toBe("done")
     const texts = await machine.texts()
     expect(texts).toEqual([isOwn ? WORDS : expect.stringContaining(WORDS)])
@@ -1401,59 +1389,47 @@ test.each([
   },
 )
 
-test.each([
-  ["a terminal", "a person's message", () => personMail()],
-  ["the bridge of a pod", "a person's message", () => personMail()],
-  ["the bridge of a pod", "a session's message", () => peerMail("evt-lost", WORDS).raw],
-] as const)(
-  "on %s, %s that a killed process handed over and lost shows once more, and says that it may be a repeat",
-  async (host, _, mail) => {
-    const raw = mail()
-    const machine = await new Machine().create()
-    machine.dispatch.stores(raw)
-    const killed = await claudeProcess(host, machine)
-    killed.harness("took it and lost its row")
-    killed.relay(raw)
-    await until("Claude Code to hold the message", killed.holds)
-    await killed.kill()
-    expect(await machine.texts()).toEqual([])
+test("on a terminal, a person's message that a killed process handed over and lost shows once more, and says that it may be a repeat", async () => {
+  const raw = personMail()
+  const machine = await new Machine().create()
+  machine.dispatch.stores(raw)
+  const killed = await claudeProcess(machine)
+  killed.harness("took it and lost its row")
+  killed.relay(raw)
+  await until("Claude Code to hold the message", killed.holds)
+  await killed.kill()
+  expect(await machine.texts()).toEqual([])
 
-    for (const _ of ["the next process", "the one after it"]) {
-      const next = await claudeProcess(host, machine)
-      expect(await next.settled(next.relay(raw))).toBe("done")
-      await next.kill()
-    }
-    const [text, ...others] = await machine.texts()
-    expect(text).toContain(WORDS)
-    expect(text?.endsWith(`\n${MAY_BE_A_REPEAT}`)).toBe(true)
-    expect(others).toEqual([])
-    expect(machine.dispatch.replies).toEqual([])
-  },
-)
+  for (const _ of ["the next process", "the one after it"]) {
+    const next = await claudeProcess(machine)
+    expect(await next.settled(next.relay(raw))).toBe("done")
+    await next.kill()
+  }
+  const [text, ...others] = await machine.texts()
+  expect(text).toContain(WORDS)
+  expect(text?.endsWith(`\n${MAY_BE_A_REPEAT}`)).toBe(true)
+  expect(others).toEqual([])
+  expect(machine.dispatch.replies).toEqual([])
+})
 
-const ANSWERED: readonly [(typeof HOSTS)[number], string, () => string, Effects][] = [
-  ...HOSTS.flatMap((host): typeof ANSWERED => [
-    [host, "a session's message", () => peerMail("evt-answered", WORDS).raw, SHOWN_ONCE],
-    [host, "a person's message", () => personMail(), SHOWN_ONCE],
-    [host, "a direct post", () => personMail({ post: true }), SHOWN_ONCE],
-  ]),
-  ["a terminal", "a command", command, { rows: 0, ran: 1, told: ["ran"] }],
-  ["the bridge of a pod", "a refused command", command, { rows: 0, ran: 0, told: ["refused"] }],
+const ANSWERED: readonly [string, () => string, Effects][] = [
+  ["a session's message", () => peerMail("evt-answered", WORDS).raw, SHOWN_ONCE],
+  ["a person's message", () => personMail(), SHOWN_ONCE],
+  ["a direct post", () => personMail({ post: true }), SHOWN_ONCE],
+  ["a command", command, { rows: 0, ran: 1, told: ["ran"] }],
 ]
 test.each([
-  ["a terminal", 30_000, { ran: ["version"], told: ["ran"] }],
-  ["a terminal", 61_000, { ran: [], told: ["not_sent"] }],
-  ["the bridge of a pod", 30_000, { ran: [], told: ["refused"] }],
-  ["the bridge of a pod", 61_000, { ran: [], told: ["not_sent"] }],
+  [30_000, { ran: ["version"], told: ["ran"] }],
+  [61_000, { ran: [], told: ["not_sent"] }],
 ] as const)(
-  "on %s, a command that an earlier process took %d ms ago and never started is answered once by the next one",
-  async (host, takenMsAgo, expected) => {
+  "on a terminal, a command that an earlier process took %d ms ago and never started is answered once by the next one",
+  async (takenMsAgo, expected) => {
     const machine = await new Machine().create()
     machine.takenMsAgo = takenMsAgo
     const raw = command()
     machine.dispatch.storesAccepted(raw)
     await machine.begun(raw, "queued")
-    const process = await claudeProcess(host, machine)
+    const process = await claudeProcess(machine)
     const effects = () => ({
       ran: [...process.ran],
       told: machine.dispatch.replies.map(({ body }) => body["command_outcome"]),
@@ -1466,10 +1442,10 @@ test.each([
 )
 
 test.each(ANSWERED)(
-  "on %s, %s that was answered does nothing when it comes again, also after a restart",
-  async (host, _, mail, once) => {
+  "on a terminal, %s that was answered does nothing when it comes again, also after a restart",
+  async (_, mail, once) => {
     const machine = await new Machine().create()
-    const process = await claudeProcess(host, machine)
+    const process = await claudeProcess(machine)
     const raw = mail()
     machine.dispatch.stores(raw)
     const storedAt = new Date().toISOString()
@@ -1485,7 +1461,7 @@ test.each(ANSWERED)(
     expect(await effects(process)).toEqual(once)
 
     await process.kill()
-    const back = await claudeProcess(host, machine)
+    const back = await claudeProcess(machine)
     expect(await back.settled(back.relay(raw, 1, { delivered: 3, storedAt }))).toBe("done")
     expect(await effects(process, back)).toEqual(once)
     expect([...process.prompts, ...back.prompts]).toEqual([])
@@ -1499,7 +1475,7 @@ test.each([
   "a command that a kill cut off runs once through a return to the release without records and forward again, and $mark that release shows $cards cards",
   async ({ mark, cards }) => {
     const machine = await new Machine().create()
-    const cutOff = await claudeProcess("a terminal", machine, { command: never })
+    const cutOff = await claudeProcess(machine, { command: never })
     const raw = personMail({ body: "/version" })
     machine.dispatch.stores(raw)
     cutOff.relay(raw)
@@ -1508,13 +1484,13 @@ test.each([
     if (mark === "without its mark")
       await rm(userTurnStateFile(machine.stateDirectory, FIRST), { force: true })
 
-    const older = await claudeProcess("a terminal", machine, { keepsRecords: false })
+    const older = await claudeProcess(machine, { keepsRecords: false })
     expect(await older.settled(older.relay(raw))).toBe("done")
     expect(await machine.shown("/version")).toBe(cards)
     expect(machine.dispatch.replies).toEqual([])
     await older.kill()
 
-    const forward = await claudeProcess("a terminal", machine)
+    const forward = await claudeProcess(machine)
     expect(await forward.settled(forward.relay(raw))).toBe("done")
     expect([...cutOff.ran, ...older.ran, ...forward.ran]).toHaveLength(1)
     expect(await machine.shown("/version")).toBe(cards)
@@ -1528,7 +1504,7 @@ test("a refused registration while a person's message still waits to be saved pr
   const raw = personMail()
   const machine = await new Machine().create()
   machine.dispatch.stores(raw)
-  const process = await claudeProcess("a terminal", machine, { heartbeatMs: 10 })
+  const process = await claudeProcess(machine, { heartbeatMs: 10 })
   process.harness("has not written it")
   const reply = process.relay(raw)
   await until("Claude Code to hold the message", process.holds)

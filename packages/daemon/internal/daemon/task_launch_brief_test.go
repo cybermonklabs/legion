@@ -223,7 +223,7 @@ func TestTaskLaunchBriefOfAMergingAttesterBindsItsOwnPullForTheNextReview(t *tes
 	brief, err := renderTaskLaunchBrief(view, attempt, store.SavedTaskLaunch{
 		TaskLaunch:      claim.TaskLaunch{Issue: issue, Task: attempt.TaskKey, Attempt: joinRun, Launch: 1},
 		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: team, BindingID: joinBinding.BindingID},
-	}, confirmed, taskTextOptions{TaskByCommand: true})
+	}, confirmed, taskTextOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

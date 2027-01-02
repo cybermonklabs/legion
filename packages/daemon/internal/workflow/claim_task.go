@@ -73,9 +73,6 @@ func (e *Engine) architectOwedEntry(ctx context.Context, tx pgx.Tx, key string, 
 		return false, err
 	}
 	if !lifted {
-		if c := run.Claim; c != nil && c.Pending != nil && c.Pending.StillWorked(root.GenerationOf("start", claim.RoleArchitect), root.Phase, c.State) {
-			return false, nil
-		}
 		if _, pending := ArchitectStartPending(*root, entry.Entry, run); pending {
 			return false, nil
 		}
@@ -144,7 +141,6 @@ func (e *Engine) OwnersStepTask(ctx context.Context, tx pgx.Tx, key string, toke
 
 type ownerOwing struct {
 	issue record.Issue
-	claim record.RoleClaim
 	step  owedStep
 }
 
@@ -169,5 +165,5 @@ func (e *Engine) ownersOwedStep(ctx context.Context, tx pgx.Tx, key string, toke
 	if err != nil || !ok {
 		return nil, err
 	}
-	return &ownerOwing{issue: *issue, claim: *c, step: owed}, nil
+	return &ownerOwing{issue: *issue, step: owed}, nil
 }

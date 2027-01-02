@@ -10,9 +10,9 @@ const (
 	WorkSettled
 )
 
-func ReadSessionWork(reportedAt, lastTurn time.Time, background bool) SessionWork {
+func ReadSessionWork(reportedAt time.Time, background bool) SessionWork {
 	switch {
-	case reportedAt.IsZero() || reportedAt.Before(lastTurn):
+	case reportedAt.IsZero():
 		return WorkUnreported
 	case background:
 		return WorkRunning

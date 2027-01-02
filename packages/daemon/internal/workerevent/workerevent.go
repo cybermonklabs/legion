@@ -22,11 +22,6 @@ const (
 )
 
 const (
-	Timeout = "timeout"
-	Closed  = "closed"
-)
-
-const (
 	StartFresh  = "fresh"
 	StartResume = "resume"
 )

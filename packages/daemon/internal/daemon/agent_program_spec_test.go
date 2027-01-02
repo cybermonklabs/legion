@@ -12,13 +12,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing.T) {
+func TestTheBackendOfARolePutsItsProgramInTheSpecOfItsWorker(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	commandComposer, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,38 +22,30 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing
 		name    string
 		role    claim.Role
 		backend runtime.Backend
-		named   bool
 		want    string
 	}{
-		{name: "the implementer the setting names", role: claim.RoleImplementer, backend: runtime.BackendClaude, named: true,
+		{name: "the implementer", role: claim.RoleImplementer, backend: runtime.BackendClaude,
 			want: shimwire.AgentProgramClaudeCode},
-		{name: "the planner the setting names", role: claim.RolePlanner, backend: runtime.BackendClaude, named: true,
+		{name: "the planner", role: claim.RolePlanner, backend: runtime.BackendClaude,
 			want: shimwire.AgentProgramClaudeCode},
-		{name: "the tester the setting names", role: claim.RoleTester, backend: runtime.BackendClaude, named: true,
+		{name: "the tester", role: claim.RoleTester, backend: runtime.BackendClaude,
 			want: shimwire.AgentProgramClaudeCode},
-		{name: "the reviewer the setting names", role: claim.RoleReviewer, backend: runtime.BackendClaude, named: true,
+		{name: "the reviewer", role: claim.RoleReviewer, backend: runtime.BackendClaude,
 			want: shimwire.AgentProgramClaudeCode},
-		{name: "the merger the setting names", role: claim.RoleMerger, backend: runtime.BackendClaude, named: true,
+		{name: "the merger", role: claim.RoleMerger, backend: runtime.BackendClaude,
 			want: shimwire.AgentProgramClaudeCode},
-		{name: "the implementer the setting names, on Oh My Pi", role: claim.RoleImplementer, backend: runtime.BackendOmp, named: true,
+		{name: "the implementer, on Oh My Pi", role: claim.RoleImplementer, backend: runtime.BackendOmp,
 			want: shimwire.AgentProgramOhMyPi},
-		{name: "control: a role the setting does not name", role: claim.RoleReviewer, backend: runtime.BackendClaude},
-		{name: "control: the setting is empty", role: claim.RoleImplementer, backend: runtime.BackendClaude},
-		{name: "control: the setting is empty, on Oh My Pi", role: claim.RoleImplementer, backend: runtime.BackendOmp},
-		{name: "the implementer the setting names, on Codex", role: claim.RoleImplementer, backend: runtime.BackendCodex, named: true,
+		{name: "the implementer, on Codex", role: claim.RoleImplementer, backend: runtime.BackendCodex,
 			want: shimwire.AgentProgramCodex},
-		{name: "the reviewer the setting names, on Codex", role: claim.RoleReviewer, backend: runtime.BackendCodex, named: true,
+		{name: "the reviewer, on Codex", role: claim.RoleReviewer, backend: runtime.BackendCodex,
 			want: shimwire.AgentProgramCodex},
-		{name: "control: the setting is empty, on Codex", role: claim.RoleImplementer, backend: runtime.BackendCodex},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
-				commandPrompts: commandComposer, modelKeyCommand: "cat /etc/model-key",
-				backendFor: func(claim.Role) runtime.Backend { return tc.backend }}
-			if tc.named {
-				s.agentRole = func(role claim.Role) bool { return role == tc.role }
-			}
+				modelKeyCommand: "cat /etc/model-key",
+				backendFor:      func(claim.Role) runtime.Backend { return tc.backend }}
 			token, err := claim.NewToken("s1", "S1-2", tc.role)
 			if err != nil {
 				t.Fatal(err)
@@ -77,38 +65,31 @@ func TestTheSettingPutsTheProgramOfTheNewWayInTheSpecOfAWorkerItNames(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			if commanded := strings.Contains(text, "run `dispatch task start` before you act"); commanded != (tc.want != "") {
-				t.Errorf("the start's role text tells it to get its task by command %t, want %t", commanded, tc.want != "")
+			if commanded := strings.Contains(text, "run `dispatch task start` before you act"); !commanded {
+				t.Error("the start's role text does not tell it to get its task by command")
 			}
-			if tc.want != "" && (strings.Contains(text, "`legion` tool") || strings.Contains(text, "mcp__legion__legion") || strings.Contains(text, "call `read_record` before you act")) {
-				t.Error("the command agent's start still carries the old task-delivery instructions")
+			if strings.Contains(text, "`legion` tool") || strings.Contains(text, "mcp__legion__legion") || strings.Contains(text, "call `read_record` before you act") {
+				t.Error("the start's role text names a tool that the agent does not have")
 			}
 		})
 	}
 }
 
-func TestTheControllerTakesTheProgramAndTheTextOfItsSetting(t *testing.T) {
+func TestTheControllerTakesTheProgramOfItsBackend(t *testing.T) {
 	t.Parallel()
-	today, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	commanded, err := prompts.NewFor(t.TempDir(), prompts.Options{Review: prompts.ReviewApprove, TaskByCommand: true})
+	composer, err := prompts.New(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
 		name    string
-		set     bool
 		backend runtime.Backend
 		want    string
 	}{
-		{"in acp_roles on Claude Code", true, runtime.BackendClaude, shimwire.AgentProgramClaudeCode},
-		{"in acp_roles on Oh My Pi", true, runtime.BackendOmp, shimwire.AgentProgramOhMyPi},
-		{"not in acp_roles", false, runtime.BackendOmp, ""},
+		{"on Claude Code", runtime.BackendClaude, shimwire.AgentProgramClaudeCode},
+		{"on Oh My Pi", runtime.BackendOmp, shimwire.AgentProgramOhMyPi},
 	} {
-		s := specs{stateDir: t.TempDir(), project: "s1", prompts: today, commandPrompts: commanded, appOwners: noAppOwners,
-			agentRole:  func(claim.Role) bool { return tc.set },
+		s := specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
 			backendFor: func(claim.Role) runtime.Backend { return tc.backend }}
 		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Role: claim.RoleController})
 		if err != nil {
@@ -121,11 +102,8 @@ func TestTheControllerTakesTheProgramAndTheTextOfItsSetting(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if names := strings.Contains(text, "`legion controller state`"); names != tc.set {
-			t.Errorf("the text of a controller %s names `legion controller state`: %t, want %t", tc.name, names, tc.set)
-		}
-		if strings.Contains(text, "`read_state`") == tc.set {
-			t.Errorf("the text of a controller %s names the plugin's read_state: %t, want %t", tc.name, tc.set, !tc.set)
+		if !strings.Contains(text, "`legion controller state`") || strings.Contains(text, "`read_state`") {
+			t.Errorf("the text of a controller %s does not name `legion controller state` alone as the way to read the state", tc.name)
 		}
 	}
 }

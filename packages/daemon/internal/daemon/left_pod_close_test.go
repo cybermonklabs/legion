@@ -8,7 +8,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -43,7 +42,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	rt := &releaseRuntime{Runtime: fake.NewRuntime()}
 	rt.ScriptIssuePod(child.Key, releasedPodUID)
 	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
-	sup.deps.Runtime, sup.deps.Store, sup.deps.PluginContract = rt, st, api.DaemonAPIVersion()
+	sup.deps.Runtime, sup.deps.Store = rt, st
 	sup.deps.Clock = &heldClock{}
 	sup.store = st
 
@@ -51,8 +50,7 @@ func newLeftPodRig(t *testing.T, parked bool) *idleRig {
 	rt.sandboxName = sandbox.SandboxName(token)
 	stored := supervise.Claim{Token: token, Project: "legion", Tree: root.Key, Issue: child.Key,
 		Role: claim.RolePlanner, Generation: 1, ServingGeneration: 1,
-		State: supervise.StateIdle, Session: "ses-planner", SessionFile: "/tmp/planner.jsonl",
-		PluginContract: api.DaemonAPIVersion()}
+		State: supervise.StateIdle, Session: "ses-planner", SessionFile: "/tmp/planner.jsonl"}
 	if parked {
 		stored.State = supervise.StateQueued
 	} else {
@@ -134,7 +132,7 @@ func resumeAsOperator(t *testing.T, rig *idleRig) {
 	for _, ev := range []supervise.Event{
 		supervise.StreamHello{Claim: rig.token, Generation: generation},
 		supervise.RequestRegister{Claim: rig.token, Generation: generation, Session: "ses-planner",
-			SessionFile: "/tmp/planner.jsonl", PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/tmp/planner.jsonl"},
 		supervise.RequestReady{Claim: rig.token, Generation: generation, Session: "ses-planner"},
 	} {
 		if err := rig.machine.Handle(ctx, ev); err != nil {

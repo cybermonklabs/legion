@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -88,16 +87,6 @@ func (s *supervision) postRequestedPodUpdate(ctx context.Context, issue string) 
 			return refusePodUpdate(api.PodUpdateNoPod,
 				"no claim of %s runs a worker in its pod %s that an update round could ask: none has a session or waits on that pod for its launch, or each one that does has failed. Nothing was opened; retry an agent that failed, or ask again once an agent of the issue has registered", issue, pod)
 		}
-	}
-	if _, err := s.plan.codexIssues.admitted(ctx, issue); err != nil {
-		var mismatch *codexAdmissionMismatch
-		if errors.As(err, &mismatch) {
-			if alreadyOpen && !split {
-				s.settleBlockedPodRound(ctx, issue, group, open, podDeparture{mismatch: mismatch})
-			}
-			return refusePodUpdate(api.PodUpdateAdmissionConflict, "%s. No update round was opened", mismatch)
-		}
-		return api.PodUpdateResponse{}, nil, err
 	}
 	if !split {
 		checkedPod, checkedRound := pod, round

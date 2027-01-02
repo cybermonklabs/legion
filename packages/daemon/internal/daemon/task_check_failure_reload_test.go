@@ -21,7 +21,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
@@ -1825,7 +1824,6 @@ func TestACIFailureUsesTheExactCommandBrief(t *testing.T) {
 			st := taskCustodyTestStore(t)
 			r := newIssueRig(t)
 			r.sup.store, r.sup.deps.Store = st, st
-			r.sup.deps.TaskByCommand = func(c supervise.Claim) bool { return supervise.TaskByCommand(c, true, true) }
 			life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatal(err)
@@ -2588,7 +2586,7 @@ func launchCIFailureBriefAs(t *testing.T, r *busRig, snapshot dispatch.WorkflowS
 	rig.conns.Register(next.Claim, conn)
 	for _, event := range []supervise.Event{
 		supervise.RequestRegister{Claim: next.Claim, Generation: c.Generation, Session: session,
-			SessionFile: "/sessions/" + session + ".jsonl", PluginContract: api.DaemonAPIVersion()},
+			SessionFile: "/sessions/" + session + ".jsonl"},
 		supervise.RequestReady{Claim: next.Claim, Generation: c.Generation, Session: session},
 	} {
 		if err := m.Handle(ctx, event); err != nil {

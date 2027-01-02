@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -34,11 +33,12 @@ func TestATurnStartSurvivesABrokenDatabaseConnection(t *testing.T) {
 	token := d.spawn(spawn)
 	launch := lastLaunch(t, rt, token)
 	admitIssue(t, cfg, spawn.Issue, claim.RoleArchitect, token)
-	sh := dialShim(t, daemonBuilt.address, launch.BootToken)
-	testwait.Eventually(t, "the hello to reach the machine", func() bool {
-		return storedClaimState(t, pool, token) == supervise.StateShimConnected
-	})
-	registerReady(t, d, launch)
+	d.answers(token, launch.Generation, "ses_"+string(token))
+	startsTurn := func() {
+		if !d.sup.Load().post(token, supervise.StreamTurnStart{Claim: token, Generation: launch.Generation}) {
+			t.Fatal("the daemon took no turn start of the claim")
+		}
+	}
 	testwait.Eventually(t, "the ready claim to reach its row", func() bool {
 		return storedClaimState(t, pool, token) == supervise.StateReady
 	})
@@ -53,7 +53,7 @@ func TestATurnStartSurvivesABrokenDatabaseConnection(t *testing.T) {
 		t.Fatalf("hold the claim's row: %v", err)
 	}
 
-	sh.send(shimwire.AgentStart{})
+	startsTurn()
 	testwait.Eventually(t, "the turn start's claim write to wait on the claim's row", func() bool {
 		return daemonBackends(t, pool, application, lockwaittest.Waiting) == 1
 	})
@@ -70,7 +70,7 @@ func TestATurnStartSurvivesABrokenDatabaseConnection(t *testing.T) {
 		t.Fatalf("the row reads %s straight after the broken write, want the ready row it left", got)
 	}
 
-	sh.send(shimwire.AgentStart{})
+	startsTurn()
 	testwait.Eventually(t, "the claim to read working in the database", func() bool {
 		return storedClaimState(t, pool, token) == supervise.StateWorking
 	})

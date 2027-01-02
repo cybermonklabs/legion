@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"strings"
 	"sync"
 	"testing"
@@ -26,13 +25,8 @@ func TestAReclaimRegistersANewIdNoOtherClaimHolds(t *testing.T) {
 		{
 			name:        "an ended claim's id, reported by another claim of the project",
 			holderIssue: "LEGION-902",
-			leave: func(h *harness, holder claim.Token, registered claim.RegisterResponse) {
-				if recorder := h.request(http.MethodPost, "/legion/v1/claims/exit", claim.ExitRequest{
-					ClaimToken: holder, SessionID: "ses_holder", Secret: registered.Secret,
-					Generation: registered.Generation, Reason: "phase complete",
-				}, nil); recorder.Code != http.StatusNoContent {
-					h.t.Fatalf("exit %s = %d; body %s", holder, recorder.Code, recorder.Body)
-				}
+			leave: func(h *harness, holder claim.Token, _ claim.RegisterResponse) {
+				h.end(holder)
 				h.wantRecords(holder, supervise.StateQueued, "ses_holder")
 			},
 		},
@@ -119,21 +113,16 @@ func TestAReclaimRegistersANewIdNoOtherClaimHolds(t *testing.T) {
 func (h *harness) wantSessionRefused(broker *enrollmentRecorder, token claim.Token, boot, session string, holder claim.Token) {
 	h.t.Helper()
 	before, calls := h.stored(token), broker.calls()
-	recorder := h.register(boot, session)
-	if recorder.Code != http.StatusConflict {
-		h.t.Errorf("%s registering %s, which %s recorded first, = %d, want 409; body %s", token, session, holder, recorder.Code, recorder.Body)
+	_, err := h.takesSession(boot, session)
+	if err == nil || !strings.Contains(err.Error(), session+" "+sessionHeldSentence) {
+		h.t.Fatalf("%s with session %s, which %s recorded first, = %v, want it refused as another claim's", token, session, holder, err)
 	}
-	body := recorder.Body.String()
-	if !strings.Contains(body, session+" "+sessionHeldSentence) {
-		h.t.Errorf("the refusal %s does not say that %s is another claim's", body, session)
-	}
-	if strings.Contains(body, string(holder)) {
-		h.t.Errorf("the refusal %s names %s, the claim that holds the session", body, holder)
+	if strings.Contains(err.Error(), string(holder)) {
+		h.t.Errorf("the refusal %v names %s, the claim that holds the session", err, holder)
 	}
 	got := h.stored(token)
-	if got.State != before.State || got.Session != "" || got.SessionFile != "" || len(got.CapabilityHash) != 0 {
-		h.t.Errorf("the refused claim is %s recording session %q, file %q and a capability %t; want it %s with none of them",
-			got.State, got.Session, got.SessionFile, len(got.CapabilityHash) != 0, before.State)
+	if got.State != before.State || got.Session != "" || got.SessionFile != "" {
+		h.t.Errorf("the refused claim is %s recording session %q and file %q; want it %s with neither", got.State, got.Session, got.SessionFile, before.State)
 	}
 	if enrolled := broker.enrolledAs(token); len(enrolled) != 0 {
 		h.t.Errorf("the refused claim %s was enrolled with the broker as %v, want no enrollment", token, enrolled)
@@ -194,10 +183,12 @@ func (h *harness) podRole(issue string, role claim.Role, generation uint64) (cla
 
 func (h *harness) readyAt(token claim.Token, session string, registered claim.RegisterResponse) {
 	h.t.Helper()
-	if recorder := h.request(http.MethodPost, "/legion/v1/claims/ready", claim.ReadyRequest{
-		ClaimToken: token, SessionID: session, Secret: registered.Secret, Generation: registered.Generation,
-	}, nil); recorder.Code != http.StatusNoContent {
-		h.t.Fatalf("ready %s = %d; body %s", token, recorder.Code, recorder.Body)
+	m, ok := h.supervisor.Machine(token)
+	if !ok {
+		h.t.Fatalf("no machine for %s", token)
+	}
+	if err := m.Handle(h.ctx, supervise.RequestReady{Claim: token, Generation: registered.Generation, Session: session, Launcher: true}); err != nil {
+		h.t.Fatalf("ready %s: %v", token, err)
 	}
 }
 

@@ -6,25 +6,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-func TestTheRefusalOfARoleClaudeCodeDoesNotRunNamesThePhaseWorkers(t *testing.T) {
+func TestEachBackendRunsTheRolesOfLegion(t *testing.T) {
 	claude := Backends[BackendClaude]
-	if got, want := claude.RunsWhat(), "planner, implementer, tester, reviewer, merger"; got != want {
-		t.Errorf("Claude Code RunsWhat() = %q, want %q", got, want)
-	}
-	for role, want := range map[claim.Role]bool{
-		claim.RoleImplementer: true, claim.RoleArchitect: false, claim.RoleController: false, "checker": false,
-	} {
-		if got := claude.Runs(role); got != want {
-			t.Errorf("Claude Code Runs(%q) = %v, want %v", role, got, want)
-		}
-		if got, want := claude.RunsOrdered(role), claim.ByCommand(role); got != want {
+	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleArchitect, claim.RoleController, "checker"} {
+		if got, want := claude.RunsOrdered(role), claim.IsLegionRole(role); got != want {
 			t.Errorf("Claude Code RunsOrdered(%q) = %v, want %v", role, got, want)
 		}
-		if got, want := Backends[BackendCodex].RunsOrdered(role), claim.ByCommand(role); got != want {
+		if got, want := Backends[BackendCodex].RunsOrdered(role), claim.IsLegionRole(role); got != want {
 			t.Errorf("Codex RunsOrdered(%q) = %v, want %v", role, got, want)
 		}
-		if !Backends[BackendOmp].Runs(role) {
-			t.Errorf("Oh My Pi Runs(%q) = false, want true", role)
+		if !Backends[BackendOmp].RunsOrdered(role) {
+			t.Errorf("Oh My Pi RunsOrdered(%q) = false, want true", role)
 		}
 	}
 }

@@ -41,7 +41,7 @@ func TestATakenOverResumeOfASessionFoundNowhereSpawnsAFreshSessionUncharged(t *t
 
 	h.connect()
 	h.must(RequestRegister{Claim: testToken, Generation: h.generation(), Session: "ses_fresh", SessionFile: "/state/sessions/fresh.jsonl",
-		CapabilityHash: []byte("capability"), PluginContract: h.deps.PluginContract})
+		CapabilityHash: []byte("capability")})
 
 	if c := h.claim(); c.Session != "ses_fresh" || c.SessionFile != "/state/sessions/fresh.jsonl" {
 		t.Errorf("claim %+v after the fresh registration, want its new session recorded", c)

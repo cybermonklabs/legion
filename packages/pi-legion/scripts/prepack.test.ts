@@ -12,11 +12,12 @@ import {
 } from "node:fs";
 import * as path from "node:path";
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract";
+import { roleSkills } from "@legion/pi-shared/role-skills";
 import { runReportingProcess } from "@legion/pi-shared/test/report-process";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
-import { SkillCollections, sessionSkills } from "../src/role-skills";
+import { SkillCollections } from "../src/role-skills";
 import { PACKED_CONTRACT_MARKER } from "../test/packed-contract";
 
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
@@ -50,19 +51,13 @@ describe("the e2e pack (scripts/e2e/lib/pack-plugin.sh)", () => {
       daemonContract(JSON.parse(before.bytes) as PluginManifest, import.meta.dir)
     );
     expect(packed.omp?.skills ?? []).toEqual([]);
-    for (const member of [
-      "preload/not-dumpable.ts",
-      "agents/spec-reviewer.md",
-      "agents/deep-worker.md",
-    ]) {
+    for (const member of ["agents/spec-reviewer.md", "agents/deep-worker.md"]) {
       expect(statSync(path.join(plugin, member)).isFile()).toBe(true);
     }
     const collections = new SkillCollections(plugin, work);
     try {
-      const forRole = (role: "implementer" | "tester") => {
-        const row = sessionSkills({ kind: "phase-worker", role, tree: "DSP-1", issue: "DSP-1" });
-        return collections.collection(row.key, row.skills);
-      };
+      const forRole = (role: "implementer" | "tester") =>
+        collections.collection(role, roleSkills(role));
       const implementer = forRole("implementer");
       const tester = forRole("tester");
       expect(readdirSync(implementer)).toContain("legion-retro");

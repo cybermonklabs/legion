@@ -2,7 +2,6 @@ package agenthistory
 
 import (
 	"context"
-	"errors"
 	"reflect"
 	"testing"
 	"time"
@@ -139,10 +138,7 @@ func TestAnUnreadIssueBackendDoesNotFallbackWhenRecordingHistory(t *testing.T) {
 	const issue = "LEGION-29"
 	c := supervise.Claim{Token: token(t, issue, claim.RoleImplementer), Project: legionProject, Tree: issue, Issue: issue,
 		Role: claim.RoleImplementer, Session: "ses-backend-unread"}
-	r := Recorder{Store: st, Harness: ompHarness, Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger(),
-		HarnessForIssue: func(context.Context, string, claim.Role) (runtime.Backend, error) {
-			return "", errors.New("could not read the issue admission")
-		}}
+	r := Recorder{Store: st, Harness: ompHarness, Now: func() time.Time { return backfillNow }, Log: (&logs{}).logger()}
 	r.Restore(ctx, legionProject, []supervise.Claim{c})
 	r.Registered(ctx, c)
 	if row, found, err := st.AgentConversation(ctx, c.Session); err != nil || found {
