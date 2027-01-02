@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/routes/v2"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -302,7 +303,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		rumScript:           rumScript,
 		rumIntakeURL:        rumIntakeURL,
 		endedV2:             newEndedRoutes(EndedV2Routes),
-		goingV2:             newEndedRoutes(goingV2Routes),
+		goingV2:             newEndedRoutes(v2.Going),
 	}, nil
 }
 

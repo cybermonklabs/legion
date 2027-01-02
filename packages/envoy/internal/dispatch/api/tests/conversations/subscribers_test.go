@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
@@ -445,7 +446,7 @@ func TestASubscribersListIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 			testcleanup.Add(t, release)
 			var logs logtest.Buffer
 			mux := http.NewServeMux()
-			api.RegisterForTest(mux, t.Context(), core.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: envoy.New(listener.URL),
+			app.MountForTest(mux, t.Context(), core.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Envoy: envoy.New(listener.URL),
 				Logger: slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))})
 			ctx, leave := context.WithCancel(t.Context())
 			defer leave()

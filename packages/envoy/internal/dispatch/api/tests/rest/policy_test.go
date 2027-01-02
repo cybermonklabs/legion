@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -58,7 +59,7 @@ func TestAModuleDefaultSetsNoFactOnlyADeclarationStates(t *testing.T) {
 func TestTheStatusChangeComesFromPolicy(t *testing.T) {
 	t.Parallel()
 	_, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Clock: clocktest.New(time.Date(2026, time.December, 19, 12, 0, 0, 0, time.UTC))})
-	served := api.RegisterForTest(http.NewServeMux(), t.Context(), deps)
+	served := app.MountForTest(http.NewServeMux(), t.Context(), deps)
 	testcleanup.Add(t, func() { testserver.WaitBackgroundOf(t, served) })
 
 	refusingRow := func(statusChangeForm bool) core.ApiRouteForTest {

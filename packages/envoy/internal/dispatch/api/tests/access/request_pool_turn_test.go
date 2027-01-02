@@ -10,10 +10,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -27,7 +27,7 @@ func TestAWriteThatWaitsForItsTurnAsksAsItsCaller(t *testing.T) {
 	t.Parallel()
 	var roles storetest.RequestRoles
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{
-		Register: testserver.BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, api.RegisterForTest),
+		Register: testserver.BesideRequests(t, func() *storetest.RequestRoles { return &roles }, storetest.Request, app.MountForTest),
 	})
 	served, project := rig.Served, store.ProjectOwner(apitest.BrokerTestProject)
 	openers := map[string]func(context.Context, func(context.Context, pgx.Tx) error) (pgx.Tx, error){

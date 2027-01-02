@@ -1667,6 +1667,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The folder gets emptier until the last of these routes is gone, and a new route needs no file there.
   The file of a route that goes moves to `ended/` beside it, and the route then answers `410 API_ROUTE_ENDED`, which names what took its place, or says that nothing did where the line is `none`.
   In `ended/` the line can also name `GET /assets/{chunk}.js.map`, the source map of a script and the only address outside `/api/` that a line can name.
+  Package `v2`, in the folder above them, reads both and imports nothing of Dispatch, so that `app` can read them as well as `routes`: the tests of package `routes` import `app`, which therefore cannot import `routes`.
   `internal/dispatch/routes/v2/going-allowed.txt` names each route that has had a file there or in `testdata/v1-routes/`.
   Once such a route is served no more, a test asks for its file in `ended/` or `testdata/v1-ended/`.
   Without it, the callers of a route of `/api/v2` would get a bare `404`; the file of a route of `/api/v1` changes no answer, and only keeps the route from coming back unseen.
@@ -5478,7 +5479,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Each subject's test files stand under its rule, also where its other files do not yet; only the tests of the whole server, in `api/tests` and `app`, stand above every subject.
   The check reads only import lines and tolerates an import that Go cannot resolve, so it names `go_sdk` alone and sets `GOPROXY=off`.
   One target reads the files that ship, and a second reads the test files and those under the tests' build tags.
-  The file ends with a list of the imports in test files that already broke the order: nothing is added to it, a move renames its entries, and the second target fails on an entry whose import is gone.
+  The file ends with a list of the imports in test files that the order does not hold for: those that already broke it, and the import of `app` in a test below `app` that starts the whole server.
+  Only such a test adds an entry, and only while it cannot stand in `api/tests` or `app`; a move renames the entries, and the second target fails on an entry whose import is gone.
   A test-support package that writes a subject's rows and imports no subject but platform, such as `refs/refstest`, has a rule of its own, so a test of a lower subject may import it by name.
   A subject's read package, which any subject but platform and access may import, stands below every subject but those two and `graphstore`, so it has a rule of its own.
   A subject's routes stand above the use cases and below `app`, so they have one too, and every other subject's rule refuses them.

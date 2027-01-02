@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -208,7 +209,7 @@ func TestTimeAuthAndTimeSignInTimeNonTableMounts(t *testing.T) {
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	background := api.Register(mux, t.Context(), deps)
+	background := app.MountAPI(mux, t.Context(), deps)
 	testcleanup.Add(t, background.Wait)
 
 	serve := func(signIn identity.Identity, r *http.Request) *httptest.ResponseRecorder {

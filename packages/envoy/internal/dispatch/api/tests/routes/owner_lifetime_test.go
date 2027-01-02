@@ -17,13 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestBackgroundWaitJoinsCredentialCheckAfterItsTimeoutAnswer(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
+		served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{})
 		*api.ServerSocketCheckBoundForTest(served) = time.Second
 		started, release := make(chan struct{}), make(chan struct{})
 		defer close(release)
@@ -73,7 +74,7 @@ func TestASocketsHandlerReturnsOnlyOnceItsCheckLoopHasEnded(t *testing.T) {
 			}
 			return time.Now()
 		})
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{CredentialCheck: every, Clock: held})
+		served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{CredentialCheck: every, Clock: held})
 		checked, leave, returned := make(chan struct{}), make(chan struct{}), make(chan struct{})
 		handler := api.ServerWhileCallerResolvesForTest(served, func(*http.Request) error {
 			close(checked)
@@ -117,7 +118,7 @@ func TestASocketsHandlerReturnsOnlyOnceItsCheckLoopHasEnded(t *testing.T) {
 func TestBackgroundWaitJoinsSnippetFetchAfterItsCallerLeaves(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
+		served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{})
 		core.GitHubSnippetFilesInitForTest(api.ServerGithubSnippetsForTest(served))
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()

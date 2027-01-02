@@ -10,8 +10,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
@@ -57,7 +57,7 @@ func (r *signInRig) rebuilt(t *testing.T, change func(*AppContextOptions)) http.
 		t.Fatalf("build context: %v", err)
 	}
 	standInEventLog(ctx, 0)
-	handler, _ := New(ctx, api.Register, roles.All)
+	handler, _ := New(ctx, app.MountAPI, roles.All)
 	return handler
 }
 
@@ -137,7 +137,7 @@ func TestAuthAndOriginRefusalsCarryACode(t *testing.T) {
 			t.Fatalf("build context: %v", err)
 		}
 		standInEventLog(ctx, 0)
-		handler, _ := New(ctx, api.Register, roles.All)
+		handler, _ := New(ctx, app.MountAPI, roles.All)
 		cookie, err := http.ParseSetCookie(auth.IssueSessionCookie("sami@d.example", 0, testSigningKey, true))
 		if err != nil {
 			t.Fatalf("parse session cookie: %v", err)

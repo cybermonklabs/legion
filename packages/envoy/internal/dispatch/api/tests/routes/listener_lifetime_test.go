@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/goroutinetest"
@@ -32,7 +33,7 @@ import (
 
 func TestBackgroundWaitJoinsAgentListenerUntilClose(t *testing.T) {
 	t.Parallel()
-	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
+	served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{})
 	listener, err := api.ServerListenAgentAtItsDirectoryForTest(served, "")
 	if err != nil {
 		t.Fatal(err)
@@ -114,7 +115,7 @@ func TestAgentServeJoinsItsDisconnectProbeBeforeReturning(t *testing.T) {
 
 func TestProductionReadWorkerRefusalDoesNotRunOrKeepObservationBusy(t *testing.T) {
 	t.Parallel()
-	served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
+	served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{})
 	served.ReadWork.Stop()
 	called := false
 	if served.GoReadWorker(t.Context(), func() { called = true }) {
@@ -131,7 +132,7 @@ func TestProductionReadWorkerRefusalDoesNotRunOrKeepObservationBusy(t *testing.T
 func TestARelatedCheckRefusedItsReadWorkersAnswersAtOnce(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{Embedder: &apitest.FakeEmbedder{}})
+		served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{Embedder: &apitest.FakeEmbedder{}})
 		served.ReadWork.Stop()
 		started := time.Now()
 		embedding := searchkit.ServerStartRelatedEmbeddingForTest(served.Server, t.Context(), "beacon keeper")
@@ -158,7 +159,7 @@ func TestARouteRosterReadWhoseFetchIsRefusedAnswersAtOnce(t *testing.T) {
 		t.Run(fmt.Sprintf("storage awaited %t", awaitStorage), func(t *testing.T) {
 			t.Parallel()
 			testwait.Bubble(t, func(t testing.TB) {
-				served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
+				served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{})
 				served.ReadWork.Stop()
 				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 				defer cancel()
@@ -181,7 +182,7 @@ func TestARouteRosterReadWhoseFetchIsRefusedAnswersAtOnce(t *testing.T) {
 func TestTheStopOfAdmissionRefusesEveryServerWorkerAndSettlesItsResult(t *testing.T) {
 	t.Parallel()
 	testwait.Bubble(t, func(t testing.TB) {
-		served := api.RegisterForTest(http.NewServeMux(), t.Context(), core.Deps{})
+		served := app.MountForTest(http.NewServeMux(), t.Context(), core.Deps{})
 		api.ServerBackgroundForTest(served).Stop()
 		ran := false
 		if served.GoReadWorker(t.Context(), func() { ran = true }) {

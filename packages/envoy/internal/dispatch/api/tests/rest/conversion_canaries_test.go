@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -34,7 +35,7 @@ func TestPodSeriesFailureKeepsItsCanaryOutOfBothVersionsAndTheServerLog(t *testi
 	logs := new(logtest.Recorder)
 	database := storetest.Open(t)
 	mux := http.NewServeMux()
-	served := api.RegisterForTest(mux, t.Context(), core.Deps{Store: database, Identity: apitest.HeaderIdentity(database),
+	served := app.MountForTest(mux, t.Context(), core.Deps{Store: database, Identity: apitest.HeaderIdentity(database),
 		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"), Envoy: envoy.New(apitest.PodsListener(t)), PodView: reader,
 		Logger: slog.New(logs)})
 	t.Cleanup(func() { testserver.WaitBackgroundOf(t, served) })

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
@@ -222,7 +223,7 @@ func newRig(t *testing.T) *rig {
 	// t.Context, the server's lifetime, is cancelled before cleanups run, so Wait returns once the
 	// keyed handlers, detached deliveries, sockets and relay it started have ended, before the
 	// database closes under them.
-	background := api.Register(mux, t.Context(), deps)
+	background := app.MountAPI(mux, t.Context(), deps)
 	t.Cleanup(background.Wait)
 	return &rig{
 		handler: mux, database: database, broker: broker,

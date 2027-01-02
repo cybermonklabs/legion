@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
 
 type muxWithout struct {
@@ -26,7 +27,7 @@ func TestAnEndedAPIV1AddressNamesWhatTookItsPlace(t *testing.T) {
 	t.Parallel()
 	gone := []string{"GET /api/v1/issues/resolve", "GET /api/v1/issues/{key}", "GET /api/v1/asks/open", "GET /api/v1/asks/{id}", "GET /api/v1/projects"}
 	handler, ctx := newTestRouterOn(t, func(mux api.RouteMux, lifetime context.Context, deps core.Deps) api.Background {
-		return api.Register(muxWithout{RouteMux: mux, gone: gone}, lifetime, deps)
+		return app.MountAPI(muxWithout{RouteMux: mux, gone: gone}, lifetime, deps)
 	}, func(*AppContextOptions) {})
 	ctx.endedV2 = newEndedRoutes(map[string]string{
 		"GET /api/v2/source-maps/{file}":                                   "GET /assets/{chunk}.js.map",
