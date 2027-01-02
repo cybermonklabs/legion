@@ -9,6 +9,7 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body"
 import { until } from "@legion/test-fixtures/wait"
 import { Client } from "@modelcontextprotocol/sdk/client/index.js"
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
+import { MOD_POLL_HOLD_VARIABLE, startModLink } from "../src/mod-link"
 import { startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
 import { connectedBeforeTheDeadline } from "./mcp-connect"
@@ -34,6 +35,7 @@ export async function withPathsServer(
     readonly entry: string
     readonly answer: object
     readonly hasNativeServer?: boolean
+    readonly isLinkedLate?: boolean
   },
   run: (paths: PathsServer) => Promise<void>,
 ): Promise<void> {
@@ -78,6 +80,7 @@ export async function withPathsServer(
       HOME: directory,
       ENVOY_NATS_URL: relay.url,
       ...(server.hasNativeServer === true ? { ENVOY_NATIVE_NATS_URL: native.url } : {}),
+      ...(server.isLinkedLate === true ? { [MOD_POLL_HOLD_VARIABLE]: "250" } : {}),
       ENVOY_URL: listener.url.origin,
       CLAUDE_CODE_SESSION_ID: SESSION,
       CLAUDE_PLUGIN_DATA: directory,
@@ -107,7 +110,20 @@ export async function withPathsServer(
     }
   }
   try {
-    await connectedBeforeTheDeadline(client, transport, () => stderr)
+    const earlier =
+      server.isLinkedLate === true
+        ? await startModLink({ sessionId: SESSION, env: { XDG_RUNTIME_DIR: directory } })
+        : undefined
+    try {
+      await connectedBeforeTheDeadline(client, transport, () => stderr)
+      if (earlier !== undefined)
+        await untilServed(
+          "the token's answer before the link",
+          () => asked.length > 0 && stderr.includes("no link to this session's"),
+        )
+    } finally {
+      await earlier?.close()
+    }
     const socket = sessionModSocket(SESSION, { XDG_RUNTIME_DIR: directory })
     await untilServed("the server to bind its mod socket", () =>
       stat(socket).then(
