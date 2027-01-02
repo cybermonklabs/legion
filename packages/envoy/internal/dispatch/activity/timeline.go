@@ -2,6 +2,15 @@ package activity
 
 import "time"
 
+// TimelinePage is the part of a Page that the Timeline adds with view=timeline: the facts of the
+// whole page, which are the bucket the window is divided into, in milliseconds, and how many
+// buckets it holds. Every row of the page counts its activity in those buckets. Every other
+// reader leaves it nil, and the answer leaves it out.
+type TimelinePage struct {
+	BucketMs int64 `json:"bucket_ms"`
+	Buckets  int   `json:"buckets"`
+}
+
 // TimelineRow is the part of an IssueRow that the Timeline adds with view=timeline: whether the
 // issue is finished and when, the agents, subagents and sessions that worked on it inside the
 // window, the time they spent, the activity of each bucket of the window, the marks its events
@@ -12,8 +21,6 @@ type TimelineRow struct {
 	Finished           bool             `json:"finished"`
 	FinishedAt         *time.Time       `json:"finished_at"`
 	LastEventAt        *time.Time       `json:"last_event_at"`
-	BucketMs           int64            `json:"bucket_ms"`
-	Buckets            int              `json:"buckets"`
 	Agents             *int             `json:"agents"`
 	AgentsUnknown      *Unknown         `json:"agents_unknown"`
 	Subagents          *int             `json:"subagents"`
