@@ -223,6 +223,38 @@ func TestRowsAnswersTheRowsThatDiffer(t *testing.T) {
 	}
 }
 
+func TestRowsAloneAnswersTheRowsThatDifferAlone(t *testing.T) {
+	t.Parallel()
+	const head = "| a |\n| - |\n"
+	const four = head + "| 1 |\n| 2 |\n| 3 |\n| 4 |\n"
+	for _, test := range []struct {
+		name, next string
+		parts      [][2]string
+	}{
+		{"the same table", four, nil},
+		{"one row", head + "| 1 |\n| x |\n| 3 |\n| 4 |\n", [][2]string{{"| 2 |\n", "| x |\n"}}},
+		{"rows with one row between them", head + "| x |\n| 2 |\n| y |\n| 4 |\n", [][2]string{{"| 1 |\n", "| x |\n"}, {"| 3 |\n", "| y |\n"}}},
+		{"a row put in", head + "| 1 |\n| x |\n| 2 |\n| 3 |\n| 4 |\n", [][2]string{{"", "| x |\n"}}},
+		{"a row put at the end", four + "| x |\n", [][2]string{{"", "| x |\n"}}},
+		{"a row less", head + "| 1 |\n| 3 |\n| 4 |\n", [][2]string{{"| 2 |\n", ""}}},
+		{"every row", head + "| x |\n", [][2]string{{"| 1 |\n| 2 |\n| 3 |\n| 4 |\n", "| x |\n"}}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			parts, ok := textparts.RowsAlone(four, test.next)
+			if !ok {
+				t.Fatal("RowsAlone asks for the whole table; want parts")
+			}
+			requireTexts(t, four, test.next, parts, test.parts)
+		})
+	}
+	for _, next := range []string{head, "| x |\n| - |\n| 1 |\n", head + "| 1 |\n\n| 2 |\n"} {
+		if parts, ok := textparts.RowsAlone(four, next); ok {
+			t.Errorf("RowsAlone = %v for %q, want the whole table", parts, next)
+		}
+	}
+}
+
 func TestRowsAsksForTheWholeTable(t *testing.T) {
 	t.Parallel()
 	const head = "| a |\n| - |\n"

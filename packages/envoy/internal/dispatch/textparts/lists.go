@@ -1,6 +1,9 @@
 package textparts
 
-import "strings"
+import (
+	"slices"
+	"strings"
+)
 
 // BesideItem says whether the line of a list item stands right before or right after a list that the
 // texts before and after surround. A reader can take the two for one list then, whatever their stored
@@ -38,4 +41,12 @@ func Lines(text string) []int {
 		at += len(line)
 	}
 	return out
+}
+
+// SameReach says whether one and other, read alike alone, do so in every document. That holds where
+// neither leaves a line open or holds a link definition, and both define the same footnotes in the same
+// spelling.
+func SameReach(one, other string) bool {
+	first, second := readLines(one), readLines(other)
+	return first.reason() == "" && second.reason() == "" && slices.Equal(first.labels, second.labels)
 }

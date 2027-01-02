@@ -180,7 +180,8 @@ func (r *reader) remember(ctx context.Context, text string, found []alike) error
 	var asked []alike
 	var pieces []doctext.Piece
 	for _, one := range found {
-		if sent := one.sent(text); one.in.table == nil && sent != "" && !strings.ContainsRune(" \t", rune(sent[0])) {
+		sent, place := one.sent(text), one.in.places[one.block]
+		if one.in.table == nil && sent != "" && !strings.ContainsRune(" \t", rune(sent[0])) && textparts.SameReach(sent, one.in.text[place.Start:place.End]) {
 			asked, pieces = append(asked, one), append(pieces, r.alone(one.in, sent))
 		}
 	}

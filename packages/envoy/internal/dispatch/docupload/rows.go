@@ -24,7 +24,7 @@ func rowsInside(s *stretch) []*stretch {
 	if !ok || !strings.HasPrefix(next, head) || len(lines) != len(block.Children)-1 {
 		return nil
 	}
-	parts, ok := textparts.Rows(stored+"\n", next+"\n")
+	parts, ok := textparts.RowsAlone(stored+"\n", next+"\n")
 	if !ok || len(parts) == 0 {
 		return nil
 	}

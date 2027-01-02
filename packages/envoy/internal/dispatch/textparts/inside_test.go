@@ -28,6 +28,7 @@ func TestInsideAnswersTheBlocksThatDiffer(t *testing.T) {
 			name: "the first block and the last one", stored: "a\n\nb\n\nc", next: "x\n\nb\n\ny",
 			parts: [][2]string{{"a\n\n", "x\n\n"}, {"c\n", "y\n"}},
 		},
+		{name: "every block", stored: "a\n\nb", next: "x\n\ny", parts: [][2]string{{"a\n\nb\n", "x\n\ny\n"}}},
 		{name: "a block put at the end", stored: "a\n\nb", next: "a\n\nb\n\nc", parts: [][2]string{{"", "\nc\n"}}},
 		{
 			name: "a typed block of fewer colons put in", colons: "::::", stored: "a\n\nb", next: "a\n\n:::note{#n}\nx\n:::\n\nb",

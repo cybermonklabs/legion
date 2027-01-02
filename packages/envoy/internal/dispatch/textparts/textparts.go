@@ -44,6 +44,10 @@ const (
 // all. A part that is refused, or beside which an unchanged block reads otherwise than it is stored,
 // gives no answer for the text.
 func Changed(stored string, blocks []Block, text string) (parts []Part, whole string) {
+	return changed(stored, blocks, text, false)
+}
+
+func changed(stored string, blocks []Block, text string, every bool) (parts []Part, whole string) {
 	if stored == text {
 		return nil, ""
 	}
@@ -55,7 +59,7 @@ func Changed(stored string, blocks []Block, text string) (parts []Part, whole st
 	}
 	f := finder{stored: stored, text: text, blocks: blocks, opening: untilEmptyLine}
 	holes := f.grow(f.differing())
-	if whole = f.reachingPast(holes); whole != "" {
+	if whole = f.reachingPast(holes, every); whole != "" {
 		return nil, whole
 	}
 	parts = make([]Part, len(holes))

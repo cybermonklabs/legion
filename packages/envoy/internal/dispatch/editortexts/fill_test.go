@@ -78,7 +78,7 @@ func run(t *testing.T, f editortexts.Fill, after string) (last editortexts.Fille
 
 func kept(t *testing.T, database *store.Store) string {
 	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `select artifact_id::text || ' ' || written::text || ' ' || alike::text from document_editor_texts order by 1`)
+	rows, err := database.Pool.Query(t.Context(), `select artifact_id::text || ' ' || array(select sum from unnest(written) known (sum) order by sum)::text || ' ' || alike::text from document_editor_texts order by 1`)
 	if err != nil {
 		t.Fatal(err)
 	}

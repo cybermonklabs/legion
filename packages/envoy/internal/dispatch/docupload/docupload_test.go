@@ -223,7 +223,7 @@ func TestAChangeInsideATypedBlockReadsTheBlocksBesideItAlone(t *testing.T) {
 
 func TestAPartThatNamesAFootnoteHasTheFootnotesOfTheDocument(t *testing.T) {
 	t.Parallel()
-	stored := storedText(t, "Before.\n\na_b see[^note] end\n\n[^note]: The note.\n\n[^other]: The other one.\n")
+	stored := storedText(t, "Before.\n\na_b see[^note] end\n\nBetween.\n\n[^note]: The note.\n\n[^other]: The other one.\n")
 	for upload, want := range map[string][]string{"a_b see[^note] the end": {"note", "other"}, "a_b see the end": nil} {
 		codec := &counted{Codec: doctext.Go()}
 		reading, err := docupload.Read(t.Context(), codec, stored, strings.Replace(stored.Markdown, "a_b see[^note] end", upload, 1), nil)
@@ -325,14 +325,11 @@ type wordsEditor struct {
 
 func (e wordsEditor) Editor() (doctext.Editor, bool) { return e, true }
 
-// Edit answers each stretch of a paragraph without marks as it was sent.
+// Edit answers each stretch as it was sent.
 func (e wordsEditor) Edit(ctx context.Context, encoded []byte) ([]byte, error) {
 	type stretch struct {
 		Markdown string `json:"markdown"`
 		Sent     string `json:"sent"`
-		Inside   struct {
-			Marks []string `json:"marks"`
-		} `json:"inside"`
 	}
 	type written struct {
 		Line     json.RawMessage `json:"line"`
@@ -358,7 +355,7 @@ func (e wordsEditor) Edit(ctx context.Context, encoded []byte) ([]byte, error) {
 			continue
 		}
 		for _, one := range stretches {
-			if len(one.Markdown) > 200 || len(one.Sent) > 200 || len(one.Inside.Marks) > 0 {
+			if len(one.Markdown) > 200 || len(one.Sent) > 200 {
 				e.t.Errorf("the request hands over %+v", one)
 			}
 			read, err := e.Codec.Read(ctx, []doctext.Piece{
@@ -488,15 +485,19 @@ func TestWhatAnEarlierUploadHadIsReadWhereItNowSaysSomethingElse(t *testing.T) {
 	t.Parallel()
 	long := strings.Repeat("The *quokka* sleeps. ", 300) + "End."
 	sent := strings.Replace(long, "*quokka*", "_quokka_", 1)
-	for _, test := range []struct{ name, stored, first, next string }{
-		{"a list in a fence", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n```\n* one\n* two\n```\n\nAfter.\n"},
-		{"a list in a fence with empty lines", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n```\nx\n\n* one\n* two\n\n```\n\nAfter.\n"},
-		{"a list after an item with its sign", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n* zero\n\n* one\n* two\n\nAfter.\n"},
-		{"a list after an item with the stored sign", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n- zero\n\n* one\n* two\n\nAfter.\n"},
-		{"a list before an indented line", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n* one\n* two\n\n  More.\n\nAfter.\n"},
-		{"two lists that the upload makes one", "- one\n\n* two\n\nAfter.\n", "+ one\n\n* two\n\nAfter.\n", "+ one\n\n+ two\n\nAfter.\n"},
-		{"words that a new link definition makes a link", "Before.\n\nSee **the** [place].\n\nAfter.\n", "Before.\n\nSee __the__ [place].\n\nAfter.\n", "Before.\n\nSee __the__ [place].\n\nAfter.\n\n[place]: https://example.com\n"},
-		{"words that a new footnote makes its call", "Before.\n\nSee **the** place.\n\nAfter.\n", "Before.\n\nSee __the__ place.\n\nAfter.\n", "Before.\n\nSee __the__ place.\n\nAfter[^n].\n\n[^n]: A note.\n"},
+	for _, test := range []struct {
+		name, stored, first, next string
+		sums                      int
+	}{
+		{"a list in a fence", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n```\n* one\n* two\n```\n\nAfter.\n", 2},
+		{"a list in a fence with empty lines", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n```\nx\n\n* one\n* two\n\n```\n\nAfter.\n", 2},
+		{"a list after an item with its sign", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n* zero\n\n* one\n* two\n\nAfter.\n", 2},
+		{"a list after an item with the stored sign", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n- zero\n\n* one\n* two\n\nAfter.\n", 2},
+		{"a list before an indented line", "Before.\n\n- one\n- two\n\nAfter.\n", "Before.\n\n* one\n* two\n\nAfter.\n", "Before.\n\n* one\n* two\n\n  More.\n\nAfter.\n", 2},
+		{"two lists that the upload makes one", "- one\n\n* two\n\nAfter.\n", "+ one\n\n* two\n\nAfter.\n", "+ one\n\n+ two\n\nAfter.\n", 3},
+		{"words that a new link definition makes a link", "Before.\n\nSee **the** [place].\n\nAfter.\n", "Before.\n\nSee __the__ [place].\n\nAfter.\n", "Before.\n\nSee __the__ [place].\n\nAfter.\n\n[place]: https://example.com\n", 2},
+		{"a definition whose label the upload spells otherwise", "See[^p\\|q].\n\n[^p\\|q]: Ten.\n\nAfter.\n", "See[^p\\|q].\n\n[^p|q]: Ten.\n\nAfter.\n", "See[^p\\|q].\n\n[^p|q]: Ten.\n\nLater.\n", 1},
+		{"words that a new footnote makes its call", "Before.\n\nSee **the** place.\n\nAfter.\n", "Before.\n\nSee __the__ place.\n\nAfter.\n", "Before.\n\nSee __the__ place.\n\nAfter[^n].\n\n[^n]: A note.\n", 2},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
@@ -513,8 +514,8 @@ func TestWhatAnEarlierUploadHadIsReadWhereItNowSaysSomethingElse(t *testing.T) {
 				return reading
 			}
 			sums := read(test.first, nil).Alike
-			if len(sums) < 2 {
-				t.Fatalf("the first upload keeps %d sums, want that of the long paragraph and of another block", len(sums))
+			if len(sums) != test.sums {
+				t.Fatalf("the first upload keeps %d sums, want %d with that of the long paragraph", len(sums), test.sums)
 			}
 			want, err := made(t, doctext.Go(), stored, read(test.next, nil))
 			if err != nil {

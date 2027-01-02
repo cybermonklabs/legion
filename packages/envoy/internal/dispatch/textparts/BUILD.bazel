@@ -20,6 +20,7 @@ go_test(
     timeout = "short",
     srcs = [
         "inside_test.go",
+        "lists_test.go",
         "reader_test.go",
         "textparts_test.go",
         "words_test.go",

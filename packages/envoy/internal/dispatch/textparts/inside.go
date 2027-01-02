@@ -5,8 +5,8 @@ import "strings"
 // Inside answers the parts to read of a typed block whose first line and closing line stay, for a
 // part of Changed that is exactly that block. stored and next are the block's text, from its first
 // line to its closing line, and blocks are the blocks that stand in stored. The parts are as Changed
-// answers them, a line feed after the last block included. ok is false where the whole block must be
-// read.
+// answers them, a line feed after the last block included, and one part holds all of blocks where each
+// of them changed. ok is false where the whole block must be read.
 func Inside(stored string, blocks []Block, next string) (parts []Part, ok bool) {
 	if len(blocks) == 0 || !strings.HasPrefix(stored, ":::") {
 		return nil, false
@@ -25,7 +25,7 @@ func Inside(stored string, blocks []Block, next string) (parts []Part, ok bool) 
 	for index, block := range blocks {
 		inner[index] = Block{Range: Range{block.Start - first, block.End - first}, Kind: block.Kind}
 	}
-	parts, whole := Changed(stored[first:last]+"\n", inner, text)
+	parts, whole := changed(stored[first:last]+"\n", inner, text, true)
 	if whole != "" {
 		return nil, false
 	}

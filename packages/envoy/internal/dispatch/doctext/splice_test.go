@@ -435,14 +435,19 @@ func TestSpliceSaysWhatTheEditorsCodeWrote(t *testing.T) {
 	callouts := before.Layout.Blocks()[1]
 	calloutText := before.Markdown[callouts.From:callouts.To]
 	last := strings.Index(calloutText, "Words 2")
-	wrote := func(inCallout pmdoc.Bytes) *pmdoc.RenderedDocument {
+	markdown, offsets, layout, err := pmdoc.RenderWithLayout(before.Tree)
+	if err != nil || markdown != before.Markdown {
+		t.Fatalf("the Go code writes %q (%v), want %q", markdown, err, before.Markdown)
+	}
+	byGo := &pmdoc.RenderedDocument{Tree: before.Tree, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: before.Schema}
+	wrote := func(before *pmdoc.RenderedDocument, inCallout pmdoc.Bytes) *pmdoc.RenderedDocument {
 		known := *before
 		known.Layout = before.Layout.WithEditorBytes(func(block int) []pmdoc.Bytes {
 			return [][]pmdoc.Bytes{nil, {inCallout}, {{To: len("Third")}}}[block]
 		})
 		return &known
 	}
-	known := wrote(pmdoc.Bytes{To: callouts.To - callouts.From})
+	whole := pmdoc.Bytes{To: callouts.To - callouts.From}
 	_, rest, _ := strings.Cut(calloutText, "Words 1")
 	_, rest, _ = strings.Cut(rest, "\n")
 	start, _, _ := strings.Cut(calloutText, "Words 1")
@@ -456,10 +461,10 @@ func TestSpliceSaysWhatTheEditorsCodeWrote(t *testing.T) {
 	}{
 		{"a whole block", editor, before, []doctext.Change{inFirst}, []string{"New"}},
 		{"a part of a block that something else wrote", editor, before, []doctext.Change{inFirst, inCallout}, []string{"New", "Other words"}},
-		{"a part of a block that it wrote", editor, known, []doctext.Change{inFirst, inCallout}, []string{"New", changedText, "Third"}},
-		{"a part before one that it wrote", editor, wrote(pmdoc.Bytes{From: last, To: last + len("Words 2")}), []doctext.Change{inCallout}, []string{"Words 2", "Other words", "Third"}},
-		{"a change that the Go code writes", doctext.Go(), known, []doctext.Change{inCallout}, []string{"Third"}},
-		{"a change that the Go code writes before it", doctext.Go(), wrote(pmdoc.Bytes{From: last, To: last + len("Words 2")}), []doctext.Change{inCallout}, []string{"Words 2", "Third"}},
+		{"a part of a block that it wrote", editor, wrote(before, whole), []doctext.Change{inFirst, inCallout}, []string{"New", changedText, "Third"}},
+		{"a part before one that it wrote", editor, wrote(before, pmdoc.Bytes{From: last, To: last + len("Words 2")}), []doctext.Change{inCallout}, []string{"Words 2", "Other words", "Third"}},
+		{"a change that the Go code writes", doctext.Go(), wrote(byGo, whole), []doctext.Change{inCallout}, []string{"Third"}},
+		{"a change that the Go code writes before it", doctext.Go(), wrote(byGo, pmdoc.Bytes{From: last, To: last + len("Words 2")}), []doctext.Change{inCallout}, []string{"Words 2", "Third"}},
 	} {
 		if got, want := byEditor(spliced(t, test.codec, test.before, test.changes...)), fmt.Sprintf("%q", test.want); got != want {
 			t.Errorf("%s: %s, want %s", test.name, got, want)

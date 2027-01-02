@@ -6,8 +6,8 @@ import (
 	"strings"
 )
 
-func (f *finder) reachingPast(holes []hole) string {
-	if holes[0].from == 0 && holes[0].to == len(f.blocks) {
+func (f *finder) reachingPast(holes []hole, every bool) string {
+	if !every && holes[0].from == 0 && holes[0].to == len(f.blocks) {
 		return wholeChanged
 	}
 	if f.linkDefined() {
