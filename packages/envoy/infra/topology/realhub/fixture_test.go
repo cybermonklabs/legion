@@ -167,6 +167,11 @@ func newHubCluster(t *testing.T, bin binaries, topologyGrant natsgrant.Permissio
 		path := filepath.Join(h.dir, routeStatsUser+".seed")
 		require.NoError(t, os.WriteFile(path, []byte(seed), 0o600))
 		h.seeds[routeStatsUser] = path
+		// The system user is rendered separately from the users in h.auth.
+		// NATS delegates it to the callout unless its key is also in auth_users.
+		const authUsers = "    auth_users: ["
+		require.Contains(t, authConf, authUsers)
+		authConf = strings.Replace(authConf, authUsers, authUsers+strconv.Quote(public)+", ", 1)
 		authConf += fmt.Sprintf(`system_account: "$SYS"
 accounts {
   "$SYS" {
