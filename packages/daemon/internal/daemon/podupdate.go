@@ -298,7 +298,7 @@ func (s *supervision) forgetBootRounds(byIssue map[string][]supervise.Claim) {
 func (s *supervision) endRoundOverDrainingDrift(issue string, group []supervise.Claim, round, pod string, reasons runtime.DriftReasons) {
 	s.log.Info(roundEndsOverDrainingDriftLine, "issue", issue, "round", round, "pod", pod,
 		"kinds", reasons.Kinds(), "reasons", reasons.String(), "terms", roundReasons(group, round))
-	s.endPodUpdates(issue, group, round)
+	s.endPodUpdates(issue, round)
 }
 
 const restateRoundLine = "supervise: the update round open at the daemon's boot goes on over drift that breaks its pod; its reasons are written again with the marker of a drift that breaks"
@@ -814,7 +814,7 @@ func (s *supervision) roundReplaced(ctx context.Context, replace podReplacement,
 	default:
 		s.log.Info(podUpdateReplacedLine, line...)
 	}
-	s.endPodUpdates(issue, members, round)
+	s.endPodUpdates(issue, round)
 	return finish, true
 }
 
@@ -1397,7 +1397,7 @@ func (s *supervision) settleBlockedPodRound(ctx context.Context, issue string, g
 	case runtime.IssuePodProcessAvailable:
 		s.log.Info("supervise: ended the blocked update round and kept the pod",
 			"issue", issue, "round", round, "pod", pod, "admission", departure.mismatch, "disk", departure.diskBlocked)
-		s.endPodUpdates(issue, group, round)
+		s.endPodUpdates(issue, round)
 		s.forgetPodUpdateOpening(issue, round)
 	case runtime.IssuePodProcessUnread:
 		s.log.Warn("supervise: the blocked update round stays open until its pod can be read",
@@ -1461,7 +1461,7 @@ func (s *supervision) endRoundWhosePodWent(ctx context.Context, issue string, gr
 		over = "supervise: the pod of the update round is still present but unavailable; its round is over"
 	}
 	s.log.Info(over, attrs...)
-	s.endPodUpdates(issue, group, round)
+	s.endPodUpdates(issue, round)
 }
 
 const (
@@ -1640,28 +1640,12 @@ func (s *supervision) openPodUpdate(ctx context.Context, issue string, group []s
 	return reached
 }
 
-func (s *supervision) endPodUpdates(issue string, group []supervise.Claim, round string) {
+func (s *supervision) endPodUpdates(issue, round string) {
 	s.forgetLaunchRound(issue, round)
 	s.keepEndedRound(issue, round)
-	s.postRoundEnd(issue, group, round)
-}
-
-func (s *supervision) postRoundEnd(issue string, group []supervise.Claim, round string) {
-	posted := map[claim.Token]bool{}
-	end := func(token claim.Token) {
-		if !posted[token] {
-			posted[token] = true
-			s.supervisor.post(token, supervise.PodUpdateEnded{Claim: token, Round: round})
-		}
-	}
-	for _, c := range group {
-		if memberOf(c, round) {
-			end(c.Token)
-		}
-	}
 	for _, m := range s.supervisor.supervised() {
-		if c := m.View().Claim; c.Issue == issue && !supervise.IsGone(c.State) {
-			end(c.Token)
+		if c := m.View().Claim; c.Issue == issue && (memberOf(c, round) || !supervise.IsGone(c.State)) {
+			s.supervisor.post(c.Token, supervise.PodUpdateEnded{Claim: c.Token, Round: round})
 		}
 	}
 }
