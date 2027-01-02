@@ -9,6 +9,7 @@ So no agent of the issue can save its conversation outside its pod, and every ot
 |`six-saves-fail`|Three implementers in each of two issues, for 3 minutes|The controller, and no architect|
 
 The owner must get exactly one notice, with the name of each agent and the error of the store, and nobody else may get one.
+The script compares whole names, because the name of one agent can begin the name of another.
 A notice is each message that says that a conversation is not saved outside its pod, whatever its kind.
 The architect shares the pod, so its own conversation can fail too, and a notice about that one passes.
 In `save-fails` it must come within 2 minutes after the first refusal.

@@ -1,14 +1,8 @@
 # shellcheck shell=bash
-# The runs of `agent-restart.sh --case save-failure`, in which the store of the conversations refuses the agents.
-
-# SAVES: whose saves fail, and who must be told.
-#   save-fails      one agent: nobody after 30 seconds, and the architect of its issue after 3 minutes
-#   six-saves-fail  three agents in each of two issues for 3 minutes: the controller, and no architect
 saves='save-fails six-saves-fail'
 
 second=''
 
-# both COMMAND... runs COMMAND for the issue of the run, and then for the second issue where the run has one.
 both() {
   local status=0
   "$@" || status=$?
@@ -19,8 +13,6 @@ both() {
 
 reading() { cat -- "$dir/$1"; }
 
-# A fault counts a connection that it cuts at its start, which may have carried no save, so only what it refuses after the
-# first sample shows that a save failed. A refusal is as old as the sample before the one that has it.
 # shellcheck disable=SC2016
 save_reading() {
   jq -n --arg issues "$issue $second" --argjson long "${down_at:-null}" --slurpfile samples <(both reading met.jsonl) \
@@ -41,8 +33,6 @@ save_reading() {
         group_by([.to, (.key // "" | select(. != "")) // .at])[] | first | {at, who: who, text: text}] | sort_by(.at)}'
 }
 
-# The architect shares the pod, so its own conversation can fail too, and a notice of that is right.
-# A name of an agent can begin another one, as implementer begins implementer-2, so the words of the notice are compared.
 # shellcheck disable=SC2016
 save_judge='
   def wrong($run):
@@ -120,8 +110,6 @@ self_test_save() {
   rm -r "$work"
 }
 
-# refuses SECONDS FAULT has the store refuse each connection from the pods of the run for so long. It keeps every five
-# seconds how many it refused.
 refuses() {
   local end
   both fault_on store refuse
@@ -147,7 +135,6 @@ second_issue() {
   place=''
 }
 
-# saves_fail does the run of $what. Each agent runs short commands, so that new lines of its conversation wait for a save.
 saves_fail() {
   local end agents=1
   [ "$what" = save-fails ] || agents=3
@@ -171,7 +158,6 @@ saves_fail() {
   save_reading >"$dir/run.json" || unknown "the readings cannot be joined"
 }
 
-# run_agents COUNT: so many implementers run, each with $program. A program that nobody knows reads as Codex.
 # shellcheck disable=SC2016
 run_agents() {
   staging read agents >"$dir/agents.json" && jq -e --argjson want "$1" --arg program "$program" '[.[] | select(.role == "implementer")] |
