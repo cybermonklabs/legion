@@ -317,6 +317,77 @@ test("an Undo that reversed every value says Undone", async () => {
   }
 });
 
+const MAY_HAVE_BEEN_MADE =
+  "This change may have been made. Undo cannot tell, so it was not undone. Check it.";
+
+const mayHaveBeenMade = { field: "change", message: MAY_HAVE_BEEN_MADE, ok: false };
+
+const doneThenUnknown: PlanRow[] = [
+  { ...planRow(0), state: "done" },
+  { ...planRow(1, { issue: "DEMO-16", item: "DEMO-16" }), state: "unknown" },
+];
+
+test("an Undo that names a change that may have been made counts it as not undone, and says so under its row", async () => {
+  const bar = openBar();
+  try {
+    await undoWith(
+      bar,
+      {
+        lines: [
+          { fields: [reversed], plan: 1, row: 0 },
+          { fields: [mayHaveBeenMade], plan: 1, row: 1 },
+        ],
+        run: "run-1",
+      },
+      doneThenUnknown
+    );
+    expect(planFoot().textContent).toBe("Undone 1 of 2 changes");
+    expect(spoken()).toBe("Undone 1 of 2 changes");
+    expect(header()).toContain("Plan · undone in part");
+    expect(planRowElement(0).getAttribute("data-plan-mark")).toBe("undone");
+    expect(planRowElement(1).getAttribute("data-plan-mark")).toBe("unknown");
+    expect(planRowElement(1).textContent).toContain(MAY_HAVE_BEEN_MADE);
+    expect(planRowElement(1).textContent).not.toContain("Change stays");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("a run opened again after its Undo counts a change that may have been made as not undone", async () => {
+  const bar = openBar();
+  bar.answers.set(`PUT ${REVERSAL}`, () => new Promise(() => undefined));
+  try {
+    await startRun(bar);
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      plan: changePlan(doneThenUnknown, { state: "done" }),
+      state: "done",
+      undoable: true,
+    });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    await bar.user.click(within(planFoot()).getByRole("button", { name: "Undo" }));
+    await flush();
+    bar.runs.set("run-1", {
+      ...runOf(bar, "run-1"),
+      reversals: [
+        { fields: [reversed], plan: 1, row: 0 },
+        { fields: [mayHaveBeenMade], plan: 1, row: 1 },
+      ],
+      undoable: false,
+    });
+    bar.reopen({ forgetReads: true });
+    await flush();
+    await bar.user.click(screen.getByRole("button", { name: "Open" }));
+    await flush();
+    expect(planFoot().textContent).toBe("Undone 1 of 2 changes");
+    expect(header()).toContain("Plan · undone in part");
+    expect(planRowElement(1).getAttribute("data-plan-mark")).toBe("unknown");
+    expect(planRowElement(1).textContent).toContain(MAY_HAVE_BEEN_MADE);
+  } finally {
+    bar.restore();
+  }
+});
+
 test("an Undo whose answer did not come back claims nothing", async () => {
   const bar = openBar();
   try {

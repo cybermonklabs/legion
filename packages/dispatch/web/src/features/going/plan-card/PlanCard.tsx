@@ -1009,7 +1009,9 @@ function PlanRowItem({
   const quiet = kind === "undone" || kind === "rejected" || kind === "skipped";
   const danger = !quiet && !failed && endsSomething(row, view);
   const fields = undoFields(model.undo, plan, row.row);
-  const notUndone = fields.filter((field) => !field.ok).map(keptWords);
+  const notUndone = fields
+    .filter((field) => !field.ok)
+    .map((field) => (row.state === "unknown" ? field.message : keptWords(field)));
   const undoneInPart =
     reversal === "part"
       ? fields.filter((field) => field.ok).map((field) => `${subjectOf(field)} undone.`)

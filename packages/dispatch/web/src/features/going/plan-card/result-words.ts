@@ -20,8 +20,18 @@ export function madeChange(row: PlanRow): boolean {
   return row.state === "done" && row.unchanged !== true;
 }
 
+// mayHaveBeenMade is a row whose write Dispatch cannot say it made ("unknown") and that an Undo
+// names: the Undo counts it among the changes, as one it did not undo.
+function mayHaveBeenMade(row: PlanRow, plan: ChangePlan, undo: UndoAnswer | undefined): boolean {
+  return (
+    row.state === "unknown" &&
+    (undo?.lines ?? []).some((line) => line.plan === plan.plan && line.row === row.row)
+  );
+}
+
 export function reversalOf(row: PlanRow, plan: ChangePlan, undo: UndoAnswer | undefined): Reversal {
-  if (undo === undefined || !madeChange(row)) return undefined;
+  if (undo === undefined || !(madeChange(row) || mayHaveBeenMade(row, plan, undo)))
+    return undefined;
   if (isMessage(row)) return "kept";
   const fields = ownFields(
     (undo.lines ?? []).find((one) => one.plan === plan.plan && one.row === row.row)
@@ -39,7 +49,9 @@ export function undoStateOf(
   plan: ChangePlan,
   undo: UndoAnswer
 ): UndoState {
-  const reversals = rows.filter(madeChange).map((row) => reversalOf(row, plan, undo));
+  const reversals = rows
+    .filter((row) => madeChange(row) || mayHaveBeenMade(row, plan, undo))
+    .map((row) => reversalOf(row, plan, undo));
   const undone = reversals.filter((reversal) => reversal === "undone").length;
   if (undone > 0 || reversals.includes("part")) {
     return undone === reversals.length ? "all" : "part";
@@ -85,7 +97,9 @@ export function undoneWords(rows: readonly PlanRow[], plan: ChangePlan, undo: Un
     case "unread":
       return UNDO_UNREAD;
     case "part": {
-      const reversals = rows.filter(madeChange).map((row) => reversalOf(row, plan, undo));
+      const reversals = rows
+        .filter((row) => madeChange(row) || mayHaveBeenMade(row, plan, undo))
+        .map((row) => reversalOf(row, plan, undo));
       const whole = reversals.filter((reversal) => reversal === "undone").length;
       const some = reversals.filter((reversal) => reversal === "part").length;
       const all = reversals.length;
