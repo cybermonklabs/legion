@@ -127,7 +127,9 @@ var storeQueuedVector = `insert into embeddings (kind, id, text_snapshot, conten
 		q.covers, q.project_key, $5, v.embedding::vector, now(), q.pending_since
 	from unnest($1::text[], $2::text[], $3::text[], $4::text[]) v(kind, id, content_hash, embedding)
 	join embedding_queue q using (kind, id)
-	where ` + currentQueueHash + ` and ($6 or not q.dead)
+	where case when q.kind = 'issue' then
+	q.content_hash = (select ` + issueTextHash + ` from issues i where i.key = q.id)
+	else true end and ($6 or not q.dead)
 	on conflict (kind,id) do update set text_snapshot = excluded.text_snapshot,
 		content_hash = excluded.content_hash, embedded_hash = excluded.embedded_hash,
 		covers = excluded.covers, project_key = excluded.project_key, model = excluded.model,
