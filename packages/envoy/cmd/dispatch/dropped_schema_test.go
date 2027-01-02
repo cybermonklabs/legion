@@ -494,7 +494,7 @@ func TestTheHeadServesOnTheDroppedSchema(t *testing.T) {
 	binary := cmdtest.BuildStamped(t, "envoy-dispatch-c1", droppedSchemaStamp, serverTag)
 	logPath, logFrom := droppedSchemaPostgresLog(t, dropped.database)
 	sides := []*droppedSchemaSide{full, dropped}
-	listener := startReleaseOneListener(t, nil, "full", "dropped")
+	listener := startReleaseOneListener(t, "full", "dropped")
 	broker := ciphertokentest.NewStubBroker(t)
 	caller := ciphertokentest.NewCaller(t)
 	for _, side := range sides {

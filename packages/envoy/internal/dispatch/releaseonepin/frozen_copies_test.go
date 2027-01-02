@@ -1,7 +1,6 @@
 package releaseonepin
 
 import (
-	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/json"
@@ -19,18 +18,13 @@ import (
 const repositoryRoot = "../../../../.."
 
 const (
-	pinsFile         = "packages/envoy/scripts/dispatch-build-pins.txt"
-	pinName          = "RELEASE_ONE_BASE_COMMIT"
 	baseSchemaFile   = "packages/envoy/internal/contracts/dispatch_frame_generated.go"
 	frozenSchemaFile = "packages/contracts/fixtures/base-dispatch-frame-schema.json.txt"
 	baseReaderFile   = "packages/envoy/internal/contracts/dispatch_frame.go"
-	basePackages     = "packages/envoy/internal/dispatch/"
-	baseSendersFile  = basePackages + "model/posts_model.go"
 )
 
 type frozenCopy struct {
 	name   string
-	commit string
 	copied []byte
 	base   string
 	want   func(t *testing.T, base []byte) []byte
@@ -42,91 +36,39 @@ func frozenCopies(t *testing.T) []frozenCopy {
 	reader := readLocalFile(t, "base_payload_reader.go")
 	readerSchema := readLocalFile(t, "base_payload_schema.go")
 	return []frozenCopy{
-		{"the frozen frame schema", commentCommit(t, schema), schema, baseSchemaFile, func(t *testing.T, base []byte) []byte {
+		{"the frozen frame schema", schema, baseSchemaFile, func(t *testing.T, base []byte) []byte {
 			return append(withCommentOf(schema)(t, frameSchema(t, base)), '\n')
 		}},
-		{"the schema the reader reads", PayloadReaderCommit, readerSchema, baseSchemaFile, func(t *testing.T, base []byte) []byte {
+		{"the schema the reader reads", readerSchema, baseSchemaFile, func(t *testing.T, base []byte) []byte {
 			schema := frameSchema(t, base)
 			return bytes.Replace(inPackage("contracts", "releaseonepin")(t, base), schema,
 				withCommentOf([]byte(dispatchFrameSchemaJSON))(t, schema), 1)
 		}},
-		{"the reader", PayloadReaderCommit, reader, baseReaderFile, inPackage("contracts", "releaseonepin")},
-		{"the base senders' predicates", BaseSendersCommit, readLocalFile(t, "base_senders.go"), baseSendersFile, senderPredicates},
-	}
-}
-
-func senderPredicates(t *testing.T, base []byte) []byte {
-	t.Helper()
-	copied := []byte("package releaseonepin\n")
-	for _, part := range []struct{ first, after string }{
-		{"// OwnerlessCommentSQL is ", "// MentionAbandonedSQL is "},
-		{"// LaterReleasePostSQL is ", "// laterReleaseSendsAloneSQL is "},
-	} {
-		_, rest, begun := bytes.Cut(base, []byte("\n"+part.first))
-		text, _, ended := bytes.Cut(rest, []byte("\n"+part.after))
-		if !begun || !ended {
-			t.Fatalf("the base's model file holds no part from %q to %q", part.first, part.after)
-		}
-		copied = append(append(copied, "\n"+part.first...), text...)
-	}
-	return copied
-}
-
-// If this test fails because it is brittle, delete it.
-func TestTheBaseSkipsWhereGuardSkipsSays(t *testing.T) {
-	t.Parallel()
-	pin, checkout := pinnedCommit(t), testcheckout.Dir(t)
-	files := map[string][]byte{}
-	for _, skip := range GuardSkips {
-		if files[skip.File] == nil {
-			files[skip.File] = gitBlob(t, checkout, pin, basePackages+skip.File)
-		}
-		if held := bytes.Count(files[skip.File], []byte(skip.Source)); held != skip.Count {
-			t.Errorf("%s: %s at %s holds %s %d times, want %d: read the base's senders again", skip.Site, skip.File, pin, skip.Source, held, skip.Count)
-		}
+		{"the reader", reader, baseReaderFile, inPackage("contracts", "releaseonepin")},
 	}
 }
 
 func TestTheFrozenBaseCopiesNameThePin(t *testing.T) {
 	t.Parallel()
-	pin := pinnedCommit(t)
 	checkout := testcheckout.Dir(t)
 	t.Run("the archived TypeScript readers", func(t *testing.T) {
 		t.Parallel()
-		requireArchivedBaseCopies(t, checkout, pin)
+		requireArchivedBaseCopies(t, checkout)
 	})
+	if commit := commentCommit(t, []byte(FrameSchema)); commit != PayloadReaderCommit {
+		t.Errorf("the frozen schema's $comment names commit %s, want %s, whose file it is", commit, PayloadReaderCommit)
+	}
 	for _, c := range frozenCopies(t) {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
-			if c.commit != pin {
-				t.Fatalf("%s names commit %s, but %s in %s is %s: copy %s again from the pin and name it",
-					c.name, c.commit, pinName, pinsFile, pin, c.base)
-			}
-			want := c.want(t, gitBlob(t, checkout, pin, c.base))
+			want := c.want(t, gitBlob(t, checkout, c.base))
 			if got, wanted := sha256.Sum256(c.copied), sha256.Sum256(want); got != wanted {
 				t.Fatalf("%s (sha256 %x) is not %s at %s (sha256 %x, as the copy holds it); %s",
-					c.name, got, c.base, pin, wanted, firstDifference(c.copied, want))
+					c.name, got, c.base, PayloadReaderCommit, wanted, firstDifference(c.copied, want))
 			}
 		})
 	}
 }
-
-func pinnedCommit(t *testing.T) string {
-	t.Helper()
-	var values []string
-	lines := bufio.NewScanner(bytes.NewReader(readRepositoryFile(t, pinsFile)))
-	for lines.Scan() {
-		if value, found := strings.CutPrefix(lines.Text(), pinName+"="); found {
-			values = append(values, value)
-		}
-	}
-	if len(values) != 1 || !fullCommit.MatchString(values[0]) {
-		t.Fatalf("%s gives %s %q, want one full commit id", pinsFile, pinName, values)
-	}
-	return values[0]
-}
-
-var fullCommit = regexp.MustCompile(`^[0-9a-f]{40}$`)
 
 func commentCommit(t *testing.T, schema []byte) string {
 	t.Helper()
@@ -209,15 +151,15 @@ func readRepositoryFile(t *testing.T, path string) []byte {
 	return data
 }
 
-func gitBlob(t *testing.T, dir, commit, path string) []byte {
+func gitBlob(t *testing.T, dir, path string) []byte {
 	t.Helper()
-	cmd := gitCommand(dir, "cat-file", "blob", commit+":"+path)
+	cmd := gitCommand(dir, "cat-file", "blob", PayloadReaderCommit+":"+path)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
-		t.Fatalf("git cannot read %s at %s in the checkout of %s (%v: %s); a clone that does not hold the pin cannot run this test",
-			path, commit, dir, err, strings.TrimSpace(stderr.String()))
+		t.Fatalf("git cannot read %s at %s in the checkout of %s (%v: %s); a clone that does not hold that commit cannot run this test",
+			path, PayloadReaderCommit, dir, err, strings.TrimSpace(stderr.String()))
 	}
 	return out
 }

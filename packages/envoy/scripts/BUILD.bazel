@@ -944,9 +944,7 @@ exports_files(
     ["dispatch-build-pins.txt"],
     visibility = [
         "//:__pkg__",
-        "//packages/envoy-client:__pkg__",
         "//packages/envoy/cmd/listener:__pkg__",
-        "//packages/envoy/internal/dispatch/releaseonepin:__pkg__",
     ],
 )
 
@@ -1027,17 +1025,6 @@ filegroup(
     ]
 ]
 
-dispatch_release_build(
-    name = "dispatch_release_one_base_release",
-    commit = PINS["RELEASE_ONE_BASE_COMMIT"],
-    source = "@dispatch_release_one_source//:release",
-    tags = ["manual"],
-    visibility = [
-        "//packages/envoy-client:__pkg__",
-        "//packages/envoy/cmd/dispatch:__pkg__",
-    ],
-)
-
 dispatch_release_listener_build(
     name = "dispatch_release_one_listener_release",
     commit = PINS["RELEASE_ONE_LISTENER_COMMIT"],
@@ -1056,14 +1043,6 @@ dispatch_release_build(
         "//packages/dispatch:__pkg__",
         "//scripts:__pkg__",
     ],
-)
-
-dispatch_release_build(
-    name = "dispatch_recipient_order_previous",
-    commit = "9e0815693078eba7e6fe1b0866ff832db26866f0",
-    recipe = dispatch_release_recipe("dispatch_recipient_order_previous_source"),
-    source = "@dispatch_recipient_order_previous_source//:release",
-    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 genrule(

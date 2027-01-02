@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/releaseonepin"
 )
 
 type statementLog struct {
@@ -76,40 +75,6 @@ func seedReleaseOneRows(t *testing.T, rig *testserver.DirectPostRig) releaseOneR
 	return rows
 }
 
-// TestABaseSenderTakesNoReleaseOneAttempt: at each place where the pinned base skips the later
-// release's rows (releaseonepin.GuardSkips), its own predicate leaves every attempt on the comment
-// side, and every attempt and intent that release 1 wrote or that an intent of each build names. What
-// it still takes is its own: the message side of a carried post's waiting attempt, and the attempt
-// and the intent of its own Retry.
-func TestABaseSenderTakesNoReleaseOneAttempt(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewDirectPostRig(t)
-	rows := seedReleaseOneRows(t, rig)
-	posts := []string{rows.direct, rows.broadcastCopy, rows.carried, rows.retried, rows.both}
-	owned := map[string][]string{
-		"comment_deliveries": {},
-		"message_deliveries": {rows.carried, rows.retried},
-		"delivery_intents":   {rows.retried},
-	}
-	post := map[string]string{"comment_deliveries": "comment_id", "message_deliveries": "message_id", "delivery_intents": "post_id"}
-	for _, skip := range releaseonepin.GuardSkips {
-		t.Run(skip.Site, func(t *testing.T) {
-			var taken []string
-			if err := rig.Database.Pool.QueryRow(context.Background(), `
-				select coalesce(array_agg(d.`+post[skip.Table]+`::text), '{}') from `+skip.Table+` d
-				where d.`+post[skip.Table]+` = any($1::uuid[]) and not (`+skip.Skips+`)`, posts).Scan(&taken); err != nil {
-				t.Fatalf("run the base's predicate at %s: %v", skip.Site, err)
-			}
-			want := slices.Clone(owned[skip.Table])
-			slices.Sort(want)
-			slices.Sort(taken)
-			if !slices.Equal(taken, want) {
-				t.Errorf("the base's %s takes %v, want its own rows alone, %v of %+v", skip.Site, taken, want, rows)
-			}
-		})
-	}
-}
-
 var messageTables = regexp.MustCompile(`\b(messages|message_deliveries|message_blocks|message_block_state|message_block_refs|message_send_request_keys)\b`)
 
 func baseRecordedKeptAttempt(t *testing.T, rig *testserver.DirectPostRig) string {
@@ -129,8 +94,8 @@ func baseRecordedKeptAttempt(t *testing.T, rig *testserver.DirectPostRig) string
 	return post
 }
 
-// TestReleaseOneTakesWhatEachGuardSkipLeaves: release 1 sends each kind of row that the pinned base
-// leaves to it: its own direct post and broadcast copy, and a carried post's attempt that an intent
+// TestReleaseOneTakesWhatEachGuardSkipLeaves: release 1 sends each kind of row that the release
+// before it leaves to it: its own direct post and broadcast copy, and a carried post's attempt that an intent
 // of each build names, whose two intents its one send settles. Its Retry of a post whose waiting
 // attempt a base Retry's intent names opens an attempt beside that one. Its settle of a kept copy's
 // end reads the attempt still queued under an end that a base process recorded. And its sweep and

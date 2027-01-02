@@ -25,8 +25,6 @@ var (
 	// namersOfTheOldTables are the program's files that still name one of the tables that the attempt's row replaced.
 	namersOfTheOldTables = []string{
 		"cmd/dispatch-side-by-side/db.go",
-		"internal/dispatch/releaseonepin/base_senders.go",
-		"internal/dispatch/releaseonepin/guard_skips.go",
 		// Row security keeps the rules of a table for as long as the table exists, and its generated lists follow them.
 		"internal/dispatch/store/row_security_classes.go",
 		"internal/dispatch/store/row_security_content.go",

@@ -13,7 +13,7 @@ const { TEST_SRCDIR, BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CODEX_PLUGIN: CODEX_PLU
 export function codexKeepsItsAnswer(post: AnsweredPost, title: string): void {
   const harness = createStackHarness(`answer-not-stored-codex-${post}`);
   describe.skipIf(!stackEnabled)(
-    "an answer the older build did not store, on a local stack",
+    "an answer Dispatch did not store, on a local stack",
     () => {
       const { row } = harness;
 
