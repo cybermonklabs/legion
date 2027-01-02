@@ -1,0 +1,618 @@
+package daemon
+
+import (
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/dispatchwire/report"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/testbuild"
+	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+const (
+	earlierDependencyDispatchEnv    = "LEGION_TEST_EARLIER_DEPENDENCY_DISPATCH"
+	earlierDependencyDispatchCommit = "29e8cbd9200cae3cd7b268c204d13721ed58a09c"
+	refusedIssueNotificationLine    = "intake: refused an invalid issue notification"
+)
+
+type dependencyPublisher struct {
+	name    string
+	binary  string
+	web     string
+	earlier bool
+}
+
+func currentDependencyPublisher() dependencyPublisher {
+	return dependencyPublisher{name: "the current Dispatch publisher"}
+}
+
+func earlierDependencyPublisher(t *testing.T) dependencyPublisher {
+	t.Helper()
+	relative := os.Getenv(earlierDependencyDispatchEnv)
+	if relative == "" {
+		t.Fatalf("%s names no build of the earlier Dispatch publisher, commit %s (release legion-envoy-v62.7.0): the Bazel part "+
+			"holds //packages/envoy/scripts:dispatch_dependency_wake_earlier_release and names its runfiles path there, "+
+			"and outside Bazel it names the directory that packages/envoy/scripts/build-dispatch-build.sh --commit %s wrote",
+			earlierDependencyDispatchEnv, earlierDependencyDispatchCommit, earlierDependencyDispatchCommit)
+	}
+	dir := relative
+	if !filepath.IsAbs(dir) {
+		root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+		if root == "" {
+			t.Fatalf("%s names %s in the test's runfiles, but neither RUNFILES_DIR nor TEST_SRCDIR is set", earlierDependencyDispatchEnv, relative)
+		}
+		dir = filepath.Join(root, filepath.FromSlash(relative))
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "COMMIT"))
+	if err != nil {
+		t.Fatalf("read the commit of the earlier Dispatch publisher's build %s: %v", dir, err)
+	}
+	if commit := strings.TrimSpace(string(raw)); commit != earlierDependencyDispatchCommit {
+		t.Fatalf("the earlier Dispatch publisher's build %s is commit %q, want %s, the last release whose dependency notice has no sequence",
+			dir, commit, earlierDependencyDispatchCommit)
+	}
+	binary, err := testbuild.Runfile(dir, "envoy-dispatch")
+	if err != nil {
+		t.Fatalf("the earlier Dispatch publisher's build %s has no server: %v", dir, err)
+	}
+	return dependencyPublisher{name: "the earlier Dispatch publisher " + earlierDependencyDispatchCommit[:8], binary: binary,
+		web: filepath.Join(dir, "web"), earlier: true}
+}
+
+type recordedDispatchRequest struct {
+	method string
+	path   string
+	query  url.Values
+	at     time.Time
+}
+
+type dispatchRecorder struct {
+	url      string
+	upstream atomic.Pointer[url.URL]
+	mu       sync.Mutex
+	requests []recordedDispatchRequest
+}
+
+func newDispatchRecorder(t *testing.T) *dispatchRecorder {
+	t.Helper()
+	recorder := &dispatchRecorder{}
+	proxy := &httputil.ReverseProxy{Rewrite: func(request *httputil.ProxyRequest) {
+		request.SetURL(recorder.upstream.Load())
+	}}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recorder.mu.Lock()
+		recorder.requests = append(recorder.requests, recordedDispatchRequest{method: r.Method, path: r.URL.Path, query: r.URL.Query(), at: time.Now()})
+		recorder.mu.Unlock()
+		proxy.ServeHTTP(w, r)
+	}))
+	t.Cleanup(server.Close)
+	recorder.url = server.URL
+	return recorder
+}
+
+func (r *dispatchRecorder) forward(t *testing.T, base string) {
+	t.Helper()
+	upstream, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.upstream.Store(upstream)
+}
+
+func (r *dispatchRecorder) since(at time.Time) []recordedDispatchRequest {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(r.requests), func(request recordedDispatchRequest) bool { return request.at.Before(at) })
+}
+
+type tracedHint struct {
+	hint intake.IssueHint
+	at   time.Time
+}
+
+type intakeTrace struct {
+	mu    sync.Mutex
+	hints []tracedHint
+	gaps  []time.Time
+}
+
+func (trace *intakeTrace) edit(spec *intake.ConsumerSpec) {
+	handoff, gap := spec.HandoffIssue, spec.DispatchGap
+	spec.HandoffIssue = func(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
+		trace.mu.Lock()
+		trace.hints = append(trace.hints, tracedHint{hint: hint, at: time.Now()})
+		trace.mu.Unlock()
+		return handoff(ctx, hint, complete)
+	}
+	spec.DispatchGap = func() {
+		trace.mu.Lock()
+		trace.gaps = append(trace.gaps, time.Now())
+		trace.mu.Unlock()
+		if gap != nil {
+			gap()
+		}
+	}
+}
+
+func (trace *intakeTrace) hintsOf(issue string, since time.Time) []tracedHint {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	var hints []tracedHint
+	for _, traced := range trace.hints {
+		if traced.hint.Issue == issue && !traced.at.Before(since) {
+			hints = append(hints, traced)
+		}
+	}
+	return hints
+}
+
+func (trace *intakeTrace) gapsSince(since time.Time) []time.Time {
+	trace.mu.Lock()
+	defer trace.mu.Unlock()
+	return slices.DeleteFunc(slices.Clone(trace.gaps), func(at time.Time) bool { return at.Before(since) })
+}
+
+type dependencyNotice struct {
+	seq           uint64
+	subject       string
+	eventID       string
+	source        string
+	sourceEventID string
+	topic         string
+	payload       map[string]json.RawMessage
+	raw           map[string]any
+}
+
+func (n dependencyNotice) payloadID(t *testing.T) int64 {
+	t.Helper()
+	var id int64
+	if err := json.Unmarshal(n.payload["id"], &id); err != nil {
+		t.Fatalf("the dependency notice at stream message %d holds no payload id: %v", n.seq, err)
+	}
+	return id
+}
+
+type dependencyWakeRig struct {
+	t         *testing.T
+	publisher dependencyPublisher
+	board     *scratchDispatch
+	recorder  *dispatchRecorder
+	trace     *intakeTrace
+	cfg       config.Config
+	other     string
+	d         *daemon
+	rt        *fake.Runtime
+	js        jetstream.JetStream
+	stream    jetstream.Stream
+	reader    *dispatch.HTTPClient
+	source    string
+	waiting   string
+	foreign   string
+}
+
+func newDependencyWakeRig(t *testing.T, publisher dependencyPublisher) *dependencyWakeRig {
+	t.Helper()
+	natsURL := testnats.URL(t)
+	github := blockersGitHub(t)
+	r := &dependencyWakeRig{t: t, publisher: publisher, recorder: newDispatchRecorder(t), trace: &intakeTrace{}}
+	options := scratchDispatchOptions{natsURL: natsURL, github: github, env: []string{"DISPATCH_PROOF_ORIGINS=" + r.recorder.url}}
+	if publisher.earlier {
+		options.binary = publisher.binary
+		options.env = append(options.env, "DISPATCH_WEB_DIST="+publisher.web)
+	}
+	r.board = startScratchDispatchOn(t, options)
+	r.recorder.forward(t, r.board.base)
+	r.cfg = workflowConfigOn(t, natsURL, func(*testing.T, string) string { return r.recorder.url })
+	r.cfg.AdmissionCap = 16
+	r.cfg.ControllerWakeInterval = time.Hour
+	r.cfg.Gates.Design = config.DesignGateOff.Steps()
+	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.board.token+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.other = "O" + randomSuffix(t)[:9]
+	for project, name := range map[string]string{r.cfg.Project: "The waiting task's project", r.other: "Another project"} {
+		dispatchCall(t, r.board.base, http.MethodPost, "/api/v2/projects", map[string]string{"key": project, "name": name}, nil)
+		dispatchCall(t, r.board.base, http.MethodPatch, "/api/v2/projects/"+project, map[string]string{"default_repository": "acme/widgets"}, nil)
+	}
+	r.reader = dispatch.New(r.board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, r.cfg.Project, nil))
+	r.source = createUnhandedIssue(t, r.board.base, r.cfg.Project, "The source the waiting task needs")
+	r.waiting = createBlockersIssue(t, r.board.base, r.cfg.Project, "The task that waits on the source", "", []string{r.source})
+	r.foreign = createBlockersIssue(t, r.board.base, r.other, "Another project's task that waits on the source", "", []string{r.source})
+	planning := dispatch.WorkflowTask{ID: "planner", Role: "planner", Type: "planning", Agent: "planner", Needs: []string{}, Merges: new(false)}
+	for issue, project := range map[string]string{r.waiting: r.cfg.Project, r.foreign: r.other} {
+		client := dispatch.New(r.board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+		if _, err := client.PutTaskPlan(t.Context(), issue, workflow.PlanID(issue, 1), dispatch.TaskPlanWrite{
+			Generation: 1, Source: "default", Group: "owner", Tasks: []dispatch.WorkflowTask{planning},
+		}); err != nil {
+			t.Fatalf("select the planning plan of %s on %s: %v", issue, publisher.name, err)
+		}
+		setDispatchStatus(t, r.board.base, issue, "todo")
+	}
+	r.rt = fake.NewRuntime()
+	r.rt.InPod = true
+	o := fakeRuntime(r.rt, &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.githubAPI = github
+	o.controllerFirstWake = time.Hour
+	o.editIntakeSpec = r.trace.edit
+	r.d = startDaemon(t, r.cfg, o)
+	r.js = workflowJetStream(t, natsURL)
+	stream, err := r.js.Stream(t.Context(), "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatalf("open the notification stream: %v", err)
+	}
+	r.stream = stream
+	return r
+}
+
+func (r *dependencyWakeRig) launches(issue string) []claim.Role {
+	var roles []claim.Role
+	for _, call := range r.rt.Calls() {
+		if (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Issue == issue {
+			roles = append(roles, call.Spec.Role)
+		}
+	}
+	return roles
+}
+
+func (r *dependencyWakeRig) lastSeq() uint64 {
+	r.t.Helper()
+	info, err := r.stream.Info(r.t.Context())
+	if err != nil {
+		r.t.Fatalf("read the notification stream: %v", err)
+	}
+	return info.State.LastSeq
+}
+
+func dependencySubject(project, issue string) string {
+	return "notifications.dispatch.issue." + project + "." + issue + "." + report.TaskDependencyChangedEvent
+}
+
+func (r *dependencyWakeRig) notices(subject string, after uint64) []dependencyNotice {
+	r.t.Helper()
+	var notices []dependencyNotice
+	for seq := after + 1; ; {
+		message, err := r.stream.GetMsg(r.t.Context(), seq, jetstream.WithGetMsgSubject(subject))
+		if errors.Is(err, jetstream.ErrMsgNotFound) {
+			return notices
+		}
+		if err != nil {
+			r.t.Fatalf("read the notices on %s from stream message %d: %v", subject, seq, err)
+		}
+		notice := dependencyNotice{seq: message.Sequence, subject: message.Subject}
+		var envelope struct {
+			EventID       string `json:"event_id"`
+			Source        string `json:"source"`
+			SourceEventID string `json:"source_event_id"`
+			Topic         string `json:"topic"`
+			Payload       string `json:"payload"`
+		}
+		if err := json.Unmarshal(message.Data, &envelope); err != nil {
+			r.t.Fatalf("decode the notice at stream message %d: %v", message.Sequence, err)
+		}
+		if err := json.Unmarshal(message.Data, &notice.raw); err != nil {
+			r.t.Fatalf("decode the notice at stream message %d: %v", message.Sequence, err)
+		}
+		if err := json.Unmarshal([]byte(envelope.Payload), &notice.payload); err != nil {
+			r.t.Fatalf("decode the payload of the notice at stream message %d: %v", message.Sequence, err)
+		}
+		notice.eventID, notice.source, notice.sourceEventID, notice.topic = envelope.EventID, envelope.Source, envelope.SourceEventID, envelope.Topic
+		notices = append(notices, notice)
+		seq = message.Sequence + 1
+	}
+}
+
+func refusedAt(t *testing.T, logs string, seq uint64) bool {
+	t.Helper()
+	for _, line := range loggedMessages(t, logs, refusedIssueNotificationLine) {
+		if at, ok := line["stream_seq"].(float64); ok && uint64(at) == seq {
+			return true
+		}
+	}
+	return false
+}
+
+func unstoredAt(t *testing.T, logs, issue, event string) bool {
+	t.Helper()
+	for _, line := range loggedMessages(t, logs, intake.DispatchEventNotStoredLine) {
+		if line["issue"] == issue && line["event_id"] == event {
+			return true
+		}
+	}
+	return false
+}
+
+func describeRequests(requests []recordedDispatchRequest) string {
+	var lines []string
+	for _, request := range requests {
+		lines = append(lines, fmt.Sprintf("%s %s %s?%s", request.at.Format("15:04:05.000000"), request.method, request.path, request.query.Encode()))
+	}
+	return strings.Join(lines, "\n")
+}
+
+type acceptedDependencyReload struct {
+	notices  []dependencyNotice
+	foreign  []dependencyNotice
+	sourceID int64
+	done     time.Time
+}
+
+func (r *dependencyWakeRig) releaseTheWaitingTask() acceptedDependencyReload {
+	t := r.t
+	t.Helper()
+	state, body := settled(t, r.d, "take in "+r.waiting+" as waiting on "+r.source, func(s api.State) bool {
+		waits, blocked := blockedOn(s, r.waiting)
+		return blocked && slices.Equal(waits, []string{r.source}) && slices.Contains(s.Admission.Waiting, r.waiting)
+	})
+	if slices.Contains(state.Admission.Active, r.waiting) || len(r.launches(r.waiting)) != 0 || len(r.launches(r.foreign)) != 0 {
+		t.Fatalf("Legion started work before %s was done: active %v, launches on %s %v and on %s %v\nstate %s",
+			r.source, state.Admission.Active, r.waiting, r.launches(r.waiting), r.foreign, r.launches(r.foreign), body)
+	}
+	mark := r.lastSeq()
+	done := time.Now()
+	setDispatchStatus(t, r.board.base, r.source, "done")
+	testwait.Eventually(t, "the daemon to launch the planner of "+r.waiting+" once "+r.source+" is done", func() bool {
+		return slices.Contains(r.launches(r.waiting), claim.RolePlanner)
+	})
+	notices := testwait.Until(t, r.publisher.name+" to publish a dependency notice for "+r.waiting, func() ([]dependencyNotice, bool) {
+		found := r.notices(dependencySubject(r.cfg.Project, r.waiting), mark)
+		return found, len(found) != 0
+	})
+	foreign := testwait.Until(t, r.publisher.name+" to publish a dependency notice for "+r.foreign, func() ([]dependencyNotice, bool) {
+		found := r.notices(dependencySubject(r.other, r.foreign), mark)
+		return found, len(found) != 0
+	})
+	for _, notice := range append(slices.Clone(notices), foreign...) {
+		dispatchHandled(t, r.js, r.cfg.Project, notice.seq)
+	}
+	logs := r.d.logs.String()
+	requests := r.recorder.since(done)
+	t.Logf("%s: the accepted reload of %s after %s was done: notices %v; hints %+v; invalid-notice recoveries %v; Dispatch requests:\n%s",
+		r.publisher.name, r.waiting, r.source, notices, r.trace.hintsOf(r.waiting, done), r.trace.gapsSince(done), describeRequests(requests))
+
+	var firstHint time.Time
+	for _, notice := range notices {
+		if refusedAt(t, logs, notice.seq) {
+			t.Fatalf("%s: the dependency notice for %s at stream message %d took the invalid-notice path (%q); "+
+				"each dependency notice must reload the affected issue and use no invalid-notice recovery", r.publisher.name, r.waiting, notice.seq, refusedIssueNotificationLine)
+		}
+	}
+	if gaps := r.trace.gapsSince(done); len(gaps) != 0 {
+		t.Fatalf("%s: intake ran the invalid-notice recovery (a Dispatch gap: roster read and relist) %d times after %s was done; "+
+			"each dependency notice must reload the affected issue and use no invalid-notice recovery", r.publisher.name, len(gaps), r.source)
+	}
+	for _, notice := range notices {
+		source, err := strconv.ParseInt(notice.sourceEventID, 10, 64)
+		if err != nil {
+			t.Fatalf("%s: the dependency notice at stream message %d names source event %q, not a Dispatch event id", r.publisher.name, notice.seq, notice.sourceEventID)
+		}
+		hints := slices.DeleteFunc(r.trace.hintsOf(r.waiting, done), func(traced tracedHint) bool { return traced.hint.Event != source })
+		if len(hints) == 0 {
+			t.Fatalf("%s: intake handed no reload of %s to the task queue for the dependency notice of source event %d; hints %+v",
+				r.publisher.name, r.waiting, source, r.trace.hintsOf(r.waiting, done))
+		}
+		for _, traced := range hints {
+			if want := (intake.IssueHint{Issue: r.waiting, Event: source, Kind: report.TaskDependencyChangedEvent, Reload: true}); traced.hint != want {
+				t.Fatalf("%s: the dependency notice of source event %d reloaded %+v, want %+v: each dependency notice reloads the affected issue at revision zero",
+					r.publisher.name, source, traced.hint, want)
+			}
+			if firstHint.IsZero() || traced.at.Before(firstHint) {
+				firstHint = traced.at
+			}
+		}
+		for _, request := range r.recorder.since(done) {
+			if request.method == http.MethodGet && request.path == "/api/v2/issues/"+r.waiting+"/events" && slices.Contains(request.query["ids"], notice.sourceEventID) {
+				t.Fatalf("%s: the daemon looked up source event %s on the affected issue %s (%s ?%s); a dependency notice uses no lookup of the source ID on the affected issue",
+					r.publisher.name, notice.sourceEventID, r.waiting, request.path, request.query.Encode())
+			}
+		}
+		if unstoredAt(t, logs, r.waiting, notice.eventID) {
+			t.Fatalf("%s: intake warned that event %s of %s is not stored; a dependency notice uses no lookup of the source ID on the affected issue",
+				r.publisher.name, notice.eventID, r.waiting)
+		}
+	}
+	var reloaded bool
+	for _, request := range requests {
+		if request.method != http.MethodGet || request.path != "/api/v2/issues/"+r.waiting+"/workflow" {
+			continue
+		}
+		if request.at.Before(firstHint) {
+			t.Fatalf("%s: the daemon read the workflow of %s at %s, before the dependency notice's reload at %s; the valid notice must be what starts the waiting task",
+				r.publisher.name, r.waiting, request.at.Format(time.RFC3339Nano), firstHint.Format(time.RFC3339Nano))
+		}
+		reloaded = true
+	}
+	if !reloaded {
+		t.Fatalf("%s: the daemon did not read the workflow of %s after the dependency notice; each dependency notice reloads the affected issue", r.publisher.name, r.waiting)
+	}
+	state, body = settled(t, r.d, "admit "+r.waiting, func(s api.State) bool { return slices.Contains(s.Admission.Active, r.waiting) })
+	if waits, blocked := blockedOn(state, r.waiting); blocked {
+		t.Fatalf("%s: %s is admitted and still listed blocked by %v\nstate %s", r.publisher.name, r.waiting, waits, body)
+	}
+	if got := r.launches(r.waiting); !slices.Equal(got, []claim.Role{claim.RolePlanner}) {
+		t.Fatalf("%s: the valid notice started %v on %s, want its one planner", r.publisher.name, got, r.waiting)
+	}
+	awaitDispatchStatus(t, r.board.base, r.waiting, "in_progress")
+
+	var sourceID int64
+	for _, notice := range notices {
+		id := notice.payloadID(t)
+		if notice.eventID != intake.DispatchEventID(id) || notice.source != "dispatch" || notice.sourceEventID != strconv.FormatInt(id, 10) {
+			t.Fatalf("%s: the dependency notice at stream message %d has envelope event_id %q, source %q and source_event_id %q, and payload id %d; "+
+				"the source event ID must stay in the envelope and the payload", r.publisher.name, notice.seq, notice.eventID, notice.source, notice.sourceEventID, id)
+		}
+		if notice.topic != notice.subject || notice.subject != dependencySubject(r.cfg.Project, r.waiting) {
+			t.Fatalf("%s: the dependency notice at stream message %d has topic %q on subject %q", r.publisher.name, notice.seq, notice.topic, notice.subject)
+		}
+		seq, carried := notice.payload["seq"]
+		switch {
+		case r.publisher.earlier && carried:
+			t.Fatalf("%s: the dependency notice at stream message %d carries sequence %s; the earlier publisher omits the sequence", r.publisher.name, notice.seq, seq)
+		case !r.publisher.earlier && string(seq) != "1":
+			t.Fatalf("%s: the dependency notice at stream message %d carries sequence %q; the current publisher sets sequence 1", r.publisher.name, notice.seq, seq)
+		}
+		stored, found, err := r.reader.IssueEvent(t.Context(), r.source, id)
+		if err != nil || !found {
+			t.Fatalf("%s: Dispatch does not store source event %d on %s (%v): the notice's source ID must name the source's event", r.publisher.name, id, r.source, err)
+		}
+		var event struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(stored, &event); err != nil || event.Type != "issue.updated" {
+			t.Fatalf("%s: source event %d of %s is %s (%v), want the issue.updated that made it done", r.publisher.name, id, r.source, stored, err)
+		}
+		if _, onAffected, err := r.reader.IssueEvent(t.Context(), r.waiting, id); err != nil || onAffected {
+			t.Fatalf("%s: Dispatch stores source event %d on the affected issue %s too (found %t, %v): the test cannot tell a lookup of it there apart",
+				r.publisher.name, id, r.waiting, onAffected, err)
+		}
+		sourceID = id
+	}
+	return acceptedDependencyReload{notices: notices, foreign: foreign, sourceID: sourceID, done: done}
+}
+
+func (r *dependencyWakeRig) foreignWakeReleasesNoWork(accepted acceptedDependencyReload) {
+	t := r.t
+	t.Helper()
+	for _, notice := range accepted.foreign {
+		if notice.sourceEventID != strconv.FormatInt(accepted.sourceID, 10) || notice.payloadID(t) != accepted.sourceID {
+			t.Fatalf("%s: the dependency notice for %s at stream message %d names source %q and payload id %d, want %d, the source of %s's notice",
+				r.publisher.name, r.foreign, notice.seq, notice.sourceEventID, notice.payloadID(t), accepted.sourceID, r.waiting)
+		}
+	}
+	if hints := r.trace.hintsOf(r.foreign, accepted.done); len(hints) != 0 {
+		t.Fatalf("%s: the daemon of %s reloaded %s, an issue of %s, for its dependency notice: %+v", r.publisher.name, r.cfg.Project, r.foreign, r.other, hints)
+	}
+	for _, request := range r.recorder.since(accepted.done) {
+		if strings.HasPrefix(request.path, "/api/v2/issues/"+r.foreign) || strings.HasPrefix(request.path, "/api/v1/issues/"+r.foreign) {
+			t.Fatalf("%s: the daemon of %s read %s %s of the other project's issue %s after its dependency notice", r.publisher.name, r.cfg.Project, request.method, request.path, r.foreign)
+		}
+	}
+	state, body := settled(t, r.d, "show "+r.waiting+" active", func(s api.State) bool { return slices.Contains(s.Admission.Active, r.waiting) })
+	if slices.Contains(state.Admission.Active, r.foreign) || slices.Contains(state.Admission.Waiting, r.foreign) {
+		t.Fatalf("%s: the foreign dependency notice put %s into admission: active %v, waiting %v", r.publisher.name, r.foreign, state.Admission.Active, state.Admission.Waiting)
+	}
+	if got := r.launches(r.foreign); len(got) != 0 {
+		t.Fatalf("%s: a dependency notice for the wrong project launched %v on %s; a dependency notice for the wrong project cannot release work", r.publisher.name, got, r.foreign)
+	}
+	awaitDispatchStatus(t, r.board.base, r.foreign, "todo")
+	t.Logf("%s: the foreign notices %v for %s left it todo with no launch, while the valid notices for %s launched %v, admitted it (active %v) and moved it in_progress\nstate %s",
+		r.publisher.name, accepted.foreign, r.foreign, r.waiting, r.launches(r.waiting), state.Admission.Active, body)
+}
+
+func (r *dependencyWakeRig) wrongProjectNoticeTakesTheInvalidPath(accepted acceptedDependencyReload) {
+	t := r.t
+	t.Helper()
+	genuine := accepted.notices[0]
+	forged := make(map[string]any, len(genuine.raw))
+	for key, value := range genuine.raw {
+		forged[key] = value
+	}
+	payload := make(map[string]json.RawMessage, len(genuine.payload))
+	for key, value := range genuine.payload {
+		payload[key] = value
+	}
+	other, err := json.Marshal(r.other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	payload["project"] = other
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subject := dependencySubject(r.other, r.waiting)
+	forged["topic"], forged["payload"] = subject, string(encoded)
+	raw, err := json.Marshal(forged)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launches := r.launches(r.waiting)
+	before := time.Now()
+	ack, err := r.js.Publish(t.Context(), subject, raw)
+	if err != nil {
+		t.Fatalf("publish the wrong-project copy of %s's dependency notice: %v", r.waiting, err)
+	}
+	dispatchHandled(t, r.js, r.cfg.Project, ack.Sequence)
+	testwait.Eventually(t, "the invalid-notice recovery to read the roster of "+r.cfg.Project, func() bool {
+		return slices.ContainsFunc(r.recorder.since(before), func(request recordedDispatchRequest) bool {
+			return request.method == http.MethodGet && request.path == "/api/v2/issues" && request.query.Get("project") == r.cfg.Project
+		})
+	})
+	logs := r.d.logs.String()
+	t.Logf("%s: the invalid-notice path of a wrong-project copy of %s's notice at stream message %d: recoveries %v; hints %+v; Dispatch requests:\n%s",
+		r.publisher.name, r.waiting, ack.Sequence, r.trace.gapsSince(before), r.trace.hintsOf(r.waiting, before), describeRequests(r.recorder.since(before)))
+	if !refusedAt(t, logs, ack.Sequence) {
+		t.Fatalf("%s: intake did not refuse the wrong-project copy of %s's dependency notice at stream message %d with %q",
+			r.publisher.name, r.waiting, ack.Sequence, refusedIssueNotificationLine)
+	}
+	if len(r.trace.gapsSince(before)) == 0 {
+		t.Fatalf("%s: the refused wrong-project notice at stream message %d ran no invalid-notice recovery", r.publisher.name, ack.Sequence)
+	}
+	if hints := r.trace.hintsOf(r.waiting, before); len(hints) != 0 {
+		t.Fatalf("%s: the wrong-project notice at stream message %d was handed on as a reload %+v; only a valid dependency notice reloads the affected issue",
+			r.publisher.name, ack.Sequence, hints)
+	}
+	if got := r.launches(r.waiting); !slices.Equal(got, launches) {
+		t.Fatalf("%s: the wrong-project notice launched %v on %s, after %v; a dependency notice for the wrong project cannot release work", r.publisher.name, got, r.waiting, launches)
+	}
+	if got := r.launches(r.foreign); len(got) != 0 {
+		t.Fatalf("%s: the wrong-project notice launched %v on %s; a dependency notice for the wrong project cannot release work", r.publisher.name, got, r.foreign)
+	}
+}
+
+func TestTheEarlierDispatchsDependencyNoticeStartsTheWaitingTask(t *testing.T) {
+	t.Parallel()
+	r := newDependencyWakeRig(t, earlierDependencyPublisher(t))
+	r.releaseTheWaitingTask()
+}
+
+func TestTheCurrentDispatchsDependencyNoticeStartsTheWaitingTask(t *testing.T) {
+	t.Parallel()
+	r := newDependencyWakeRig(t, currentDependencyPublisher())
+	r.releaseTheWaitingTask()
+}
+
+func TestADependencyNoticeKeepsItsSourceAndAnotherProjectsReleasesNoWork(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name      string
+		publisher func(*testing.T) dependencyPublisher
+	}{
+		{"earlier", earlierDependencyPublisher},
+		{"current", func(*testing.T) dependencyPublisher { return currentDependencyPublisher() }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newDependencyWakeRig(t, row.publisher(t))
+			accepted := r.releaseTheWaitingTask()
+			r.foreignWakeReleasesNoWork(accepted)
+			r.wrongProjectNoticeTakesTheInvalidPath(accepted)
+		})
+	}
+}
