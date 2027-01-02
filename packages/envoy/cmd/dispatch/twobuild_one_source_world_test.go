@@ -63,6 +63,7 @@ func newOneSourceServers(t *testing.T) *oneSourceServers {
 		commandBarModel + "KEY_FILE":          key,
 		commandBarModel + "TOKENS_PER_MINUTE": "300000",
 		"DISPATCH_TEST_SETTLE_DELAY":          "100ms",
+		"DISPATCH_PPROF_PORT":                 "0",
 	}}
 }
 

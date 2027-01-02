@@ -3,8 +3,10 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,7 +31,12 @@ func (w *oneSourceWorld) take(step oneSourceStep, mainly *dispatchProcess) error
 		through = w.servers.other(mainly)
 	}
 	w.note("== " + step.name)
-	if err := step.do(w, through); err != nil {
+	began, done := time.Now(), make(chan struct{})
+	go reportAHang(w, through, step.name, done)
+	err := step.do(w, through)
+	close(done)
+	fmt.Printf("STEPTIME %6d ms | %s | %s | %s\n", time.Since(began).Milliseconds(), step.name, w.servers.builds.buildName(through), w.name)
+	if err != nil {
 		return fmt.Errorf("%s: %s through the %s: %w", w.name, step.name, w.servers.builds.buildName(through), err)
 	}
 	w.seen = nil
@@ -347,4 +355,40 @@ func TestTwoBuildsFollowAQuestionWhoseFollowerRowsChangedByHand(t *testing.T) {
 	change(s.older, http.MethodDelete, "lost")
 	requireFollowers("at the end")
 	requireCopiesEqualTheGraph(t, s.builds, "asks")
+}
+
+func reportAHang(w *oneSourceWorld, p *dispatchProcess, step string, done chan struct{}) {
+	for _, after := range []time.Duration{3 * time.Second, 3 * time.Second} {
+		select {
+		case <-done:
+			return
+		case <-time.After(after):
+		}
+		say := func(what, text string) {
+			for _, line := range strings.Split(text, "\n") {
+				fmt.Printf("HANG %s | %s\n", what, line)
+			}
+		}
+		say("step", step+" through the "+w.servers.builds.buildName(p)+", "+w.name)
+		rows, err := tryQueryRows(context.Background(), w.servers.builds, "read the sessions", `
+			select concat_ws(' ', pid, application_name, state, wait_event_type, wait_event, 'blocked by', pg_blocking_pids(pid)::text,
+				'xact', (now() - xact_start)::text, 'query', (now() - query_start)::text, left(regexp_replace(query, '\s+', ' ', 'g'), 400))
+			from pg_stat_activity where datname = current_database() and (state <> 'idle' or cardinality(pg_blocking_pids(pid)) > 0) order by xact_start`)
+		say("sessions", fmt.Sprint(err)+"\n"+strings.Join(rows, "\n"))
+		output := p.Output.String()
+		say("server", output[max(0, len(output)-5000):])
+		address, ok := pprofListeningAddress(p.serverLines())
+		if !ok {
+			say("stacks", "no profiler address")
+			continue
+		}
+		response, err := http.Get("http://" + address + "/debug/pprof/goroutine?debug=2")
+		if err != nil {
+			say("stacks", err.Error())
+			continue
+		}
+		stacks, _ := io.ReadAll(response.Body)
+		response.Body.Close()
+		say("stacks", string(stacks))
+	}
 }
