@@ -5,11 +5,11 @@ They are not production source.
 
 - `sign-in-waves-driver.go.txt` makes the sides, gives each session a real token, and signs in at the hub.
 
-- `sign-in-waves-measure.go.txt` runs one wave and writes its line of the evidence.
+- `sign-in-waves-measure.go.txt` runs one wave and writes its line of the evidence, with what each process uses in each second.
 
 - `sign-in-waves-stops.go.txt` stops the commits of the server and has the plans.
 
-- `sign-in-waves-size.go.txt` has what `--copies`, `--processors` and `--pool-connections` ask for: the turns of the processes of a side, the size of a pool, and what each process uses in each second.
+- `sign-in-waves-size.go.txt` has what `--copies`, `--processors` and `--pool-connections` ask for: the turns of the processes of a side and the size of a pool.
 
 - `sign-in-waves-again.go.txt` has the wave `again`: what a session does until it is in, and the waits of the client.
   At the hub they are those of `brokerRedialWaitBounds` in `packages/envoy-client/src/nats-connection.ts`, and for a token those of `packages/cipher-client/src/token-client.ts`.

@@ -44,6 +44,8 @@ bash scripts/e2e/sign-in-waves.sh --baseline <40-character-commit> --evidence-di
   A limit on a process's processors does not change that number.
 
 - `--commit-us` is how many microseconds one commit takes on production's database server, or 0 where nobody knows it.
+  Measure it as the driver does: the middle one of 1,000 inserts of one row, one after another.
+  Leave out what the network adds, since the run has none.
   With it the script starts a PostgreSQL server of its own ("The disk").
 
 - `--compile-only` builds everything and measures nothing.
@@ -82,12 +84,14 @@ With `--commit-us` the script starts a PostgreSQL server of its own, in which on
 - A write of the log that the disk ends sooner waits until its shortest time is over.
   A write that takes longer waits no more.
 
+- The shortest time is not lowered where the disk itself is slower than that, since it can be fast again in the same round.
+
 - The driver measures a commit before each round, and sets that shortest time until a commit takes 30 to 90 µs more than wanted.
   So the time holds where the disk gets a little faster during a round.
   It measures once more at the end.
   A commit is an insert of one row, 1,000 of them one after another, and the middle one of their times counts.
 
-- The server has eight processors of its own, in whole cores, and the driver, the hubs and the processes have all others.
+- The server has eight processors of its own, in whole cores, and the driver, the hubs and the processes have all others, up to the limit of the pod.
   So the run needs as many processors more, and no other server:
   `LEGION_TEST_PG_DSN` is not read.
 
@@ -133,6 +137,10 @@ A wave `again` shows how long a real return takes, where the others compare two 
 
 - Nobody can name a path while the sessions fetch their tokens, as in an outage of the login's database, so each token says `try_again`.
   The driver locks the table `session_paths` for that time.
+
+- It begins harder than a real return, so its times are rather too long.
+  Every session dials and asks for a token at the same moment and with its shortest waits.
+  After a real outage most sessions are at their longer waits, and so they come spread over time.
 
 - Then the paths are there again, and the wave begins.
   Each session asks the auth service for a second token and dials the hub beside that.
@@ -198,7 +206,14 @@ A last part of less than half a second does not count there.
 Processes that are full at first and idle later are the limit all the same, since whoever they refuse at first waits up to 20 seconds.
 A pod that is full takes processors from the processes, so its run needs more of them.
 
-Only a run of `stops` with 21,700 sessions and at least five rounds qualifies, and only where `--commit-us` named production's time and no commit took less than the wanted one, at the start or the end of a round.
+Only a run of `stops` with 21,700 sessions and at least five rounds qualifies, and only where its commits are like production's:
+
+- `--commit-us` named production's time.
+
+- A commit was measured before each round and at the end, and none took less than the wanted time, at the start or the end of a round.
+
+- The shortest time that was set for a write is long enough for that, also where the disk was slower at that moment.
+
 Where the disk is slower than wanted, the run still counts, and a line says how long its commits took.
 
 The judge also takes the events of an earlier run, without a new one:
@@ -220,6 +235,8 @@ It writes the verdict into the second file, prints the table and each missed lim
   The script prints each of these lines at once, after the word `WAVES`, so the output of a run that was cut off still has its finished waves.
 
   With `--commit-us` a line `commit` before each round says how long a commit took before (`before_us`), the shortest time of a write that was set then (`floor_us`), and how long a commit and the write in it take since (`one_commit_us`, `write_us`).
+  `settled` says whether that is 30 to 90 µs more than wanted.
+  Where it is not and a write takes clearly longer than `floor_us`, the disk was the slow part.
   The last one stands at the end of the run.
 
   The first lines are the database's settings and the configuration, with the number of processes, the processors of each and of the pod, the connections of a pool, and the client's waits at the hub and for a token.

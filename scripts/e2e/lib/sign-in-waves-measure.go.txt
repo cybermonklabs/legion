@@ -4,9 +4,12 @@ import (
 	"bufio"
 	"context"
 	"errors"
+	"fmt"
 	randv2 "math/rand/v2"
 	"net"
 	"os"
+	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -136,6 +139,86 @@ func (s *wavesSide) wave(t *testing.T, server *wavesServer, kind string, during 
 		row["tokens"], row["last_token_ms"] = tally.tokens, tally.lastToken.Milliseconds()
 	}
 	return began, row
+}
+
+type wavesSecond struct {
+	At      int64   `json:"at_ms"`
+	In      int     `json:"in"`
+	Refused int     `json:"refused"`
+	Used    []int64 `json:"cpu_ms"`
+	Pod     *int64  `json:"pod_cpu_ms"`
+}
+
+func (s *wavesSide) watch(t *testing.T, server *wavesServer, began time.Time, in <-chan struct{}, counted func() (in, refused int)) (seconds []wavesSecond) {
+	t.Helper()
+	before, pod, refused := s.processorTimes(t), server.podTime(), 0
+	for ended := false; !ended; {
+		_, ended = testwait.Within(in, time.Until(began.Add(time.Duration(len(seconds)+1)*time.Second)))
+		second := wavesSecond{At: time.Since(began).Milliseconds()}
+		second.In, second.Refused = counted()
+		second.Refused, refused = second.Refused-refused, second.Refused
+		now, nowPod := s.processorTimes(t), server.podTime()
+		for i := range now {
+			second.Used = append(second.Used, now[i]-before[i])
+		}
+		if pod != nil && nowPod != nil {
+			used := *nowPod - *pod
+			second.Pod = &used
+		}
+		before, pod, seconds = now, nowPod, append(seconds, second)
+	}
+	return seconds
+}
+
+func (s *wavesSide) processorTimes(t *testing.T) []int64 {
+	t.Helper()
+	times := make([]int64, len(s.brokers))
+	for i, broker := range s.brokers {
+		used, err := wavesTime(broker.Cmd.Process.Pid, false)
+		if err != nil {
+			t.Errorf("%s: the use of process %d: %v", s.name, i, err)
+		}
+		times[i] = used
+	}
+	return times
+}
+
+var wavesPodUsage = regexp.MustCompile(`(?m)^usage_usec (\d+)$`)
+
+// podTime is the processor time in ms of the pod that holds the driver, without a PostgreSQL server of the
+// script's own, which has processors of its own there.
+func (s *wavesServer) podTime() *int64 {
+	text, _ := os.ReadFile("/sys/fs/cgroup/cpu.stat")
+	found := wavesPodUsage.FindSubmatch(text)
+	if found == nil {
+		return nil
+	}
+	used, err := strconv.ParseInt(string(found[1]), 10, 64)
+	if err != nil {
+		return nil
+	}
+	used /= 1000
+	if s.disk != nil {
+		server, err := s.disk.time()
+		if err != nil {
+			return nil
+		}
+		used -= server
+	}
+	return &used
+}
+
+func (s *wavesServer) podProcessors() float64 {
+	own := 0
+	if s.disk != nil {
+		own = s.disk.processors
+	}
+	var quota, period float64
+	text, _ := os.ReadFile("/sys/fs/cgroup/cpu.max")
+	if n, _ := fmt.Sscan(string(text), &quota, &period); n == 2 && period > 0 {
+		return quota/period - float64(own)
+	}
+	return float64(runtime.NumCPU())
 }
 
 // wavesCut counts the connections that got in and no longer stand.

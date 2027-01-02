@@ -46,10 +46,7 @@ const wavesPathAskEvery = 30 * time.Second
 // (REFUSALS_BEFORE_DROP), once until it is in.
 const wavesDropsAt = 2
 
-const (
-	wavesAskLasts    = 30 * time.Second
-	wavesRepeatLasts = 2 * time.Minute
-)
+const wavesAskLasts = 30 * time.Second
 
 func (w wavesWaits) bounds(tries int) (least, most time.Duration) {
 	most = min(w.most, w.first<<min(tries-1, 10))
@@ -68,19 +65,6 @@ func (w wavesWaits) all() (bounds [][]int64) {
 func (w wavesWaits) one(tries int) time.Duration {
 	least, most := w.bounds(tries)
 	return least + randv2.N(most-least)
-}
-
-// wavesRepeat sends until send is done, for wavesRepeatLasts at most.
-func wavesRepeat(ctx context.Context, send func() (done bool, after time.Duration)) {
-	ctx, cancel := context.WithTimeout(ctx, wavesRepeatLasts)
-	defer cancel()
-	for tries := 1; ctx.Err() == nil; tries++ {
-		done, after := send()
-		if done {
-			return
-		}
-		testwait.Within(ctx.Done(), max(after, wavesRedials.one(tries)))
-	}
 }
 
 type wavesAnswer struct {
@@ -170,13 +154,24 @@ func (s *wavesSide) comeBack(ctx context.Context, i int, tally *wavesTally) net.
 	ask(true)
 	var due time.Time
 	token, names := session.token, false
+	take := func(came string) {
+		token, names, s.sessions[i].token = came, true, came
+	}
+	latest := func() string {
+		select {
+		case came := <-fresh:
+			take(came)
+		default:
+		}
+		return token
+	}
 	for tries, violations := 0, 0; ctx.Err() == nil; {
 		if now := time.Now(); !now.Before(due) {
 			tries++
 			due = now.Add(wavesRedials.one(tries))
 		}
 		if token != "" {
-			connection, err := s.signIn(ctx, s.sessions[i])
+			connection, err := s.signInWith(ctx, session, latest)
 			if tally.answered(err) {
 				return connection
 			}
@@ -191,8 +186,7 @@ func (s *wavesSide) comeBack(ctx context.Context, i int, tally *wavesTally) net.
 			}
 		}
 		if came, ok := testwait.Within(fresh, time.Until(due)); ok {
-			token, names = came, true
-			s.sessions[i].token = came
+			take(came)
 		}
 	}
 	return nil

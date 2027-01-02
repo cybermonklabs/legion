@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+unset PGHOSTADDR PGSERVICE PGSERVICEFILE
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 # shellcheck source-path=SCRIPTDIR source=lib/target-go.sh
@@ -57,7 +58,10 @@ for more in ${LEGION_WAVES_MORE:-}; do
   [[ $more =~ ^[a-z][a-z0-9-]*=[0-9a-f]{40}$ ]] || refuse "LEGION_WAVES_MORE holds $more, not a name and a full commit"
   case ${more%%=*} in legacy|main|candidate|driver) refuse "LEGION_WAVES_MORE cannot use the name ${more%%=*}" ;; esac
 done
-for tool in go git python3 tar sha256sum; do command -v "$tool" >/dev/null || refuse "$tool is not on PATH"; done
+tools=(go git python3 tar sha256sum)
+[ -z "$commit_us" ] || tools+=(cc taskset)
+[ -z "$commit_us" ] || [ -n "${PGBIN:-}" ] || tools+=(curl)
+for tool in "${tools[@]}"; do command -v "$tool" >/dev/null || refuse "$tool is not on PATH"; done
 mkdir -p "$evidence"
 evidence=$(cd "$evidence" && pwd -P)
 [ ! -e "$evidence/events.jsonl" ] || refuse 'the evidence directory already contains events.jsonl'

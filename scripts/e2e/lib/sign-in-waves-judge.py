@@ -17,6 +17,7 @@ BUSY_SHARE = 0.9
 IDLE_SHARE = 0.25
 SHORTEST_SECOND_MS = 500
 SHORTEST_COMMIT_US = 600
+LATE_US = 30
 
 
 def ratios(waves, legacy, calm=False):
@@ -161,18 +162,24 @@ def use(configuration, events):
 
 
 def commits(configuration, events):
-    """Why the run says nothing about production for the time that its commits took, and a line about that time. The record of an earlier driver names no time of production, and is judged without."""
-    rounds = [event for event in events if event["kind"] == "commit"]
-    took = [event["one_commit_us"] for event in rounds] + [event["before_us"] for event in rounds[1:] if "before_us" in event]
+    """Why the run says nothing about production for the time that its commits took, and a line about that time."""
+    rows = [event for event in events if event["kind"] == "commit"]
+    took = [event["one_commit_us"] for event in rows] + [event["before_us"] for event in rows[1:] if "before_us" in event]
     took = took or [event["one_commit_us"] for event in events if event["kind"] == "database"]
-    if "commit_us" not in configuration or not took:
-        return [], None
-    production = configuration["commit_us"]
+    production, reasons = configuration.get("commit_us"), []
     target = max(SHORTEST_COMMIT_US, production or 0)
-    reasons = [] if production else ["nobody named how long a commit of production takes (--commit-us)"]
-    if min(took) < target:
+    if not production:
+        reasons.append("nobody named how long a commit of production takes (--commit-us)")
+    else:
+        measured = {event["when"] for event in rows}
+        missing = [when for when in [f"round {turn}" for turn in range(configuration["rounds"])] + ["end"] if when not in measured]
+        reasons += [f"no commit was measured for {', '.join(missing)}"] if missing else []
+    if took and min(took) < target:
         reasons.append(f"a commit took {min(took)} us, under {target}")
-    return reasons, f"one commit took {min(took)} to {max(took)} us, and {target} are wanted"
+    held = [event["floor_us"] + event["one_commit_us"] - event["write_us"] for event in rows if "floor_us" in event]
+    if held and min(held) + LATE_US < target:
+        reasons.append(f"the shortest time of a write lets a commit take {min(held)} us, under {target}")
+    return reasons, f"one commit took {min(took)} to {max(took)} us, and {target} are wanted" if took else None
 
 
 def judge(events):
