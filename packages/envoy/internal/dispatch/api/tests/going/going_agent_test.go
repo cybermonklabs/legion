@@ -931,8 +931,8 @@ func assertAgentClaimEnded(t *testing.T, listener *going.AgentListener, run, ins
 func TestAgentSocketReplaysRosterAcrossHeartbeatsButNotLostRows(t *testing.T) {
 	t.Parallel()
 	var roster atomic.Value
-	const first = `{"session_id":"ses-first","title":"First fixture","last_seen":100}`
-	const second = `{"session_id":"ses-second","title":"Second fixture","last_seen":99}`
+	const first = `{"session_id":"ses-first","title":"First fixture","projects":["ROST"],"last_seen":100}`
+	const second = `{"session_id":"ses-second","title":"Second fixture","projects":["ROST","RSALT"],"last_seen":99}`
 	roster.Store("[" + first + "," + second + "]")
 	envoy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/sessions" {

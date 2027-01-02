@@ -41,7 +41,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	deliverymodel "github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
@@ -301,7 +300,7 @@ var plainTextFields = []plainTextField{
 	{delivery.ForwardMergesResponseForTest{}, "Reason", plainProgramWords},
 	{core.HeldMessages{}, "Reason", plainFixedWord},
 	{core.GoingActionV2{}, "Description", plainProgramWords},
-	{envoy.Session{}, "MachineLabel", plainProgramWords},
+	{core.AgentSession{}, "MachineLabel", plainProgramWords},
 	{model.IssueRouteReach{}, "RouteStatusReason", plainProgramWords},
 	{goingrun.Run{}, "StopReason", plainProgramWords},
 	{issuewire.RankUnread{}, "Reason", plainProgramWords},
