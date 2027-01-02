@@ -33,7 +33,7 @@ import {
 } from "../../shared/contract";
 import { pageHref, readAddress, replaceParameters } from "./address";
 import { watchActivityRevision } from "./api";
-import { detailParameter, detailTarget, detailValue } from "./detail/address";
+import { detailParameter, detailTarget } from "./detail/address";
 import { type DetailOpening, pushedDetail, watchDetailOpen } from "./detail/open";
 import { DetailView } from "./detail/view";
 import { resolveSurface, surfaces } from "./routes";
@@ -323,8 +323,6 @@ export function App() {
   );
   const detail = address.detail;
   const detailRef = detail === null ? null : detailTarget(detail);
-  const opening =
-    opened && detailValue(opened.opening.target) === detail ? opened.opening : undefined;
   const detailName =
     detailRef &&
     [
@@ -580,8 +578,6 @@ export function App() {
                   selection={selection}
                   backLabel={`Back to ${surface?.label ?? "Activity"}`}
                   back={leaveDetail}
-                  opening={opening}
-                  ask={ask}
                 />
               )}
             </>

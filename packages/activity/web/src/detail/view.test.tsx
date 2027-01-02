@@ -252,7 +252,7 @@ test("a session address reads the session pages until it finds the session", asy
     history.replaceState(null, "", `${page}&detail=session:DEMO-5:architect:host-a:session-2`);
     const view = shell();
     await view.findByRole("heading", { name: "Write the fix" });
-    expect(view.getByText("host-a")).toBeDefined();
+    expect(view.getByText(/Architect on DEMO-5 · started/)).toBeDefined();
     expect(reads.filter(({ pathname }) => pathname === "/api/timeline/sessions")).toHaveLength(2);
   } finally {
     fetchSpy.mockRestore();

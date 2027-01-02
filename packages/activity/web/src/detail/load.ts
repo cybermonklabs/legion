@@ -27,6 +27,7 @@ export type DetailRead =
       target: Target;
       receipt: Receipt;
       selection: Selection;
+      bucketMs: number;
       reload: () => void;
     };
 
@@ -68,7 +69,9 @@ export function useDetail(ref: DetailTarget, window: Selection["window"]): Detai
     {},
     (page) => page.experiments ?? page.issues
   );
-  const receipt = rows.data?.pages[0]?.receipt;
+  const first = rows.data?.pages[0];
+  const receipt = first?.receipt;
+  const bucketMs = first !== undefined && "bucketMs" in first ? first.bucketMs : 0;
   const group = useMemo<Group | null>(() => {
     const named = ref.group;
     for (const page of rows.data?.pages ?? []) {
@@ -145,7 +148,14 @@ export function useDetail(ref: DetailTarget, window: Selection["window"]): Detai
     return { state: "missing", missing: "group", window: served, bounded: rows.hasNextPage };
   }
   if (ref.kind === "group")
-    return { state: "ready", target: { kind: "group", group }, receipt, selection, reload };
+    return {
+      state: "ready",
+      target: { kind: "group", group },
+      receipt,
+      selection,
+      bucketMs,
+      reload,
+    };
   if (roles.error) return { state: "error", error: roles.error, retry: () => void roles.refetch() };
   if (roleRow === null) {
     if (roles.isPending || !searched(roles, rolePages)) return { state: "loading" };
@@ -157,6 +167,7 @@ export function useDetail(ref: DetailTarget, window: Selection["window"]): Detai
       target: { kind: "role", group, role: roleRow },
       receipt,
       selection,
+      bucketMs,
       reload,
     };
   if (sessions.error)
@@ -170,6 +181,7 @@ export function useDetail(ref: DetailTarget, window: Selection["window"]): Detai
     target: { kind: "session", group, role: roleRow, session: sessionRow },
     receipt,
     selection,
+    bucketMs,
     reload,
   };
 }
