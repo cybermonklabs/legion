@@ -145,7 +145,7 @@ func (e *envoy) letsIn(t *testing.T, keys testnats.CalloutKeys) {
 		},
 		Ended: func(context.Context, string, string, time.Time) (bool, error) { return false, nil },
 		Label: func() (func(kind, id string) string, natscallout.ReadResult) { return label, natscallout.ReadOK },
-		Log: slog.New(slog.NewTextHandler(log, nil)), Metrics: natscallout.NewMetrics(metrics.New()),
+		Log:   slog.New(slog.NewTextHandler(log, nil)), Metrics: natscallout.NewMetrics(metrics.New()),
 	}, onNewServers)
 	if err != nil {
 		t.Fatal(err)
