@@ -222,6 +222,7 @@ go_library(
         "plan_dependency_graph.go",
         "plan_document_authority.go",
         "plan_work_disposition.go",
+        "pool_tracer.go",
         "post_history.go",
         "premortem_convert.go",
         "priority_speed.go",
