@@ -6128,14 +6128,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A registration that is released leaves its connections until their logins end, unless a move of its session ends its tokens.
   The transaction that ends a record writes a row that names it (`internal/cipher/ends`), and each auth process looks every 2 seconds for open rows.
   A token and a credential get their row from the broker, which copies their names every second, since they stand in its own database and the rows in the login's.
-  The transaction that ends them leaves their names beside them, those of a loss in `access_losses` and those of a revoked right in `ended_rights`, so a broker that serves no hub can end a right too.
-  The broker forgets a name only after it has written the row.
-  It writes the revoked rights first, the newest before the older ones, in portions that each stay written, for half a second at most, and then the losses, so neither holds up the other.
-  A portion is locked until its rows stand, so two processes write different rights.
-  The broker's database ends that lock once it hears nothing from the process for two seconds, so a process that freezes holds its portion back from no other.
-  The copying has a connection of its own for the rows, since it holds one of the broker's pool for that time, which can be the login's pool too.
-  The copying and the look each leave a note of when they were last done, `copy` and `hub` in `nats_cut_looks`, and each look reads both.
-  So a copying that stands still shows also where another program goes on looking.
   A credential's one name stands for all its tokens, and it also finds the connection of a token that had ended before.
   A sign-in has no name of its own: each of its tokens carries the sign-in's credential, which ends in the same transaction.
   The access token that a login's renewal replaces leaves no name, since no connection was made with it and the login goes on.
@@ -6150,6 +6142,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   While there are servers where no look asks, those answers finish nothing, and the row is finished 16 minutes after its find.
   Each end is a row of its own, also of a record whose last row is open, since a connection can begin between the two.
   No two processes share the work out: both look and both cut, so one that stops delays nothing.
+
+- Each broker that cuts connections copies the names of the ended tokens, credentials and bindings in a loop of its own.
+  The transaction that ends them leaves their names beside them, those of a loss in `access_losses` and those of a revoked right in `ended_rights`, so a broker that serves no hub can end a right too.
+  The broker forgets a name only after it has written the row.
+  It writes the revoked rights first, the newest before the older ones, in portions that each stay written, for half a second at most, and then the losses, so neither holds up the other.
+  A portion is locked until its rows stand, so two processes write different rights.
+  The broker's database ends that lock once it hears nothing from the process for two seconds, so a process that freezes holds its portion back from no other.
+  The copying has a connection of its own for the rows, since it holds one of the broker's pool for that time, which can be the login's pool too.
+  The copying asks the login's database before it takes a right, and waits a second after each failure, so a process that cannot reach that database leaves the rights to the others.
+  The copying and the look each leave a note of when they were last done, `copy` and `hub` in `nats_cut_looks`, and each look reads both.
+  So a copying that stands still shows also where another program goes on looking.
+  A copying leaves no note while a right that was there when it began still waits, whether another process holds it or a backlog takes longer, so a right that nobody gets to write shows as well.
 
 - An open call through the broker's airlock also ends within ten seconds of a loss of access: a stream, a WebSocket, a tunnel or a plain forward.
   The proxy (`internal/cipher/proxy`) looks at the grant of each open call every 4 seconds (`watchInterval`) and gives each look 3 seconds (`watchReadBound`).

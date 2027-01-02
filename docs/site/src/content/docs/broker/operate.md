@@ -5433,14 +5433,19 @@ the broker.
   more, or that the NATS writer hold is held: the broker then gets no new login at today's servers, and cuts nothing there once its last one has ended, `server_unnamed` that `BROKER_NATS_SERVER_NAMES` or `BROKER_NATIVE_NATS_SERVER_NAMES` lacks one, `connection_stays` that a server
   does not end a connection when it is asked to, and `kind_unknown` that an older release runs beside a
   newer one or after it: only the newer one can carry out such an end, so go forward to it. The WARN line `broker: the NATS connections of ended
-  rights are not known to be gone 8 seconds after the find` names the servers. This alert is a page.
+  rights are not known to be gone 8 seconds after the find` names the servers. After a time without any broker, a token,
+  a credential or a binding can count as overdue at the first look: the broker writes its end down before the hub
+  answers, so the cut is late indeed. This alert is a page.
 - **A cut that stands still:** alert on an increase of `broker_nats_cut_looks_late_total`, and when
-  `time() - max by (part) (broker_nats_cut_last_look_timestamp_seconds)` is above a minute. Keep the
+  `time() - max by (part) (broker_nats_cut_last_look_timestamp_seconds)` has been above a minute for two
+  minutes. It has to hold that long (`for: 2m`), since a part shows 0 until the first look of a pod has read
+  its time, and no older release shows `part="copy"` beside the first pod that does. Keep the
   `by (part)`: without it a look that goes on hides a copying that stands still. The counter rises when a
   look or a copying comes late, and the gauge stands still when none gets through. `part="hub"` says so
   while the database of the login's own tables is away, and then no connection is cut. `part="copy"` says
-  so also while the broker's own database is away, and then the connections of revoked rights and of lost
-  projects stay. One increase after a time without any broker is no fault.
+  so also while the broker's own database is away, while a pod holds revoked rights that it cannot write
+  down, and while many thousand rights that ended at once are not all written down yet. Until then the
+  connections of revoked rights and of lost projects stay. One increase after a time without any broker is no fault.
 - **Losses of access that do not arrive:** alert when `max(envoy_dispatch_access_loss_oldest_seconds)` is
   above 60. Dispatch serves this gauge: the age of the oldest loss of access that it has not told the broker yet, 0 while there is none.
   Until the broker is told, the tokens of a person who lost a project stay good and nothing is cut.

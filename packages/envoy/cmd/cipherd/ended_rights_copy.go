@@ -48,6 +48,7 @@ func openEndedRightsCopy(login *natslogin.Login, rights *oauthstore.Store) (*end
 func (c *endedRightsCopy) close() { c.ends.Pool.Close() }
 
 // run copies every copyEvery until ctx ends, from the moment at which ready says that the login's tables are there.
+// After a failure it waits that long too, so that another broker gets the rights that this one held until then.
 func (c *endedRightsCopy) run(ctx context.Context, ready <-chan struct{}) {
 	select {
 	case <-ready:
@@ -61,17 +62,25 @@ func (c *endedRightsCopy) run(ctx context.Context, ready <-chan struct{}) {
 			return
 		}
 		c.logEnded(err)
+		if err != nil {
+			next = c.clock.Now().Add(copyEvery)
+		}
 		if c.clock.Sleep(ctx, next.Sub(c.clock.Now())) != nil {
 			return
 		}
 	}
 }
 
-// copyEnds notes that the copying is done only where nothing failed.
+// copyEnds notes that the copying is done only where nothing failed and no right waits. It asks the login's database
+// before it takes a right: a process that gets no answer there would hold the rights back from the other brokers.
 func (c *endedRightsCopy) copyEnds(ctx context.Context) error {
 	ctx, cancel := c.clock.WithTimeout(ctx, copyLate)
 	defer cancel()
-	if err := c.writeEnded(ctx); err != nil {
+	if _, _, err := c.ends.LastLook(ctx, ends.PartCopy); err != nil {
+		return err
+	}
+	waits, err := c.writeEnded(ctx)
+	if err != nil || waits {
 		return err
 	}
 	return c.ends.Looked(ctx, ends.PartCopy)
@@ -81,13 +90,19 @@ func (c *endedRightsCopy) copyEnds(ctx context.Context) error {
 // It forgets them only after that, so a process that stops in between leaves them to the next copying, and a
 // row that stands two times does no harm. Of a large backlog of rights it writes the newest first, in
 // portions that each stay written, and leaves to the next copyings what does not fit into rightsLate.
-func (c *endedRightsCopy) writeEnded(ctx context.Context) error {
-	rightsErr := c.writeRevoked(ctx)
-	return errors.Join(rightsErr, c.writeLost(ctx))
+func (c *endedRightsCopy) writeEnded(ctx context.Context) (waits bool, err error) {
+	waits, rightsErr := c.writeRevoked(ctx)
+	return waits, errors.Join(rightsErr, c.writeLost(ctx))
 }
 
-func (c *endedRightsCopy) writeRevoked(ctx context.Context) error {
+// writeRevoked answers whether a right that was there when it began still waits: another broker holds it, or rightsLate
+// was over first. One that ended since does not count: where rights end all the time, no copying would be done.
+func (c *endedRightsCopy) writeRevoked(ctx context.Context) (waits bool, err error) {
 	began := c.clock.Now()
+	newest, err := c.rights.NewestEndedRight(ctx)
+	if err != nil {
+		return false, err
+	}
 	for {
 		written, err := c.rights.HandOnEndedRights(ctx, rightsAtOnce, func(ctx context.Context, rights []oauthstore.EndedRight) error {
 			ended := make([]ends.End, len(rights))
@@ -96,8 +111,11 @@ func (c *endedRightsCopy) writeRevoked(ctx context.Context) error {
 			}
 			return c.writeAll(ctx, ended)
 		})
-		if err != nil || written < rightsAtOnce || c.clock.Now().Sub(began) >= rightsLate {
-			return err
+		if err != nil {
+			return false, err
+		}
+		if written < rightsAtOnce || c.clock.Now().Sub(began) >= rightsLate {
+			return c.rights.EndedRightWaits(ctx, newest)
 		}
 	}
 }

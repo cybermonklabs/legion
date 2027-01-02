@@ -1,0 +1,14 @@
+# nats-loss-right-since-holds-the-note-back: a right that ended while a copying ran counts as one that waits, so where rights end all the time no copying is done.
+# package: ./cmd/cipherd/
+# must fail: TestRightsThatEndAllTheTimeLeaveTheCopyingDone
+--- a/packages/envoy/cmd/cipherd/ended_rights_copy.go
++++ b/packages/envoy/cmd/cipherd/ended_rights_copy.go
+@@ -115,7 +115,7 @@
+ 			return false, err
+ 		}
+ 		if written < rightsAtOnce || c.clock.Now().Sub(began) >= rightsLate {
+-			return c.rights.EndedRightWaits(ctx, newest)
++			return c.rights.EndedRightWaits(ctx, newest+rightsAtOnce)
+ 		}
+ 	}
+ }
