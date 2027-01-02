@@ -1002,12 +1002,18 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 	})
 	testwait.Receive(t, "the first task read to run", p.applied)
 	firstErr := testwait.Receive(t, "the failed exec to return", settled)
-	if firstErr == nil || !strings.Contains(firstErr.Error(), "start child:") || !strings.Contains(firstErr.Error(), executable) {
+	if !errors.Is(firstErr, runtime.ErrNoProcessStarted) || !strings.Contains(firstErr.Error(), "start child:") || !strings.Contains(firstErr.Error(), executable) {
 		t.Fatalf("first Start = %v, want failure at exec of %s", firstErr, executable)
 	}
 	before := p.launch()
 	if before.ProcessGeneration != 1 || before.ProcessLocator != nil || before.PreparedPod == nil || before.PreparedPod.Sandbox == nil {
 		t.Fatalf("failed exec left launch %+v, want the original pod binding without a worker", before)
+	}
+	var refusedAt time.Time
+	if err := p.st.Pool().QueryRow(ctx, `select processed_at from processed_events
+		where source = 'task-start-refusal' and event_id = $1`,
+		fmt.Sprintf("%s:%d", before.BindingID, before.ProcessGeneration)).Scan(&refusedAt); err != nil {
+		t.Fatalf("the authenticated refusal of the original binding must be durable before retry: %v", err)
 	}
 	if err := os.WriteFile(executable, []byte("#!/bin/sh\nexec /bin/sleep 120\n"), 0o700); err != nil {
 		t.Fatal(err)
@@ -1016,8 +1022,14 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 	after := p.launch()
 	if after.BindingID != before.BindingID || after.ProcessGeneration != 2 || after.ProcessLocator == nil ||
 		after.ProcessLocator.Sandbox == nil || after.ProcessLocator.Sandbox.PodUID != before.PreparedPod.Sandbox.PodUID ||
-		!errors.Is(firstErr, runtime.ErrNoProcessStarted) || len(launchers) != 0 {
+		len(launchers) != 0 {
 		t.Fatalf("first paced read left launch %+v after an exec failure %v, want generation 2 on the original launcher", after, firstErr)
+	}
+	scope, present, err := p.st.ReadExecutionScope(ctx, worker, before.ProcessGeneration)
+	if err != nil || !present || scope.EndKind != runtime.ScopeStartRefused || !scope.EndedAt.Equal(refusedAt) ||
+		scope.Locator == nil || scope.Locator.Incarnation != before.PreparedPod.Incarnation ||
+		scope.Locator.Sandbox == nil || *scope.Locator.Sandbox != *before.PreparedPod.Sandbox {
+		t.Fatalf("retry must close the original prepared scope with its exact refusal: %+v, found %t, error %v", scope, present, err)
 	}
 	found, running, err := pods.FindTaskProcess(ctx, worker, 2)
 	if err != nil || !running || found.Incarnation != after.ProcessLocator.Incarnation {

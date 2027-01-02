@@ -612,23 +612,8 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
 				return nil
 			}
 		}
-		for binding, pod := range absentPods {
-			if pod == nil || pod.Runtime != runtime.RuntimeSandbox || pod.OutsideTask || pod.Claim != token ||
-				pod.Validate() != nil || pod.Sandbox.Generation != generation {
-				continue
-			}
-			var exact bool
-			if err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches
-				where binding_id = $1::uuid and claim_token = $2 and process_generation = $3 and issue = $4
-				  and process_locator is null and ended_at is null and prepared_pod = $5::jsonb)`,
-				binding, token, generation, scope.Issue, pod).Scan(&exact); err != nil {
-				return err
-			}
-			if exact {
-				if err := resolvePreparedExecutionScope(ctx, tx, token, pod, time.Now().UTC()); err != nil {
-					return err
-				}
-			}
+		if err := settlePreparedTaskScopes(ctx, tx, scope, absentPods); err != nil {
+			return err
 		}
 		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0, prepared_pod = null,
 			ended_at = case when l.checkout_refusal_generation = l.process_generation and l.session = '' then now() end,
@@ -667,6 +652,42 @@ func (s *Store) SettleUnlocatedTaskLaunches(ctx context.Context, token claim.Tok
 		err = held
 	}
 	return cleared && err == nil, err
+}
+
+func settlePreparedTaskScopes(ctx context.Context, tx pgx.Tx, scope runtime.ExecutionScope, absentPods map[string]*runtime.Locator) error {
+	type preparedEnd struct {
+		Binding   string
+		Locator   runtime.Locator
+		RefusedAt *time.Time
+	}
+	rows, err := tx.Query(ctx, `select l.binding_id::text, l.prepared_pod, e.processed_at
+		from task_agent_launches l left join processed_events e on e.source = 'task-start-refusal'
+		  and e.event_id = l.binding_id::text || ':' || l.process_generation::text
+		where l.claim_token = $1 and l.process_generation = $2 and l.issue = $3
+		  and l.process_locator is null and l.ended_at is null and l.prepared_pod is not null
+		  and (e.event_id is not null or l.prepared_pod = ($4::jsonb -> (l.binding_id::text)))
+		order by l.binding_id`, scope.Claim, scope.Generation, scope.Issue, absentPods)
+	if err != nil {
+		return err
+	}
+	ends, err := pgx.CollectRows(rows, pgx.RowToStructByPos[preparedEnd])
+	if err != nil {
+		return err
+	}
+	for _, end := range ends {
+		loc := &end.Locator
+		if loc.Runtime != runtime.RuntimeSandbox || loc.OutsideTask || !validScopeIdentity(scope.Claim, scope.Generation, loc) {
+			continue
+		}
+		at, refusedBinding := time.Now().UTC(), ""
+		if end.RefusedAt != nil {
+			at, refusedBinding = *end.RefusedAt, end.Binding
+		}
+		if err := resolvePreparedExecutionScope(ctx, tx, scope.Claim, loc, at, refusedBinding); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func unprovedTaskLaunch(scope runtime.ExecutionScope, binding string) error {
@@ -1097,7 +1118,7 @@ func openPreparedExecutionScope(ctx context.Context, tx pgx.Tx, token claim.Toke
 	return OpenExecutionScope(ctx, tx, scope)
 }
 
-func resolvePreparedExecutionScope(ctx context.Context, tx pgx.Tx, token claim.Token, loc *runtime.Locator, at time.Time) error {
+func resolvePreparedExecutionScope(ctx context.Context, tx pgx.Tx, token claim.Token, loc *runtime.Locator, at time.Time, refusedBinding string) error {
 	if err := openPreparedExecutionScope(ctx, tx, token, loc); err != nil {
 		return err
 	}
@@ -1105,9 +1126,16 @@ func resolvePreparedExecutionScope(ctx context.Context, tx pgx.Tx, token claim.T
 	if err != nil {
 		return err
 	}
+	kind := runtime.ScopeEnded
+	if refusedBinding != "" {
+		if scope.StartBinding != "" && scope.StartBinding != refusedBinding {
+			return ErrExecutionScopeChanged
+		}
+		kind = runtime.ScopeStartRefused
+	}
 	return ResolveExecutionScope(ctx, tx, runtime.ExecutionScopeEnd{
 		Claim: scope.Claim, Generation: scope.Generation, StartBinding: scope.StartBinding,
-		Locator: loc, Kind: runtime.ScopeEnded, At: at,
+		Locator: loc, Kind: kind, At: at,
 	})
 }
 
@@ -1462,7 +1490,7 @@ func (s *Store) RecordPreparedTaskExit(ctx context.Context, saved SavedTaskLaunc
 		if err != nil {
 			return err
 		}
-		if err := resolvePreparedExecutionScope(ctx, tx, saved.Claim, &loc, observed.At); err != nil {
+		if err := resolvePreparedExecutionScope(ctx, tx, saved.Claim, &loc, observed.At, ""); err != nil {
 			return err
 		}
 		var session string
