@@ -103,7 +103,7 @@ Nothing measures the load of the fill there, and apart from the fill's own check
 A full member who sees every project reads and writes a row without keys as before, so a paused fill hides nothing while every project is public.
 A step that writes the same number of rows in three passes over its table one after another does not stop the fill, but the log names it (`it may never end`): a person has to look at it.
 
-`duty` is the share of its own time that the job spends in batches, from 0.001 to 1 (default `0.25`): the job sleeps at least the batch's duration times (1/duty − 1), and never less than the batch's duration, so a `duty` above 0.5 has no further effect.
+`duty` is the share of its own time that the job spends in batches, from 0.001 to 1 (default `0.25`): the job sleeps at least the batch's duration times (1/duty − 1), and never less than a third of the batch's duration, so a `duty` above 0.75 has no further effect.
 `wal_bytes_per_second` is the write-ahead log (WAL) rate that the job paces to, above 0 (default `2097152`, 2 MiB).
 WAL is measured for the whole cluster, including other writers.
 The meaning vector fill has a duty and a rate of its own, and neither fill knows of the other.
@@ -111,12 +111,18 @@ So with both running at their defaults, they can spend up to half of the time in
 Where their batches overlap, each also counts the other's WAL and sleeps longer, so both take longer to finish.
 Run one at a time where the database has little room.
 A batch gives way to the migrations.
+The migration runner gets its lock only while the job sleeps between two batches, which is why the job always sleeps for that third.
 During the fill the migration runner's log can therefore say that another runner holds the migration lock, and its migration begins a few seconds later.
 
 Start the fill on an existing database only once every server that runs records each session's use, with no older server left, and the triggers of the graph's tables are installed.
 A server that records each use registers that in `server_process_session_recording`, so all of them do once this finds no row: `select instance, commit from server_processes p where not exists (select from server_process_session_recording r where r.instance = p.instance and r.session_recording = 1);`.
 The record of a session's use comes with the release that brings the fill, and the graph's triggers in a later one.
 A session that writes after the fill has read its entries, and before its use is recorded, would stay without a row, and `graph_tuples`, the last table, would stay without its keys.
+
+Do not start the fill between the release that [copies the priorities and the work records into the graph](#the-copy-of-the-priorities-and-the-work-records-into-the-graph) and the moment when `proved_at` of `graph_stores` in `table_copies` holds a time.
+The copied rows come with empty key columns.
+If the fill ran first, run its steps for `graph_nodes` and `graph_tuples` again afterwards.
+
 Begin a rollback with pausing the fill (`update key_fill_control set paused = true;`), before any older server starts.
 A server of the release before this one records no session's use, and one of a later release that has the fill too would go on with it by its own rules.
 
@@ -290,6 +296,38 @@ It prints `versions-repack-check: ok` and exits 0 when every version reads the s
 
 The text the pass removes from `artifact_versions` frees space in the table's TOAST relation.
 Postgres reuses that space for the rows written after it, so new versions fill it before the table's files grow again; only a rewrite of the table, such as `VACUUM FULL`, which locks it for its whole run, returns that space to the disk.
+
+### The copy of the priorities and the work records into the graph
+
+The priorities, and the steps, plans, milestones and attestations of the issues, have tables of their own: `priority_nodes`, `priority_tuples`, `workflow_nodes` and `workflow_tuples`.
+Dispatch reads and writes them there, and keeps a copy of every row in `graph_nodes` and `graph_tuples`, where a later release reads them.
+Triggers named `graph_store_copy` copy each new write in its own transaction, whichever build makes it.
+The job `graph copy` (`graphstore.CopyStores`) of each process with the `worker` role copies the rows from before the triggers.
+
+A node keeps its kind and id.
+A fact keeps its number with a distance added: 1,000,000,000,000 for the facts of a priority and 1,500,000,000,000 for those of a work record.
+The facts of the graph itself go on from 2,000,000,000,000.
+
+The job works in steps of one short transaction each, and waits while a write waits for a lock that it needs.
+A step that keeps the lock of an issue or a priority for 2 seconds is stopped, and the job goes on there with half as many rows at once until that issue or priority is done.
+Its row of `table_copies`, `graph_stores`, holds its place, so the next step can come from any process.
+It copies the rows by priority and by issue, then the rows that no issue leads to, and compares every row of both sides.
+Then it has Postgres read the statistics of both tables of the graph again if it copied a row, and waits for the end of each transaction that was open before its last step.
+After that it sets `proved_at` and ends.
+Where an old name is a view, as after the release that moves the reads, the job writes nothing and ends.
+
+- `select place, counts, copied_at, compared_at, proved_at from table_copies where copy = 'graph_stores'` shows where it stands.
+  `counts` holds the nodes and facts that the job copied, and the differences of its last comparison.
+
+- `select kind, id, detail from table_copy_open where copy = 'graph_stores'` lists the rows that differ, with the names of their columns, at most 100 for each part that it compares.
+  Dispatch then logs the error `dispatch: the graph differs from the old stores`, sets no `proved_at`, and an hour later copies what is missing and compares again.
+  A row that differs stays as it is until a person or a later build repairs it.
+
+- `dispatch: the copy into the graph goes on` is logged at each part of the work, and `dispatch: a step of the copy into the graph failed` for a step that an error ended, which the job takes again after a minute.
+
+`DISPATCH_TABLE_COPIES=off` starts no such job, and a process with the `worker` role logs `dispatch: table copy deferred`.
+The triggers go on.
+`DISPATCH_TEST_TABLE_COPY_INTERVAL`, a positive Go duration that only [`dispatchd-test`](/legion/dispatch/server/dispatchd-test/) takes, replaces each wait of the job.
 
 ### The search words of document versions
 

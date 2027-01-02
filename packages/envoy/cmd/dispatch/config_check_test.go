@@ -248,6 +248,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_MEANING_VECTOR_ARMS":               {"invalid-secret", nil},
 	"DISPATCH_MEANING_SLOTS":                     {"invalid-secret", nil},
 	"DISPATCH_VERSION_PASS":                      {"invalid-secret", nil},
+	"DISPATCH_TABLE_COPIES":                      {"invalid-secret", nil},
 	"DISPATCH_TEXT_FILL_PAUSE_BACKENDS":          {"invalid-secret", nil},
 	"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND":    {"invalid-secret", nil},
 	"DISPATCH_MEANING_FILL_DUTY":                 {"invalid-secret", nil},

@@ -3,6 +3,7 @@ package access
 import (
 	"strings"
 
+	"github.com/sjawhar/envoy/ciphercontrol"
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
@@ -25,7 +26,7 @@ type IdentityDepsInput struct {
 }
 
 func NewIdentityDeps(input IdentityDepsInput) core.IdentityDeps {
-	var agentSecretsClient *cipher.Client
+	var agentSecretsClient *ciphercontrol.Approver
 	if url := strings.TrimSpace(input.AgentSecretsURL); url != "" {
 		agentSecretsClient = cipher.New(url, input.AgentSecretsTokenFile)
 	}
