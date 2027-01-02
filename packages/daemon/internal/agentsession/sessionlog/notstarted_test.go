@@ -210,51 +210,104 @@ func provenAttempt(req LaunchRequest) *NotStartedAttempt {
 }
 
 // A consumed right is what a pending stop waits on, and a proven not_started leaves it consumed:
-// the session still owes evidence after the result, and after the drain's report too. The
-// reaper-backed abort closes the right, and the report then settles the stop. Control: the open
-// right leaves the session owing evidence before the result.
+// the session still owes evidence after the result. Two kinds of evidence then close the right,
+// in either order, and each close keeps its reason.
+//
+// The reaper-backed abort closes it as abort. The generation's reaper handed off its own right,
+// so the session still owes the drain's answer, and that answer then settles the stop and leaves
+// the abort as it was. Or the drain's answer comes first: the generation's own authenticated
+// empty, whose challenge covered the right, discharges it and settles the stop, and a later abort
+// finds no open right to close. Control: the open right leaves the session owing evidence before
+// the result.
 func TestAProvenNotStartedLeavesTheRightAPendingStopWaitsOn(t *testing.T) {
 	t.Parallel()
-	ctx := testwait.Context(t)
-	l := openLog(t, time.Minute)
-	sid, start := registeredToolWorkspace(t, l, "not-started-stop")
-	reporter := reporterOf(t, start)
-	epoch := acquire(t, l, sid, "driver")
-	planCall(t, l, sid, epoch, 1, "call-1")
-	req := reserveAndConsume(t, l, sid, reporter, epoch, "call-1")
-	request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
-		event.StopRequested{DeliveryID: "stop-not-started", Reason: "test"}), AppendOpts{})
-	if head, err := l.Head(ctx, sid); err != nil || !head.AwaitingEvidence {
-		t.Fatalf("an open consumed right left awaiting %v, %v; want the session to owe evidence", head.AwaitingEvidence, err)
+	type underStop struct {
+		l        *PG
+		sid      uuid.UUID
+		reporter ExecutorCredential
+		req      LaunchRequest
+		request  int64
 	}
-	if _, inserted, err := l.EndNotStarted(ctx, sid, reporter, epoch, start.WorkspaceDir, provenAttempt(req), notStarted(t, "call-1")); err != nil || !inserted {
-		t.Fatalf("the proven not_started during the stop: %v, %v", inserted, err)
+	rightIs := func(t *testing.T, s underStop, state, reason, when string) {
+		t.Helper()
+		if got, why := ticketState(t, s.l, s.req.AttemptID); got != state || why != reason {
+			t.Fatalf("the right is %s/%s %s; want %s/%s", got, why, when, state, reason)
+		}
 	}
-	if state, reason := ticketState(t, l, req.AttemptID); state != "consumed" || reason != "" {
-		t.Fatalf("the consumed right is %s/%s after its result; want it left consumed", state, reason)
+	awaits := func(t *testing.T, s underStop, owed bool, when string) {
+		t.Helper()
+		status, err := s.l.StopStatus(testwait.Context(t), s.sid)
+		if err != nil || (len(status.AwaitingEvidence) != 0) != owed {
+			t.Fatalf("%s the stop awaits %+v, %v; want evidence owed: %v", when, status.AwaitingEvidence, err, owed)
+		}
 	}
-	drain, err := l.ConfirmDrained(ctx, sid, reporter, DrainRequest{RequestSeq: request, Incarnation: reporter.Incarnation, Generation: 1})
-	if err != nil {
-		t.Fatalf("the drain of the generation with the consumed right: %v", err)
+	// resulted asks a session to stop while its call's right is consumed, and writes the call's
+	// proven not_started.
+	resulted := func(t *testing.T, name string) underStop {
+		t.Helper()
+		ctx := testwait.Context(t)
+		l := openLog(t, time.Minute)
+		sid, start := registeredToolWorkspace(t, l, name)
+		reporter := reporterOf(t, start)
+		epoch := acquire(t, l, sid, "driver")
+		planCall(t, l, sid, epoch, 1, "call-1")
+		req := reserveAndConsume(t, l, sid, reporter, epoch, "call-1")
+		request, _ := mustAppend(t, l, sid, mustEvent(t, event.KindStopRequested, event.AuthorGateway,
+			event.StopRequested{DeliveryID: "stop-" + name, Reason: "test"}), AppendOpts{})
+		if head, err := l.Head(ctx, sid); err != nil || !head.AwaitingEvidence {
+			t.Fatalf("an open consumed right left awaiting %v, %v; want the session to owe evidence", head.AwaitingEvidence, err)
+		}
+		if _, inserted, err := l.EndNotStarted(ctx, sid, reporter, epoch, start.WorkspaceDir, provenAttempt(req), notStarted(t, "call-1")); err != nil || !inserted {
+			t.Fatalf("the proven not_started during the stop: %v, %v", inserted, err)
+		}
+		s := underStop{l: l, sid: sid, reporter: reporter, req: req, request: request}
+		rightIs(t, s, "consumed", "", "after its result")
+		awaits(t, s, true, "after the result with the right still consumed")
+		return s
 	}
-	if _, err := l.AppendEvidence(ctx, sid, reporter, mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{
-		Incarnation: event.Incarnation{ExecutorID: reporter.ExecutorID, Incarnation: reporter.Incarnation},
-		Generation:  1, Cutoff: drain.Cutoff, RequestSeq: request, DrainID: &drain.DrainID})); err != nil {
-		t.Fatalf("the challenged report: %v", err)
+	// report writes the generation's own authenticated empty, answering the drain challenge.
+	report := func(t *testing.T, s underStop) {
+		t.Helper()
+		ctx := testwait.Context(t)
+		drain, err := s.l.ConfirmDrained(ctx, s.sid, s.reporter, DrainRequest{RequestSeq: s.request, Incarnation: s.reporter.Incarnation, Generation: 1})
+		if err != nil {
+			t.Fatalf("the drain of the generation: %v", err)
+		}
+		if _, err := s.l.AppendEvidence(ctx, s.sid, s.reporter, mustEvent(t, event.KindProcessesEnded, event.AuthorExecutor, event.ProcessesEnded{
+			Incarnation: event.Incarnation{ExecutorID: s.reporter.ExecutorID, Incarnation: s.reporter.Incarnation},
+			Generation:  1, Cutoff: drain.Cutoff, RequestSeq: s.request, DrainID: &drain.DrainID})); err != nil {
+			t.Fatalf("the challenged report: %v", err)
+		}
 	}
-	if status, err := l.StopStatus(ctx, sid); err != nil || len(status.AwaitingEvidence) == 0 {
-		t.Fatalf("after the report with the right still consumed the stop awaits %+v, %v; want the incarnation still owing", status, err)
+	abort := func(t *testing.T, s underStop) error {
+		t.Helper()
+		return s.l.AbortLaunchTicket(testwait.Context(t), s.sid, s.reporter, s.req.AttemptID, s.req.LauncherID,
+			"the reaper reported that the attempt's child never came to exist")
 	}
-	if err := l.AbortLaunchTicket(ctx, sid, reporter, req.AttemptID, req.LauncherID, "the reaper reported that the attempt's child never came to exist"); err != nil {
-		t.Fatalf("the reaper-backed abort of the consumed right: %v", err)
-	}
-	if state, reason := ticketState(t, l, req.AttemptID); state != "closed" || reason != "abort" {
-		t.Fatalf("the right is %s/%s after the reaper-backed abort; want closed/abort", state, reason)
-	}
-	status, err := l.StopStatus(ctx, sid)
-	if err != nil || len(status.AwaitingEvidence) != 0 {
-		t.Fatalf("after the abort the stop awaits %+v, %v; want nothing owed", status, err)
-	}
+
+	t.Run("the_abort_first", func(t *testing.T) {
+		t.Parallel()
+		s := resulted(t, "not-started-abort-first")
+		if err := abort(t, s); err != nil {
+			t.Fatalf("the reaper-backed abort of the consumed right: %v", err)
+		}
+		rightIs(t, s, "closed", "abort", "after the reaper-backed abort")
+		awaits(t, s, true, "after the abort and before the drain's report")
+		report(t, s)
+		rightIs(t, s, "closed", "abort", "after the drain's report")
+		awaits(t, s, false, "after the abort and the report")
+	})
+	t.Run("the_drain_answer_first", func(t *testing.T) {
+		t.Parallel()
+		s := resulted(t, "not-started-drain-first")
+		report(t, s)
+		rightIs(t, s, "closed", "discharged", "after the generation's own drain answer")
+		awaits(t, s, false, "after the drain answer discharged the right")
+		if err := abort(t, s); !errors.Is(err, ErrNoTicket) {
+			t.Fatalf("the abort after the discharge answered %v; want ErrNoTicket", err)
+		}
+		rightIs(t, s, "closed", "discharged", "after a later abort")
+	})
 }
 
 // A result written while an attempt's right stayed open is answered, not repeated, by that
