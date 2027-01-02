@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -197,6 +199,10 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			return written
 		}},
 		{"fenced: the held answer goes on, then the next process publishes and keeps its hold", func(t *testing.T, scene *laneScene, holds *clocktest.Fake, _ bool) []model.Event {
+			gate, reading, taken := storetest.NewStatementGate(), make(chan struct{}), make(chan struct{})
+			deps := scene.outbox.deps
+			deps.Store = tracedStore(t, deps.Store, gate)
+			scene.outbox = New(deps)
 			scene.outbox.holdClock = holds
 			atRest := restReading(t, scene.outbox)
 			scene.serveAnEmptyLane(t)
@@ -204,6 +210,17 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			atRest("the first process to rest on the empty lane, listening")
 			written, answer := scene.sendCopiesWithoutTheirAnswer(t, 5, 5, func() {})
 			scene.takeTheRouteAway(t)
+			gate.Arm(func(data pgx.TraceQueryStartData) bool {
+				return strings.Contains(data.SQL, "select exists (select from duty_holds where name = $1 and holder = $2 and token_write = $3)")
+			}, func(ctx context.Context, _ *pgx.Conn) {
+				close(reading)
+				select {
+				case <-taken:
+				case <-ctx.Done():
+				}
+			})
+			scene.outbox.signal()
+			testwait.Receive(t, "the batch of a late wake to read the hold", reading)
 			turn := scene.outbox.hold.Load()
 			renewals, _ := openTransaction(t, scene.database, `select from duty_holds where name = '`+publisherHold+`' for update`)
 			holds.Set(turn.Deadline())
@@ -221,6 +238,8 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			if started := scene.outbox.claims.Load() - batches; started != 0 {
 				t.Fatalf("the first process started %d batches after its hold's own deadline, want none: each ends the one that waits for its answer", started)
 			}
+			close(taken)
+			waitFor(t, "the first process's turn to end before the answer", func() bool { return scene.outbox.hold.Load() == nil })
 			answer()
 			waitFor(t, "the first process's turn to end", func() bool { return scene.outbox.hold.Load() == nil })
 			next.publishAsTheNextHolder(t, hold, written)
