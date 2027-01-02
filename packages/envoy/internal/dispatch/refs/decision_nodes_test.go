@@ -466,6 +466,13 @@ func TestARetypeBetweenAnAskAndADecisionMovesItsShapedTie(t *testing.T) {
 				if want := []string{kind + ":" + id}; !slices.Equal(edges, want) {
 					t.Errorf("%s: graph_edges answers the shaped edges %v into %s, want %v", when, edges, specTarget.ID, want)
 				}
+				read, err := Edges(ctx, database.Pool, model.ServerReader, Query{Direction: "in", Kind: specTarget.Kind, ID: specTarget.ID, Kinds: []string{graphstore.TupleShaped}})
+				if err != nil {
+					t.Fatalf("%s: read the edges into %s: %v", when, specTarget.ID, err)
+				}
+				if len(read) != 1 || read[0].Node.Kind != kind || read[0].Node.ID != id {
+					t.Errorf("%s: the read answers the shaped edges %+v into %s, want one from %s:%s", when, read, specTarget.ID, kind, id)
+				}
 				for _, node := range [...][2]string{{graphstore.KindAsk, ask}, {BlockNodeKind, document.address("a1")}} {
 					var want []string
 					if node[0] == kind && node[1] == id {

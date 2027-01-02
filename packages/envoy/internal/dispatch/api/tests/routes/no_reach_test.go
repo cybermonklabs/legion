@@ -690,13 +690,15 @@ func olderBuildReadsTheGraph(t *testing.T) {
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('telepathy', 'a-kind-no-build-knows', 'telepathy', 'project', 'live', now(), '{}'::jsonb, 0)`); err != nil {
+		values ('telepathy', 'a-kind-no-build-knows', 'telepathy', 'project', 'live', now(), '{}'::jsonb, 0),
+			('issue', $1, 'issue', 'project', 'live', now(), '{}'::jsonb, 0)
+		on conflict do nothing`, issue.Key); err != nil {
 		t.Fatalf("write a node of an unknown kind: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted) values
-			('telepathy', 'a-kind-no-build-knows', 'mentions', 'issue', $1, now(), '{}'::jsonb, 0, true),
-			('issue', $1, 'mentions', 'telepathy', 'a-kind-no-build-knows', now(), '{}'::jsonb, 0, true)`, issue.Key); err != nil {
+			('telepathy', 'a-kind-no-build-knows', 'changed_by_run', 'issue', $1, now(), '{}'::jsonb, 0, true),
+			('issue', $1, 'changed_by_run', 'telepathy', 'a-kind-no-build-knows', now(), '{}'::jsonb, 0, true)`, issue.Key); err != nil {
 		t.Fatalf("write the edges of an unknown kind: %v", err)
 	}
 	var listed int

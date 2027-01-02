@@ -1116,9 +1116,16 @@ The six share one module, which pins their dependency versions, and one image; t
   So a loader queues exactly one statement, and what a node needs of another node, such as the parent of a lens, comes from that statement.
   A caller whose connection has no `SendBatchInOneTrip`, such as a plain transaction, runs the same statements one after another.
 
-- `text_links` holds each link of a document, a comment, a question or a message once, beside the five tables that hold them today (`refs`, `block_refs`, `comment_block_refs`, `ask_block_refs`, `message_block_refs`), and no answer reads it.
-  It is to replace all five.
-  The nearest of them, `block_refs`, cannot take the links of the other texts, because an older build reads it and would list each link of a comment twice.
+- `text_links` holds each link of a document, a comment, a question or a message once, with the block that holds it, and every answer that lists or counts such a link reads it there.
+  A row without a block speaks for the whole text, and stands only where no block of the text holds the link.
+  A question's block states its `shaped` link as the question while the block is one (`refs.DecidesNow`).
+  The view `graph_ties` holds every other tie of the graph: those of `issue_links`, of an item's own row and of `graph_tuples`.
+  So a list of a node's links reads the two places, and no link stands in both.
+  The one link of a text that only a fact states is `decided_by`, which the view holds.
+  No passage is stored: a read cuts the passage of a link from the text of the block that holds it, and only for a reader who sees that block.
+
+- The five tables `refs`, `block_refs`, `comment_block_refs`, `ask_block_refs` and `message_block_refs` hold the same links for the build before, which reads them and the view `graph_edges`.
+  `block_refs` could not take the links of the other texts, because that build would list each link of a comment twice.
   Triggers on the five tables make the rows of a text right at the commit, by reading the whole text again (`text_links_follow`), so the order of the writes in a transaction does not matter.
   No trigger stands on `graph_tuples` or `events`, from which a row takes its time and its cause: whoever changes the newest fact or the event of a link writes its row in the old table in the same transaction.
   A writer of the five tables holds the lock of the text's owner, or the text's own row, before its first write.
@@ -1240,8 +1247,8 @@ The six share one module, which pins their dependency versions, and one image; t
   It has no conflict clause, and first looks whether the link stands.
 
 - A write that removes a block of a comment, a message or an ask deletes the links that the block held, in the same transaction.
-  The reads of an issue's references and the counts of backlinks rest on that: they list and count each row of `comment_block_refs`, `message_block_refs` and `ask_block_refs` without a look-up of its block, so a writer that left such a row would have it shown.
-  The rule does not cover `block_refs`, the links of a document's blocks.
+  The reads of an issue's references and the counts of backlinks rest on that: they list and count each row of `text_links` from a comment, a message or an ask without a look-up of its block, so a writer that left such a row would have it shown.
+  The rule does not cover the links of a document's blocks.
 
 - With `DISPATCH_RECIPIENTS_AT_COMMIT=on` a write commits each event's static recipients and its mark in the event's transaction, so that the outbox and a keyed replay choose no recipient from later routing state.
   An edit also records, under a negative `place`, a session that left the thread, or that only a document credits on a claimed issue, where an earlier mention of its comment has not reached that session.

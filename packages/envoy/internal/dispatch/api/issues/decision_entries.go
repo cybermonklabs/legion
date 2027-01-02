@@ -114,6 +114,7 @@ var decisionEntriesOnSpec = `
 		select 1 from text_links l
 		where l.from_kind = 'artifact' and l.from_id = doc.id
 		  and l.block_id = case when m.kind = '` + graphstore.KindAsk + `' then q.block_id else substr(m.id, length(doc.ref_key) + 2) end
+		  and case m.kind when '` + graphstore.KindAsk + `' then not ` + refs.DecidesNow(`doc.ref_key || '#' || l.block_id`) + ` else m.state <> '` + graphstore.StateGone + `' end
 		  and l.kind = '` + graphstore.TupleShaped + `' and l.to_kind = '` + refs.BlockNodeKind + `' and split_part(l.to_id, '#', 1) = $5
 	)`
 

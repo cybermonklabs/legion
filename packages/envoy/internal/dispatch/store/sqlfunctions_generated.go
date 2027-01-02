@@ -9,6 +9,7 @@ var writingSQLFunctions = map[string]struct{}{
 	"artifact_reviews_event_seq":                           {},
 	"artifact_versions_document_search":                    {},
 	"artifact_versions_file_text":                          {},
+	"artifact_versions_owe_excerpts":                       {},
 	"artifact_versions_question_revisions":                 {},
 	"artifact_versions_row_security_propagate":             {},
 	"artifact_versions_search_items_queue":                 {},

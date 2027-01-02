@@ -293,7 +293,6 @@ Triggers on the old tables copy each new write at its commit.
 They leave a text that could take long to the job of the copy, and also each further text of a commit whose copies took more than half a second together.
 A commit that fills two new tables has that half second once.
 That job also brings over the rows from before the triggers and then compares both places (`store.TableCopyJob`).
-No answer reads the new table in that release.
 
 | Copy | Triggers on | Job |
 | --- | --- | --- |

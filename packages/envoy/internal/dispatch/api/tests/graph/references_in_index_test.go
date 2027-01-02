@@ -54,7 +54,7 @@ func checkEdgeReadIntoANodeOfEveryKindReadsTheTupleLogThroughItsInDirectionIndex
 	}
 	apitest.SeedExec(t, seed.served, "a fact about "+document, `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		values ('issue', $1, 'affects', 'artifact', $2, now(), '{}'::jsonb, 0, true)`, seed.key, document)
+		values ('risk', gen_random_uuid()::text, 'prevented_by', 'artifact', $1, now(), '{}'::jsonb, 0, true)`, document)
 
 	type edgeRead struct {
 		name      string

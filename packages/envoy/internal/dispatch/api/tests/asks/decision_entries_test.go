@@ -1024,7 +1024,7 @@ func TestAnAnsweredAskWhoseBlockIdABlockOfAnotherTypeTookNamesNoDocument(t *test
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
 	documents := deps.Docs.(*docs.Service)
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
-	issue := apitest.CreateSpecIssue(t, handler, "CORE", "A spec.\n")
+	issue := apitest.CreateSpecIssue(t, handler, "CORE", ":::requirement{#r1}\nOne transport.\n:::\n")
 	apitest.UploadAs(t, handler, issue.Key, "asks.md", ":::ask{#a1 urgency=\"med\" multiple=\"false\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n\nOther.\n", "alice")
 	apitest.SettleIssue(t, documents, issue.Key)
 	askID := apitest.BlockAskID(t, handler, issue.Key, "a1")
@@ -1040,6 +1040,23 @@ func TestAnAnsweredAskWhoseBlockIdABlockOfAnotherTypeTookNamesNoDocument(t *test
 	left := testserver.RequireEntry(t, testserver.ReadEntries(t, handler, issue.Key), "the answered ask", graphstore.KindAsk+":"+askID)
 	if left.Document != nil || left.AnswerState == nil || *left.AnswerState != "answered" {
 		t.Errorf("the answered ask whose block id a callout of asks.md took reads %s, want it answered and naming no document: %s holds the callout, not the ask", apitest.AsJSON(t, left), asks.Address("a1"))
+	}
+
+	apitest.UploadAs(t, handler, issue.Key, "asks.md", ":::decision{#a1 shaped=\"dispatch://"+issue.Key+"/spec#b-r1\"}\nWe take plain HTTP.\n:::\n\nOther.\n", "alice")
+	apitest.SettleIssue(t, documents, issue.Key)
+	marks := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/decisions?view=spec-marks", nil, "alice")
+	for read, entries := range map[string][]issues.DecisionEntryForTest{
+		"the decisions":         testserver.ReadEntries(t, handler, issue.Key),
+		"the marks of the spec": apitest.DecodeBody[issues.IssueDecisionsForTest](t, marks).Entries,
+	} {
+		if decision := testserver.RequireEntry(t, entries, "the decision", refs.BlockNodeKind+":"+asks.Address("a1")); len(decision.Shaped) != 1 {
+			t.Errorf("%s answer the decision that took the ask's block id as %s, want its one shaped link", read, apitest.AsJSON(t, decision))
+		}
+		for _, entry := range entries {
+			if testserver.EntryKey(entry) == graphstore.KindAsk+":"+askID && len(entry.Shaped) != 0 {
+				t.Errorf("%s answer the answered ask with the decision's link: %s", read, apitest.AsJSON(t, entry))
+			}
+		}
 	}
 }
 
