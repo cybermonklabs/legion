@@ -14,6 +14,7 @@ import {
 import { runDispatch } from "./dispatch-cli";
 import { withPeer } from "./document-pages";
 import {
+  actionBar,
   connectedDot,
   documentEditor,
   editorDocument,
@@ -21,6 +22,7 @@ import {
   openFromSidebar,
   placeCaret,
   placeCaretAtEnd,
+  selectTextIn,
 } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
 import {
@@ -1059,6 +1061,17 @@ test("a reader resizes a column with mouse, pen and touch @phone", async ({
     await reader.goto(`/issues/${issue.key}/spec`);
     return documentEditor(reader).locator("table");
   };
+  const expectInteractiveBar = async (header: Locator, pointer: "mouse" | "pen") => {
+    await selectTextIn(page, header, "Stage");
+    const bar = actionBar(page);
+    await expect(bar).toBeVisible();
+    const pointerEvents = await bar.evaluate((element) => getComputedStyle(element).pointerEvents);
+    expect
+      .soft(pointerEvents, `the action bar receives pointer input after a ${pointer} drag`)
+      .toBe("auto");
+    await placeCaret(page, "after", "Stage", header);
+    await expect(bar).toBeHidden();
+  };
   await withPeer(browser, async (peer) => {
     if (!phone) await peer.setViewportSize({ width: 1652, height: 900 });
     for (const [place, open] of [
@@ -1106,6 +1119,9 @@ test("a reader resizes a column with mouse, pen and touch @phone", async ({
         const pointer = phone ? "touch" : "mouse";
         await dragResizeEdge(header, 80, pointer);
         await expectWidth(header, initial + 80, `the ${pointer} drag adds 80px`);
+        if (place === "document" && pointer === "mouse") {
+          await expectInteractiveBar(header, pointer);
+        }
         await expectWidth(sibling, siblingInitial, "the drag keeps the other column's width");
         await expectWidth(peerHeader, otherInitial, "the second reader keeps the original width");
         await dragResizeEdge(header, -1_000, pointer);
@@ -1122,6 +1138,7 @@ test("a reader resizes a column with mouse, pen and touch @phone", async ({
           const narrow = await headerWidth(header);
           await dragResizeEdge(header, 80, "pen");
           await expectWidth(header, narrow + 80, "the pen drag adds 80px");
+          if (place === "document") await expectInteractiveBar(header, "pen");
         }
         await expectWidth(sibling, siblingInitial, "narrowing preserves the other column's width");
         await expectWidth(peerHeader, otherInitial, "the other reader remains unchanged");
