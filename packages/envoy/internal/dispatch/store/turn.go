@@ -844,7 +844,8 @@ func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mod
 	}
 	keys, of := t.writer.keysOf(locks)
 	batch := &LockBatch{}
-	answer := batch.QueueKeys(advisorystore.TryKeys(mode.registry(), keys...))
+	try := advisorystore.TryKeys(mode.registry(), keys...)
+	answer := batch.QueueKeys(try)
 	var readErr error
 	if read != nil {
 		batch.Queue(read.sql, read.args...).Query(func(rows pgx.Rows) error {
@@ -858,9 +859,9 @@ func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mod
 			return readErr
 		})
 	}
-	var inLine []int64
+	var inLine []int
 	if mode == turnShared && len(keys) > 1 {
-		statement, args := keysInLine(locks, keys, of)
+		statement, args := try.InLine()
 		batch.Queue(statement, args...).QueryRow(func(row pgx.Row) error { return row.Scan(&inLine) })
 	}
 	err := SendBatch(ctx, q, batch)
@@ -883,8 +884,8 @@ func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mod
 	if len(missing) > 0 {
 		if inLine != nil {
 			place := make([]int, len(keys))
-			for p, n := range inLine {
-				place[n-1] = p
+			for p, i := range inLine {
+				place[i] = p
 			}
 			slices.SortStableFunc(missing, func(a, b int) int { return cmp.Compare(place[of[a]], place[of[b]]) })
 		}
@@ -902,25 +903,6 @@ func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mod
 	}
 	return readErr
 }
-
-// keysInLine orders keys as a wait over them takes them, by their numbers, so that a shared try
-// names first the busy key at which the writer's wait stands.
-func keysInLine(locks []turnLock, keys []advisorystore.TakeKey, of []int) (string, []any) {
-	inputs := make([]string, len(keys))
-	if locks[0].ofOwner() {
-		for i, lock := range locks {
-			inputs[of[i]] = lock.owner.LockKey()
-		}
-		return ownersInLine, []any{inputs}
-	}
-	for i, key := range keys {
-		inputs[i] = key.Args[0].(string)
-	}
-	return `select pg_catalog.array_agg(listed.n order by ` + strings.ReplaceAll(keys[0].SQL, "$1", "listed.input") +
-		`) from pg_catalog.unnest($1::pg_catalog.text[]) with ordinality as listed(input, n)`, []any{inputs}
-}
-
-const ownersInLine = `select pg_catalog.array_agg(listed.n order by pg_catalog.hashtext(listed.lock_key)) from pg_catalog.unnest($1::pg_catalog.text[]) with ordinality as listed(lock_key, n)`
 
 type turnTx struct {
 	pgx.Tx

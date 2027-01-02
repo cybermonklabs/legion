@@ -160,6 +160,18 @@ type KeyStatement struct {
 // relation (store's reviewed lock SQL).
 func (s KeyStatement) SQL() string { return s.sql }
 
+// InLine returns a statement that answers one array: the index in s's keys of each key, in the
+// order in which WaitKeys over the same keys waits for them, by their numbers. A try of several
+// keys sends it beside itself, to learn which of the keys it found busy a wait over them would
+// stand at first. It panics for a row with no wait over keys.
+func (s KeyStatement) InLine() (string, []any) {
+	sql, ok := keyStatements[keyForm{s.row, keysInLine}]
+	if !ok {
+		panic("advisorystore: " + s.row.Name + " has no wait over keys")
+	}
+	return sql, []any{s.inputs}
+}
+
 // TryKeys is the statement that tries each of keys in mode, Exclusive or Shared, in the order given,
 // goes on past a busy key, and answers one row for each key it was granted: the key's index in keys
 // and the server's clock at its grant (KeyAnswer.Granted). A row's exclusive try is the try that its
@@ -306,6 +318,7 @@ const (
 	exclusiveKeysTry keyStatementForm = iota + 1
 	sharedKeysTry
 	keyWait
+	keysInLine
 )
 
 type keyForm struct {
@@ -337,6 +350,7 @@ var keyStatements = func() map[keyForm]string {
 				statements[keyForm{row, exclusiveKeysTry}] = tryKeysSQL("pg_try_advisory_xact_lock", first, second)
 			case !keyRules[row].takesKeysByText:
 				statements[keyForm{row, keyWait}] = waitKeysSQL(first, second)
+				statements[keyForm{row, keysInLine}] = inLineSQL(first, second)
 			}
 		}
 	}
@@ -350,6 +364,14 @@ func tryKeysSQL(function, first, second string) string {
 	}
 	return `select k.n - 1, pg_catalog.clock_timestamp(), pg_catalog.statement_timestamp() from pg_catalog.unnest($1::pg_catalog.text[]) with ordinality as k(input, n) where pg_catalog.` +
 		function + `(` + key + `)`
+}
+
+func inLineSQL(first, second string) string {
+	key := first
+	if second != "" {
+		key += ", " + second
+	}
+	return `select pg_catalog.array_agg(k.n - 1 order by ` + key + `, k.n) from pg_catalog.unnest($1::pg_catalog.text[]) with ordinality as k(input, n)`
 }
 
 func waitKeysSQL(first, second string) string {

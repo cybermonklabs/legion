@@ -571,3 +571,48 @@ func (r timerTest) held(tx pgx.Tx) []lockSnapshot {
 	must(r.t, err)
 	return held
 }
+
+// InLine names the keys of a statement over keys in the order in which a wait over them takes them
+// (KeyAnswer.Listed): owner keys of the three owner rows together, keys of one number and keys of
+// two numbers.
+func TestInLineNamesTheKeysInTheOrderOfTheirWait(t *testing.T) {
+	t.Parallel()
+	pool := storePool(t)
+	personMarks := func(logins ...string) []TakeKey {
+		var keys []TakeKey
+		for _, login := range logins {
+			keys = append(keys, LockPersonMarks(login, Exclusive).Keys()...)
+		}
+		return keys
+	}
+	for _, c := range []struct {
+		name string
+		keys []TakeKey
+	}{
+		{"owners", OwnerLocks(Exclusive, []string{"issue:ACME-1", "project:ACME", "artifact:one", "issue:ACME-2", "project:BETA"}).Keys()},
+		{"keys of one number", LockPullRequestLinkReadPairs([]string{"acme/a", "acme/b", "acme/c", "acme/d"}, []int{1, 2, 3, 4}).Keys()},
+		{"keys of two numbers", personMarks("alice", "bob", "carol", "dave", "erin")},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			modes := make([]Mode, len(c.keys))
+			for i := range modes {
+				modes[i] = Exclusive
+			}
+			wait := WaitKeys(c.keys, modes)
+			tx, err := pool.Begin(t.Context())
+			must(t, err)
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			var locks Batch
+			batch := &pgx.Batch{}
+			answer := locks.QueueKeys(batch, wait)
+			must(t, locks.Send(t.Context(), tx, batch).Close())
+			sql, args := wait.InLine()
+			var inLine []int
+			must(t, tx.QueryRow(t.Context(), sql, args...).Scan(&inLine))
+			if !slices.Equal(inLine, answer.Listed()) {
+				t.Errorf("InLine names the keys in the order %v, and the wait over them listed %v", inLine, answer.Listed())
+			}
+		})
+	}
+}
