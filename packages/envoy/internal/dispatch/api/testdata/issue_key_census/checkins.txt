@@ -21,9 +21,9 @@ checkins.checkInReportInput actor.service none
 checkins.checkInReportInput check_in_id none
 checkins.checkInReportInput fields.blocked[].cause none
 checkins.checkInReportInput fields.blocked[].what none
-checkins.checkInReportInput fields.doing none
-checkins.checkInReportInput fields.finished none
-checkins.checkInReportInput fields.from_you none
+checkins.checkInReportInput fields.doing[] none
+checkins.checkInReportInput fields.finished[] none
+checkins.checkInReportInput fields.from_you[] none
 checkins.checkInReportInput fields.overall none
 checkins.checkInReportInput fields.tasks[].line none
 checkins.checkInReportInput fields.tasks[].task none
