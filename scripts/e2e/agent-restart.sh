@@ -31,7 +31,8 @@
 # Each needs AGENT_STAGING: the absolute path of scripts/e2e/agent-staging.ts on staging or on a copy, or of a stand-in,
 # which causes each fault and reads what happened. Its head has its calls. The runs daemon-down, daemon-stops,
 # daemon-rollout, no-daemon and cannot-start end the daemon of the whole project, and cannot-start and no-controller
-# hold its controller, so no other run may go on beside them.
+# hold its controller. The daemon counts the failed saves of six-saves-fail over the whole project. So no other run may go
+# on beside these seven.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 # With --runtime tmux, AGENT_RESTART_FAULT is an absolute executable of the staging environment. It is called as
@@ -1460,7 +1461,7 @@ finish() {
     kill -KILL -- "-$sender" 2>/dev/null || :
   fi
   if [ -n "$faulty" ] && ! both staging off; then
-    printf 'the fault is still on for %s\n' "$issue" >&2
+    printf 'the fault is still on for %s\n' "$issue${second:+ or $second}" >&2
   fi
   if [ -n "$down" ] && [ -n "$each" ]; then
     staging "do" daemon start || printf 'the daemon of the project is still down\n' >&2

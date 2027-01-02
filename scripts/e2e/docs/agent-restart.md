@@ -69,11 +69,14 @@ The case does not show the other groups of the check `c-daemon-restart`; [`agent
 
 Every case but `save-failure` needs `--program omp` or `--program claude-code`, because only their conversations can be read.
 `save-failure` also takes `--program codex`.
-On a copy whose model is `scripts/e2e/lib/scripted-model.ts`, `agent-restart-steps/RUN-NAME.json` has the steps of each role in the run `RUN` of `frozen-pod` or `save-failure` with `--program NAME`.
+On a copy whose model is `scripts/e2e/lib/scripted-model.ts`, `agent-restart-steps/RUN-NAME.json` has the steps of each role in the run `RUN` of `frozen-pod` or `save-failure` with `--program NAME`, for `claude-code` and `omp`.
+There are none for `codex`, so its runs need a real model.
 `AGENT_STAGING` is the absolute path of their staging side, `scripts/e2e/agent-staging.ts`, or of a stand-in.
-The runs `daemon-down`, `daemon-stops`, `daemon-rollout`, `no-daemon` and `cannot-start` end the daemon of the whole project, and `cannot-start` and `no-controller` hold its controller, so run them alone.
+The runs `daemon-down`, `daemon-stops`, `daemon-rollout`, `no-daemon` and `cannot-start` end the daemon of the whole project, and `cannot-start` and `no-controller` hold its controller.
+The daemon counts the failed saves of `six-saves-fail` over the whole project.
+So run these seven alone.
 On a copy of the whole system (`STAGING_RUN_TARGET=scratch`) the issue also gets a plan when it is made, `agent-restart-texts/plan-RUN.md` where that file is there and `plan.md` in each other run, so its architect only registers it.
-[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run on pods but `architect-hangs`, one run a line, and `alone` in front of those six.
+[`agent-restart.runs`](../agent-restart.runs) has the arguments of each run on pods but `architect-hangs`, one run a line, and `alone` in front of those seven.
 When the script ends early, also by Ctrl-C, SIGTERM or SIGHUP, it starts the daemon again, lets the controller go on, ends the fault and moves an issue that is not done to `backlog`.
 
 The script exits 0 when the case holds and 1 when it does not.
