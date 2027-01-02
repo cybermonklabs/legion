@@ -66,7 +66,8 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		case a.messages[m.ID] != nil:
 			a.mu.Unlock()
 			continue
-		case a.free() && known && (a.stopHolds(m.ID) || held):
+		case (a.free() && known || t != nil && !t.asked && a.commands[commandIn(t.blocks)]) && a.stopHolds(m.ID), a.free() && known && held:
+			// A command's turn that has not asked the model is no work yet, such as one that the program answers itself.
 			a.mu.Unlock()
 			return legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonStopped}, nil
 		case !a.admits():
