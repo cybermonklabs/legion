@@ -127,6 +127,15 @@ func TestALongFileIsFoundByTheTextBehindItsFirstPart(t *testing.T) {
 			t.Errorf("the link of %q is %q, want %q", q, hit.Href, want)
 		}
 	}
+	if response := apitest.MultipartRequest(t, rig.handler, "/api/v1/projects/FILES/artifacts", map[string]string{"name": "project.log"}, "project.log", "text/plain", []byte(longText("", "the numbat")), "alice"); response.Code != http.StatusCreated {
+		t.Fatalf("upload a file of the project: status %d: %s", response.Code, response.Body.String())
+	}
+	rig.writePieces(t)
+	for _, hit := range rig.requireNames(t, "numbat", "", "project.log").Items {
+		if want := "/projects/FILES/documents/" + hit.Artifact.Slug + "?q=numbat"; hit.Href != want || hit.Owner.Kind != "document" || hit.Owner.Project != "FILES" || hit.Issue != nil {
+			t.Errorf("the hit of the project's file is %+v, want the document of FILES at %s", hit, want)
+		}
+	}
 	rig.requireNames(t, "marmoset", "")
 	rig.requireNames(t, "wallaby", "")
 	rig.requireNames(t, "the", "")
@@ -268,21 +277,6 @@ func TestTheLongFilesHoldTheTextOfTheLatestVersion(t *testing.T) {
 	rig.requireNames(t, "wallaby", "")
 }
 
-// TestTheLongFilesLeaveOutWhatTheReaderMayNotSee: a file of a private project is in nobody's list, count
-// or order but of a person who sees the project.
-func TestTheLongFilesLeaveOutWhatTheReaderMayNotSee(t *testing.T) {
-	t.Parallel()
-	rig := newLongFilesRig(t)
-	rig.upload(t, "worker.log", longText("", "quokka"))
-	apitest.SeedExec(t, rig.database, "make the project private", `update projects set owner = 'alice', visibility = $1 where key = 'FILES'`, model.ProjectPrivate)
-	if seen := rig.find(t, "alice", "quokka", ""); len(seen.Items) != 1 || seen.Total != 1 {
-		t.Errorf("the owner finds %q of %d, want the file", longFileNames(seen), seen.Total)
-	}
-	if hidden := rig.find(t, "bob", "quokka", ""); len(hidden.Items) != 0 || hidden.Total != 0 || hidden.TotalCapped {
-		t.Errorf("another person finds %q of %d, want nothing", longFileNames(hidden), hidden.Total)
-	}
-}
-
 // TestTheLongFilesAnswerTheSameInEachStateOfRowSecurity: with row security off, with it off and a member
 // limited, and with it on, the file of a private project is in the list of the members who see the project
 // and of nobody else. The passage is read in the role of requests: with the file's text hidden from that
@@ -420,16 +414,19 @@ func TestTheLongFilesSayHowFarTheyWereRead(t *testing.T) {
 }
 
 // TestTheListShowsTheBestPassageOfALongFile: the passage is the one with the most of the words that the first
-// 64 KiB lack, and a quote's passage holds the quote, also where an earlier part holds some of the words.
+// 64 KiB lack, and a quote's passage holds the quote, also where an earlier part holds some of the words or words
+// that begin alike.
 func TestTheListShowsTheBestPassageOfALongFile(t *testing.T) {
 	t.Parallel()
 	rig := newLongFilesRig(t)
 	between := "\n" + strings.Repeat("a line of padding between the two\n", 2000)
 	rig.upload(t, "words.log", longText("", "the wallaby alone"+between+"the quokka beside the wallaby"))
 	rig.upload(t, "quote.log", longText("", "error one full two disk"+between+"an error disk full here"))
+	rig.upload(t, "likeness.log", longText("", "a table for a narwhal\n"+strings.Repeat("a line of padding between the two\n", 100)+"the narwhal is tall"))
 	for q, want := range map[string]string{
 		"wallaby quokka":    "<mark>quokka</mark> beside the <mark>wallaby</mark>",
 		`"error disk full"`: "an <mark>error</mark> <mark>disk</mark> <mark>full</mark> here",
+		"narwhal tall":      "the <mark>narwhal</mark> is <mark>tall</mark>",
 	} {
 		results := rig.find(t, "alice", q, "")
 		if len(results.Items) != 1 || !strings.Contains(results.Items[0].Snippet, want) {
@@ -438,17 +435,29 @@ func TestTheListShowsTheBestPassageOfALongFile(t *testing.T) {
 	}
 }
 
-// TestAFullPageOfAQuoteSaysThatMoreFilesCanMatch: a page of a quote that is full before every file is read says so.
+// TestAFullPageOfAQuoteSaysThatMoreFilesCanMatch: a page of a quote that is full before every file is read says so,
+// and one whose time runs out lists the files found before.
 func TestAFullPageOfAQuoteSaysThatMoreFilesCanMatch(t *testing.T) {
 	t.Parallel()
 	rig := newLongFilesRig(t)
 	for at := range 9 {
-		rig.upload(t, fmt.Sprintf("file-%d.log", at), longText("", "an error disk full here"))
+		rig.upload(t, fmt.Sprintf("file-%d.log", at), longText("", fmt.Sprintf("an error disk full in file %d", at)))
 	}
 	if page := rig.find(t, "alice", `"error disk full"`, "&limit=1"); len(page.Items) != 1 || !page.TotalCapped {
 		t.Errorf("the first page of the quote holds %d files, capped %t, want 1 and capped", len(page.Items), page.TotalCapped)
 	}
 	if all := rig.find(t, "alice", `"error disk full"`, "&limit=20"); all.Total != 9 || all.TotalCapped {
 		t.Errorf("the whole list says total %d, capped %t, want 9 and not capped", all.Total, all.TotalCapped)
+	}
+
+	apitest.SeedExec(t, rig.database, "keep the reader of a text", `alter function search_document_text(text) rename to search_document_text_kept`)
+	apitest.SeedExec(t, rig.database, "end each read of the oldest file as a statement out of time ends", `
+		create function public.search_document_text(markdown text) returns text language plpgsql immutable as $$
+		begin
+		  if markdown like '%in file 0%' then raise exception 'out of time' using errcode = 'query_canceled'; end if;
+		  return public.search_document_text_kept(markdown);
+		end $$`)
+	if found := rig.find(t, "alice", `"error disk full"`, "&limit=20"); found.State != search.LongFilesTimedOut || len(found.Items) != 8 || !found.TotalCapped {
+		t.Errorf("the list out of time is in state %q with %d files, capped %t, want %q, the 8 read before and capped", found.State, len(found.Items), found.TotalCapped, search.LongFilesTimedOut)
 	}
 }
