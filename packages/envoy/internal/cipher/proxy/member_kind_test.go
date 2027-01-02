@@ -45,6 +45,18 @@ func TestAMemberKindReadTheCallerEndedIsNoDispatchFailure(t *testing.T) {
 				}
 				t.Fatalf("grantRefusal logged at %v; want one line at %v", levels, row.level)
 			}
+			fields := map[string]any{}
+			got[0].Attrs(func(attr slog.Attr) bool {
+				fields[attr.Key] = attr.Value.Any()
+				return true
+			})
+			for field, want := range map[string]any{
+				"person": "uma@example.com", "member_kind": "unknown", "reason": "MEMBER_KIND_UNCHECKABLE", "error": row.failure,
+			} {
+				if fields[field] != want {
+					t.Errorf("the refusal log has %s=%v; want %v", field, fields[field], want)
+				}
+			}
 		})
 	}
 }

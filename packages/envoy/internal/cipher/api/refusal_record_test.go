@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -24,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -116,9 +119,13 @@ func (ts *testServer) answersCounted(t *testing.T, labels string) int {
 }
 
 func refusalRecords(capture *logtest.Recorder, answerID string) []map[string]any {
+	return answerRecords(capture, answer.RefusalMessage, answerID)
+}
+
+func answerRecords(capture *logtest.Recorder, message, answerID string) []map[string]any {
 	var found []map[string]any
 	for _, record := range capture.Records() {
-		if record.Message != answer.RefusalMessage {
+		if record.Message != message {
 			continue
 		}
 		fields := map[string]any{"level": record.Level}
@@ -128,6 +135,115 @@ func refusalRecords(capture *logtest.Recorder, answerID string) []map[string]any
 		}
 	}
 	return found
+}
+
+//nolint:paralleltest // logtest.SetDefault captures the process-wide logger.
+func TestEnrollmentAnswerLogUsesProvedPersonAndMemberKind(t *testing.T) {
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	const unavailable = "unavailable@example.com"
+	dispatch := projectaccesstest.NewServer(t, nil, map[string]string{
+		testApprover: projectaccess.MemberFull, restrictedMember: projectaccess.MemberRestricted, unavailable: "guest",
+	})
+	ts := newTestServerWith(t, func(d *api.Deps) {
+		d.Enroll.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
+	})
+	for _, row := range []struct {
+		name, person, kind, reason, message string
+		status                              int
+	}{
+		{"full member served", testApprover, "full", "", "", http.StatusCreated},
+		{"limited member refused", restrictedMember, "limited", "RESTRICTED_MEMBER_ENROLLS_NOTHING",
+			"a restricted member's machine login enrolls no session, and the broker releases no secret to that person's agents: " + restrictedMember + " is a restricted member", http.StatusForbidden},
+		{"unrecognized membership", unavailable, "unknown", "MEMBER_KIND_UNCHECKABLE",
+			"whether Dispatch calls " + unavailable + " a restricted member cannot be read: Dispatch answered a member kind this broker does not know", http.StatusServiceUnavailable},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			id, key := ts.mintLauncherCredential(t, row.person, "example-enrollment-"+row.kind)
+			target := ts.URL + "/v1/enrollments"
+			signed, err := proof.SignLauncher(key, id, http.MethodPost, target, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			const correlation = "enrollment-correlation"
+			body := jsonBody(t, map[string]any{
+				"kind": "session", "runtime_id": "session-" + row.kind, "operator": row.person,
+				"thumbprint": thumbprintOf(t, newSigningKey(t)),
+			})
+			got := send(t, http.DefaultClient, request(t, http.MethodPost, target, body, map[string]string{
+				"Proof": signed, "Content-Type": "application/json", "X-Correlation-Id": correlation,
+			}))
+			if got.status != row.status || !idPattern(got.id()) || got.header.Get("Content-Type") != "application/json" {
+				t.Fatalf("POST /v1/enrollments = %d %v %s, want %d with JSON and an answer ID", got.status, got.header, got.body, row.status)
+			}
+			message, level := "broker: answer served", slog.LevelInfo
+			if row.reason != "" {
+				fields := decode[map[string]string](t, got.body)
+				want := map[string]string{"code": row.reason, "error": row.message}
+				if got.status == http.StatusForbidden {
+					want["answer_id"] = got.id()
+				}
+				if !maps.Equal(fields, want) {
+					t.Errorf("refusal body = %v, want %v", fields, want)
+				}
+				message, level = answer.RefusalMessage, slog.LevelWarn
+			}
+			requireNoAttributionHeaders(t, got.header)
+			if got.status == http.StatusServiceUnavailable {
+				message := "broker: whether Dispatch calls a person a restricted member cannot be read, so the enrollment is refused"
+				var matching []map[string]any
+				for _, record := range capture.Records() {
+					if record.Message == message {
+						fields := map[string]any{"level": record.Level}
+						record.Attrs(func(a slog.Attr) bool { fields[a.Key] = a.Value.Any(); return true })
+						matching = append(matching, fields)
+					}
+				}
+				requireAnswerAttribution(t, matching, map[string]any{
+					"level": slog.LevelError, "person": row.person, "member_kind": row.kind, "reason": row.reason,
+				})
+				return
+			}
+			want := map[string]any{
+				"level": level, "status": int64(row.status), "person": row.person, "member_kind": row.kind, "correlation_id": correlation,
+			}
+			if row.reason != "" {
+				want["reason"] = row.reason
+			}
+			requireAnswerAttribution(t, answerRecords(capture, message, got.id()), want)
+		})
+	}
+	public := send(t, http.DefaultClient, request(t, http.MethodGet, ts.URL+"/healthz", nil, nil))
+	if public.status != http.StatusOK || !idPattern(public.id()) {
+		t.Fatalf("a public health check = %d %v %s, want 200 and an answer ID", public.status, public.header, public.body)
+	}
+	if records := answerRecords(capture, "broker: answer served", public.id()); len(records) != 0 {
+		t.Errorf("a public health check wrote %d served log records, want none", len(records))
+	}
+}
+
+func requireNoAttributionHeaders(t *testing.T, headers http.Header) {
+	t.Helper()
+	for _, name := range []string{"Person", "Member-Kind", "Reason", "X-Broker-Person", "X-Broker-Member-Kind", "X-Broker-Reason"} {
+		if headers.Get(name) != "" {
+			t.Errorf("response exposed attribution in header %s", name)
+		}
+	}
+}
+
+func requireAnswerAttribution(t *testing.T, records []map[string]any, want map[string]any) {
+	t.Helper()
+	if len(records) != 1 {
+		t.Fatalf("got %d matching log records, want one", len(records))
+	}
+	got := make(map[string]any, len(want))
+	for field, value := range want {
+		got[field] = records[0][field]
+		if got[field] != value {
+			t.Errorf("log %s = %v, want %v", field, got[field], value)
+		}
+	}
+	t.Logf("answer log fields: %v", got)
 }
 
 // If this test fails because it is brittle, delete it.

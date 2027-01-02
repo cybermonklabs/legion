@@ -210,6 +210,18 @@ func TestWithoutDispatchTheAddressSaysWhoIsLimited(t *testing.T) {
 			if in, err := maySend(p.program(t, client), sends); !in {
 				t.Errorf("the hub refuses the send %s, which the token's rights name (%v)", sends, err)
 			}
+			line := testwait.Until(t, "the broker to log the admitted session", func() (map[string]any, bool) {
+				for _, record := range recordsWith(s.brokers[0].Log(), "natscallout: decided a sign-in", nil) {
+					if signIn, ok := record["sign_in"].(map[string]any); ok && signIn["name"] == "session/"+p.name && signIn["answer"] == "yes" {
+						return signIn, true
+					}
+				}
+				return nil, false
+			})
+			if line["person"] != row.person || line["member_kind"] != row.member {
+				t.Fatalf("the hub's sign-in log names person=%v member_kind=%v, want person=%s member_kind=%s", line["person"], line["member_kind"], row.person, row.member)
+			}
+			t.Logf("sign_in=%v", line)
 		})
 	}
 }

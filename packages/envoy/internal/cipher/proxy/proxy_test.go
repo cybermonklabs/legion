@@ -951,7 +951,7 @@ func TestACarriedCallWhoseAnswerIsCutLogsItsOneLine(t *testing.T) {
 		line = strings.Replace(line, `"answer_id":"`+reply.Header.Get(answer.Header)+`"`, `"answer_id":"<answer id>"`, 1)
 		const want = `{"time":"<time>","severity":"INFO","message":"airlock proxy: a call to a bound host","answer_id":"<answer id>",` +
 			`"enrollment":"enrollment-00000000","grant":"grant-00000000","secret":"WORKER_TOKEN","issue":"INFRA-1352",` +
-			`"host":"example.com","method":"GET","path":"/v1/things","status":200,"allowed":true,"way":"swap","upstream_status":200}`
+			`"host":"example.com","method":"GET","path":"/v1/things","status":200,"allowed":true,"person":"","member_kind":"unknown","way":"swap","upstream_status":200}`
 		if line != want {
 			t.Errorf("the call wrote the line\n%s\nwant\n%s", line, want)
 		}

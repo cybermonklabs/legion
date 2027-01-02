@@ -744,6 +744,62 @@ func TestAProfileOfTheLegionSlackBotTokenPostsOnlyInChannels(t *testing.T) {
 	b.post(t, toPerson).refusedAs(t, "a post to a person", toPerson, codeChannelsOnly, channelsOnly)
 }
 
+func TestABoundCallLogsTheAuthenticatedFullMember(t *testing.T) {
+	t.Parallel()
+	const operator = "airlock-member@example.com"
+	const allowedMessage = "airlock proxy: a call to a bound host"
+	const refusedMessage = "broker: answer refused"
+	const reason = "a private project's grant of this secret posts only with POST /api/chat.postMessage, carrying channel, thread_ts and text, to a Slack channel its project's owner named: the channel is not one its project's owner named"
+
+	m := newSlackMachine(t, slackName, nil, map[string]projectaccesstest.Row{privKey: privateRow([]string{channelA}, operator)})
+	m.dispatch.SetMemberKind(operator, "full")
+	password := m.session(t, operator, slackName, privKey)
+	r := newServedRig(t, []string{slackAPIHost}, proxyrules.Rules{}, Options{Grants: m, Clock: m.clock})
+	client := r.client(password)
+	t.Cleanup(client.CloseIdleConnections)
+	post := func(channel string) (*http.Response, string) {
+		return r.do(client, http.MethodPost, "https://"+slackAPIHost+"/api/chat.postMessage", postTo(channel),
+			"Authorization", "Bearer "+password, "Content-Type", slackJSON,
+			"X-Person", "claimed@example.com", "X-Member-Kind", "limited")
+	}
+
+	allowed, allowedBody := post(channelA)
+	refused, refusedBody := post(channelB)
+	if allowed.StatusCode != http.StatusOK || len(r.requests()) != 1 {
+		t.Fatalf("listed-channel post answered %d %q, %d upstream calls total; want 200 and one upstream call", allowed.StatusCode, allowedBody, len(r.requests()))
+	}
+	allowedID, refusedID := allowed.Header.Get(answer.Header), refused.Header.Get(answer.Header)
+	if !answerIDPattern.MatchString(refusedID) || allowedID == refusedID || refused.StatusCode != http.StatusForbidden ||
+		refusedBody != "airlock: "+reason+" (answer "+refusedID+")\n" {
+		t.Fatalf("unlisted-channel post answered %d %q with answer id %q; want the existing 403 refusal and its own answer id", refused.StatusCode, refusedBody, refusedID)
+	}
+	r.logs.callsAtLeast(t, 1)
+	seen := map[string]int{}
+	for _, line := range r.logs.writtenLines(t) {
+		message, _ := line["message"].(string)
+		switch message {
+		case allowedMessage:
+			if line["answer_id"] != allowedID || line["allowed"] != true {
+				t.Errorf("allowed call log has answer id %v and allowed=%v; want %s and true", line["answer_id"], line["allowed"], allowedID)
+			}
+		case refusedMessage:
+			if line["answer_id"] != refusedID || line["code"] != "CHANNEL_NOT_ALLOWED" || line["reason"] != reason {
+				t.Errorf("refusal log has answer id %v, code %v and reason %v; want %s, CHANNEL_NOT_ALLOWED and %q", line["answer_id"], line["code"], line["reason"], refusedID, reason)
+			}
+		default:
+			continue
+		}
+		seen[message]++
+		if line["person"] != operator || line["member_kind"] != "full" {
+			t.Errorf("%s logged person=%v member_kind=%v; want %s and full", message, line["person"], line["member_kind"], operator)
+		}
+		t.Logf("%s person=%q member_kind=%q", message, line["person"], line["member_kind"])
+	}
+	if seen[allowedMessage] != 1 || seen[refusedMessage] != 1 {
+		t.Errorf("logged %d bound calls and %d refusals; want one each", seen[allowedMessage], seen[refusedMessage])
+	}
+}
+
 // TestAPrivateProjectsSlackGrantHearsTheOwnersChangeWithinThirtySeconds: an owner who takes a channel
 // off PRIV's list reaches a proxy already holding the token. Nobody tells the broker of it, so the
 // broker goes by Dispatch's last answer until that is projectaccess.CacheTTL old; the next post then
