@@ -145,6 +145,20 @@ func (v latestVersionRow) holds(rendering string) bool {
 	return holdsRendering(v.markdown, v.rendererVersion, v.schemaVersion, rendering)
 }
 
+func (v latestVersionRow) holdsNow(ctx context.Context, tx pgx.Tx, artifactID, rendering string) (bool, error) {
+	if v.holds(rendering) {
+		return true, nil
+	}
+	if pmdoc.OtherRenderer(v.rendererVersion) {
+		return false, nil
+	}
+	changed, err := contentChangedSinceVersion(ctx, tx, artifactID, v.docUpdateVersion)
+	if err != nil {
+		return false, err
+	}
+	return !changed && readsAs(v.markdown, v.schemaVersion, rendering), nil
+}
+
 func (v latestVersionRow) stored() versions.Stored {
 	return versions.Stored{Number: v.Number, Text: v.markdown, RendererVersion: v.rendererVersion, SchemaVersion: v.schemaVersion}
 }

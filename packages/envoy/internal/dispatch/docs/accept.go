@@ -24,7 +24,9 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	var replacement *pmdoc.Node
 	var err error
 	if code {
-		replacement = codeReplacement(acceptedCode(tree, with, at, match))
+		replacement = textReplacement(acceptedCode(tree, with, at, match))
+	} else if with != "" && strings.Trim(with, markdownSpace) == "" {
+		replacement = textReplacement(acceptedSpaces(tree, with, at, match))
 	} else if replacement, err = inlineAware(with, pmdoc.WithoutLinkDefinitions(with), edgesOf(at, match), opensDocument(valid, match.From), nil, budget, tree); err != nil {
 		return nil, err
 	}
@@ -121,6 +123,14 @@ func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmd
 		with = strings.TrimRight(with, "\n")
 	}
 	return with
+}
+
+func acceptedSpaces(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmdoc.Range) string {
+	end, _ := pmdoc.ContainingTextblock(tree, match.To)
+	if match.From == at.Content.From || match.To == end.Content.To {
+		return ""
+	}
+	return edgeSpace(with)
 }
 
 func insideAsk(at pmdoc.TextblockAt) bool {

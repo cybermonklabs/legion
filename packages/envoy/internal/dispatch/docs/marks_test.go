@@ -1864,7 +1864,8 @@ func TestASuggestionWriteSkipsItsCommentsRowAndRefreshesEveryOtherRowOnItsMark(t
 		write func(ctx context.Context, service *Service, artifactID string) error
 	}{
 		{name: "an accept", write: func(ctx context.Context, service *Service, artifactID string) error {
-			return service.AcceptSuggestion(ctx, artifactID, suggestionID, "s1", "red", alice)
+			_, err := service.AcceptSuggestion(ctx, artifactID, suggestionID, "s1", "red", alice)
+			return err
 		}},
 		{name: "a reject", write: func(ctx context.Context, service *Service, artifactID string) error {
 			return service.RejectSuggestion(ctx, artifactID, suggestionID, "s1", alice)
@@ -1953,8 +1954,9 @@ func TestAnAcceptRefreshesAnotherAnchorOnItsMarkID(t *testing.T) {
 	insertAnchorRow(t, service, artifactID, "ask", askID, "s1", "fox")
 
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		return service.AcceptSuggestion(ctx, artifactID, suggestionID, "s1",
+		_, err := service.AcceptSuggestion(ctx, artifactID, suggestionID, "s1",
 			"slow\n\nA second paragraph of", model.Actor{Kind: "user", ID: "alice"})
+		return err
 	}); err != nil {
 		t.Fatalf("accept the splitting suggestion: %v", err)
 	}

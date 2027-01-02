@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  The answer to the accept of a suggestion, `POST /api/v1/comments/{id}/accept` and
+  `PUT /api/v2/comments/{id}/state`, has two more members. `sentence` is the sentence that the accept
+  changed, as it reads after it, and it is empty where the accept removed the whole sentence.
+  `before_version` is the newest version from before the accept: its `number`, and `exact`, which says
+  whether that version holds the text that the accept changed. A repeat under the same key answers both
+  again. Both are null where the accept had already been made.
+  An accept whose new text is spaces alone now writes them, as where two spaces become one. Before, it
+  wrote nothing, and the words on both sides grew together. At the start and the end of a block the
+  spaces still fall away.
+time: 2027-01-01T16:30:00Z
+custom:
+  Issue: INFRA-10543

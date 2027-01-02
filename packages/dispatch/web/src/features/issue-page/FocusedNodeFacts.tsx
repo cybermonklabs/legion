@@ -51,6 +51,7 @@ import { AskRecipients } from "../inbox/AskRecipients";
 import { writePin } from "../issue/pin-write";
 import { conversationItemId, isPinnedConversation, stateForIssue } from "../issue/pins";
 import { type PressWatch, watchPresses } from "../margin/details-focus-keeper";
+import { SuggestionDocumentLink } from "../margin/SuggestionSentence";
 import { useCommentActionQueue } from "../margin/useCommentActionQueue";
 import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { addressNames, useAgentStates } from "../refs/agent-registry";
@@ -338,13 +339,13 @@ function ItemControls({
   const undecided = comment?.suggestion?.accepted === null;
   const decisionUnread = undecided && actionFailure?.decided === true;
   const orphaned = comment?.anchor?.orphaned === true;
-  const anchored = comment?.anchor !== null && comment?.anchor !== undefined;
+  const decidable = !isClosed && head && undecided && !decisionUnread && !orphaned;
   const own = isReader(comment?.author, viewer);
   const deleted = postDeletion(comment) !== null;
   const latest = latestAttempts(comment?.deliveries ?? []);
   const { agents, current } = useAgentStates(addressNames(latest.keys()), latest.size > 0);
   const listed = current ? agents : undefined;
-  const pending = actions.pendingActionIds.has(item.id) || reading.includes(item.id);
+  const pending = actions.pendingActions.has(item.id) || reading.includes(item.id);
   const deliveries: Delivery[] = (comment?.deliveries ?? []).map((row) => ({
     answeredWithError: rowAnsweredWithError(row),
     capabilities: capabilitiesForTarget(row.target, listed),
@@ -417,29 +418,16 @@ function ItemControls({
             {comment.resolved ? CONTROL_LABELS.reopen_thread : CONTROL_LABELS.resolve}
           </PageButton>
         ) : null}
-        {!isClosed && head && undecided && !decisionUnread && !orphaned ? (
-          <>
-            {anchored ? (
-              <PageButton
-                onClick={(event) => {
-                  armHeldClick(event);
-                  actions.mutateItem({ id: item.id, kind: "accept" });
-                }}
-                pending={pending}
-              >
-                {CONTROL_LABELS.accept}
-              </PageButton>
-            ) : null}
-            <PageButton
-              onClick={(event) => {
-                armHeldClick(event);
-                actions.mutateItem({ id: item.id, kind: "reject" });
-              }}
-              pending={pending}
-            >
-              {CONTROL_LABELS.reject}
-            </PageButton>
-          </>
+        {decidable ? (
+          <PageButton
+            onClick={(event) => {
+              armHeldClick(event);
+              actions.mutateItem({ id: item.id, kind: "reject" });
+            }}
+            pending={pending}
+          >
+            {CONTROL_LABELS.reject}
+          </PageButton>
         ) : null}
         {!isClosed &&
         own &&
@@ -452,6 +440,13 @@ function ItemControls({
           </PageButton>
         ) : null}
       </p>
+      {decidable && comment !== undefined ? (
+        <SuggestionDocumentLink
+          className={`self-start text-sm underline ${pageInkText}`}
+          comment={comment}
+          owner={{ key: issueKey, kind: "issue" }}
+        />
+      ) : null}
       {}
       {openAsk === undefined ? null : (
         <div {...authorText}>

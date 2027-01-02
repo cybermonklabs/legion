@@ -638,6 +638,8 @@ export function commentInDocument(
     : { artifactID, id: comment.id, kind: "comment" };
 }
 
+export const OPEN_IN_DOCUMENT = "Open in document";
+
 export function documentAddress(
   item: ItemInDocument,
   artifacts: readonly Artifact[] | null | undefined

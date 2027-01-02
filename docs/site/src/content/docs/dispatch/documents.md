@@ -305,9 +305,16 @@ But where a change fits into the document only without the links around its pict
 
 ### Suggestions
 
-A suggestion shows the text it would remove and the text it would add. A person decides it:
+A suggestion shows the text it would remove and the text it would add. A person or an agent decides it:
 
 - **Accept suggestion** applies the change to the document.
+  The button stands beside the open document and in the **Threads** tab, above the sentence that it changes, with the words that go and the words that come marked.
+  The sentence follows the document while others write in it, and it stays while the suggestion's author edits the comment.
+  Where only characters that cannot be seen go or come, the sentence shows each space as "␣" and each other one as its code, such as `U+00A0` for a no-break space.
+  A line break that goes is such a character too, `U+000A`, and so is a new one in a code block.
+  While the document's connection is lost, and until Dispatch has saved what somebody typed inside the suggestion's own words, the sentence stays and Accept is not there.
+  Accept can also stay away after somebody has typed the last of those words again, the same as before.
+  A card with no document beside it, as in the **Conversation** tab, has the link **Open in document** in its place.
   Dispatch refuses it where somebody has written other words between the suggestion's words, where the suggestion's text stands in several places, or where it has no place in the text any more.
   Reject it then, or make the suggestion again.
   Dispatch also refuses an accept that would remove a picture, a footnote reference, HTML, a divider or a block without text between the words.
@@ -315,8 +322,7 @@ A suggestion shows the text it would remove and the text it would add. A person 
   If no version holds it, insert it again.
 - **Reject suggestion** closes it and leaves the text as it was.
 
-Anyone can propose a suggestion, with **Suggest** or through an agent's tools. Only a person can
-accept or reject one.
+A person proposes a suggestion with **Suggest**, and an agent proposes, accepts or rejects one with its tools.
 
 ## Ask blocks
 

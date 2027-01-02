@@ -114,7 +114,8 @@ Each concern goes through one module (paths under `web/src/`):
   A Retry is offered unless Dispatch can never take the same request later without a change by the person: the codes of `REFUSED_EVERY_TIME`, such as those of a question that is answered or was edited, a conflict (`isConflict`), and a version that is no longer the current one (`isPreconditionFailed`).
   A token whose projects are refused (`TOKEN_PROJECTS_INPUT`) is one of them, although the same request passes once the person can see the project again: the form then sends it as a new press.
   So a closed issue and a resolved question keep the Retry, since the issue can open again and its questions with it, and a possible duplicate keeps it, since the other issue can be closed.
-  `retryCanHelp` answers for it, and the alerts and the rows ask it alone; the alert on the card of a resolved question offers no Retry besides, since the field of the card still holds the answer.
+  `retryCanHelp` answers for it, and the alerts and the rows ask it alone, but for an accept: its Retry is an accept too, so it stands only where Accept of a suggestion stands, as said below, and Pending changes offers Discard alone.
+  The alert on the card of a resolved question offers no Retry besides, since the field of the card still holds the answer.
   An alert with a short line of its own, such as the one of a reply, says that line only where Dispatch gave no reason (`apiErrorMessage`).
   The sentence on what a Retry does is left out for a hand-on and for a release of a claim (`repeatActsAgain`), since a second one can undo what somebody did in between.
   The alert of an upload made on the open page still offers a Retry after such a refusal, since its Retry reads the document it replaces again (a Retry in Pending changes does so only where that document could not be read, `NothingSentError`).
@@ -191,6 +192,19 @@ Each concern goes through one module (paths under `web/src/`):
 - A document's text after a rebuild: a rebuild from the latest saved version saves no new version, so it publishes no event; each place that draws a document reads its text again on a window focus after a failed read (`useTextAgainOnFocus` in `features/doc/live-text.ts`), and the document's other reads follow once the place has text.
   A page that the server closed reads the text with a request that starts after the close, since a read that was out can hold the answer from before the rebuild.
   It reads the document's other data again only where that text is another object than the one it opened (`openedText` in `features/doc/ProofDocument.tsx`): TanStack Query keeps the old object where a read answers the same, and a text that changed and came back is a new one.
+
+- Accept of a suggestion: each place offers it only with the sentence that it changes, as the open document reads now (`useOfferedActions` in `features/margin/useCommentActionQueue.ts`), since a person who accepts beside an older text, or beside none, can change words that they have not read.
+  The open document reports those sentences (`features/margin/open-sentences.ts`), and no place reads them from the server, where an answer can be older than the page.
+  The page finds the sentences before the accept and the server finds them again after it, for the command, each in its own code, so `packages/contracts/fixtures/accepted-sentences.json` holds both to the same cases.
+  Where a change begins or ends with white space, the card also shows the sentence beside it, since the accept can join the two.
+  Where the document cannot tell which sentence the change stands in, there is neither the sentence nor Accept.
+  Where it can, a card draws the sentence in each of its views, folded, opened and while the comment is edited, so none of them offers Accept beside nothing.
+  A new text of spaces alone falls away at the start and the end of a block: the accept drops it there (`acceptedSpaces` in `packages/envoy/internal/dispatch/docs/accept.go`), and the page then shows nothing that comes (`atBlockEdge` in `features/margin/open-sentences.ts`), so the two change together.
+  The same holds in a code block, where the accept writes each character and drops only the line breaks at the block's end.
+  While the document's connection is lost, or its marked words are not the ones that the suggestion quotes, the sentence stays and Accept alone goes, so neither moves a card or a button that a reader is about to press.
+  The page compares those words with the quote letter by letter, in the form that Dispatch stores: one space stands for what parts two pieces of text, such as a hard break or the end of a block, and every other space is itself.
+  Where Accept goes, the Retry of a failed accept goes with it, also on a closed issue and while the read of a thread fails.
+  A place with no open document, as a card in the Conversation, offers Reject and a link to the suggestion in its document.
 
 - Live views: `api/live-socket.ts`, one socket whose subscriptions resume from the revisions that the page holds.
   A view that got an error shows it until data arrives, and until then it subscribes without a resume: the server answers a resume with nothing where nothing changed.
@@ -341,13 +355,17 @@ Each concern goes through one module (paths under `web/src/`):
   Its focus goes to the first new row, else to a control that stays (`features/issue-page/first-new-row.ts`).
   The page moves to that place, unless the reader scrolled after the press or, where no press waits for its rows, the reader does not see the button: it stands outside the window, or behind the title or the box at the foot.
 
-- Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box or its failed action's line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
+- Focus where a control goes away without a press of the reader: a thread card that stays in its place takes the focus when a read or another person removes its reply box, its failed action's line or the Retry in that line (`features/margin/ThreadCard.tsx`); where the reader's own press removes them, that press places the focus (`causedByReader`).
   The focus on a failed action's line goes in the issue page's facts to Resolve or Reopen, else to Pin (`features/issue-page/FocusedNodeFacts.tsx`), and in the Threads tab to the turn, as does the focus on an action that is offered no more (`features/issue-threads/ThreadActions.tsx`).
+  The focus on the Accept of a suggestion goes to the card when a change of the document takes Accept away (`features/margin/ThreadCard.tsx`).
   The focus on the Retry of a comment thread's failed read, and in a reply box that goes before its thread was ever read, goes to the thread's first turn, in the Inbox and in the Threads tab (`features/inbox/ThreadBody.tsx`).
   On the Dashboard, the focus in a waiting thread goes to the heading "Waiting on you" when the thread leaves the list, also after the reader's own send (`features/dashboard/WaitingList.tsx`); the heading takes no typed character as a shortcut.
   The focus on a kept draft that the composer offers goes to its field (`features/conversation/MentionComposer.tsx`).
 
 - When the margin's list draws a thread card in another place, a focus in the card goes along (`features/margin/ThreadList.tsx`).
+
+- The margin's cards stand beside their text, but in the sheet at the bottom of a narrower window they stand one below the other, in the order of the text (`CardsBesideText` in `features/margin/card-stack.ts`).
+  That sheet hangs from the window's bottom edge, so its top moves up as its list grows: a card's distance from its text would grow with the height that it causes, and the layout would never settle.
 
 ## Layout
 

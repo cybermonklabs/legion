@@ -42,6 +42,16 @@
     "author": {
       "$ref": "#/components/schemas/Actor"
     },
+    "before_version": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/BeforeVersion"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "body": {
       "type": "string"
     },
@@ -179,6 +189,12 @@
         }
       ]
     },
+    "sentence": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
     "suggestion": {
       "anyOf": [
         {
@@ -223,7 +239,9 @@
     "mentions",
     "deliveries",
     "reply_block",
-    "lost"
+    "lost",
+    "sentence",
+    "before_version"
   ],
   "type": "object"
 }

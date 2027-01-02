@@ -27,6 +27,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/sentence",
         "//packages/envoy/internal/dispatch/specform/ste",
         "//packages/envoy/internal/dispatch/text",
         "@org_golang_x_text//cases",

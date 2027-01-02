@@ -47,7 +47,9 @@
       ],
       "outcome": "result",
       "text": [
-        "Accepted suggestion 01234567-0000-4000-8000-000000000001 on DSP-1: its replacement is in the document, as a new version, and its thread is resolved."
+        "Accepted suggestion 01234567-0000-4000-8000-000000000001 on DSP-1: its replacement is in the document, as a new version, and its thread is resolved.",
+        "The sentence now reads: \"The deploy runs on Monday.\"",
+        "Version 2 holds the text from before."
       ]
     },
     {

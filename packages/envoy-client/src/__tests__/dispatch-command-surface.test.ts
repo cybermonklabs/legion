@@ -444,7 +444,13 @@ function answerFor(
     if (rest === "" || rest === "resolve" || rest === "reopen" || rest === "reject") {
       return response(commentBody());
     }
-    if (rest === "accept") return response({ ...commentBody(), lost: false });
+    if (rest === "accept")
+      return response({
+        ...commentBody(),
+        lost: false,
+        sentence: "The deploy runs on Monday.",
+        before_version: { number: 2, exact: true },
+      });
     if (rest === "followers" && method === "GET") return response(commentFollowersBody());
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }

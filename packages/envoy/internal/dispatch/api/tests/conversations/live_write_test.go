@@ -620,14 +620,15 @@ func (d *postApplyFailureDocs) ApplyOps(ctx context.Context, artifactID string, 
 	return applied, errors.New("forced post-apply failure")
 }
 
-func (d *postApplyFailureDocs) AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replacement string, actor model.Actor) error {
+func (d *postApplyFailureDocs) AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replacement string, actor model.Actor) (docs.AcceptedSuggestion, error) {
 	d.waitBeforeApply()
-	if err := d.API.AcceptSuggestion(ctx, artifactID, commentID, markID, replacement, actor); err != nil {
-		return err
+	accepted, err := d.API.AcceptSuggestion(ctx, artifactID, commentID, markID, replacement, actor)
+	if err != nil {
+		return docs.AcceptedSuggestion{}, err
 	}
 	close(d.applied)
 	<-d.release
-	return errors.New("forced post-apply failure")
+	return accepted, errors.New("forced post-apply failure")
 }
 
 func (d *postApplyFailureDocs) ProjectMark(ctx context.Context, artifactID, markID string, record docs.MarkRecord, actor model.Actor) error {

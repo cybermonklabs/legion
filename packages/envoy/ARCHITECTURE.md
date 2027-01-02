@@ -1080,6 +1080,10 @@ The six share one module, which pins their dependency versions, and one image; t
   Where it fails, the log says so and the decision goes on, so an edit that no settlement can store blocks no decision.
   An edit stored between this settlement and the decision stands in no version of its own.
 
+- The answer of an accept holds the changed sentence, cut from the text that the accept read and the text that it wrote, both in its own transaction.
+  So no edit beside the accept changes the sentence that it answers, and a repeat under the same request key answers the same one.
+  It also names the newest version from before the accept, and says where that version does not hold the text that the accept read, since an edit can come in after the settlement before the accept, and that settlement can fail.
+
 - A close, a reopen and the ask repair find the documents to open by those rows and that index, so a writer that leaves neither hides its document from them.
   Of the documents that only copy a question that it withdraws, a close opens those that its transaction changed.
   It leaves each other copy a row, in one statement, and the settlement of the copy writes the state.

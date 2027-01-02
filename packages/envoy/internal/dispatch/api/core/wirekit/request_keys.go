@@ -37,7 +37,7 @@ var ErrRequestKeyTakenOver = &apicode.Refused{Code: apicode.KeyInFlight, RetryAf
 	Message: "another attempt under this " + contracts.IdempotencyKeyHeader +
 		" took the request over before this one ended: ask again under the same key"}
 
-var ReplayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "duplicate", "people", "under"}
+var ReplayKeptMembers = []string{"advice", "ask_waiting_on", "lost", "sentence", "before_version", "duplicate", "people", "under"}
 
 type RequestKeyClaim struct {
 	Login      string    `json:"-" dispatch:"private"`

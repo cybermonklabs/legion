@@ -17,6 +17,7 @@ import (
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/sentence"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -339,16 +340,31 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (st
 	return suggestionKind(attrs, id)
 }
 
+// AcceptedSuggestion is what an accept changed.
+type AcceptedSuggestion struct {
+	Sentence string
+	Before   VersionBefore
+}
+
+// VersionBefore is the latest version from before an accept. Exact says that it holds the text that the accept read.
+type VersionBefore struct {
+	Number int
+	Exact  bool
+}
+
 // AcceptSuggestion applies the replacement for a suggestion mark. The replacement is the
 // suggestion's own, text the server already holds, so no count of deletes is judged for it
 // (withCallerContent).
-func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replaceWith string, actor model.Actor) error {
-	_, err := s.applySuggestion(ctx, artifactID, commentID, markID, replaceWith, actor, true)
-	return err
+func (s *Service) AcceptSuggestion(ctx context.Context, artifactID, commentID, markID, replaceWith string, actor model.Actor) (AcceptedSuggestion, error) {
+	var accepted AcceptedSuggestion
+	if _, err := s.applySuggestion(ctx, artifactID, commentID, markID, replaceWith, actor, &accepted); err != nil {
+		return AcceptedSuggestion{}, err
+	}
+	return accepted, nil
 }
 
 func (s *Service) RejectSuggestion(ctx context.Context, artifactID, commentID, markID string, actor model.Actor) error {
-	_, err := s.applySuggestion(ctx, artifactID, commentID, markID, "", actor, false)
+	_, err := s.applySuggestion(ctx, artifactID, commentID, markID, "", actor, nil)
 	return err
 }
 
@@ -368,13 +384,14 @@ func (s *Service) RejectDeletedCommentSuggestion(ctx context.Context, artifactID
 	if retired {
 		return "", ErrRetiredDocumentKeepsText
 	}
-	return s.applySuggestion(commentMarkOperation(ctx), artifactID, commentID, markID, "", actor, false)
+	return s.applySuggestion(commentMarkOperation(ctx), artifactID, commentID, markID, "", actor, nil)
 }
 
-func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id, replaceWith string, actor model.Actor, accept bool) (string, error) {
+func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id, replaceWith string, actor model.Actor, accepted *AcceptedSuggestion) (string, error) {
+	accept := accepted != nil
 	var kind string
 	var marksAlone bool
-	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID, marksAlone: &marksAlone}, withoutPrevious(func(doc *crdt.Doc, current pmdoc.ValidDocument, transact func(func(*crdt.Transaction))) error {
+	err := s.applyLiveOperation(ctx, artifactID, actor, liveWriteOptions{decidedComment: commentID, marksAlone: &marksAlone}, func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		valid, err := startTree(current, doc)
@@ -395,9 +412,18 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 			return ErrSuggestionNoLongerReplacement
 		}
 
+		if accept {
+			if accepted.Before, err = versionBefore(ctx, artifactID, previous); err != nil {
+				return err
+			}
+		}
 		splice := (accept && (kind == "replace" || kind == "delete")) || (!accept && kind == "insert")
 		marksAlone = !splice
 		if !splice {
+			if accept {
+				words := pmdoc.MarkSpans(tree, ref.Type, id)
+				accepted.Sentence = sentence.After(tree, tree, pmdoc.Range{From: words[0].From, To: words[len(words)-1].To})
+			}
 			var unmarkErr error
 			transact(func(txn *crdt.Transaction) {
 				unmarkErr = documentSchemaError(pmdoc.Unmark(txn, fragment, string(MarkSuggestion), id))
@@ -456,12 +482,13 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, commentID, id
 			return err
 		}
 		next, _ = pmdoc.KeepMarksWithin(next, map[pmdoc.MarkRef][]pmdoc.Range{ref: nil})
+		accepted.Sentence = sentence.After(tree, next, place.Range)
 		return write(next, func(refusal error) error {
 			return &ErrInvalidOp{Field: "replace_with", Reason: fmt.Sprintf(
 				"replace_with %q leaves the document holding what this Dispatch build cannot write (%v); reject the suggestion", with, refusal,
 			)}
 		})
-	}))
+	})
 	if err != nil {
 		return "", err
 	}
@@ -481,6 +508,26 @@ func withWrittenBlockIDs(before, after *pmdoc.Node) *pmdoc.Node {
 	}
 	pmdoc.StampMissingBlockIDs(after, after.Children[first:last+1]...)
 	return after
+}
+
+func versionBefore(ctx context.Context, artifactID string, previous func() (*pmdoc.RenderedDocument, error)) (VersionBefore, error) {
+	tx, joined := txFromContext(ctx)
+	if !joined {
+		return VersionBefore{}, errUnjoined
+	}
+	was, err := previous()
+	if err != nil {
+		return VersionBefore{}, err
+	}
+	latest, err := latestVersion(ctx, tx, artifactID)
+	if err != nil {
+		return VersionBefore{}, err
+	}
+	exact, err := latest.holdsNow(ctx, tx, artifactID, was.Markdown)
+	if err != nil {
+		return VersionBefore{}, err
+	}
+	return VersionBefore{Number: latest.Number, Exact: exact}, nil
 }
 
 const refusedUnshown = "something that the suggestion does not show, such as other words or a picture, stands between its words, " +

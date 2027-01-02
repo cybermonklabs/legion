@@ -250,6 +250,7 @@ go_library(
         "//packages/envoy/internal/dispatch/retry",
         "//packages/envoy/internal/dispatch/reviewbasis",
         "//packages/envoy/internal/dispatch/safedeletehooks",
+        "//packages/envoy/internal/dispatch/sentence",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/text",
@@ -374,6 +375,13 @@ _LARGE_TEXTS = [
 MEASUREMENTS = ["TestMeasureLockHolds"]
 
 # keep
+_ACCEPT_ANSWER = [
+    "TestAnAcceptAnswersItsSentenceAndTheVersionFromBefore",
+    "TestAnAcceptInAShortRowAnswersTheChangedCell",
+    "TestAnAcceptOfSpacesAlonePutsThemBetweenTheWords",
+]
+
+# keep
 _REBUILD_ONCE = [
     "TestAPageOfAReplacedHistoryIsClosedBeforeItsTextArrives",
     "TestAPageOpenedAfterARebuildIsNeverClosedAsRebuilt",
@@ -485,6 +493,7 @@ go_test(
     size = "medium",  # keep
     timeout = "moderate",  # keep
     srcs = [
+        "accept_answer_test.go",
         "accept_block_ids_test.go",
         "adapter_verdict_test.go",
         "anchor_blocks_test.go",
@@ -1120,7 +1129,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_DOCUMENTS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_FOLDED_CAP + _EDIT_REBUILD_COPIED_MARK + _EDIT_REBUILD_REFUSALS + _JOINED_TEXT + _REBUILD_ONCE + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _LARGE_REUPLOADS + _ROOM_BUS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_DOCUMENTS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_FOLDED_CAP + _EDIT_REBUILD_COPIED_MARK + _EDIT_REBUILD_REFUSALS + _JOINED_TEXT + _REBUILD_ONCE + _ACCEPT_ANSWER + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _LARGE_REUPLOADS + _ROOM_BUS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -1441,6 +1450,21 @@ go_test_part(
         "-test.v",
     ],
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_norace_render_test.tsv",
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_accept_answer_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_test",
+    args = [
+        "-test.run",
+        anchored(_ACCEPT_ANSWER),
+        "-test.v",
+    ],
+    deadline = 60,
     shared = True,
 )
 

@@ -38,7 +38,6 @@ import { expectReadable } from "./contrast";
 import { setDefaultFont } from "./default-font";
 import { pressFaults } from "./design-audits";
 import { readsBlocks } from "./document-reads";
-import { threadCard } from "./editor";
 import {
   control,
   controlRow,
@@ -4163,10 +4162,7 @@ test("New thread names a live session with @, and the session's reply shows in t
 const PLAN_REFUSAL = "only the plan holder's current architect can write the plan";
 const LOST_ACCEPT = "Accepted, but another edit removed the new text from the document.";
 
-// SLOW(>=2s): it opens one issue in the Threads tab and the Conversation tab and sends three Accepts.
-test("a suggestion opened in the Threads tab shows its replacement in its root turn when its document cannot be read, and a refused or lost Accept says what the Conversation tab says", async ({
-  browser,
-}) => {
+async function suggestTwice() {
   await createProject({ key: "SUGG", name: "Suggestions" });
   const issue = await createIssue({
     project: "SUGG",
@@ -4183,45 +4179,60 @@ test("a suggestion opened in the Threads tab shows its replacement in its root t
     body: "Suggested replacement.",
     suggestion: { replace_with: "red" },
   });
-  const artifact = first.anchor?.artifact_id;
-  if (artifact === undefined) throw new Error("the suggestion has no anchor");
+  return { artifact: issue.primary_artifact_id, first, key: issue.key, second };
+}
+
+// SLOW(>=2s): the document's read is refused through the page's attempts at it.
+test("a suggestion opened in the Threads tab whose document cannot be read shows its replacement, Reject and a link to the document, and no Accept", async ({
+  browser,
+}) => {
+  const { artifact, first, key } = await suggestTwice();
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    const documentRead = new RegExp(`/api/v[12]/artifacts/${artifact}`, "u");
-    await page.route(documentRead, (route) =>
+    await page.route(new RegExp(`/api/v[12]/artifacts/${artifact}`, "u"), (route) =>
       route.request().method() === "GET"
         ? route.fulfill({ json: { error: "not found" }, status: 404 })
         : route.continue()
     );
-    const accept = "**/api/v1/comments/*/accept";
-    await page.route(accept, (route) =>
-      route.fulfill({ json: { code: "ROLE_HOLDER_FORBIDDEN", error: PLAN_REFUSAL }, status: 403 })
-    );
-    await page.goto(threadsAt(issue.key, first.id));
+    await page.goto(threadsAt(key, first.id));
     const root = page.locator(`[data-inbox-thread-turn="${first.id}"]`);
     await expect(page.locator("[data-inbox-pane-fallback]")).toHaveCount(1);
     await expect(root.locator("del")).toHaveText("quick");
     await expect(root.locator("ins")).toHaveText("swift");
+    await expect(root.getByRole("button", { name: "Reject suggestion" })).toBeVisible();
+    await expect(root.getByRole("link", { name: "Open in document" })).toBeVisible();
+    await expect(root.getByRole("button", { name: "Accept suggestion" })).toHaveCount(0);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): it opens the document of two suggestions in turn and sends an Accept from each.
+test("an Accept pressed in the Threads tab says what the server refused it for, and a lost one says so and offers no Retry", async ({
+  browser,
+}) => {
+  const { first, key, second } = await suggestTwice();
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 900, width: 1440 });
+    const accept = "**/api/v1/comments/*/accept";
+    await page.route(accept, (route) =>
+      route.fulfill({ json: { code: "ROLE_HOLDER_FORBIDDEN", error: PLAN_REFUSAL }, status: 403 })
+    );
+    await page.goto(threadsAt(key, first.id));
+    const root = page.locator(`[data-inbox-thread-turn="${first.id}"]`);
     await root.getByRole("button", { name: "Accept suggestion" }).click();
     await expect(root.getByRole("alert")).toHaveText(PLAN_REFUSAL);
-    await page.unroute(documentRead);
-
-    await page.goto(`/issues/${issue.key}/conversation`);
-    const card = threadCard(page, first.id);
-    await card.getByRole("button", { name: "Accept suggestion" }).click();
-    await expect(card.getByText(PLAN_REFUSAL, { exact: true })).toBeVisible();
 
     await page.unroute(accept);
     await page.route(accept, async (route) => {
       const response = await route.fetch();
       await route.fulfill({ json: { ...(await response.json()), lost: true }, response });
     });
-    await card.getByRole("button", { name: "Accept suggestion" }).click();
-    await expect(card.getByText(LOST_ACCEPT, { exact: true })).toBeVisible();
-
-    await page.goto(threadsAt(issue.key, second.id));
+    await page.goto(threadsAt(key, second.id));
     const secondRoot = page.locator(`[data-inbox-thread-turn="${second.id}"]`);
     await secondRoot.getByRole("button", { name: "Accept suggestion" }).click();
     await expect(secondRoot.getByRole("alert")).toHaveText(LOST_ACCEPT);

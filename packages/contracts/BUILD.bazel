@@ -270,6 +270,7 @@ filegroup(
         "fixtures/live/**",
         "schemas/dispatch-openapi-v2/paths/**",
     ]) + [
+        "fixtures/accepted-sentences.json",
         "fixtures/acp-tool-calls.json",
         "fixtures/agent-stream-stop.json",
         "fixtures/rendered-answers.json",
@@ -472,6 +473,12 @@ exports_files(
         "//packages/daemon/internal/capabilities:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
     ],
+)
+
+# keep
+exports_files(
+    ["fixtures/accepted-sentences.json"],
+    visibility = ["//packages/envoy/internal/dispatch/sentence:__pkg__"],
 )
 
 # keep

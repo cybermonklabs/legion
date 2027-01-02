@@ -10,7 +10,7 @@ import {
   editArtifact,
   resolveComment,
 } from "./api";
-import { documentEditor, indexedBlockAsk, markSpan } from "./editor";
+import { documentEditor, indexedBlockAsk, marginCard, markSpan } from "./editor";
 import { settledState } from "./settled";
 import { expect, test } from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
@@ -232,7 +232,8 @@ for (const journey of [
         ]);
         if (state === "collapsed") await expand.click();
       };
-      await bobPage.goto(conversation);
+      const accepts = journey.action === "accept";
+      await bobPage.goto(accepts ? `/issues/${issue.key}/spec` : conversation);
       const [decision] = await Promise.all([
         bobPage.waitForResponse(
           (response) =>
@@ -240,11 +241,8 @@ for (const journey of [
             new URL(response.url()).pathname ===
               `/api/v1/comments/${suggestion.id}/${journey.action}`
         ),
-        bobPage
-          .locator(turnSelector)
-          .getByRole("button", {
-            name: journey.action === "reject" ? "Reject suggestion" : "Accept suggestion",
-          })
+        (accepts ? marginCard(bobPage, suggestion.id) : bobPage.locator(turnSelector))
+          .getByRole("button", { name: accepts ? "Accept suggestion" : "Reject suggestion" })
           .click(),
       ]);
       expect(decision.ok()).toBe(true);

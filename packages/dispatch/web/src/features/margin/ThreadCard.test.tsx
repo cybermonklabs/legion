@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { Comment, DisplayTree } from "@legion/contracts";
+import type { AcceptSuggestionResponse, Comment, DisplayTree } from "@legion/contracts";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, type RenderResult, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -19,6 +19,13 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { dwellOn, installIntersectionObserver } from "../../__tests__/intersection-observer";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { answerRequests } from "../../__tests__/network";
+import {
+  CHANGES,
+  closeOpenDocument,
+  openWithoutAccept,
+  openWithSentences,
+  WITHOUT_ACCEPT,
+} from "../../__tests__/open-sentence";
 import { seedChunk } from "../../__tests__/registry-states";
 import { expectSameElements } from "../../__tests__/same-elements";
 import { type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
@@ -30,6 +37,8 @@ import {
   stopSend,
 } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
+import type { IssueDetails } from "../../api/types";
 import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { commentDeliveries } from "../conversation/delivery";
@@ -45,12 +54,19 @@ import { seedUnread } from "../threads/replies-fixture";
 import { KEPT_SEND_RESUME_MS } from "../writes/write-storage";
 import { marginReplySendKey } from "./margin-context";
 import { ThreadCard } from "./ThreadCard";
-import type { Thread } from "./useMarginItems";
+import {
+  type CommentActionFailure,
+  LOST_ACCEPT_WORDS,
+  useCommentActionQueue,
+} from "./useCommentActionQueue";
+import type { Thread, ThreadComment } from "./useMarginItems";
 import { useMarginReply } from "./useMarginReply";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
 });
+
+afterEach(closeOpenDocument);
 
 function comment(
   id: string,
@@ -137,10 +153,11 @@ function renderCard(
   queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   }),
-  wrapper?: ComponentType<{ children: ReactNode }>
+  wrapper?: ComponentType<{ children: ReactNode }>,
+  address = "/"
 ) {
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={[address]}>
       <QueryClientProvider client={queryClient}>
         <EditableCard
           actionFailure={undefined}
@@ -153,7 +170,7 @@ function renderCard(
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={currentThread}
           viewerLogin="alice"
           {...overrides}
@@ -649,7 +666,7 @@ test("the author can edit a comment and an edited comment carries its marker", a
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={thread({
             root: {
               comment: { ...root, body: "Updated root", edited_at: "2026-09-10T00:02:00Z" },
@@ -686,7 +703,10 @@ for (const [name, action] of [
         kind: "comment",
       },
     });
-    const held = renderCard(shown, { onAction, pendingAction: true });
+    const held = renderCard(shown, {
+      onAction,
+      pendingAction: { kind: resolved ? "resolve" : "reopen", sent: true },
+    });
     try {
       const button = screen.getByRole("button", { name });
       expect(button).toHaveAttribute("aria-disabled", "true");
@@ -757,7 +777,7 @@ function AgentThreadCard({ agentThread }: { agentThread: Thread }) {
       onRetryAction={() => {}}
       onToggle={reply.close}
       owner={{ key: "CORE-1", kind: "issue" }}
-      pendingAction={false}
+      pendingAction={undefined}
       reply={reply}
       thread={agentThread}
       viewerLogin="alice"
@@ -863,7 +883,11 @@ test("a press begun on a held Resolve and let go after the thread is resolved do
       kind: "comment",
     },
   });
-  const view = renderCard(undefined, { onAction, pendingAction: true }, client);
+  const view = renderCard(
+    undefined,
+    { onAction, pendingAction: { kind: "accept", sent: true } },
+    client
+  );
   try {
     await user.pointer({
       keys: "[MouseLeft>]",
@@ -883,7 +907,7 @@ test("a press begun on a held Resolve and let go after the thread is resolved do
             onRetryAction={() => {}}
             onToggle={() => {}}
             owner={{ key: "CORE-1", kind: "issue" }}
-            pendingAction={false}
+            pendingAction={undefined}
             thread={resolved}
             viewerLogin="alice"
           />
@@ -972,7 +996,7 @@ test("an Enter held on Cancel reply closes the thread and does not open it again
           onEdit={async () => undefined}
           onRetryAction={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={thread()}
           viewerLogin="alice"
         />
@@ -1095,7 +1119,7 @@ test("a comment editor closed by Escape and Discard from the keyboard once its i
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={thread()}
           viewerLogin="alice"
         />
@@ -1160,7 +1184,7 @@ test.each(["Cancel reply", "Escape in the field", "Discard draft after a stopped
             onEdit={async () => undefined}
             onRetryAction={() => {}}
             owner={{ key: "CORE-1", kind: "issue" }}
-            pendingAction={false}
+            pendingAction={undefined}
             replyMutationKey={replyKey}
             thread={thread()}
             viewerLogin="alice"
@@ -1228,7 +1252,7 @@ for (const kept of ["typed", "refused", "stopped"] as const) {
             onEdit={async () => undefined}
             onRetryAction={() => {}}
             owner={{ key: "CORE-1", kind: "issue" }}
-            pendingAction={false}
+            pendingAction={undefined}
             replyMutationKey={replyKey}
             thread={thread()}
             viewerLogin="alice"
@@ -1365,7 +1389,7 @@ test("an expanded suggestion names its decider as soon as the pending decision l
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={pendingAction}
+          pendingAction={pendingAction ? { kind: "accept", sent: true } : undefined}
           thread={{ ...(pendingAction ? pending : landed), resolved: true }}
           viewerLogin="bob"
         />
@@ -1386,7 +1410,7 @@ test("an expanded suggestion names its decider as soon as the pending decision l
   }
 });
 
-function suggestionThread(overrides: Partial<Comment> = {}): Thread {
+function suggestionThread(overrides: Partial<ThreadComment> = {}): Thread {
   const suggested = comment("root-1", "Suggested replacement.", "2026-09-10T00:00:00Z", {
     suggestion: { accepted: null, replace_with: "Replacement" },
     ...overrides,
@@ -1424,7 +1448,7 @@ test.each(["comment", "suggestion"] as const)(
               onRetryAction={() => {}}
               onToggle={() => {}}
               owner={{ key: "CORE-1", kind: "issue" }}
-              pendingAction={false}
+              pendingAction={undefined}
               thread={{
                 ...current,
                 root: {
@@ -1470,9 +1494,10 @@ test.each(["Accept suggestion", "Reject suggestion"])(
   async (name) => {
     const user = userEvent.setup();
     const actions: string[] = [];
+    openWithSentences(root);
     const view = renderCard(suggestionThread(), {
       onAction: (_id, action) => actions.push(action),
-      pendingAction: true,
+      pendingAction: { kind: "accept", sent: true },
     });
     try {
       const button = screen.getByRole("button", { name });
@@ -1489,8 +1514,9 @@ test.each(["Accept suggestion", "Reject suggestion"])(
   }
 );
 
-test("a collapsed suggestion card shows its diff and Accept/Reject, and Accept acts without selecting", async () => {
+test("a collapsed suggestion card shows its sentence and Accept/Reject, and Accept acts without selecting", async () => {
   const user = userEvent.setup();
+  openWithSentences(root);
   const onAction = spyOn({ call: () => {} }, "call");
   const onSelect = spyOn({ call: () => {} }, "call");
   const view = renderCard(suggestionThread(), { expanded: false, onAction, onSelect });
@@ -1513,7 +1539,351 @@ test("a collapsed suggestion card shows its diff and Accept/Reject, and Accept a
   }
 });
 
+const ACCEPT = { name: "Accept suggestion" };
+const REJECT = { name: "Reject suggestion" };
+const IN_DOCUMENT = { name: "Open in document" };
+
+test.each([true, false])(
+  "with its sentence, a suggestion card (expanded: %p) shows it whole and describes Accept by it",
+  (expanded) => {
+    openWithSentences(root);
+    const view = renderCard(suggestionThread(), { expanded });
+    try {
+      const accept = screen.getByRole("button", ACCEPT);
+      expect(accept).toHaveAccessibleDescription(
+        "It reads removed selected text added Replacement in the text."
+      );
+      expect(screen.queryByRole("link", IN_DOCUMENT)).toBeNull();
+      expect(view.container.querySelector("[class*=line-clamp]")).toBeNull();
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+const REASONS: Readonly<Record<string, Partial<ThreadComment>>> = {
+  "a reason of its own": { body: "Say when." },
+  "a reason without words": { body: "Hidden note.", body_tree: snippetTree("") },
+  "the default reason": {},
+};
+
+test.each(
+  ["folded", "opened", "opened with its edit box"].flatMap((view) =>
+    Object.keys(REASONS).flatMap((reason) =>
+      CHANGES.map((change) => [view, reason, change.name, change] as const)
+    )
+  )
+)(
+  "%s, with %s, the card of %s shows the sentence that describes its Accept",
+  async (view, reason, _name, { described, mark, quote, replaceWith }) => {
+    const user = userEvent.setup();
+    const readBody = spyOn(api, "getCommentBody").mockResolvedValue({
+      answer: { blocks: [], body: "Say when.", id: root.id, indexed: false },
+      etag: '"0"',
+    });
+    const anchor = { ...root.anchor, quote } as NonNullable<Comment["anchor"]>;
+    openWithSentences({ anchor, mark });
+    const card = renderCard(
+      suggestionThread({
+        ...REASONS[reason],
+        anchor,
+        suggestion: { accepted: null, replace_with: replaceWith },
+      }),
+      { expanded: view !== "folded" }
+    );
+    try {
+      await afterFrameAndTasks();
+      if (view === "opened with its edit box") {
+        await user.click(screen.getByRole("button", { name: "Edit" }));
+        expect(await screen.findByRole("button", { name: "Save" })).toBeVisible();
+      }
+      expect(screen.getByRole("button", ACCEPT)).toHaveAccessibleDescription(described);
+    } finally {
+      card.unmount();
+      readBody.mockRestore();
+    }
+  }
+);
+
+test.each([true, false])(
+  "without its sentence, a suggestion card (expanded: %p) offers Reject, and the link only while its document is closed",
+  (expanded) => {
+    const queryClient = newQueryClient();
+    const spec = {
+      id: "artifact-1",
+      issue_key: "CORE-1",
+      kind: "doc",
+      primary: true,
+      slug: "spec",
+    };
+    queryClient.setQueryData(issueQuery("CORE-1").queryKey, { artifacts: [spec] } as IssueDetails);
+    const view = renderCard(suggestionThread(), { expanded }, queryClient);
+    try {
+      const reject = screen.getByRole("button", REJECT);
+      expect(screen.queryByRole("button", ACCEPT)).toBeNull();
+      expect(screen.getByRole("link", IN_DOCUMENT)).toHaveAttribute(
+        "href",
+        "/issues/CORE-1/spec?comment=root-1"
+      );
+      expect(view.container.querySelector("del")).toHaveTextContent("selected text");
+
+      openWithSentences({ anchor: { ...root.anchor, mark_id: "another" } as Comment["anchor"] });
+      expect(screen.queryByRole("link", IN_DOCUMENT)).toBeNull();
+      expect(screen.queryByRole("button", ACCEPT)).toBeNull();
+
+      openWithSentences(root);
+      expect(screen.getByRole("button", ACCEPT).nextElementSibling).toBe(reject);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test.each(
+  WITHOUT_ACCEPT.flatMap((why) => [true, false].map((expanded) => [why, expanded] as const))
+)(
+  "while %s, a suggestion card (expanded: %p) keeps its sentence and offers Reject alone",
+  (why, expanded) => {
+    openWithSentences(root);
+    const view = renderCard(suggestionThread(), { expanded });
+    try {
+      const card = screen.getByTestId("margin-comment-root-1");
+      const reject = screen.getByRole("button", REJECT);
+      openWithoutAccept(why, root);
+
+      expect(screen.queryByRole("button", ACCEPT)).toBeNull();
+      expect(screen.getByRole("button", REJECT) === reject).toBe(true);
+      expect(card.textContent).toMatch(/It reads removed .* added Replacement in the text\./);
+      expect(screen.queryByRole("link", IN_DOCUMENT)).toBeNull();
+
+      openWithSentences(root);
+      expect(screen.getByRole("button", ACCEPT)).toHaveAccessibleDescription(
+        "It reads removed selected text added Replacement in the text."
+      );
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test.each(WITHOUT_ACCEPT)(
+  "a refused Accept offers no Retry while %s, says nothing of one, and a focus on it goes to the card",
+  (why) => {
+    const actionFailure = {
+      id: "root-1",
+      kind: "accept",
+      message: "Not saved. Retry sends it again.",
+      messageWithoutRetry: "Not saved.",
+      retryable: true,
+    } as const;
+    openWithSentences(root);
+    const view = renderCard(suggestionThread(), { actionFailure });
+    try {
+      const retry = screen.getByRole("button", { name: "Retry" });
+      expect(screen.getByText("Not saved. Retry sends it again.")).toBeVisible();
+      act(() => retry.focus());
+
+      openWithoutAccept(why, root);
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      expect(screen.getByText("Not saved.")).toBeVisible();
+      expect(screen.getByTestId("margin-comment-root-1")).toHaveFocus();
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test.each([
+  ["accept", "Not saved.", 0],
+  ["reject", "Not saved. Retry sends it again.", 1],
+] as const)("on a closed issue a refused %s says: %s", (kind, said, retries) => {
+  openWithSentences(root);
+  const view = renderCard(suggestionThread(), {
+    actionFailure: {
+      id: "root-1",
+      kind,
+      message: "Not saved. Retry sends it again.",
+      messageWithoutRetry: kind === "accept" ? "Not saved." : undefined,
+      retryable: true,
+    },
+    isClosed: true,
+  });
+  try {
+    expect(screen.queryByRole("button", ACCEPT)).toBeNull();
+    expect(screen.getByText(said)).toBeVisible();
+    expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(retries);
+  } finally {
+    view.unmount();
+  }
+});
+
+test.each([
+  ["?conversation=tree", "/issues/CORE-1/spec?comment=root-1&conversation=tree"],
+  ["", "/issues/CORE-1/spec?comment=root-1"],
+])("on an issue's Children tab at %j, the link to the document is %s", (search, href) => {
+  const queryClient = newQueryClient();
+  queryClient.setQueryData(issueQuery("CORE-1").queryKey, {
+    artifacts: [
+      { id: "artifact-1", issue_key: "CORE-1", kind: "doc", primary: true, slug: "spec" },
+    ],
+  } as IssueDetails);
+  const view = renderCard(
+    suggestionThread(),
+    {},
+    queryClient,
+    undefined,
+    `/issues/CORE-1/children${search}`
+  );
+  try {
+    expect(screen.getByRole("link", IN_DOCUMENT).getAttribute("href")).toBe(href);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("for a reader of the newer issue page, the link to a project's document names no conversation", () => {
+  const choice = userPreferenceStorageKey("alice", "issue.page");
+  window.localStorage.setItem(choice, "outline");
+  const queryClient = newQueryClient();
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const view = renderCard(
+    suggestionThread({ issue_key: null }),
+    { owner: { artifactId: "artifact-1", kind: "document", project: "CORE", slug: "notes" } },
+    queryClient
+  );
+  try {
+    expect(screen.getByRole("link", IN_DOCUMENT).getAttribute("href")).toBe(
+      "/projects/CORE/documents/notes?comment=root-1"
+    );
+  } finally {
+    view.unmount();
+    window.localStorage.removeItem(choice);
+  }
+});
+
+function QueuedCards({ ids }: { ids: readonly string[] }): ReactNode {
+  const queue = useCommentActionQueue({ comments: undefined });
+  return ids.map((id) => {
+    const suggested = comment(id, "Suggested replacement.", "2026-09-10T00:00:00Z", {
+      anchor: { ...root.anchor, mark_id: id } as Comment["anchor"],
+      suggestion: { accepted: null, replace_with: "Replacement" },
+    });
+    return (
+      <EditableCard
+        actionFailure={queue.actionFailures.get(id)}
+        artifactSlug="spec"
+        expanded={false}
+        hovered={false}
+        isClosed={false}
+        key={id}
+        onAction={(of, kind) => queue.mutateItem({ id: of, kind })}
+        onEdit={async () => undefined}
+        onRetryAction={queue.retryItem}
+        onToggle={() => {}}
+        owner={{ key: "CORE-1", kind: "issue" }}
+        pendingAction={queue.pendingActions.get(id)}
+        thread={thread({ key: id, replies: [], root: { comment: suggested, kind: "comment" } })}
+        viewerLogin="alice"
+      />
+    );
+  });
+}
+
+function renderQueued(...ids: readonly string[]) {
+  const answer = Promise.withResolvers<never>();
+  const accept = spyOn(api, "acceptComment").mockReturnValue(answer.promise);
+  const marks = (...shown: readonly string[]) =>
+    openWithSentences(
+      root,
+      ...shown.map((id) => ({ anchor: { ...root.anchor, mark_id: id } as Comment["anchor"] }))
+    );
+  marks(...ids);
+  const view = render(
+    <MemoryRouter>
+      <QueryClientProvider client={newQueryClient()}>
+        <main>
+          <QueuedCards ids={ids} />
+        </main>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  return {
+    card: (id: string) => screen.getByTestId(`margin-comment-${id}`),
+    done: () => {
+      view.unmount();
+      accept.mockRestore();
+    },
+    marks,
+    refuse: () => act(async () => answer.reject(new ApiError(403, { error: "not your thread" }))),
+  };
+}
+
+test("an Accept on its way keeps the sentence it was pressed on, and a waiting one shows the text of now", async () => {
+  const user = userEvent.setup();
+  const { card, done, marks } = renderQueued("sent", "waits");
+  try {
+    await user.click(within(card("sent")).getByRole("button", ACCEPT));
+    await user.click(within(card("waits")).getByRole("button", ACCEPT));
+
+    marks();
+
+    for (const id of ["sent", "waits"]) {
+      expect(within(card(id)).getByRole("button", ACCEPT)).toHaveAttribute("aria-busy", "true");
+      expect(within(card(id)).queryByRole("link", IN_DOCUMENT)).toBeNull();
+    }
+    expect(card("sent")).toHaveTextContent("It reads removed selected text");
+    expect(card("waits")).not.toHaveTextContent("It reads");
+  } finally {
+    done();
+  }
+});
+
+test("an accept that lost its new words to another edit says so on its card, with no Retry", async () => {
+  const user = userEvent.setup();
+  openWithSentences(root);
+  const { card, done } = renderQueued("one");
+  const accept = spyOn(api, "acceptComment").mockResolvedValue({
+    id: "one",
+    lost: true,
+  } as AcceptSuggestionResponse);
+  try {
+    await user.click(within(card("one")).getByRole("button", ACCEPT));
+
+    expect(await within(card("one")).findByText(LOST_ACCEPT_WORDS)).toBeVisible();
+    expect(accept).toHaveBeenCalledTimes(1);
+    expect(within(card("one")).queryByRole("button", { name: "Retry" })).toBeNull();
+  } finally {
+    done();
+  }
+});
+
+test.each(["nothing", "an Accept pressed by keyboard that is then refused"])(
+  "the focus on an Accept whose sentence goes after %s goes to the card, never to Reject",
+  async (before) => {
+    const user = userEvent.setup();
+    const { card, done, marks, refuse } = renderQueued("one");
+    try {
+      act(() => within(card("one")).getByRole("button", ACCEPT).focus());
+      if (before !== "nothing") await user.keyboard("{Enter}");
+
+      marks();
+      if (before !== "nothing") await refuse();
+
+      expect(within(card("one")).queryByRole("button", ACCEPT)).toBeNull();
+      expect(within(card("one")).getByRole("button", REJECT)).toBeVisible();
+      await waitFor(() => expect(document.activeElement === card("one")).toBe(true));
+    } finally {
+      done();
+    }
+  }
+);
+
 test("an expanded suggestion card offers Accept and Reject exactly once", () => {
+  openWithSentences(root);
   const view = renderCard(suggestionThread());
 
   try {
@@ -1526,6 +1896,7 @@ test("an expanded suggestion card offers Accept and Reject exactly once", () => 
 });
 
 test("a suggestion whose Accept was refused as already decided offers no Accept and no Resolve while it reads as undecided", () => {
+  openWithSentences(root);
   const suggested = suggestionThread();
   const view = renderCard(suggested, {
     actionFailure: {
@@ -1746,6 +2117,143 @@ test("a failed action shows its reason, with Retry only when a retry can succeed
     } finally {
       view.unmount();
     }
+  }
+});
+
+const REFUSED: CommentActionFailure = {
+  id: "root-1",
+  kind: "accept",
+  message: "not allowed",
+  retryable: true,
+};
+
+function inDrawnOrder(...parts: (Element | null)[]): boolean {
+  return parts.every(
+    (part, place) =>
+      part !== null &&
+      (place === 0 ||
+        Boolean(
+          parts[place - 1]?.compareDocumentPosition(part) === Node.DOCUMENT_POSITION_FOLLOWING
+        ))
+  );
+}
+
+test.each([
+  ["the whole sentence", () => openWithSentences(root)],
+  ["the words alone", () => {}],
+])(
+  "a refused Accept stands once, under %s that it changes and above the reason and the replies",
+  async (_shown, open) => {
+    open();
+    const view = renderCard(
+      {
+        ...suggestionThread({ body: "Red reads better here." }),
+        lastReplyAt: reply.created_at,
+        replies: [reply],
+      },
+      { actionFailure: REFUSED }
+    );
+    try {
+      const card = screen.getByTestId("margin-comment-root-1");
+      const [refusal = null, ...more] = within(card).getAllByRole("alert");
+      expect(more).toHaveLength(0);
+      const reason = await within(card).findByText("Red reads better here.");
+      const replies = within(card).getByRole("list", { name: "Replies" });
+      expect(
+        inDrawnOrder(
+          within(card).getByRole("button", { name: "Reject suggestion" }),
+          card.querySelector("del"),
+          card.querySelector("ins"),
+          refusal,
+          reason,
+          replies
+        )
+      ).toBe(true);
+    } finally {
+      view.unmount();
+    }
+  }
+);
+
+test.each([
+  ["under the sentence", () => openWithSentences(root), ["del", "ins"]],
+  ["under the head of a card that shows no words", () => {}, []],
+] as const)(
+  "while the comment is edited, a refused Accept stands once, %s and above the editor",
+  async (_where, open, words) => {
+    const readBody = spyOn(api, "getCommentBody").mockResolvedValue({
+      answer: { blocks: [], body: "Say when.", id: root.id, indexed: false },
+      etag: '"0"',
+    });
+    open();
+    const view = renderCard(suggestionThread(), {
+      actionFailure: REFUSED,
+      editingCommentId: "root-1",
+    });
+    try {
+      expect(await screen.findByRole("button", { name: "Save" })).toBeVisible();
+      const card = screen.getByTestId("margin-comment-root-1");
+      const [refusal = null, ...more] = within(card).getAllByRole("alert");
+      expect(more).toHaveLength(0);
+      expect(
+        inDrawnOrder(
+          within(card).getByRole("button", { name: "Reject suggestion" }),
+          ...words.map((word) => card.querySelector(word)),
+          refusal,
+          within(card).getByRole("textbox", { name: "Edit comment" })
+        )
+      ).toBe(true);
+    } finally {
+      view.unmount();
+      readBody.mockRestore();
+    }
+  }
+);
+
+test("on a closed card a refused Accept stands once, between the words it changes and the link to the document", () => {
+  const queryClient = newQueryClient();
+  queryClient.setQueryData(issueQuery("CORE-1").queryKey, {
+    artifacts: [
+      { id: "artifact-1", issue_key: "CORE-1", kind: "doc", primary: true, slug: "spec" },
+    ],
+  } as IssueDetails);
+  const view = renderCard(
+    suggestionThread(),
+    { actionFailure: REFUSED, expanded: false },
+    queryClient
+  );
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    const [refusal = null, ...more] = within(card).getAllByRole("alert");
+    expect(more).toHaveLength(0);
+    expect(
+      inDrawnOrder(
+        card.querySelector("del"),
+        card.querySelector("ins"),
+        refusal,
+        within(card).getByRole("link", IN_DOCUMENT)
+      )
+    ).toBe(true);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a refused Resolve stands once, under the row of its Resolve and above the replies", () => {
+  const view = renderCard(thread(), { actionFailure: { ...REFUSED, kind: "resolve" } });
+  try {
+    const card = screen.getByTestId("margin-comment-root-1");
+    const [refusal = null, ...more] = within(card).getAllByRole("alert");
+    expect(more).toHaveLength(0);
+    expect(
+      inDrawnOrder(
+        within(card).getByRole("button", { name: "Resolve" }),
+        refusal,
+        within(card).getByRole("list", { name: "Replies" })
+      )
+    ).toBe(true);
+  } finally {
+    view.unmount();
   }
 });
 
@@ -1999,7 +2507,7 @@ test("a comment editor its comment's deletion in another session closes, with th
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={current}
           viewerLogin="alice"
         />
@@ -2054,7 +2562,7 @@ test("a comment deleted in another session while the reader types a reply to it 
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={current}
           viewerLogin="alice"
         />
@@ -2106,7 +2614,7 @@ for (const kept of ["typed", "refused", "stopped"] as const) {
             onEdit={async () => undefined}
             onRetryAction={() => {}}
             owner={{ key: "CORE-1", kind: "issue" }}
-            pendingAction={false}
+            pendingAction={undefined}
             replyMutationKey={replyKey}
             thread={current}
             viewerLogin="alice"
@@ -2238,7 +2746,7 @@ function DecidingCard({ open }: { open: boolean }) {
       onRetryAction={() => {}}
       onToggle={() => {}}
       owner={{ key: "CORE-1", kind: "issue" }}
-      pendingAction={false}
+      pendingAction={undefined}
       replyMutationKey={replyKey}
       thread={current}
       viewerLogin="alice"
@@ -2283,6 +2791,7 @@ for (const decision of ["accept", "reject"] as const) {
           </QueryClientProvider>
         </MemoryRouter>
       );
+      openWithSentences(root);
       const view = render(tree(true));
       const card = () => screen.getByTestId(`margin-comment-${root.id}`);
       const reading = () => ({
@@ -2388,7 +2897,7 @@ for (const kept of ["typed", "refused"] as const) {
             onRetryAction={() => {}}
             onToggle={() => {}}
             owner={{ key: "CORE-1", kind: "issue" }}
-            pendingAction={false}
+            pendingAction={undefined}
             thread={current}
             viewerLogin="alice"
           />
@@ -2493,7 +3002,7 @@ async function editKeptOverDeletedRoot(draft: string) {
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={current}
           viewerLogin="alice"
         />
@@ -2699,7 +3208,7 @@ test("an edit that added to a comment deleted since draws none of the comment's 
           onRetryAction={() => {}}
           onToggle={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
-          pendingAction={false}
+          pendingAction={undefined}
           thread={current}
           viewerLogin="alice"
         />

@@ -18,7 +18,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-const onePlaceText = "Intro.\n\nA blue sky.\n\nOther.\n\nTail.\n"
+const (
+	onePlaceText             = "Intro.\n\nA blue sky.\n\nOther.\n\nTail.\n"
+	onePlaceWithoutSuggested = "Intro.Tail."
+)
 
 type onePlaceKind struct {
 	name, table string
@@ -270,11 +273,38 @@ func (d *onePlaceDocument) state(t *testing.T) string {
 	return strings.Join(state, "\n")
 }
 
-func (d *onePlaceDocument) accept(actor model.Actor) error {
+func (d *onePlaceDocument) accepted(actor model.Actor) (AcceptedSuggestion, error) {
 	suggestion := d.anchors[0]
-	return joinedWrite(d.service, func(ctx context.Context) error {
-		return d.service.AcceptSuggestion(ctx, d.artifactID, suggestion.id, suggestion.id, suggestion.with, actor)
+	var accepted AcceptedSuggestion
+	err := joinedWrite(d.service, func(ctx context.Context) (err error) {
+		accepted, err = d.service.AcceptSuggestion(ctx, d.artifactID, suggestion.id, suggestion.id, suggestion.with, actor)
+		return err
 	})
+	return accepted, err
+}
+
+func (d *onePlaceDocument) accept(actor model.Actor) error {
+	accepted, err := d.accepted(actor)
+	if err != nil {
+		return err
+	}
+	tree, err := d.service.docTree(context.Background(), d.artifactID)
+	if err != nil {
+		return err
+	}
+	text := pmdoc.TextContent(tree)
+	for line := range strings.Lines(accepted.Sentence) {
+		if !strings.Contains(text, strings.TrimSpace(line)) {
+			return fmt.Errorf("the accept answered the sentence %q, and the document holds no %q:\n%s", accepted.Sentence, line, text)
+		}
+	}
+	if with := d.anchors[0].with; !strings.Contains(accepted.Sentence, with) {
+		return fmt.Errorf("the accept of %q answered the sentence %q", with, accepted.Sentence)
+	}
+	if accepted.Sentence == "" && text != onePlaceWithoutSuggested {
+		return fmt.Errorf("the accept of %s answered no sentence:\n%s", d.anchors[0].name, text)
+	}
+	return nil
 }
 
 func (d *onePlaceDocument) reject(actor model.Actor) error {

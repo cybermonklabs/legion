@@ -14,7 +14,7 @@ import {
   MACHINE_LOGIN_PATH,
 } from "../../lib/app-route-paths";
 import { issueProject } from "../../lib/issue-key";
-import { addressPath } from "../../lib/page-address";
+import { addressPath, addressWithParam } from "../../lib/page-address";
 import type { BlockTarget } from "./block-reference";
 import type { DocumentItem } from "./routes";
 
@@ -395,6 +395,11 @@ export function conversationIsTree(search: string): boolean {
 export function conversationAskedOf(search: string): "today" | "tree" | undefined {
   const asked = new URLSearchParams(search).get(CONVERSATION);
   return asked === "tree" || asked === CONVERSATION_TODAY.value ? asked : undefined;
+}
+
+export function inConversationTree(path: string): string {
+  const [pathname = "", search = ""] = path.split("?");
+  return addressWithParam({ hash: "", pathname, search }, CONVERSATION, "tree");
 }
 
 const TREE_ROW = "row";

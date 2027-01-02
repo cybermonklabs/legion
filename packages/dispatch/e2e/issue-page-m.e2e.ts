@@ -893,7 +893,6 @@ async function drawFramesBeforeTimers(page: Page): Promise<void> {
 }
 
 for (const [name, write] of [
-  ["Accept", "accept"],
   ["Reject", "reject"],
   ["Retry", "deliveries"],
 ] as const) {

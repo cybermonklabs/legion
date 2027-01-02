@@ -5,7 +5,11 @@ import { KeptSelection } from "../../components/KeptSelection";
 import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { FIRST_CARDS, type NearCards } from "../../lib/near-cards";
 import { AskCard } from "../inbox/AskCard";
-import type { CommentAction, CommentActionFailure } from "../margin/useCommentActionQueue";
+import type {
+  CommentAction,
+  CommentActionFailure,
+  PendingAction,
+} from "../margin/useCommentActionQueue";
 import type { DwellRef } from "../shell/useDwell";
 import { CommentTurn, type IssueDocumentAddress, TurnPin, UnreadMark } from "./ConversationCards";
 import type { BeginReply } from "./composer-model";
@@ -48,7 +52,7 @@ export interface ConversationTurnProps {
   readonly editingCommentId: string | undefined;
   readonly expanded: boolean;
   readonly hideReplyComposer: boolean;
-  readonly pendingAction: boolean;
+  readonly pendingAction: PendingAction | undefined;
 }
 
 interface DrawnTurnProps extends ConversationTurnProps {

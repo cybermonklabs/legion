@@ -7,6 +7,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/sentence"
 	"github.com/sjawhar/envoy/internal/dispatch/specform/ste"
 )
 
@@ -163,7 +164,7 @@ func instructionStarts(words []string, commas []bool) []int {
 	return starts
 }
 
-func (s sentence) isInstruction(line string) bool {
+func (s judgedSentence) isInstruction(line string) bool {
 	coded, _ := codeAsWords(line[s.start:s.end])
 	var sentence []string
 	for _, piece := range ste.Words(coded) {
@@ -177,10 +178,10 @@ func (s sentence) isInstruction(line string) bool {
 }
 
 func wordCore(word string) (string, bool) {
-	word = strings.TrimLeft(word, openingMarks)
-	word = strings.TrimRight(word, closingMarks+".!?:;")
+	word = strings.TrimLeft(word, sentence.OpeningMarks)
+	word = strings.TrimRight(word, sentence.ClosingMarks+".!?:;")
 	comma := strings.HasSuffix(word, ",")
-	word = strings.TrimRight(word, closingMarks+",")
+	word = strings.TrimRight(word, sentence.ClosingMarks+",")
 	if strings.HasPrefix(word, codeWord) || strings.HasPrefix(word, "`") {
 		return codeWord, comma
 	}

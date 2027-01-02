@@ -44,6 +44,7 @@ import {
   snapshotFrame,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { closeOpenDocument, openWithSentences } from "../../__tests__/open-sentence";
 import { statesOf } from "../../__tests__/registry-states";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -51,6 +52,7 @@ import { ApiError, api, NetworkError, type SubscriberList } from "../../api/clie
 import { liveSocketFor } from "../../api/live-socket";
 import {
   issueCoverageQuery,
+  issueQuery,
   issueResultsQuery,
   issueStepsQuery,
   userStateQuery,
@@ -1488,7 +1490,7 @@ const HELD_ANCHOR: NonNullable<Comment["anchor"]> = {
   version: 1,
 };
 
-test("a comment's facts pin it, resolve its thread and accept its suggestion", async () => {
+test("a comment's facts pin it, resolve its thread and reject its suggestion", async () => {
   const suggested = bobsComment("comment-3", {
     anchor: HELD_ANCHOR,
     suggestion: { accepted: null, replace_with: "the drafts store" },
@@ -1512,14 +1514,14 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
     comments = [resolved];
     return resolved;
   });
-  const acceptComment = spyOn(api, "acceptComment").mockImplementation(async () => {
-    const accepted = {
+  const rejectComment = spyOn(api, "rejectComment").mockImplementation(async () => {
+    const rejected = {
       ...suggested,
       resolved: true,
-      suggestion: { accepted: true, replace_with: "the drafts store" },
+      suggestion: { accepted: false, replace_with: "the drafts store" },
     };
-    comments = [accepted];
-    return { ...accepted, lost: false };
+    comments = [rejected];
+    return rejected;
   });
   const client = readsHeld();
   client.setQueryData(["comments", KEY], comments);
@@ -1540,7 +1542,6 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
     const controls = document.querySelector<HTMLElement>("[data-focused-controls]");
     if (controls === null) throw new Error("the comment's facts draw no controls");
     const control = (name: string) => within(controls).queryByRole("button", { name });
-    expect(control(CONTROL_LABELS.accept)).not.toBeNull();
     expect(control(CONTROL_LABELS.reject)).not.toBeNull();
 
     await userEvent.click(within(controls).getByRole("button", { name: CONTROL_LABELS.pin }));
@@ -1576,15 +1577,13 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
       reopen
     );
     expect(control(CONTROL_LABELS.resolve)).toBeNull();
-    expect(control(CONTROL_LABELS.reject)).not.toBeNull();
 
-    await userEvent.click(within(controls).getByRole("button", { name: CONTROL_LABELS.accept }));
-    await waitFor(() => expect(acceptComment).toHaveBeenCalledWith("comment-3", keyedAttempt));
-    await waitFor(() => expect(control(CONTROL_LABELS.accept)).toBeNull());
-    expect(document.activeElement, "the focus fell to the page with Accept").toBe(
+    await userEvent.click(within(controls).getByRole("button", { name: CONTROL_LABELS.reject }));
+    await waitFor(() => expect(rejectComment).toHaveBeenCalledWith("comment-3", keyedAttempt));
+    await waitFor(() => expect(control(CONTROL_LABELS.reject)).toBeNull());
+    expect(document.activeElement, "the focus fell to the page with Reject").toBe(
       control(CONTROL_LABELS.reopen_thread)
     );
-    expect(control(CONTROL_LABELS.reject)).toBeNull();
     expect(control(CONTROL_LABELS.unpin)).not.toBeNull();
     expect(control(CONTROL_LABELS.reopen_thread)).not.toBeNull();
   } finally {
@@ -1593,7 +1592,7 @@ test("a comment's facts pin it, resolve its thread and accept its suggestion", a
     getMyState.mockRestore();
     putIssueState.mockRestore();
     resolveComment.mockRestore();
-    acceptComment.mockRestore();
+    rejectComment.mockRestore();
   }
 });
 
@@ -1664,8 +1663,8 @@ async function decidedElsewhere(when: string, before?: () => Promise<unknown>): 
     </MemoryRouter>
   );
   try {
-    const accept = await screen.findByRole("button", { name: CONTROL_LABELS.accept });
-    act(() => accept.focus());
+    const reject = await screen.findByRole("button", { name: CONTROL_LABELS.reject });
+    act(() => reject.focus());
     await before?.();
 
     act(() =>
@@ -1680,7 +1679,7 @@ async function decidedElsewhere(when: string, before?: () => Promise<unknown>): 
         ]
       )
     );
-    expect(accept.isConnected, "Accept stayed once the suggestion was decided").toBe(false);
+    expect(reject.isConnected, "Reject stayed once the suggestion was decided").toBe(false);
     expect(screen.getByRole("button", { name: CONTROL_LABELS.reopen_thread })).toBeDefined();
     expect(
       document.activeElement,
@@ -1691,12 +1690,12 @@ async function decidedElsewhere(when: string, before?: () => Promise<unknown>): 
   }
 }
 
-test("a suggestion decided in another session leaves the focus Accept held on the page's body", async () => {
-  await decidedElsewhere("while the focus was on Accept");
+test("a suggestion decided in another session leaves the focus Reject held on the page's body", async () => {
+  await decidedElsewhere("while the focus was on Reject");
 });
 
-test("a suggestion decided in another session after ArrowDown on Accept leaves the focus on the page's body", async () => {
-  await decidedElsewhere("after ArrowDown on Accept", () => userEvent.keyboard("{ArrowDown}"));
+test("a suggestion decided in another session after ArrowDown on Reject leaves the focus on the page's body", async () => {
+  await decidedElsewhere("after ArrowDown on Reject", () => userEvent.keyboard("{ArrowDown}"));
 });
 
 function drawCommentFacts(comment: Comment) {
@@ -1736,14 +1735,9 @@ function drawCommentFacts(comment: Comment) {
   };
 }
 
-const COMMENT_CONTROLS = [
-  CONTROL_LABELS.resolve,
-  CONTROL_LABELS.accept,
-  CONTROL_LABELS.reject,
-  CONTROL_LABELS.edit,
-];
+const COMMENT_CONTROLS = [CONTROL_LABELS.resolve, CONTROL_LABELS.reject, CONTROL_LABELS.edit];
 
-test("on a closed issue a comment's facts draw no Resolve, Reopen, Accept, Reject or Edit", async () => {
+test("on a closed issue a comment's facts draw no Resolve, Reopen, Reject or Edit", async () => {
   const suggestion = bobsComment("comment-7", {
     anchor: HELD_ANCHOR,
     author: OWN_COMMENT.author,
@@ -1773,22 +1767,21 @@ test("on a closed issue a comment's facts draw no Resolve, Reopen, Accept, Rejec
 
 const REPLACED = { accepted: null, replace_with: "the drafts store" };
 
-test("an Accept refused because the suggestion was already decided takes Accept, Reject and Resolve away until a new read shows the decision", async () => {
+test("a Reject refused because the suggestion was already decided takes Reject and Resolve away until a new read shows the decision", async () => {
   const suggestion = bobsComment("comment-7", {
     anchor: HELD_ANCHOR,
     suggestion: REPLACED,
   });
   const reread = Promise.withResolvers<Comment[]>();
   const listComments = spyOn(api, "listComments").mockReturnValue(reread.promise);
-  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
+  const rejectComment = spyOn(api, "rejectComment").mockRejectedValue(
     new ApiError(409, { code: "ALREADY_ACTIONED", error: "suggestion has already been actioned" })
   );
   const facts = drawCommentFacts(suggestion);
   try {
     await facts.landed();
-    await userEvent.click(screen.getByRole("button", { name: CONTROL_LABELS.accept }));
+    await userEvent.click(screen.getByRole("button", { name: CONTROL_LABELS.reject }));
     await screen.findByText("This suggestion was already decided.");
-    expect(facts.control(CONTROL_LABELS.accept)).toBeNull();
     expect(facts.control(CONTROL_LABELS.reject)).toBeNull();
     expect(facts.control(CONTROL_LABELS.retry)).toBeNull();
     expect(facts.control(CONTROL_LABELS.resolve)).toBeNull();
@@ -1800,28 +1793,28 @@ test("an Accept refused because the suggestion was already decided takes Accept,
     facts.read({ ...rejected, resolved: false });
     expect(facts.control(CONTROL_LABELS.resolve)).not.toBeNull();
     expect(listComments).toHaveBeenCalledTimes(1);
-    expect(acceptComment).toHaveBeenCalledTimes(1);
+    expect(rejectComment).toHaveBeenCalledTimes(1);
   } finally {
     facts.unmount();
     listComments.mockRestore();
-    acceptComment.mockRestore();
+    rejectComment.mockRestore();
   }
 });
 
-test("an Accept the reader stopped says nothing more once a new read shows the suggestion decided", async () => {
+test("a Reject the reader stopped says nothing more once a new read shows the suggestion decided", async () => {
   const suggestion = bobsComment("comment-8", {
     anchor: HELD_ANCHOR,
     suggestion: REPLACED,
   });
   const listComments = spyOn(api, "listComments").mockResolvedValue([suggestion]);
-  const acceptComment = spyOn(api, "acceptComment").mockRejectedValue(
-    new NetworkError("/api/v1/comments/comment-8/accept", new TypeError("Failed to fetch"))
+  const rejectComment = spyOn(api, "rejectComment").mockRejectedValue(
+    new NetworkError("/api/v1/comments/comment-8/reject", new TypeError("Failed to fetch"))
   );
   const facts = drawCommentFacts(suggestion);
   try {
     await facts.landed();
     await onFakeClock(async () => {
-      await userOnFakeClock().click(screen.getByRole("button", { name: CONTROL_LABELS.accept }));
+      await userOnFakeClock().click(screen.getByRole("button", { name: CONTROL_LABELS.reject }));
       await stopTheLateWrite(facts.client);
     });
     expect(screen.getByText(/may have been saved/)).toBeDefined();
@@ -1835,7 +1828,7 @@ test("an Accept the reader stopped says nothing more once a new read shows the s
   } finally {
     facts.unmount();
     listComments.mockRestore();
-    acceptComment.mockRestore();
+    rejectComment.mockRestore();
   }
 });
 
@@ -1865,53 +1858,46 @@ test("the facts of the reader's own comment draw no Edit once it is deleted", as
   }
 });
 
-test("the facts of a suggestion whose anchor is orphaned draw no Accept or Reject", async () => {
-  const suggestion = bobsComment("comment-9", {
-    anchor: HELD_ANCHOR,
-    suggestion: { accepted: null, replace_with: "the drafts store" },
-  });
+test("the facts of a suggestion draw Reject and a link to its document and never Accept, and lose both once its anchor is orphaned", async () => {
+  const suggestion = bobsComment("comment-9", { anchor: HELD_ANCHOR, suggestion: REPLACED });
+  window.localStorage.setItem(userPreferenceStorageKey("alice", "issue.page"), "outline");
   const facts = drawCommentFacts(suggestion);
+  const drawn = () => {
+    const box = within(screen.getByTestId("focused-node-facts"));
+    return {
+      accept: box.queryByRole("button", { name: "Accept" }) !== null,
+      link: box.queryByRole("link", { name: "Open in document" })?.getAttribute("href"),
+      reject: box.queryByRole("button", { name: CONTROL_LABELS.reject }) !== null,
+    };
+  };
+  const address = `/issues/${KEY}/spec?comment=comment-9&conversation=tree`;
+  const reject = { accept: false, link: undefined, reject: true };
   try {
     await facts.landed();
-    expect(
-      facts.control(CONTROL_LABELS.accept),
-      "a held suggestion draws no Accept"
-    ).not.toBeNull();
-    expect(
-      facts.control(CONTROL_LABELS.reject),
-      "a held suggestion draws no Reject"
-    ).not.toBeNull();
+    act(() => {
+      facts.client.setQueryData(issueQuery(KEY).queryKey, {
+        ...issue,
+        artifacts: [{ id: "spec-1", issue_key: KEY, kind: "doc", primary: true, slug: "spec" }],
+      } as IssueDetails);
+    });
+    await waitFor(() => expect(drawn()).toEqual({ ...reject, link: address }));
 
-    facts.read({ ...suggestion, anchor: { ...HELD_ANCHOR, orphaned: true } });
-    expect(facts.control(CONTROL_LABELS.accept), "an orphaned suggestion draws Accept").toBeNull();
-    expect(facts.control(CONTROL_LABELS.reject), "an orphaned suggestion draws Reject").toBeNull();
-    expect(facts.control(CONTROL_LABELS.resolve)).not.toBeNull();
-  } finally {
-    facts.unmount();
-  }
-});
-
-test("the facts of a suggestion tied to no text draw Reject and no Accept", async () => {
-  const suggestion = bobsComment("comment-11", {
-    anchor: HELD_ANCHOR,
-    suggestion: { accepted: null, replace_with: "the drafts store" },
-  });
-  const facts = drawCommentFacts(suggestion);
-  try {
-    await facts.landed();
-    expect(
-      facts.control(CONTROL_LABELS.accept),
-      "a held suggestion draws no Accept"
-    ).not.toBeNull();
+    openWithSentences({ anchor: { ...HELD_ANCHOR, mark_id: "another" } });
+    expect(drawn()).toEqual(reject);
+    openWithSentences(suggestion);
+    expect(drawn()).toEqual(reject);
+    closeOpenDocument();
+    expect(drawn()).toEqual({ ...reject, link: address });
 
     facts.read({ ...suggestion, anchor: null });
-    expect(
-      facts.control(CONTROL_LABELS.accept),
-      "a suggestion tied to no text draws Accept"
-    ).toBeNull();
-    expect(facts.control(CONTROL_LABELS.reject)).not.toBeNull();
+    expect(drawn()).toEqual(reject);
+    facts.read({ ...suggestion, anchor: { ...HELD_ANCHOR, orphaned: true } });
+    expect(drawn()).toEqual({ ...reject, reject: false });
+    expect(facts.control(CONTROL_LABELS.resolve)).not.toBeNull();
   } finally {
+    closeOpenDocument();
     facts.unmount();
+    window.localStorage.removeItem(userPreferenceStorageKey("alice", "issue.page"));
   }
 });
 

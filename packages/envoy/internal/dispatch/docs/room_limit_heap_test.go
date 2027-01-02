@@ -77,7 +77,7 @@ func cutList(n, at int) [][]byte {
 func deletionsAlone(n int) []byte {
 	deletes := binary.AppendUvarint([]byte{0}, uint64(n))
 	for client := range n {
-		deletes = append(binary.AppendUvarint(deletes, uint64(1<<30+client)), 1, 0, 1)
+		deletes = append(binary.AppendUvarint(deletes, aboveRandomClients+uint64(client)), 1, 0, 1)
 	}
 	return deletes
 }

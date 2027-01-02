@@ -17,6 +17,7 @@ import type { MarkPlacement } from "./useMarginItems";
 const CARD_GAP = 8;
 
 export const CardPlacesHeld = createContext(false);
+export const CardsBesideText = createContext(true);
 
 function regionOrigin(region: HTMLElement): number {
   let scrolled = 0;
@@ -51,6 +52,7 @@ export function useCardStack<Card>(
   const region = useRef<HTMLElement | null>(null);
   const listenToReports = usePlacementReports();
   const placesHeld = useContext(CardPlacesHeld);
+  const besideText = useContext(CardsBesideText);
   const boxes = useRef(new Map<string, HTMLDivElement>());
   const heights = useRef(new Map<string, number>());
   const wanted = useRef(new Map<string, number | undefined>());
@@ -88,7 +90,7 @@ export function useCardStack<Card>(
       changed = wanted.current.size !== cards.length;
       for (const card of cards) {
         const key = keyOf(card);
-        const placement = placementOf(card);
+        const placement = besideText ? placementOf(card) : undefined;
         let want: number | undefined;
         if (placement !== undefined) {
           const drawn = elementOf(card);

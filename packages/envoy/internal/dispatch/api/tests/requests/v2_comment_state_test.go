@@ -67,8 +67,10 @@ func TestResolvingADecidedSuggestionKeepsItsDecision(t *testing.T) {
 	if err := json.Unmarshal(repeat.Body.Bytes(), &answer); err != nil {
 		t.Fatalf("decode the repeat's answer: %v", err)
 	}
-	if lost, carried := answer["lost"]; !carried || string(lost) != "null" {
-		t.Errorf("the repeat of an accept answered lost %s (carried %v), want null", lost, carried)
+	for _, member := range []string{"lost", "sentence", "before_version"} {
+		if value, carried := answer[member]; !carried || string(value) != "null" {
+			t.Errorf("the repeat of an accept answered %s %s (carried %v), want null", member, value, carried)
+		}
 	}
 	if after := tour.EventCount(t, issue.Key, ""); after != events {
 		t.Errorf("the decided suggestion's repeats appended %d events, want none", after-events)

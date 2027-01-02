@@ -6,6 +6,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { closeOpenDocument, openWithSentences } from "../../__tests__/open-sentence";
 import { renderWithQueries } from "../../__tests__/query-provider";
 import { api } from "../../api/client";
 import { KeymapProvider } from "../../components/KeymapProvider";
@@ -17,7 +18,7 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { useSelectionBarKeys } from "../threads/quote-reply";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
 import { MarginKeptDrafts } from "./CommentsTab";
-import { MarginSheet } from "./MarginSheet";
+import { MarginSheet, type MarginSheetModel } from "./MarginSheet";
 import { marginReplySendKey } from "./margin-context";
 
 beforeAll(async () => {
@@ -108,7 +109,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
           pinned: [],
           pinnedLoading: false,
           pinnedConversations: [],
-          pendingActionIds: new Set<string>(),
+          pendingActions: new Map(),
           pinnedIds: [],
           resolvedThreads: [],
           foldedAskCount: 0,
@@ -221,7 +222,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
               project: "CORE",
               slug: "design-notes",
             },
-            pendingActionIds: new Set<string>(),
+            pendingActions: new Map(),
             pinned: [],
             pinnedLoading: false,
             pinnedConversations: [],
@@ -362,7 +363,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
               needsYou: [],
               onSelectCard: () => {},
               openAskCount: 0,
-              pendingActionIds: new Set<string>(),
+              pendingActions: new Map(),
               pinned: [],
               pinnedLoading: false,
               pinnedConversations: [],
@@ -442,34 +443,44 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
   }
 });
 
-test("the standalone document phone sheet shows each suggestion's diff and Accept/Reject without opening the thread", async () => {
-  const user = userEvent.setup();
-  const suggestion = (id: string, replaceWith: string): Comment => ({
-    anchor: {
-      artifact_id: specArtifact.id,
-      block_id: "block-1",
-      mark_id: `${id}-mark`,
-      orphaned: false,
-      quote: "brown",
-      version: 1,
-    },
-    ask_id: null,
-    turn: null,
-    author: { id: "bob", kind: "user" },
-    body: "Suggested replacement.",
-    created_at: "2026-09-10T00:00:00Z",
-    edited_at: null,
-    id,
-    issue_key: "CORE-1",
-    reply_to: null,
-    resolved: false,
-    resolved_at: null,
-    resolved_by: null,
-    suggestion: { accepted: null, replace_with: replaceWith },
-    ...commentDeliveryFields(),
-  });
-  const first = suggestion("suggestion-1", "red");
-  const second = suggestion("suggestion-2", "auburn");
+const suggestion = (id: string, replaceWith: string): Comment => ({
+  anchor: {
+    artifact_id: specArtifact.id,
+    block_id: "block-1",
+    mark_id: `${id}-mark`,
+    orphaned: false,
+    quote: "brown",
+    version: 1,
+  },
+  ask_id: null,
+  turn: null,
+  author: { id: "bob", kind: "user" },
+  body: "Suggested replacement.",
+  created_at: "2026-09-10T00:00:00Z",
+  edited_at: null,
+  id,
+  issue_key: "CORE-1",
+  reply_to: null,
+  resolved: false,
+  resolved_at: null,
+  resolved_by: null,
+  suggestion: { accepted: null, replace_with: replaceWith },
+  ...commentDeliveryFields(),
+});
+
+function drawPhoneSheet(
+  suggestions: readonly Comment[],
+  {
+    markPlacements = new Map(),
+    onAction = () => {},
+    onSelectCard = () => {},
+  }: Partial<
+    Pick<MarginSheetModel["placement"], "markPlacements"> &
+      Pick<MarginSheetModel["actions"], "onAction"> &
+      Pick<MarginSheetModel["items"], "onSelectCard">
+  > = {}
+): () => void {
+  openWithSentences(...suggestions);
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = (() =>
     ({
@@ -482,8 +493,6 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
       removeEventListener: () => {},
       removeListener: () => {},
     }) as MediaQueryList) as typeof window.matchMedia;
-  const actions: Array<[string, string]> = [];
-  const selections: string[] = [];
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
@@ -496,9 +505,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
             actions: {
               closeComposer: () => {},
               discardKeptDraft: () => {},
-              onAction: (id, action) => {
-                actions.push([id, action]);
-              },
+              onAction,
               onComposerKindChange: () => undefined,
               onEdit: async () => undefined,
               onRetryAction: () => {},
@@ -534,18 +541,16 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
               issuePending: false,
               marginRef: { current: null },
               needsYou: [],
-              onSelectCard: (key) => {
-                selections.push(key);
-              },
+              onSelectCard,
               openAskCount: 0,
-              pendingActionIds: new Set<string>(),
+              pendingActions: new Map(),
               pinned: [],
               pinnedLoading: false,
               pinnedConversations: [],
               pinnedIds: [],
               resolvedThreads: [],
               foldedAskCount: 0,
-              threads: [first, second].map((root) => ({
+              threads: suggestions.map((root) => ({
                 anchor: root.anchor,
                 key: root.id,
                 lastReplyAt: undefined,
@@ -561,7 +566,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
                 slug: "design-notes",
               },
             },
-            placement: { blockPlacements: new Map(), markPlacements: new Map() },
+            placement: { blockPlacements: new Map(), markPlacements },
             selection: {
               expandedThreadKey: undefined,
               editingCommentId: undefined,
@@ -589,20 +594,77 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
       </KeymapProvider>
     </QueryClientProvider>
   );
+  return () => {
+    view.unmount();
+    closeOpenDocument();
+    window.matchMedia = originalMatchMedia;
+  };
+}
+
+test("the standalone document phone sheet shows each suggestion's sentence and Accept/Reject without opening the thread", async () => {
+  const user = userEvent.setup();
+  const first = suggestion("suggestion-1", "red");
+  const second = suggestion("suggestion-2", "auburn");
+  const actions: Array<[string, string]> = [];
+  const selections: string[] = [];
+  const done = drawPhoneSheet([first, second], {
+    onAction: (id, action) => {
+      actions.push([id, action]);
+    },
+    onSelectCard: (key) => {
+      selections.push(key);
+    },
+  });
 
   try {
     expect(screen.queryByRole("dialog", { name: "Thread" })).not.toBeInTheDocument();
     const firstCard = screen.getByTestId(`margin-comment-${first.id}`);
     const secondCard = screen.getByTestId(`margin-comment-${second.id}`);
-    expect(firstCard.querySelector("ins")?.textContent).toBe("red");
+    expect(firstCard).toHaveTextContent("It reads removed brown added red in the text.");
     expect(secondCard.querySelector("ins")?.textContent).toBe("auburn");
     await user.click(within(secondCard).getByRole("button", { name: "Accept suggestion" }));
     expect(actions).toEqual([[second.id, "accept"]]);
     expect(selections).toEqual([]);
     expect(within(firstCard).getByRole("button", { name: "Reject suggestion" })).not.toBeNull();
   } finally {
-    view.unmount();
-    window.matchMedia = originalMatchMedia;
+    done();
+  }
+});
+
+test("in the phone sheet, which grows upwards with its cards, the cards stand one below the other and not beside their text", () => {
+  const shown = [suggestion("suggestion-1", "red"), suggestion("suggestion-2", "auburn")];
+  const sheetBottom = 800;
+  const cardHeight = 196;
+  const marks = shown.map(({ anchor }, nth) => {
+    const mark = document.createElement("span");
+    mark.setAttribute("data-id", anchor?.mark_id ?? "");
+    document.body.append(mark);
+    return { mark, top: 600 + 20 * nth };
+  });
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ): DOMRect {
+    const top = marks.find(({ mark }) => mark === this)?.top;
+    if (top !== undefined) return new DOMRect(0, top, 40, 20);
+    if (this.getAttribute("aria-label") === "Anchored comments") {
+      const height = Number.parseFloat((this as HTMLElement).style.minHeight) || 0;
+      return new DOMRect(0, sheetBottom - height, 358, height);
+    }
+    return new DOMRect(0, 0, 358, cardHeight);
+  });
+  const done = drawPhoneSheet(shown, {
+    markPlacements: new Map(
+      marks.map(({ mark, top }, nth) => [mark.getAttribute("data-id") ?? "", { pos: nth, top }])
+    ),
+  });
+  try {
+    expect(
+      shown.map(({ id }) => screen.getByTestId(`margin-comment-${id}`).parentElement?.style.top)
+    ).toEqual(["0px", `${cardHeight + 8}px`]);
+  } finally {
+    done();
+    rect.mockRestore();
+    for (const { mark } of marks) mark.remove();
   }
 });
 
@@ -698,7 +760,7 @@ test("in the review panel below xl, q and d act on the words selected in it, as 
                   needsYou: [ask],
                   onSelectCard: () => {},
                   openAskCount: 1,
-                  pendingActionIds: new Set<string>(),
+                  pendingActions: new Map(),
                   pinned: [],
                   pinnedLoading: false,
                   pinnedConversations: [],

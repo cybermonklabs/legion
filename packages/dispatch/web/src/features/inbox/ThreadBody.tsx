@@ -176,7 +176,13 @@ export interface ThreadTurn {
   readonly note?: TurnNote;
 }
 
-export type TurnActions = (turn: ThreadTurn) => ReactNode;
+type DrawActs = (turn: ThreadTurn) => ReactNode;
+type DrawSuggestion = (comment: CommentWithTrees) => ReactNode;
+
+export interface TurnActions {
+  readonly acts: DrawActs;
+  readonly suggestion: DrawSuggestion;
+}
 
 interface SubjectTurn {
   readonly id: string;
@@ -309,9 +315,16 @@ const ThreadTurnView = memo(function ThreadTurnView({
   unread: boolean;
 }): ReactNode {
   const read = isRead(turn);
-  const actions = read ? turnActions?.(turn) : undefined;
+  const actions = read ? turnActions?.acts(turn) : undefined;
   const note = read ? turn.note : undefined;
-  const drawnNote = note === undefined ? undefined : <CommentTurnNote {...note} />;
+  const suggestion =
+    root && note !== undefined && note.comment.suggestion !== null
+      ? turnActions?.suggestion(note.comment)
+      : undefined;
+  const drawnNote =
+    note === undefined ? undefined : (
+      <CommentTurnNote {...note} suggestionDrawn={suggestion !== undefined} />
+    );
   const whole = read || !turn.piece;
   const framed = useContext(FramedThread);
   const post = (
@@ -331,7 +344,9 @@ const ThreadTurnView = memo(function ThreadTurnView({
       wholeText={whole}
     />
   );
-  const wordsClass = framed ? `col-start-2 mt-1 ${pageInkText}` : textPrimaryOnSurfaceMuted;
+  const wordsClass = framed
+    ? `col-start-2 ${suggestion === undefined ? "mt-1" : "mt-2"} ${pageInkText}`
+    : `${suggestion === undefined ? "" : "mt-2"} ${textPrimaryOnSurfaceMuted}`;
   const words = root ? (
     <RootWords className={wordsClass} turn={turn}>
       {post}
@@ -382,6 +397,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
             </span>
           )}
         </p>
+        {suggestion === undefined ? null : <div className="col-start-2 mt-1">{suggestion}</div>}
         {words}
         <div className="col-start-2">{drawnNote}</div>
       </div>
@@ -418,6 +434,7 @@ const ThreadTurnView = memo(function ThreadTurnView({
           </span>
         )}
       </p>
+      {suggestion}
       {words}
       {drawnNote}
     </div>
@@ -987,11 +1004,16 @@ function CommentThreadBody({
   );
 }
 
-function CommentTurnNote({ comment, failed, live }: TurnNote): ReactNode {
+function CommentTurnNote({
+  comment,
+  failed,
+  live,
+  suggestionDrawn,
+}: TurnNote & { readonly suggestionDrawn: boolean }): ReactNode {
   return (
     <>
       {live === undefined ? null : <LiveTurnNote {...live} />}
-      {comment.suggestion === null ? null : <TurnSuggestion comment={comment} />}
+      {suggestionDrawn ? null : <TurnSuggestion className="mt-2" comment={comment} />}
       {threadMentionFailures(comment, failed)}
     </>
   );

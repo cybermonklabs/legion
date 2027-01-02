@@ -1,5 +1,6 @@
 import { URGENCY_LABELS } from "../../components/list/urgency-words";
 import { ASK_RESOLUTION_WORDS } from "../refs/actor";
+import { OPEN_IN_DOCUMENT } from "../refs/routes";
 import { EMPTY_DRAFT_REFUSAL } from "../writes/draft-store";
 import { stillSendingText } from "../writes/write-words";
 
@@ -61,7 +62,7 @@ export const ASK_APPROVAL_WORDS = Object.freeze({
 } as const);
 
 export const ASK_LINK_WORDS = Object.freeze({
-  open_in_document: "Open in document",
+  open_in_document: OPEN_IN_DOCUMENT,
   text_changed: "Text changed",
   view_original: "View original text",
 } as const);
