@@ -59,9 +59,17 @@ func RunDispatchCLIAs(t *testing.T, url, session string, args ...string) CliRun 
 	return RunDispatchCLIWithCredential(t, url, session, t.TempDir(), []string{"DISPATCH_TOKEN=agent-token"}, args...)
 }
 
+// DispatchCLI returns the built dispatch command that DISPATCH_TEST_CLI names: outside Bazel the test
+// skips, and under Bazel a missing or unusable value fails it. Call it first, before the test starts
+// its server.
+func DispatchCLI(t *testing.T) string {
+	t.Helper()
+	return testcheckout.BazelBuilt(t, "DISPATCH_TEST_CLI", "dispatch.js")
+}
+
 func RunDispatchCLIWithCredential(t *testing.T, url, session, home string, credentialEnv []string, args ...string) CliRun {
 	t.Helper()
-	entry := testcheckout.BazelBuilt(t, "DISPATCH_TEST_CLI", "dispatch.js")
+	entry := DispatchCLI(t)
 	bun, err := exec.LookPath("bun")
 	if err != nil {
 		t.Fatalf("this case runs the dispatch command under bun, which is not on PATH: %v", err)

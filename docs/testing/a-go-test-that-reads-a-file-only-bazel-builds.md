@@ -6,6 +6,7 @@ Call it first in the test, before the test starts a server or waits for one.
 
 Outside Bazel, where `TEST_SRCDIR` is unset, the test skips.
 The reason names the variable and says to run the target with `--bazel`: `"$LEGION_REMOTE_TEST" --ref <commit> --bazel <label>`.
+A test may instead take an absolute path that the variable names outside Bazel, as the listener's client transport and the PostgreSQL path readers do.
 
 Under Bazel the test fails at once when the variable is unset, when its value is not a path inside `TEST_SRCDIR`, when `rel` is not a path inside that entry, or when the path is not a regular file.
 A test that reaches the file only after its setup can instead wait for a program that never starts, until the test binary's deadline.

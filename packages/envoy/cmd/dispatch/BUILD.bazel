@@ -2007,11 +2007,13 @@ dispatch_test_parts([
             size = "small",
             timeout = "short",
             of = "dispatch_test",
+            data = ["//plugins/pi-dispatch:dispatch_cli_bundle"],
             deadline = 60,
             env = {
                 "DISPATCH_TEST_LAZY_TEMPLATES": "1",
                 "DUCKDB": "$(rlocationpath //bazel/tools:duckdb)",
                 "ENVOY_TEST_BINARIES": json.encode(_TEST_BINARIES),
+                "SERVED_ADDRESSES_E2E_DISPATCH_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
             },
             services = [
                 clickhouse,

@@ -272,6 +272,7 @@ func runtimeSelect(t *testing.T, subtest, scenario string) bool {
 }
 
 func TestMergeBotStagingRuntime(t *testing.T) {
+	e2eDispatchCLI(t)
 	t.Parallel()
 	if *mergeBotRuntimeControl != "" {
 		if _, ok := runtimeControls[*mergeBotRuntimeControl]; !ok {
@@ -753,6 +754,7 @@ func runtimeNextPollControl(t *testing.T) bool {
 
 //nolint:paralleltest // next-poll-recovery holds the bot's next push within 15 s of the cancelled push's send, a wall-clock bound on the product's own timestamps that the parallel tests' load could make a correct bot miss.
 func TestMergeBotStagingRuntimeRecoveryOnTheNextPoll(t *testing.T) {
+	e2eDispatchCLI(t)
 	if *mergeBotRuntimeControl != "" && !runtimeNextPollControl(t) {
 		t.Skipf("control %s plants no fault in the cases this test runs (%v)", *mergeBotRuntimeControl, runtimeNextPollCases)
 	}

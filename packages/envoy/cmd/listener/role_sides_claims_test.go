@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -349,7 +350,10 @@ func clientCommand(t *testing.T, transport string, env ...string) *exec.Cmd {
 }
 
 func TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRoleFromNobody(t *testing.T) {
-	transport := testcheckout.BazelBuilt(t, clientTransport, "transport.js")
+	transport := os.Getenv(clientTransport)
+	if os.Getenv("TEST_SRCDIR") != "" || !filepath.IsAbs(transport) {
+		transport = testcheckout.BazelBuilt(t, clientTransport, "transport.js")
+	}
 	t.Parallel()
 	for _, overtaken := range []bool{false, true} {
 		t.Run(map[bool]string{false: "nobody claims before the repeat", true: "another session claims before the repeat"}[overtaken], func(t *testing.T) {
