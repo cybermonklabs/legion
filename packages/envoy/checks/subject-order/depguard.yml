@@ -242,6 +242,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "platform may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "platform may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "platform may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "platform may not reach a subject through api/searchcorpus"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "platform may not reach a subject through api/speedcorpus"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "platform may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "platform may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture$", desc: "platform may not reach a subject through apptest/callerfixture"}
@@ -420,6 +422,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "access may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "access may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "access may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "access may not reach a subject through api/searchcorpus"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "access may not reach a subject through api/speedcorpus"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "access may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "access may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture$", desc: "access may not reach a subject through apptest/callerfixture"}
@@ -575,6 +579,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "github may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "github may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "github may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "github may not reach a subject through api/searchcorpus"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "github may not reach a subject through api/speedcorpus"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "github may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "github may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture$", desc: "github may not reach a subject through apptest/callerfixture"}
@@ -715,6 +721,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "search may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "search may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "search may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "search may not reach a subject through api/searchcorpus"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "search may not reach a subject through api/speedcorpus"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "search may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "search may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture$", desc: "search may not reach a subject through apptest/callerfixture"}
@@ -852,6 +860,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "inbox may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "inbox may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "inbox may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "inbox may not reach a subject through api/searchcorpus"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "inbox may not reach a subject through api/speedcorpus"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "inbox may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "inbox may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture$", desc: "inbox may not reach a subject through apptest/callerfixture"}
@@ -957,6 +967,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit$", desc: "graph may not reach a subject through api/core/legionkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit$", desc: "graph may not reach a subject through api/core/requestkit"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/github$", desc: "graph may not reach a subject through api/github"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "graph may not reach a subject through api/searchcorpus"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "graph may not reach a subject through api/speedcorpus"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "graph may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture$", desc: "graph may not reach a subject through apptest/callerfixture"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/benchtime$", desc: "graph may not reach a subject through benchtime"}
@@ -1078,6 +1090,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "issues may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "issues may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "issues may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "issues may not reach a subject through api/searchcorpus"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "issues may not reach a subject through api/speedcorpus"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "issues may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "issues may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture$", desc: "issues may not reach a subject through apptest/callerfixture"}
@@ -1200,6 +1214,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "asks may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "asks may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "asks may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "asks may not reach a subject through api/searchcorpus"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "asks may not reach a subject through api/speedcorpus"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "asks may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "asks may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture$", desc: "asks may not reach a subject through apptest/callerfixture"}
@@ -1344,6 +1360,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "asks/rows may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "asks/rows may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "asks/rows may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "asks/rows may not reach a subject through api/searchcorpus"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "asks/rows may not reach a subject through api/speedcorpus"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "asks/rows may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "asks/rows may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture$", desc: "asks/rows may not reach a subject through apptest/callerfixture"}
@@ -1407,6 +1425,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "asks/routes may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "asks/routes may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "asks/routes may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "asks/routes stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "asks/routes stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "asks/routes may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/store$", desc: "asks/routes holds no handle on the database"}
         conversations:
@@ -1496,6 +1516,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "conversations may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "conversations may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "conversations may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "conversations may not reach a subject through api/searchcorpus"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "conversations may not reach a subject through api/speedcorpus"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "conversations may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "conversations may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture$", desc: "conversations may not reach a subject through apptest/callerfixture"}
@@ -1609,6 +1631,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "documents may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "documents may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "documents may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "documents may not reach a subject through api/searchcorpus"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "documents may not reach a subject through api/speedcorpus"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "documents may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "documents may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture$", desc: "documents may not reach a subject through apptest/callerfixture"}
@@ -1804,6 +1828,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "checks may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "checks may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "checks may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "checks may not reach a subject through api/searchcorpus"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "checks may not reach a subject through api/speedcorpus"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "checks may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "checks may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture$", desc: "checks may not reach a subject through apptest/callerfixture"}
@@ -1884,6 +1910,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "delivery may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "delivery may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "delivery may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "delivery may not reach a subject through api/searchcorpus"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "delivery may not reach a subject through api/speedcorpus"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "delivery may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "delivery may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture$", desc: "delivery may not reach a subject through apptest/callerfixture"}
@@ -1952,6 +1980,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "going may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "going may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "going may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "going may not reach a subject through api/searchcorpus"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "going may not reach a subject through api/speedcorpus"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "going may not reach a subject through api/usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest$", desc: "going may not reach a subject through apptest"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture$", desc: "going may not reach a subject through apptest/callerfixture"}
@@ -2020,6 +2050,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/platform$", desc: "usecases may not reach a subject through api/platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search$", desc: "usecases may not reach a subject through api/search"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit$", desc: "usecases may not reach a subject through api/search/searchkit"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus$", desc: "usecases stands below api"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/speedcorpus$", desc: "usecases stands below api"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/api/usecases$", desc: "usecases may not reach a subject through api/usecases"}
         routes:
           list-mode: lax
@@ -2548,6 +2580,10 @@ linters:
             - "!**/internal/dispatch/api/platform/*.go"
             - "!**/internal/dispatch/api/search/*.go"
             - "!**/internal/dispatch/api/search/searchkit/*.go"
+            - "!**/internal/dispatch/api/searchcorpus/*.go"
+            - "!**/internal/dispatch/api/searchcorpus/cmd/buildsearchcorpus/*.go"
+            - "!**/internal/dispatch/api/speedcorpus/*.go"
+            - "!**/internal/dispatch/api/speedcorpus/cmd/buildspeedcorpus/*.go"
             - "!**/internal/dispatch/api/usecases/*.go"
             - "!**/internal/dispatch/apptest/*.go"
             - "!**/internal/dispatch/apptest/callerfixture/*.go"
@@ -3025,13 +3061,13 @@ linters:
         - name: imports-blocklist
           arguments:
             - 'github.com/sjawhar/envoy/([^"]*/)?(test[^/"]*|[^/"]*test)(/[^"]*)?'
-            - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)(/[^"]*)?'
+            - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|api/searchcorpus|api/speedcorpus|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/(fixtureenv|going/eval|linequery|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|skewpostgres|wirecheck))(/[^"]*)?'
             - 'github.com/sjawhar/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed|dispatch-side-by-side)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)(/[^"]*)?'
           exclude:
             - '~/packages/envoy/(.*/)?(test[^/]*|[^/]*test)/'
-            - '~/packages/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)/'
+            - '~/packages/envoy/internal/dispatch/(answerswindow|api/searchcorpus|api/speedcorpus|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)/'
             - '~/packages/envoy/(fixtureenv|going/eval|linequery|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|skewpostgres|wirecheck))/'
             - '~/packages/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed|dispatch-side-by-side)/'
             - '~/packages/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)/'

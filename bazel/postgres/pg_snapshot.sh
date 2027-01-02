@@ -16,6 +16,12 @@ log=$work/server.log
 bin=$(dirname -- "$postgres")
 
 trap '[[ ! -f $data/postmaster.pid ]] || "$bin/pg_ctl" -D "$data" -w -m immediate stop >&2 || true; rm -rf -- "$work"' EXIT
+# postgres_snapshot's stepped_clock: the server and the builder share a file the clock adds to
+# FIXED_CLOCK (fixed_clock.c), which only the builder writes.
+if [[ ${PG_SNAPSHOT_STEPPED_CLOCK:-} == 1 ]]; then
+  export FIXED_CLOCK_STEP=$work/clock-step
+  printf '\0\0\0\0\0\0\0\0' >"$FIXED_CLOCK_STEP"
+fi
 fail() { echo "pg_snapshot.sh: $*" >&2; tail -n 40 -- "$log" >&2; exit 1; }
 
 # Nothing here may write by the time of day or the machine's load: no background vacuum, no timed

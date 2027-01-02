@@ -43,6 +43,7 @@ Where a package's test has `shards`, the target `//packages/envoy/internal/dispa
 Without `shards`, it runs all of the package's tests.
 Each of these shards has a 300-second deadline, or 60 seconds in `dependencies`, set in the package's `BUILD.bazel`, and the targets that run a group of a package's tests have the deadlines that `packages/envoy/internal/dispatch/api/tests/parts.bzl` gives them;
 the source-guard tests (`source_guards_test`, in `issuelists`), and two of the tests that grow a database to show that a read at a cut stays bounded (`cut_bounds_test`, in `issuelists`), run by name as targets of their own.
+The two list corpus cases that clone a Bazel snapshot run in `issuelists:speed_corpus_test`.
 `docs` runs under `-race` as the numbered shards of `docs_test`, each with the deadline set in `packages/envoy/internal/dispatch/docs/BUILD.bazel`.
 A command that runs one test of these packages by name (`-run`) needs no deadline of its own.
 A run that must fail, such as a control with a planted fault, is the exception: give it a `-timeout` of a few times what the passing run takes.

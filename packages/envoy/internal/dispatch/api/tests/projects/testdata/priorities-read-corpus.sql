@@ -440,7 +440,7 @@ from corpus_issues i;
 -- runs read embeddings back (search_coverage_issue_refresh, meaning_vectors_queue_owner_if_source)
 -- under the plan made while the table held only the caller's 23 rows: a scan of every row, so one
 -- write of every issue costs the square of its issues, some 35 s of the corpus's build. Analyzed
--- once it holds rows, the table is read through its key, as writeListCorpus reads it for the same
+-- once it holds rows, the table is read through its key, as speedcorpus.WriteList reads it for the same
 -- reason. An issue's parent can stand anywhere in the order, so the first write would refuse a
 -- parent the second writes: the parent's foreign key is deferred to the end of this file, which
 -- checks every row then and makes the key immediate again. The rows, their order and every

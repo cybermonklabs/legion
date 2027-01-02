@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "searchcorpus",
+    testonly = True,
+    srcs = [
+        "census.go",
+        "clock.go",
+        "embedder.go",
+        "keyword.go",
+        "phrase.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/api/searchcorpus",
+    visibility = ["//packages/envoy/internal/dispatch/api:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/api/speedcorpus",
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/embed",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/textversions/filltest",
+        "//packages/envoy/internal/dispatch/versions",
+        "//packages/envoy/internal/testpg/testdb",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
