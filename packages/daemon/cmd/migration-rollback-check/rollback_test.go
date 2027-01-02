@@ -4313,7 +4313,8 @@ func TestTheReplayWritesTheWayBackOfEachCandidateMigrationThePreviousReleaseLack
 	const firstReading = "20270101045242_outbox_first_reading.up.sql"
 	const sandbox = "20270101050546_task_launch_sandbox_worktree.up.sql"
 	const another = "20270101050600_a_way_back_that_deletes_another_row.up.sql"
-	previous, candidate := t.TempDir(), t.TempDir()
+	root := filepath.Join(t.TempDir(), "tmp[b]")
+	previous, candidate := filepath.Join(root, "previous"), filepath.Join(root, "candidate")
 	writeTree(t, previous, map[string]string{kept: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n"})
 	writeTree(t, candidate, map[string]string{
 		kept: "-- begin;\n-- select 1;\n-- commit;\nselect 1;\n",
