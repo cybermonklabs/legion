@@ -744,9 +744,18 @@ that tip. It leaves a branch tip outside that ancestry in place. It refuses a ch
 The `jj` fallback in the brief can only check out a branch that needs no change on origin.
 If origin needs a new branch or a reset, use a Legion binary that supports the command above.
 `<head>` is the final head of the pull request that merged, as the brief gives it.
-An implementing task on its own branch uses
-`legion working-copy --branch legion/<KEY>.<part> --from <revision>` instead.
-For a missing branch, the first input commit in the brief supplies `<revision>`. With no inputs, use the default branch tip.
+An implementing task on its own branch uses `legion working-copy --branch legion/<KEY>.<part>` instead.
+For a next change, its brief names the earlier merge: its pull request, its base and its final head.
+The command then carries `--base <base> --merged-head <head>` and prepares the branch on origin.
+It creates a missing branch at the tip of `<base>`.
+It moves a branch that still points to `<head>` or one of its ancestors to that tip.
+It leaves a branch with later commits in place and says when `<base>` holds commits that the branch lacks.
+The agent then merges origin's `<base>` into the branch before its first edit.
+Where origin no longer holds `<base>`, the command uses the recorded default branch.
+It moves an existing branch there only when the default branch holds the branch's tip, and otherwise leaves the branch in place and says so.
+Where the placement names a revision, the command carries `--from <revision>` instead.
+For a missing branch, the first input commit in the brief supplies `<revision>`.
+With no inputs, use the default branch tip.
 
 #### A next change without a pull request
 

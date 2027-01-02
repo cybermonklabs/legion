@@ -1644,9 +1644,12 @@ Under tmux the `jj` in the state directory's `bin/` does, or the image's wrapper
 The daemon sends a ready task at once, to a role as its working copy stands: it sets no author, moves no `@`, makes no working copy, and waits for no turn or background work of another role.
 What a working copy needs, the role does in its own turn, from its task's text:
 
-- A task on its own branch names the branch and its working copy's directory. For an implementation
-  step, use the brief's `legion working-copy --branch legion/<KEY>.<slug> --from <revision>` command.
-  Use the first input commit in the brief, or the default branch tip if there are no inputs.
+- A task on its own branch names the branch and its working copy's directory.
+  For an implementation step, use the brief's `legion working-copy --branch legion/<KEY>.<slug>` command.
+  Where the placement names a revision, the command carries `--from <revision>`: the first input commit in the brief, or the default branch tip if there are no inputs.
+  For a next change, the brief names the earlier merge, and the command carries `--base <base> --merged-head <head>` instead.
+  That command prepares the branch on origin as the next item describes for the issue's own branch, and does not move an existing working copy.
+  It leaves a branch with later commits in place and says when `<base>` holds commits that the branch lacks: merge origin's `<base>` into the branch before your first edit.
   A tester or reviewer uses the checkout command in its brief for the branch the implementer prepared.
   The command creates or updates the task's working copy and prints its directory. The tester and reviewer reuse this copy.
   It fetches in the shared clone, keeps commits the fetch leaves unreachable, and does not snapshot the issue's working copy.
@@ -1662,7 +1665,7 @@ What a working copy needs, the role does in its own turn, from its task's text:
   The `jj` fallback can only check out the branch when origin needs no change.
   If origin needs a creation or reset, use a Legion binary that supports the preparation command above.
   If a local bookmark conflicts with origin or differs from it, follow the remedy in the error.
-  For an implementing task on its own branch, use `--from` instead, as in the previous item.
+  For an implementing task on its own branch, use its brief's command, as in the previous item.
 
 A daemon of an earlier release adopts the shared working copy under the role's App identity before it sends a phase task, so on such a daemon a commit can carry the App of the role that the next phase task went to.
 Its log names each adoption with `supervise: the working copy was adopted for the phase task`, whose `claim` is that role's claim.

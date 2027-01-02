@@ -60,9 +60,6 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 			if err != nil {
 				return fmt.Errorf("the working copy of %s: %w", start.Branch, err)
 			}
-			if copyDir != dir && start.Base != "" {
-				return fmt.Errorf("--base starts the working copy of the issue's own branch for a next change, and %s is a task's branch: run this command with --branch %s alone", start.Branch, start.Branch)
-			}
 			path := ws.getenv("PATH")
 			jj, ok := lookpath.On(path, "jj")
 			if !ok {
@@ -126,6 +123,9 @@ func newWorkingCopyCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command
 			if copyDir != dir {
 				if copyDir, err = makeTaskCopy(bounded, cmd, ws, budget, tools, dir, start.Branch); err != nil {
 					return err
+				}
+				if start.Base != "" {
+					reportTaskBranchStart(cmd.ErrOrStderr(), start.Branch, at)
 				}
 				if ws.getenv(shimwire.WarmCodegraphEnv) == "1" {
 					warmTaskCopy(cmd, ws, copyDir)
@@ -404,5 +404,19 @@ func reportWorkingCopyStart(stderr io.Writer, dir, branch string, at workspace.S
 	if at.BehindBase {
 		fmt.Fprintf(stderr, "Branch %s on origin holds commits that %s does not hold.\n",
 			at.Base, branch)
+	}
+}
+
+func reportTaskBranchStart(stderr io.Writer, branch string, at workspace.StartedAt) {
+	switch {
+	case at.Moved:
+		fmt.Fprintf(stderr, "Branch %s on origin moved from commit %s to %s, the head of %s.\n", branch, at.From, at.At, at.Base)
+	case at.From == "":
+		fmt.Fprintf(stderr, "Branch %s on origin starts at commit %s, the head of %s.\n", branch, at.At, at.Base)
+	default:
+		fmt.Fprintf(stderr, "Branch %s on origin stays at commit %s.\n", branch, at.At)
+	}
+	if at.BehindBase {
+		fmt.Fprintf(stderr, "Branch %s on origin holds commits that %s does not hold.\n", at.Base, branch)
 	}
 }
