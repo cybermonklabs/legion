@@ -223,6 +223,16 @@ cat "$HOME/trusted.json"
         self.assertNotIn("/contents/", requests)
         self.assertNotIn("example.invalid/worker", requests)
 
+    def test_gate_reads_an_actors_daemon_and_no_other_runtime(self):
+        self.projects({"key": "EXAMPLE", "image": IMAGE, "runtime": "actors"})
+        result = self.run_gate()
+        self.verdict(result, 0, "GATE OPEN")
+        self.assertIn("PASS: EXAMPLE runs abcdef0 (ahead of 1234567)", result.stdout)
+        self.projects({"key": "EXAMPLE", "image": IMAGE, "runtime": "kubernetes"})
+        result = self.run_gate()
+        self.verdict(result, 3, "UNKNOWN")
+        self.assertIn("EXAMPLE names runtime kubernetes, which this gate does not know", result.stdout)
+
     def test_diverged_image_revision_shuts_the_gate(self):
         self.projects({"key": "EXAMPLE", "image": IMAGE})
         self.environment["GATE_TEST_COMPARE"] = json.dumps({"status": "diverged", "behind_by": 3})
@@ -295,9 +305,9 @@ cat "$HOME/trusted.json"
             "daemonImage": IMAGE,
             "replicas": 1,
             "daemon": True,
-            "runtime": "kubernetes",
+            "runtime": "actors",
             "repositoryRenames": [{"from": "example-org/previous", "to": "cybermonklabs/legion"}],
-            "daemonConfig": f"runtime:\n  kubernetes:\n    image: {IMAGE}\n",
+            "daemonConfig": "runtime:\n  actors: {}\n",
         }
         self.projects(project)
         for field, value in (
@@ -515,8 +525,7 @@ cat "$HOME/trusted.json"
         ):
             with self.subTest(snapshot=snapshot):
                 self.projects(
-                    {"key": "EXAMPLE", "image": IMAGE,
-                     "daemonConfig": f"runtime:\n  kubernetes:\n    image: {IMAGE}\n"},
+                    {"key": "EXAMPLE", "image": IMAGE, "daemonConfig": "runtime:\n  actors: {}\n"},
                     {"key": "OFF", "replicas": 0},
                     **snapshot,
                 )
@@ -644,24 +653,11 @@ cat "$HOME/$answer.json"
         self.assertIn("--deployment-ref", result.stderr)
         self.assertFalse(self.calls.exists())
 
-    def test_clients_refuse_a_missing_or_mismatched_worker_pin(self):
-        self.configure_dotfiles()
-        for pin in (None, "example.invalid/other@sha256:" + "b" * 64):
-            with self.subTest(pin=pin):
-                project = {"key": "EXAMPLE", "daemonImage": IMAGE,
-                           "daemonConfig": f"runtime:\n  kubernetes:\n    image: {IMAGE}\n"}
-                if pin is not None:
-                    project["image"] = pin
-                self.projects(project)
-                result = self.run_gate("--clients")
-                self.verdict(result, 3, "UNKNOWN")
-                self.assertIn("runtime.kubernetes.image", result.stdout)
-
     def test_clients_check_rendered_override_or_linked_release(self):
         self.configure_dotfiles()
         for config, expected in (
-            (f"runtime:\n  kubernetes:\n    image: {IMAGE}\n    plugins:\n      pi_envoy: 1.2.3\n", "pi-envoy 1.2.3 from"),
-            (f"runtime:\n  kubernetes:\n    image: {IMAGE}\n", "pi-envoy 2.0.0 from"),
+            ("runtime:\n  actors:\n    plugins:\n      pi_envoy: 1.2.3\n", "pi-envoy 1.2.3 from"),
+            ("runtime:\n  actors: {}\n", "pi-envoy 2.0.0 from"),
         ):
             with self.subTest(config=config):
                 self.projects({"key": "EXAMPLE", "image": IMAGE, "daemonConfig": config})

@@ -55,19 +55,19 @@ fi
 custom_become_shared() {
   local verb
   base_world
-  echo sandboxes.agents.x-k8s.io >"$world/clusters/operator-cluster/api-resources"
+  echo widgets.example.x-k8s.io >"$world/clusters/operator-cluster/api-resources"
   add_sa operator-cluster gke-foo agent
   subject_grant operator-cluster "$(sa_subject gke-foo agent)" create "" serviceaccounts token envoy-operator envoy-operator
   for verb in "$@"; do
     add_sa operator-cluster legion "$verb"
-    subject_grant operator-cluster "$(sa_subject legion "$verb")" "$verb" agents.x-k8s.io sandboxes "" gke-foo ""
+    subject_grant operator-cluster "$(sa_subject legion "$verb")" "$verb" example.x-k8s.io widgets "" gke-foo ""
   done
   run
-  want_status 1 "legion/<verb> for each of $*, with its verb on sandboxes in gke-foo, whose agent may mint the operator's token"
-  want_recorded "legion/<verb> for each of $*, with its verb on sandboxes in gke-foo, whose agent may mint the operator's token"
+  want_status 1 "legion/<verb> for each of $*, with its verb on widgets in gke-foo, whose agent may mint the operator's token"
+  want_recorded "legion/<verb> for each of $*, with its verb on widgets in gke-foo, whose agent may mint the operator's token"
   for verb in "$@"; do
-    want_line "FINDING system:serviceaccount:legion:$verb: $verb sandboxes.agents.x-k8s.io in gke-foo, so it can become system:serviceaccount:gke-foo:agent, which can create serviceaccounts/token envoy-operator in envoy-operator" \
-      "legion/$verb with $verb on sandboxes in gke-foo, whose agent may mint the operator's token"
+    want_line "FINDING system:serviceaccount:legion:$verb: $verb widgets.example.x-k8s.io in gke-foo, so it can become system:serviceaccount:gke-foo:agent, which can create serviceaccounts/token envoy-operator in envoy-operator" \
+      "legion/$verb with $verb on widgets in gke-foo, whose agent may mint the operator's token"
   done
 }
 if row cn; then

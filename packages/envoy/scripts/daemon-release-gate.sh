@@ -595,18 +595,15 @@ for key, entry in projects.items():
         print(f"{key}\tSKIP\tdaemon: false")
     elif runtime == "tmux":
         print(f"{key}\tHOST")
-    elif runtime not in (None, "", "kubernetes"):
+    elif runtime not in (None, "", "actors"):
         print(f"{key}\tRUNTIME\t{runtime if isinstance(runtime, str) and runtime.isprintable() else json.dumps(runtime)}")
     elif bad:
         print(f"{key}\tINVALID\t{bad[0]} {json.dumps(images[bad[0]])}, which is no image reference")
     elif not images:
         print(f"{key}\tNOIMAGE")
     elif clients:
-        if "image" not in images:
-            print(f"{key}\tNOWORKER")
-        else:
-            pin_kind = "daemonImage" if "daemonImage" in images else "image"
-            print(f"{key}\tCLIENTS\t{images['image']}\t{images[pin_kind]}\t{pin_kind}")
+        pin_kind = "daemonImage" if "daemonImage" in images else "image"
+        print(f"{key}\tCLIENTS\t{images[pin_kind]}\t{pin_kind}")
     else:
         print(f"{key}\tREAD\t{images.get('daemonImage') or images['image']}")
 PY
@@ -930,18 +927,14 @@ else
     unknown=$((unknown + 1))
   fi
   listed=0
-  while IFS=$'\t' read -r key what detail daemon_pin pin_kind; do
+  while IFS=$'\t' read -r key what detail pin_kind; do
     if [ -n "$target_project" ] && [ "$key" != "$target_project" ]; then
       continue
     fi
     listed=1
     case "$what:$mode" in
       SKIP:*) printf 'SKIPPED: %s runs no daemon (%s)\n' "$key" "$detail" ;;
-      CLIENTS:clients) project_clients "$key" "$detail" "$daemon_pin" "$pin_kind" ;;
-      NOWORKER:clients)
-        printf 'UNKNOWN: %s needs a manifest image to check runtime.kubernetes.image\n' "$key"
-        unknown=$((unknown + 1))
-        ;;
+      CLIENTS:clients) project_clients "$key" "$detail" "$pin_kind" ;;
       READ:*) if [ -n "$target_project" ]; then project_daemon "$key" "$detail"; else judge "$key" "$detail"; fi ;;
       NOIMAGE:*)
         printf 'UNKNOWN: %s runs a daemon and names neither daemonImage nor image\n' "$key"

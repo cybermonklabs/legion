@@ -78,7 +78,7 @@ import sys
 
 import yaml
 
-file, project, image = sys.argv[1:4]
+file, project = sys.argv[1:3]
 with open(file, encoding="utf-8") as handle:
     config = json.load(handle)["projects"][project].get("daemonConfig")
 name = "daemonConfig"
@@ -90,39 +90,36 @@ except yaml.YAMLError as error:
     sys.exit(f"{name} is not YAML: {str(error).splitlines()[0]}")
 if not isinstance(document, dict):
     sys.exit(f"{name} is not a mapping")
-# Every kubernetes project's render holds runtime.kubernetes even when it sets no plugins.
+# Every actors project's render holds runtime.actors even when it sets no plugins.
 node = document
-for key, field in (("runtime", "runtime"), ("kubernetes", "runtime.kubernetes")):
+for key, field in (("runtime", "runtime"), ("actors", "runtime.actors")):
     node = node.get(key)
     if node is None:
-        sys.exit(f"{name} sets no runtime.kubernetes, which every kubernetes project's render holds")
+        sys.exit(f"{name} sets no runtime.actors, which every actors project's render holds")
     if not isinstance(node, dict):
         sys.exit(f"{name}'s {field} is not a mapping")
-if node.get("image") != image:
-    sys.exit(f"{name}'s runtime.kubernetes.image does not match the manifest image")
 plugins = node.get("plugins")
 if plugins is None:
     sys.exit(0)
 version = plugins.get("pi_envoy") if isinstance(plugins, dict) else None
 if not isinstance(version, str) or not version or not version.isprintable():
-    sys.exit(f"{name} sets runtime.kubernetes.plugins to {json.dumps(plugins, default=str)}, which names no pi_envoy this gate can read")
+    sys.exit(f"{name} sets runtime.actors.plugins to {json.dumps(plugins, default=str)}, which names no pi_envoy this gate can read")
 print(version)
 PY
 }
 
 project_clients() {
-  local project_key=$1 worker_ref=$2 ref=$3 pin_kind=$4 version answer second
+  local project_key=$1 ref=$2 pin_kind=$3 version answer second
   local label="$project_key $pin_kind (the pi-envoy its daemon installs)"
   compared=$((compared + 1))
-  if ! project_pi_envoy "$work/python.out" "$work/entries.json" "$project_key" "$worker_ref"; then
+  if ! project_pi_envoy "$work/python.out" "$work/entries.json" "$project_key"; then
     printf 'UNKNOWN: %s: %s\n' "$label" "$(last_line "$work/err")"
     unknown=$((unknown + 1))
     return
   fi
   version=$(<"$work/python.out")
-  client_image "$project_key image" "$worker_ref"
   if [ -n "$version" ]; then
-    judge_release "$label" pi-envoy "$version" "; the deployment's daemonConfig sets runtime.kubernetes.plugins.pi_envoy"
+    judge_release "$label" pi-envoy "$version" "; the deployment's daemonConfig sets runtime.actors.plugins.pi_envoy"
     return
   fi
   load_version "$ref"
@@ -134,7 +131,7 @@ project_clients() {
   fi
   second=$(sed -n 2p <<<"${answer#ok$'\n'}")
   if [ -z "$second" ]; then
-    printf "UNKNOWN: %s: %s's /opt/legion/bin/legion version links no plugin pair, and daemonConfig sets no runtime.kubernetes.plugins\n" "$label" "$ref"
+    printf "UNKNOWN: %s: %s's /opt/legion/bin/legion version links no plugin pair, and daemonConfig sets no runtime.actors.plugins\n" "$label" "$ref"
     unknown=$((unknown + 1))
     return
   fi
@@ -143,7 +140,7 @@ project_clients() {
     unknown=$((unknown + 1))
     return
   fi
-  judge_release "$label" pi-envoy "${BASH_REMATCH[1]}" "; the pair its legion links, as daemonConfig sets no runtime.kubernetes.plugins"
+  judge_release "$label" pi-envoy "${BASH_REMATCH[1]}" "; the pair its legion links, as daemonConfig sets no runtime.actors.plugins"
 }
 
 sessions_image() {

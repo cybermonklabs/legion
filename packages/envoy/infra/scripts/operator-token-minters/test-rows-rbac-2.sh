@@ -17,10 +17,10 @@ right_facts() {
       wants "FINDING user:system:anonymous: create namespaces cluster-wide on cluster $project/us-east1/other-cluster"
       wants "FINDING group:system:unauthenticated: create namespaces cluster-wide on cluster $project/us-east1/other-cluster"
       ;;
-    sandbox-create | sandbox-update)
-      grep -qxF sandboxes.agents.x-k8s.io "$discovered" 2>/dev/null || echo sandboxes.agents.x-k8s.io >>"$discovered"
-      holds operator-cluster legion "${1#sandbox-}|agents.x-k8s.io|sandboxes||envoy-operator|"
-      finds "${1#sandbox-} sandboxes.agents.x-k8s.io in envoy-operator"
+    custom-create | custom-update)
+      grep -qxF widgets.example.x-k8s.io "$discovered" 2>/dev/null || echo widgets.example.x-k8s.io >>"$discovered"
+      holds operator-cluster legion "${1#custom-}|example.x-k8s.io|widgets||envoy-operator|"
+      finds "${1#custom-} widgets.example.x-k8s.io in envoy-operator"
       ;;
     workload-create)
       echo workloads.example.k8s.io >>"$discovered"
@@ -58,7 +58,7 @@ right_facts() {
   esac
 }
 if row aj ak ao ar; then
-  shared 1 "a right of its holder's own" right_facts role anonymous sandbox-create sandbox-update workload-create group user pods exec ephemeral other-pods deployment
+  shared 1 "a right of its holder's own" right_facts role anonymous custom-create custom-update workload-create group user pods exec ephemeral other-pods deployment
   passed "(aj) the Group system:unauthenticated bound to create namespaces on another cluster is a finding"
   passed "(ak) create on a custom resource in a guarded namespace is a finding"
   passed "(ak) update on a custom resource, and create on one whose group ends in k8s.io but is not Kubernetes' own, are findings (P3-6)"
@@ -103,9 +103,9 @@ become_ways=(
   "create|rbac.authorization.k8s.io|rolebindings|=create rolebindings.rbac.authorization.k8s.io"
   "bind|rbac.authorization.k8s.io|roles|=bind roles.rbac.authorization.k8s.io"
   "escalate|rbac.authorization.k8s.io|roles|=escalate roles.rbac.authorization.k8s.io"
-  "create|agents.x-k8s.io|sandboxes|=create sandboxes.agents.x-k8s.io"
+  "create|example.x-k8s.io|widgets|=create widgets.example.x-k8s.io"
 )
 if row aq; then
-  become_shared sandboxes.agents.x-k8s.io "${become_ways[@]}"
+  become_shared widgets.example.x-k8s.io "${become_ways[@]}"
   passed "(aq) a ServiceAccount that can become one with a finding by each of ${#become_ways[@]} more namespaced rights is a finding naming the chain"
 fi

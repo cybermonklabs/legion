@@ -742,7 +742,7 @@ printf '%s\n' bindings configmaps endpoints events limitranges persistentvolumec
   csistoragecapacities.storage.k8s.io
 [ ! -e "$dir/api-resources" ] || cat "$dir/api-resources"
 if [ -e "$dir/refuse-api-resources" ]; then
-  echo "error: unable to retrieve the complete list of server APIs: agents.x-k8s.io/v1alpha1: the server is currently unable to handle the request" >&2
+  echo "error: unable to retrieve the complete list of server APIs: example.x-k8s.io/v1alpha1: the server is currently unable to handle the request" >&2
   exit 1
 fi
 @@
