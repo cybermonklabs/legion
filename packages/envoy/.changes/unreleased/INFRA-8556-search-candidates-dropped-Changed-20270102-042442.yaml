@@ -3,9 +3,11 @@ body: |-
   Migration `20270102033233_search_candidates_dropped` drops the seven database functions that once
   found a keyword search's candidates in `search_items` for a request (`dispatch_search_items`, its
   policy, statement and terms functions, `dispatch_search_condition_words`,
-  `dispatch_search_builtin_candidates` and `dispatch_search_project_share`). Each held its own copy
-  of the access rule of `search_items`, and no route calls them: the server picks a search's
-  candidates by project and judges each hit at its source row. Search answers do not change.
+  `dispatch_search_builtin_candidates` and `dispatch_search_project_share`). The six search functions
+  judged rows by their own copy of the access rule of `search_items`; `dispatch_search_project_share`
+  held no copy of the rule and only summed the table's statistics for them. No route calls any of
+  them: the server picks a search's candidates by project and judges each hit at its source row.
+  Search answers do not change.
 time: 2027-01-02T04:24:42Z
 custom:
   Issue: INFRA-8556

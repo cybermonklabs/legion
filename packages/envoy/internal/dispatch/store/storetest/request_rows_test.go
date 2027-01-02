@@ -278,7 +278,7 @@ func TestTheIndexCheckProvesEachOfItsControlsOrNamesItNotApplicable(t *testing.T
 	if len(proved)+len(notApplicable) != 16 {
 		t.Errorf("the check proved %q and left out %q, want its sixteen controls", proved, notApplicable)
 	}
-	if slices.Contains(catalog.policies, "meaning_vectors_owner_repairs") && !slices.Contains(proved, functionControl) {
+	if slices.Contains(catalog.policies, closedControlTable) && !slices.Contains(proved, functionControl) {
 		t.Errorf("the check proved %q, want %q by its plan alone", proved, functionControl)
 	}
 }
@@ -325,7 +325,7 @@ func TestTheIndexCheckNamesAControlThatIsNotApplicable(t *testing.T) {
 	})
 	t.Run("no policy on any", func(t *testing.T) {
 		t.Parallel()
-		ctx, conn := checkConnection(t, dropPolicies("graph_tuples"), dropPolicies("issues"), dropPolicies("meaning_vectors_owner_repairs"))
+		ctx, conn := checkConnection(t, dropPolicies("graph_tuples"), dropPolicies("issues"), dropPolicies(closedControlTable))
 		if _, err := checkStatements(ctx, conn, read, nil); err == nil || !strings.Contains(err.Error(), "proves nothing") {
 			t.Errorf("the check answered %v, want a failure: no control proves it", err)
 		}
