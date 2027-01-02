@@ -6,6 +6,7 @@ go_library(
     name = "testserver",
     testonly = True,  # keep
     srcs = [
+        "address_callers.go",
         "agent_interrupts.go",
         "agent_message_repeat.go",
         "agent_messages_access.go",
@@ -213,6 +214,7 @@ go_library(
         "module_priorities.go",
         "module_projects.go",
         "module_search.go",
+        "module_settings.go",
         "named_person_restricted.go",
         "no_reach.go",
         "node_address.go",
@@ -336,6 +338,7 @@ go_library(
         "routes_v2_tour_run_reports.go",
         "routes_v2_tour_server_processes.go",
         "routes_v2_tour_session_moves.go",
+        "routes_v2_tour_settings.go",
         "routes_v2_tour_snippets.go",
         "routes_v2_tour_spec_check_results.go",
         "routes_v2_tour_status_writes.go",
@@ -475,6 +478,7 @@ go_library(
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
+        "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",

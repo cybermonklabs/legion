@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "label": {
+      "description": "Empty for none.",
+      "type": "string"
+    },
+    "session": {
+      "description": "Empty for none, for a caller who may not see it, and for a limited member whose messages do not reach it.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "label",
+    "session"
+  ],
+  "type": "object"
+}

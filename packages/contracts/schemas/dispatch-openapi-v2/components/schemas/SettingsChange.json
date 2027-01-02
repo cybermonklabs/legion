@@ -1,0 +1,27 @@
+{
+  "properties": {
+    "actor": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Actor"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "The session that writes, for a caller with a bearer token."
+    },
+    "new_issue": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/NewIssueChange"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Replaces the stored label and session. null removes them, so that the values of the server's environment hold again."
+    }
+  },
+  "type": "object"
+}
