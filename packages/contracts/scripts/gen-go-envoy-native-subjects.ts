@@ -97,7 +97,10 @@ export function renderEnvoyNativeSubjectsGo(): string {
 
 package native
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 // The prefixes and literal subjects of the native families, the prefixes of the four forms that
 // carry a copy for one session, the catch-up, role service and reply prefixes, the token of
@@ -173,7 +176,7 @@ const SessionListMaxBytes = ${ENVOY_SESSION_LIST_MAX_BYTES}
 // its derivation.
 const SessionIDShape = ${goRegexpShape(ENVOY_SESSION_ID_PATTERN)}
 
-var sessionIDPattern = regexp.MustCompile(\`^\` + SessionIDShape + \`$\`)
+var sessionIDPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(\`^\` + SessionIDShape + \`$\`) })
 
 // CatchupVerbMaxBytes is the most bytes a catch-up verb holds, so that no session service subject
 // is longer than the presence key subject that sets NativeSessionIDMaxBytes, and catchupVerbPattern

@@ -40,10 +40,12 @@ func TestContractReads(t *testing.T) {
 			return nil
 		},
 		Cmds: map[string]func(*testscript.TestScript, bool, []string){
-			"tracer": readsTracer,
-			"interp": readsInterp,
-			"leaves": readsLeaves,
-			"call":   readsCall,
+			"tracer":   readsTracer,
+			"interp":   readsInterp,
+			"leaves":   readsLeaves,
+			"call":     readsCall,
+			"heldcall": readsHeldCall,
+			"oldforms": readsOldForms,
 		},
 	}
 	if deadline, ok := t.Deadline(); ok {
@@ -133,14 +135,14 @@ func readsTracer(ts *testscript.TestScript, neg bool, args []string) {
 		ts.Fatalf("usage: tracer")
 	}
 	s := state(ts)
-	strace, given := os.LookupEnv("LEGION_PREPUSH_STRACE")
+	strace, given := os.LookupEnv("LEGION_STRACE")
 	switch {
 	case given && !filepath.IsAbs(strace):
-		ts.Fatalf("UNKNOWN: LEGION_PREPUSH_STRACE=%q is not an absolute path", strace)
+		ts.Fatalf("UNKNOWN: LEGION_STRACE=%q is not an absolute path", strace)
 	case !given:
 		var err error
 		if strace, err = exec.LookPath("strace"); err != nil {
-			ts.Fatalf("UNKNOWN: strace is not on PATH and LEGION_PREPUSH_STRACE is unset (%v), so no call can be traced", err)
+			ts.Fatalf("UNKNOWN: strace is not on PATH and LEGION_STRACE is unset (%v), so no call can be traced", err)
 		}
 	}
 	s.strace = strace
@@ -499,6 +501,7 @@ type callCase struct {
 	mode, kind, program string
 	args                []string
 	dryRun, noRig       bool
+	settingsPipe        bool
 	held                []byte
 }
 
@@ -524,6 +527,15 @@ func (s *readsState) judgeCase(c callCase) (string, string, []string) {
 			s.t.Fatal(err)
 		}
 	}
+	if c.settingsPipe {
+		settingsFile := filepath.Join(env.dirs["XDG_CONFIG_HOME"], "legion", "envoy.json")
+		if err := os.MkdirAll(filepath.Dir(settingsFile), 0o700); err != nil {
+			s.t.Fatal(err)
+		}
+		if err := syscall.Mkfifo(settingsFile, 0o600); err != nil {
+			s.t.Fatal(err)
+		}
+	}
 	filesBefore := env.files()
 	args := env.expand(c.args)
 	run := s.trace(s.program(program, c.mode), env, args)
@@ -540,7 +552,33 @@ func (s *readsState) judgeCase(c callCase) (string, string, []string) {
 	if mayTry != "" {
 		summary += fmt.Sprintf(", rights file read %t", slices.Contains(run.after, traced{"read", mayTry}))
 	}
-	return summary, run.stdout, verdict(name, c.kind, c.dryRun, run, baseline, mayTry, c.held != nil)
+	if planted := plantedFile(args); planted != "" {
+		at := func(calls []traced) bool {
+			return slices.ContainsFunc(calls, func(call traced) bool { return call.subject == planted })
+		}
+		summary += fmt.Sprintf(", planted file before the marker %t, after it %t", at(run.before), at(run.after))
+	}
+	problems := verdict(name, c.kind, c.dryRun, run, baseline, mayTry, c.held != nil)
+	if program == "envoy" {
+		for _, call := range slices.Concat(run.before, run.after) {
+			if call.subject == rights {
+				problems = append(problems, fmt.Sprintf("%s: envoy declares no right, and the call opened or tried its file of held rights: %s", name, call))
+				break
+			}
+		}
+	}
+	return summary, run.stdout, problems
+}
+
+func plantedFile(args []string) string {
+	for _, arg := range args {
+		if value, ok := strings.CutPrefix(arg, "--test-read="); ok {
+			if _, path, found := strings.Cut(value, ":file:"); found {
+				return path
+			}
+		}
+	}
+	return ""
 }
 
 func (s *readsState) program(name, mode string) string {
@@ -658,14 +696,9 @@ func readsLeaves(ts *testscript.TestScript, neg bool, args []string) {
 		report(ts, neg, problems)
 		return
 	}
-	type job struct {
-		kind   string
-		args   []string
-		dryRun bool
-	}
-	var jobs []job
+	var jobs []callCase
 	for _, leaf := range leaves {
-		jobs = append(jobs, job{kind: "help", args: append(slices.Clone(leaf.Path), "--help")})
+		jobs = append(jobs, callCase{mode: mode, kind: "help", args: append(slices.Clone(leaf.Path), "--help")})
 		ordinary, dryRun, note := ordinaryCall(leaf)
 		if note != "" {
 			fmt.Fprintf(ts.Stdout(), "%s %s: %s\n", mode, strings.Join(leaf.Path, " "), note)
@@ -673,29 +706,71 @@ func readsLeaves(ts *testscript.TestScript, neg bool, args []string) {
 		if ordinary == nil {
 			problems = append(problems, fmt.Sprintf("%s %s: %s", mode, strings.Join(leaf.Path, " "), note))
 		} else {
-			jobs = append(jobs, job{kind: "ordinary", args: ordinary, dryRun: dryRun})
+			jobs = append(jobs, callCase{mode: mode, kind: "ordinary", args: ordinary, dryRun: dryRun})
 		}
-		jobs = append(jobs, job{kind: "refused", args: append(slices.Clone(leaf.Path), unknownFlag)})
+		jobs = append(jobs, callCase{mode: mode, kind: "refused", args: append(slices.Clone(leaf.Path), unknownFlag)})
 	}
+	problems = append(problems, s.judgeAll(ts, jobs)...)
+	fmt.Fprintf(ts.Stdout(), "%s: %d leaves of %d commands, %d calls\n", mode, len(leaves), len(doc.Commands), len(jobs))
+	report(ts, neg, problems)
+}
+
+func (s *readsState) judgeAll(ts *testscript.TestScript, jobs []callCase) []string {
 	summaries := make([]string, len(jobs))
 	found := make([][]string, len(jobs))
 	var wg sync.WaitGroup
 	limit := make(chan struct{}, 4)
-	for i, j := range jobs {
+	for i, job := range jobs {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			limit <- struct{}{}
 			defer func() { <-limit }()
-			summaries[i], found[i] = s.judge(mode, j.kind, j.args, j.dryRun)
+			summaries[i], _, found[i] = s.judgeCase(job)
 		}()
 	}
 	wg.Wait()
+	var problems []string
 	for i := range jobs {
 		fmt.Fprintln(ts.Stdout(), summaries[i])
 		problems = append(problems, found[i]...)
 	}
-	fmt.Fprintf(ts.Stdout(), "%s: %d leaves of %d commands, %d calls\n", mode, len(leaves), len(doc.Commands), len(jobs))
+	return problems
+}
+
+func readsHeldCall(ts *testscript.TestScript, neg bool, args []string) {
+	if len(args) < 4 || !slices.Contains([]string{"help", "ordinary", "refused"}, args[1]) {
+		ts.Fatalf("usage: heldcall MODE help|ordinary|refused HELD ARGS...")
+	}
+	modeFlags(ts, args[0])
+	c := callCase{mode: args[0], kind: args[1], held: []byte(ts.ReadFile(args[2])), args: args[3:]}
+	summary, _, problems := state(ts).judgeCase(c)
+	fmt.Fprintln(ts.Stdout(), summary)
+	report(ts, neg, problems)
+}
+
+func readsOldForms(ts *testscript.TestScript, neg bool, args []string) {
+	if len(args) != 1 {
+		ts.Fatalf("usage: oldforms MODE")
+	}
+	modeFlags(ts, args[0])
+	s := state(ts)
+	var jobs []callCase
+	for _, row := range specMigration(s.t).Rows {
+		switch row.Class {
+		case "retired name":
+		case "unchanged":
+			jobs = append(jobs, callCase{mode: args[0], kind: "help", args: callArgs(s.t, row.Old), settingsPipe: true})
+		default:
+			jobs = append(jobs, callCase{mode: args[0], kind: "refused", args: rowCall(s.t, row).args, settingsPipe: true})
+		}
+	}
+	if len(jobs) == 0 {
+		report(ts, neg, []string{"UNKNOWN: the migration table gives no old form, so no call was traced"})
+		return
+	}
+	problems := s.judgeAll(ts, jobs)
+	fmt.Fprintf(ts.Stdout(), "%s: %d old forms\n", args[0], len(jobs))
 	report(ts, neg, problems)
 }
 

@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -27,14 +28,14 @@ type CheckWait struct {
 	Deadline time.Time
 }
 
-var checkWaitRepo = regexp.MustCompile(`^[A-Za-z0-9-]{1,100}/[A-Za-z0-9_.-]{1,100}$`)
-var checkWaitSHA = regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+var checkWaitRepo = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[A-Za-z0-9-]{1,100}/[A-Za-z0-9_.-]{1,100}$`) })
+var checkWaitSHA = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^(?:[0-9a-f]{40}|[0-9a-f]{64})$`) })
 
 // Valid accepts an explicit repository, number, full object ID, and deadline.
 func (w CheckWait) Valid() bool {
 	number, err := strconv.ParseUint(w.PR, 10, 64)
-	return checkWaitRepo.MatchString(w.Repo) && err == nil && number != 0 && strconv.FormatUint(number, 10) == w.PR &&
-		checkWaitSHA.MatchString(w.SHA) && strings.Trim(w.SHA, "0") != "" && w.Timeout > 0 && w.Timeout <= 24*time.Hour
+	return checkWaitRepo().MatchString(w.Repo) && err == nil && number != 0 && strconv.FormatUint(number, 10) == w.PR &&
+		checkWaitSHA().MatchString(w.SHA) && strings.Trim(w.SHA, "0") != "" && w.Timeout > 0 && w.Timeout <= 24*time.Hour
 }
 
 // Query renders the request parameters.

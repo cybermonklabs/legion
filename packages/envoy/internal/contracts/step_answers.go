@@ -1,7 +1,5 @@
 package contracts
 
-import "regexp"
-
 type StepAnswersFault int
 
 const (
@@ -12,10 +10,10 @@ const (
 	StepAnswerModelTwice
 )
 
-var stepAgentText = regexp.MustCompile(StepAgentTextPattern)
+var stepAgentText = lazyRegexp(StepAgentTextPattern)
 
 func StepAgentTextHolds(text string) bool {
-	return stepAgentText.MatchString(text)
+	return stepAgentText().MatchString(text)
 }
 
 func CheckStepAnswers[E any](answers []E, pair func(E) (model string, calls int64)) (StepAnswersFault, int) {

@@ -13,7 +13,10 @@ export function renderEnvoyNativeSessionReadGo(): string {
 
 package native
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 // SessionCallVerbRead is the verb of the call by which a session reads a stored message (SessionServiceSubject).
 // Generated from SESSION_READ_VERB.

@@ -1,0 +1,22 @@
+# cases13-D row D75. __complete session send '' against a listener that answers 25 sessions sends one
+# request with limit=20 and offers at most 20 candidates (S9). Row D72 (no BASH_COMP_DEBUG_FILE write)
+# is in TestArgumentsTable, which sets that variable for every call: envoy-exit passes only the
+# variables of scenarioVariables, so a check here could not see the write.
+env ENVOY_TEST_ANCESTRY=timer
+
+fake-start listener ENVOY_URL
+fake-route listener GET /v1/sessions sessions.route
+envoy-exit 0 __complete session send ''
+cp stdout candidates.txt
+grep -count=20 '^[0-9a-f]{8}-[0-9a-f]{4}-' candidates.txt
+fake-count listener GET /v1/sessions 1
+fake-expect listener expect.json
+
+-- sessions.route --
+[{"body_file":"sessions.json"}]
+-- sessions.json --
+[{"session_id":"00000000-0000-4000-8000-000000000001"},{"session_id":"00000000-0000-4000-8000-000000000002"},{"session_id":"00000000-0000-4000-8000-000000000003"},{"session_id":"00000000-0000-4000-8000-000000000004"},{"session_id":"00000000-0000-4000-8000-000000000005"},{"session_id":"00000000-0000-4000-8000-000000000006"},{"session_id":"00000000-0000-4000-8000-000000000007"},{"session_id":"00000000-0000-4000-8000-000000000008"},{"session_id":"00000000-0000-4000-8000-000000000009"},{"session_id":"00000000-0000-4000-8000-000000000010"},{"session_id":"00000000-0000-4000-8000-000000000011"},{"session_id":"00000000-0000-4000-8000-000000000012"},{"session_id":"00000000-0000-4000-8000-000000000013"},{"session_id":"00000000-0000-4000-8000-000000000014"},{"session_id":"00000000-0000-4000-8000-000000000015"},{"session_id":"00000000-0000-4000-8000-000000000016"},{"session_id":"00000000-0000-4000-8000-000000000017"},{"session_id":"00000000-0000-4000-8000-000000000018"},{"session_id":"00000000-0000-4000-8000-000000000019"},{"session_id":"00000000-0000-4000-8000-000000000020"},{"session_id":"00000000-0000-4000-8000-000000000021"},{"session_id":"00000000-0000-4000-8000-000000000022"},{"session_id":"00000000-0000-4000-8000-000000000023"},{"session_id":"00000000-0000-4000-8000-000000000024"},{"session_id":"00000000-0000-4000-8000-000000000025"}]
+-- expect.json --
+[
+  {"method":"GET","path":"/v1/sessions","query":{"limit":["20"]}}
+]

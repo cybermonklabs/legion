@@ -37,7 +37,10 @@ export function renderEnvoyNativeRoleChainGo(): string {
 
 package native
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 // RoleChainProtocol is the protocol a chain request and its answer carry. Generated from
 // ROLE_CHAIN_PROTOCOL.

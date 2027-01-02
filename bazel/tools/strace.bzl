@@ -1,4 +1,4 @@
-"""Pinned source inputs and the native build action of the strace that envoy_strace_test runs."""
+"""Pinned source inputs and the native build action for the strace that tests run."""
 
 load(":alpine_tools.bzl", "alpine_registry", "fetch_alpine_packages")
 
@@ -46,7 +46,7 @@ filegroup(
         ))
     ctx.file("BUILD.bazel", "\n".join(build))
 
-envoy_strace_source = repository_rule(
+strace_source = repository_rule(
     implementation = _source_impl,
     attrs = {
         "alpine_lock": attr.label(default = "//bazel/tools:alpine-tools.lock.json", allow_single_file = True),
@@ -55,8 +55,67 @@ envoy_strace_source = repository_rule(
     },
 )
 
-def _envoy_strace_impl(ctx):
-    out = ctx.actions.declare_file("envoy-strace/bin/strace")
+_BUILD = r"""set -euo pipefail
+
+archive="$PWD/$1"
+manifest="$PWD/$2"
+patches="$PWD/$3"
+output="$PWD/$4"
+busybox="$PWD/$5"
+loader="$PWD/$6"
+make_bin="$PWD/$7"
+patch_bin="$PWD/$8"
+zig="$PWD/$9"
+target=${10}
+
+work=$("$busybox" mktemp -d "$PWD/strace.XXXXXXXX")
+trap '"$busybox" rm -rf -- "$work"' EXIT
+"$busybox" mkdir -p "$work/bin" "$work/home" "$work/tmp"
+"$busybox" --install -s "$work/bin"
+export PATH="$work/bin" HOME="$work/home" TMPDIR="$work/tmp"
+export CONFIG_SHELL="$work/bin/sh" CONFIG_SITE=/dev/null SHELL="$work/bin/sh"
+export ZIG_GLOBAL_CACHE_DIR="$work/zig-global" ZIG_LOCAL_CACHE_DIR="$work/zig-local"
+
+read -r version size digest < "$manifest"
+if [ "$(stat -Lc %s -- "$archive")" != "$size" ]; then
+    printf 'Expected a %s-byte strace archive\n' "$size" >&2
+    exit 1
+fi
+printf '%s  %s\n' "$digest" "$archive" | sha256sum -cs
+xzcat "$archive" | tar -xf - -C "$work"
+src="$work/strace-$version"
+{
+    read -r header
+    while read -r file checksum; do
+        case "$file" in ''|*/*|.*) exit 1;; esac
+        printf '%s  %s\n' "$checksum" "$patches/$file" | sha256sum -cs
+        "$loader" "$patch_bin" --directory="$src" -p1 --batch --forward --fuzz=0 < "$patches/$file"
+    done
+} < "$manifest"
+
+printf '#!%s\nexec "%s" "%s" "$@"\n' "$SHELL" "$loader" "$make_bin" > "$work/bin/make"
+chmod +x "$work/bin/make"
+cd "$src"
+# These release helpers run directly from Makefile recipes rather than through $(SHELL).
+for helper in src/generate_sen.sh src/gen_bpf_attr_check.sh src/xlat/gen.sh; do
+    sed -i "1c\\#!$SHELL" "$helper"
+done
+machine=${target%%-*}
+if [ "$(uname -m)" != "$machine" ]; then
+    printf 'strace: %s requires a native %s build worker\n' "$target" "$machine" >&2
+    exit 1
+fi
+cc="$zig cc -target $target"
+MAKE="$work/bin/make" CC="$cc" CC_FOR_BUILD="$cc" AR="$zig ar" RANLIB="$zig ranlib" \
+    CFLAGS="-O2 -g0 -ffile-prefix-map=$work=." LDFLAGS=-s \
+    "$SHELL" ./configure --build="$machine-unknown-linux-gnu" --disable-maintainer-mode --enable-mpers=no \
+        --enable-stacktrace=no --with-libselinux=no --enable-bundled=yes
+make SHELL="$SHELL" MAKE="$work/bin/make" -j2 SUBDIRS="bundled src"
+install -D -m 0755 "$src/src/strace" "$output"
+"""
+
+def _strace_impl(ctx):
+    out = ctx.actions.declare_file("strace-build/bin/strace")
     patches = ctx.files.patches
     if any([patch.dirname != patches[0].dirname for patch in patches]):
         fail("%s: strace patches must be in one directory" % ctx.label)
@@ -64,7 +123,9 @@ def _envoy_strace_impl(ctx):
         executable = ctx.file._busybox,
         arguments = [
             "sh",
-            ctx.file._build.path,
+            "-c",
+            _BUILD,
+            "strace-build",
             ctx.file._archive.path,
             ctx.file._manifest.path,
             patches[0].dirname,
@@ -76,30 +137,29 @@ def _envoy_strace_impl(ctx):
             ctx.file._zig.path,
             ctx.attr.target,
         ],
-        inputs = [ctx.file._build, ctx.file._archive, ctx.file._manifest] + patches,
+        inputs = [ctx.file._archive, ctx.file._manifest] + patches,
         tools = [ctx.file._busybox, ctx.file._loader, ctx.file._make, ctx.file._patch, ctx.file._zig] + ctx.files._zig_lib,
         outputs = [out],
         env = {"PATH": "", "LC_ALL": "C", "TZ": "UTC", "SOURCE_DATE_EPOCH": "0"},
         execution_requirements = {"block-network": "1"},
-        mnemonic = "EnvoyStrace",
+        mnemonic = "Strace",
         progress_message = "Building the pinned strace %{label}",
     )
     return [DefaultInfo(files = depset([out]), runfiles = ctx.runfiles([out]))]
 
-envoy_strace = rule(
-    implementation = _envoy_strace_impl,
+strace = rule(
+    implementation = _strace_impl,
     attrs = {
         "patches": attr.label_list(allow_files = [".patch"], allow_empty = False, mandatory = True),
         "target": attr.string(mandatory = True),
-        "_archive": attr.label(default = "@envoy_strace_source//:strace.tar.xz", allow_single_file = True),
-        "_build": attr.label(default = "//bazel/tools:envoy-strace/build.sh", allow_single_file = True),
-        "_busybox": attr.label(default = "@envoy_strace_source//:busybox", cfg = "exec", allow_single_file = True),
-        "_loader": attr.label(default = "@envoy_strace_source//:loader", cfg = "exec", allow_single_file = True),
-        "_make": attr.label(default = "@envoy_strace_source//:make", cfg = "exec", allow_single_file = True),
-        "_manifest": attr.label(default = "@envoy_strace_source//:source-manifest.txt", allow_single_file = True),
-        "_patch": attr.label(default = "@envoy_strace_source//:patch", cfg = "exec", allow_single_file = True),
+        "_archive": attr.label(default = "@strace_source//:strace.tar.xz", allow_single_file = True),
+        "_busybox": attr.label(default = "@strace_source//:busybox", cfg = "exec", allow_single_file = True),
+        "_loader": attr.label(default = "@strace_source//:loader", cfg = "exec", allow_single_file = True),
+        "_make": attr.label(default = "@strace_source//:make", cfg = "exec", allow_single_file = True),
+        "_manifest": attr.label(default = "@strace_source//:source-manifest.txt", allow_single_file = True),
+        "_patch": attr.label(default = "@strace_source//:patch", cfg = "exec", allow_single_file = True),
         "_zig": attr.label(default = "//bazel/tools:zig", cfg = "exec", allow_single_file = True),
         "_zig_lib": attr.label(default = "//bazel/tools:zig_lib", cfg = "exec", allow_files = True),
     },
-    doc = "The strace of the envoy contract-reads tests, built from verified source for a native Linux worker.",
+    doc = "strace built from verified source for a native Linux worker, for tests that trace a program.",
 )

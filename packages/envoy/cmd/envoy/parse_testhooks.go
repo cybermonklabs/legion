@@ -6,6 +6,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/sjawhar/envoy/clikit"
 	"github.com/spf13/cobra"
 )
 
@@ -18,6 +19,7 @@ func init() {
 			os.Args = append(os.Args[:1], os.Args[2:]...)
 		}
 	}
+	clikit.PlantRead = plantRead
 	plantRead("init")
 }
 
@@ -44,12 +46,27 @@ func plantParseRead(root *cobra.Command) {
 		plantRead("flag-error")
 		return flagError(cmd, err)
 	})
-	args := root.Args
-	root.Args = func(cmd *cobra.Command, words []string) error {
-		plantRead("args")
-		return args(cmd, words)
+	var wrap func(*cobra.Command)
+	wrap = func(cmd *cobra.Command) {
+		if args := cmd.Args; args != nil {
+			cmd.Args = func(cmd *cobra.Command, words []string) error {
+				plantRead("args")
+				return args(cmd, words)
+			}
+		}
+		if run := cmd.RunE; run != nil && !cmd.HasSubCommands() && cmd != root {
+			cmd.RunE = func(cmd *cobra.Command, words []string) error {
+				err := run(cmd, words)
+				plantRead("run")
+				return err
+			}
+		}
+		for _, child := range cmd.Commands() {
+			wrap(child)
+		}
 	}
-	root.Flags().Var(parseProbe{}, "read-probe", "Exercise Flag.Value.Set")
+	wrap(root)
+	root.PersistentFlags().Var(parseProbe{}, "read-probe", "Exercise Flag.Value.Set")
 }
 
 type parseProbe struct{}

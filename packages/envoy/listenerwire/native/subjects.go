@@ -41,7 +41,7 @@ func ValidRole(role string) bool {
 }
 
 func ValidNativeSessionID(sid string) bool {
-	return len(sid) <= NativeSessionIDMaxBytes && sessionIDPattern.MatchString(sid)
+	return len(sid) <= NativeSessionIDMaxBytes && sessionIDPattern().MatchString(sid)
 }
 
 func checkNativeSessionID(sid string) error {
@@ -64,7 +64,7 @@ func legionTokenProject(token string) (string, bool) {
 		return "", false
 	}
 	project := strings.ToUpper(token)
-	return project, projectKeyPattern.MatchString(project)
+	return project, projectKeyPattern().MatchString(project)
 }
 
 func underContext(prefix, sid, ctx string) (string, error) {
@@ -99,7 +99,7 @@ func ParseSessionMailbox(subject string) (session, contextID string, ok bool) {
 }
 
 func underRole(prefix, project, role string) (string, error) {
-	if project != noProject && !projectKeyPattern.MatchString(project) {
+	if project != noProject && !projectKeyPattern().MatchString(project) {
 		return "", fmt.Errorf("native: %q is not a project key", project)
 	}
 	if !ValidSubjectToken(role) {
@@ -160,7 +160,7 @@ func RetirementRequestSubject(partition uint64) string {
 }
 
 func SessionServiceSubject(verb, sid, ctx string) (string, error) {
-	if !catchupVerbPattern.MatchString(verb) {
+	if !catchupVerbPattern().MatchString(verb) {
 		return "", fmt.Errorf("native: %q is not a catch-up verb", verb)
 	}
 	subject, err := underContext(CatchupPrefix+verb+".session.", sid, ctx)
@@ -346,7 +346,7 @@ func ParseBrokerWakeSubject(subject string) (sid string, ok bool) {
 }
 
 func checkProjectSession(project, sid string) error {
-	if project != noProject && !projectKeyPattern.MatchString(project) {
+	if project != noProject && !projectKeyPattern().MatchString(project) {
 		return fmt.Errorf("native: %q is not a project key", project)
 	}
 	return checkNativeSessionID(sid)
@@ -365,7 +365,7 @@ func ParseNoticeSubject(subject string) (project, sid string, ok bool) {
 		return "", "", false
 	}
 	project, sid, ok = strings.Cut(rest, ".")
-	if !ok || (project != noProject && !projectKeyPattern.MatchString(project)) || !ValidNativeSessionID(sid) {
+	if !ok || (project != noProject && !projectKeyPattern().MatchString(project)) || !ValidNativeSessionID(sid) {
 		return "", "", false
 	}
 	return project, sid, true
@@ -385,7 +385,7 @@ func ParseDispatchAgentSubject(subject string) (project, sid string, ok bool) {
 		return "", "", false
 	}
 	project, sid, ok = strings.Cut(rest, ".")
-	if !ok || (project != noProject && !projectKeyPattern.MatchString(project)) || !ValidNativeSessionID(sid) {
+	if !ok || (project != noProject && !projectKeyPattern().MatchString(project)) || !ValidNativeSessionID(sid) {
 		return "", "", false
 	}
 	return project, sid, true

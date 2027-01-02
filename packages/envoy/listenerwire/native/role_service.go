@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 )
 
@@ -152,7 +153,7 @@ type RolePassAnswer struct {
 	RetryAfterMS uint64
 }
 
-var roleServiceVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
+var roleServiceVerbPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`) })
 
 var roleDelegatedKinds = []string{RoleCallerSession, RoleCallerDispatch, RoleCallerDaemon, RoleCallerOperator, RoleCallerUnnamed}
 
@@ -176,7 +177,7 @@ func roleCallerSuffix(kind, identity, contextID string) (string, error) {
 // RoleServiceSubject is envoy.roles.v1.<verb>.<kind>.<identity>, followed by the context id of a
 // session or a listener.
 func RoleServiceSubject(verb, kind, identity, contextID string) (string, error) {
-	if !roleServiceVerbPattern.MatchString(verb) {
+	if !roleServiceVerbPattern().MatchString(verb) {
 		return "", fmt.Errorf("native: %q is no role service verb", verb)
 	}
 	suffix, err := roleCallerSuffix(kind, identity, contextID)

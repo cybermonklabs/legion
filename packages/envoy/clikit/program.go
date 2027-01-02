@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,7 +16,10 @@ import (
 	"github.com/spf13/pflag"
 )
 
-// Program adds help, completion and exit handling to a single Cobra tree.
+// Program adds help, completion and exit handling to a single Cobra tree. Retired, when set, gives
+// the hidden command that answers a call whose first word (or the word after help) is a form the
+// program retired, or nil; Run adds that command to the tree before Cobra finds and parses the
+// call, so only that word decides that the call is an old form, and a refusal from it is the root's.
 type Program struct {
 	Root        *cobra.Command
 	Version     string
@@ -23,7 +27,7 @@ type Program struct {
 	Environment string
 	OutputHelp  string
 	Settings    *Settings
-	Before      func([]string) (*cobra.Command, error)
+	Retired     func(first string) *cobra.Command
 	GroupError  func(*cobra.Command, []string) error
 	VersionJSON func() any
 	Migration   []MigrationRow
@@ -31,6 +35,7 @@ type Program struct {
 	decls       map[*cobra.Command]Declaration
 	prepared    bool
 	showAll     bool
+	helpFailure error
 }
 
 // Declare registers metadata for a command already in the tree or about to be added to it.
@@ -101,10 +106,14 @@ func (p *Program) installLeaf(cmd *cobra.Command, d Declaration) {
 		if args != nil {
 			if err := args(cmd, words); err != nil {
 				var refusal *CommandError
-				if !errors.As(err, &refusal) || refusal.Exit != BadUsage {
+				switch {
+				case !errors.As(err, &refusal):
+					problems = append(problems, err.Error())
+				case refusal.Exit != BadUsage:
 					return err
+				default:
+					problems = append(problems, refusal.Problem.Problems...)
 				}
-				problems = append(problems, refusal.Problem.Problems...)
 			}
 		}
 		if len(problems) > 0 {
@@ -118,6 +127,17 @@ func (p *Program) installLeaf(cmd *cobra.Command, d Declaration) {
 			return run(cmd, args)
 		}
 	}
+}
+
+// CheckOperands applies the operand rule by which a leaf refuses its words: a leaf that declares no
+// argument takes none, one argument takes at most one word, and an argument with a selector flag
+// takes exactly one of the word and the flag. The compatibility check of a migration table applies
+// the same rule to each new form.
+func CheckOperands(cmd *cobra.Command, words []string, args []Argument) error {
+	if err := operandError(cmd, words, args); err != nil {
+		return err
+	}
+	return nil
 }
 
 func operandError(cmd *cobra.Command, words []string, args []Argument) *CommandError {
@@ -387,28 +407,42 @@ func builtin(cmd *cobra.Command) bool {
 
 // Run executes the tree and writes a single refusal to stderr on failure. NAME --version --json
 // prints the version object as one JSON line; --version with any other word, and --json at the root
-// without --version, are usage errors that name the right form.
+// without --version, are usage errors that name the right form. A completion request writes no
+// file: Run removes BASH_COMP_DEBUG_FILE from the process environment first, so Cobra's debug and
+// error lines go to no file.
 func (p *Program) Run(ctx context.Context, args []string) int {
 	p.Prepare()
 	if exit, handled := p.versionCall(args); handled {
 		return exit
 	}
 	if len(args) > 0 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd) {
-		defer hide(p.leftOut(p.Root))()
+		_ = os.Unsetenv("BASH_COMP_DEBUG_FILE")
+		defer hide(p.completionLeftOut(args[1:]))()
 	}
-	if p.Before != nil {
-		cmd, err := p.Before(args)
-		if err != nil {
-			return p.refuse(cmd, args, err)
+	var retired *cobra.Command
+	if p.Retired != nil && len(args) > 0 {
+		first := args[0]
+		if first == "help" && len(args) > 1 {
+			first = args[1]
+		}
+		if retired = p.Retired(first); retired != nil {
+			retired.Hidden = true
+			p.Root.AddCommand(retired)
 		}
 	}
 	p.Root.SetArgs(append([]string{}, args...))
 	cmd, err := p.Root.ExecuteContextC(ctx)
+	if err == nil {
+		err = p.helpFailure
+	}
 	if err != nil {
 		if slices.ContainsFunc([]string{"required flag(s)", "if any flags in the group", "none of the flags in the group"}, func(prefix string) bool {
 			return strings.HasPrefix(err.Error(), prefix)
 		}) {
 			err = Usage(err.Error())
+		}
+		if cmd == retired {
+			cmd = p.Root
 		}
 		return p.refuse(cmd, args, err)
 	}
@@ -417,6 +451,7 @@ func (p *Program) Run(ctx context.Context, args []string) int {
 }
 
 func (p *Program) versionCall(args []string) (int, bool) {
+	plantRead("version-scan")
 	if len(args) == 0 || !strings.HasPrefix(args[0], "-") {
 		return 0, false
 	}
@@ -485,6 +520,9 @@ func (p *Program) refuse(cmd *cobra.Command, args []string, err error) int {
 			flags = append(flags, "--"+flag.Name)
 		}
 		example := cmd.CommandPath() + " --help"
+		if cmd.DisableFlagParsing {
+			example = p.Root.Name() + " help " + strings.TrimPrefix(cmd.CommandPath(), p.Root.Name()+" ")
+		}
 		if examples := p.decls[cmd].Examples; len(examples) != 0 {
 			example = examples[0].Command
 		}
@@ -498,6 +536,7 @@ func (p *Program) refuse(cmd *cobra.Command, args []string, err error) int {
 }
 
 func jsonRequested(cmd *cobra.Command, args []string) bool {
+	plantRead("json-scan")
 	var json bool
 	for i := 0; i < len(args); i++ {
 		arg := args[i]

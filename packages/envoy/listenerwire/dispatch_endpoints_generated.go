@@ -3,7 +3,10 @@
 
 package listenerwire
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 // Why an endpoint for Dispatch answers unavailable: its bound of requests in flight is full, a store
 // or the message bus failed it, the copy it reads is refilling, or the answer is past the message
@@ -72,7 +75,7 @@ const (
 )
 
 // dispatchRequestIDPattern is a request's id. Generated from DISPATCH_ENDPOINT_REQUEST_ID_PATTERN.
-var dispatchRequestIDPattern = regexp.MustCompile(`^[!-~]{1,128}$`)
+var dispatchRequestIDPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[!-~]{1,128}$`) })
 
 // DirectSendReceiver is generated from DirectSendReceiverSchema.
 type DirectSendReceiver struct {
@@ -238,316 +241,366 @@ type UnregisteredSession struct {
 
 // DecodeDispatchBadRequest reads a body that DispatchBadRequestSchema declares, and refuses any other.
 func DecodeDispatchBadRequest(raw []byte) (DispatchBadRequest, error) {
-	return decodeBody[DispatchBadRequest]("dispatch bad request", dispatchBadRequestShape, raw)
+	return decodeBody[DispatchBadRequest]("dispatch bad request", dispatchBadRequestShape(), raw)
 }
 
 // DecodeInterestsListAnswer reads a body that InterestsListAnswerSchema declares, and refuses any other.
 func DecodeInterestsListAnswer(raw []byte) (InterestsListAnswer, error) {
-	return decodeBody[InterestsListAnswer]("interests list answer", interestsListAnswerShape, raw)
+	return decodeBody[InterestsListAnswer]("interests list answer", interestsListAnswerShape(), raw)
 }
 
 // DecodeInterestsListRequest reads a body that InterestsListRequestSchema declares, and refuses any other.
 func DecodeInterestsListRequest(raw []byte) (InterestsListRequest, error) {
-	return decodeBody[InterestsListRequest]("interests list request", interestsListRequestShape, raw)
+	return decodeBody[InterestsListRequest]("interests list request", interestsListRequestShape(), raw)
 }
 
 // DecodeInterestsUnfollowAnswer reads a body that InterestsUnfollowAnswerSchema declares, and refuses any other.
 func DecodeInterestsUnfollowAnswer(raw []byte) (InterestsUnfollowAnswer, error) {
-	return decodeBody[InterestsUnfollowAnswer]("interests unfollow answer", interestsUnfollowAnswerShape, raw)
+	return decodeBody[InterestsUnfollowAnswer]("interests unfollow answer", interestsUnfollowAnswerShape(), raw)
 }
 
 // DecodeInterestsUnfollowRequest reads a body that InterestsUnfollowRequestSchema declares, and refuses any other.
 func DecodeInterestsUnfollowRequest(raw []byte) (InterestsUnfollowRequest, error) {
-	return decodeBody[InterestsUnfollowRequest]("interests unfollow request", interestsUnfollowRequestShape, raw)
+	return decodeBody[InterestsUnfollowRequest]("interests unfollow request", interestsUnfollowRequestShape(), raw)
 }
 
 // DecodeSendsResolveAnswer reads a body that SendsResolveAnswerSchema declares, and refuses any other.
 func DecodeSendsResolveAnswer(raw []byte) (SendsResolveAnswer, error) {
-	return decodeBody[SendsResolveAnswer]("sends resolve answer", sendsResolveAnswerShape, raw)
+	return decodeBody[SendsResolveAnswer]("sends resolve answer", sendsResolveAnswerShape(), raw)
 }
 
 // DecodeSendsResolveMoveRequest reads a body that SendsResolveMoveRequestSchema declares, and refuses any other.
 func DecodeSendsResolveMoveRequest(raw []byte) (SendsResolveMoveRequest, error) {
-	return decodeBody[SendsResolveMoveRequest]("sends resolve move request", sendsResolveMoveRequestShape, raw)
+	return decodeBody[SendsResolveMoveRequest]("sends resolve move request", sendsResolveMoveRequestShape(), raw)
 }
 
 // DecodeSendsResolveReadRequest reads a body that SendsResolveReadRequestSchema declares, and refuses any other.
 func DecodeSendsResolveReadRequest(raw []byte) (SendsResolveReadRequest, error) {
-	return decodeBody[SendsResolveReadRequest]("sends resolve read request", sendsResolveReadRequestShape, raw)
+	return decodeBody[SendsResolveReadRequest]("sends resolve read request", sendsResolveReadRequestShape(), raw)
 }
 
 // DecodeSendsResolveRequest reads a body that SendsResolveRequestSchema declares, and refuses any other.
 func DecodeSendsResolveRequest(raw []byte) (SendsResolveRequest, error) {
-	return decodeBody[SendsResolveRequest]("sends resolve request", sendsResolveRequestShape, raw)
+	return decodeBody[SendsResolveRequest]("sends resolve request", sendsResolveRequestShape(), raw)
 }
 
 // DecodeSessionsRolesAnswer reads a body that SessionsRolesAnswerSchema declares, and refuses any other.
 func DecodeSessionsRolesAnswer(raw []byte) (SessionsRolesAnswer, error) {
-	return decodeBody[SessionsRolesAnswer]("sessions roles answer", sessionsRolesAnswerShape, raw)
+	return decodeBody[SessionsRolesAnswer]("sessions roles answer", sessionsRolesAnswerShape(), raw)
 }
 
 // DecodeSessionsRolesRequest reads a body that SessionsRolesRequestSchema declares, and refuses any other.
 func DecodeSessionsRolesRequest(raw []byte) (SessionsRolesRequest, error) {
-	return decodeBody[SessionsRolesRequest]("sessions roles request", sessionsRolesRequestShape, raw)
+	return decodeBody[SessionsRolesRequest]("sessions roles request", sessionsRolesRequestShape(), raw)
 }
 
 // DecodeSessionsSuccessorsAnswer reads a body that SessionsSuccessorsAnswerSchema declares, and refuses any other.
 func DecodeSessionsSuccessorsAnswer(raw []byte) (SessionsSuccessorsAnswer, error) {
-	return decodeBody[SessionsSuccessorsAnswer]("sessions successors answer", sessionsSuccessorsAnswerShape, raw)
+	return decodeBody[SessionsSuccessorsAnswer]("sessions successors answer", sessionsSuccessorsAnswerShape(), raw)
 }
 
 // DecodeSessionsSuccessorsRequest reads a body that SessionsSuccessorsRequestSchema declares, and refuses any other.
 func DecodeSessionsSuccessorsRequest(raw []byte) (SessionsSuccessorsRequest, error) {
-	return decodeBody[SessionsSuccessorsRequest]("sessions successors request", sessionsSuccessorsRequestShape, raw)
+	return decodeBody[SessionsSuccessorsRequest]("sessions successors request", sessionsSuccessorsRequestShape(), raw)
 }
 
-var directSendReceiverShape = bodyShape{kind: bodyObject, required: []string{"epoch", "stream_id"}, fields: map[string]bodyShape{
-	"epoch":     {kind: bodyString, least: 1},
-	"stream_id": {kind: bodyString, least: 1},
-}}
+var directSendReceiverShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, required: []string{"epoch", "stream_id"}, fields: map[string]bodyShape{
+		"epoch":     {kind: bodyString, least: 1},
+		"stream_id": {kind: bodyString, least: 1},
+	}}
+})
 
-var directSendShape = bodyShape{kind: bodyObject, closed: true, required: []string{"message_id", "attempt"}, fields: map[string]bodyShape{
-	"message_id": {kind: bodyString, least: 1},
-	"attempt":    {kind: bodyInteger, least: 1},
-}}
-
-var dispatchBadRequestShape = bodyShape{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
-	"request_id": {kind: bodyString},
-	"outcome":    {kind: bodyWord, words: []string{"\"bad_request\""}},
-	"error":      {kind: bodyString, least: 1},
-}}
-
-var dispatchUnavailableShape = bodyShape{kind: bodyObject, required: []string{"request_id", "outcome", "reason", "error", "retry_after_ms"}, fields: map[string]bodyShape{
-	"request_id":     {kind: bodyString, pattern: dispatchRequestIDPattern},
-	"outcome":        {kind: bodyWord, words: []string{"\"unavailable\""}},
-	"reason":         {kind: bodyString, least: 1},
-	"error":          {kind: bodyString, least: 1},
-	"retry_after_ms": {kind: bodyInteger, least: 1},
-}}
-
-var interestRowShape = bodyShape{kind: bodyObject, required: []string{"session_id", "machine_id", "dir", "topics", "updated_at"}, fields: map[string]bodyShape{
-	"session_id": {kind: bodyString, least: 1},
-	"machine_id": {kind: bodyString},
-	"dir":        {kind: bodyString},
-	"topics":     {kind: bodyArray, items: &bodyShape{kind: bodyString}},
-	"updated_at": {kind: bodyInteger},
-	"stopped":    {kind: bodyBoolean},
-	"last_seen":  {kind: bodyInteger},
-}}
-
-var interestsListAnswerShape = bodyShape{kind: bodyUnion, tag: "outcome", arms: []bodyShape{
-	{kind: bodyObject, required: []string{"request_id", "outcome", "interests"}, fields: map[string]bodyShape{
-		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":    {kind: bodyWord, words: []string{"\"interests\""}},
-		"interests":  {kind: bodyArray, items: &interestRowShape},
-	}},
-	dispatchBadRequestShape,
-	dispatchUnavailableShape,
-}}
-
-var interestsListRequestShape = bodyShape{kind: bodyObject, closed: true, required: []string{"request_id", "subject"}, fields: map[string]bodyShape{
-	"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-	"subject":    {kind: bodyString, least: 1},
-}}
-
-var interestsUnfollowAnswerShape = bodyShape{kind: bodyUnion, tag: "outcome", arms: []bodyShape{
-	{kind: bodyObject, required: []string{"request_id", "outcome", "removed"}, fields: map[string]bodyShape{
-		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":    {kind: bodyWord, words: []string{"\"removed\""}},
-		"removed":    {kind: bodyArray, items: &bodyShape{kind: bodyString}},
-	}},
-	dispatchBadRequestShape,
-	dispatchUnavailableShape,
-}}
-
-var interestsUnfollowRequestShape = bodyShape{kind: bodyObject, closed: true, required: []string{"request_id", "session_id", "topics", "asker"}, fields: map[string]bodyShape{
-	"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-	"session_id": {kind: bodyString, least: 1},
-	"topics":     {kind: bodyArray, least: 1, most: 16, items: &bodyShape{kind: bodyString, least: 1}},
-	"asker":      unfollowAskerShape,
-}}
-
-var liveMoveRegistrationShape = bodyShape{kind: bodyObject, required: []string{"session_id"}, fields: map[string]bodyShape{
-	"session_id":             {kind: bodyString, least: 1},
-	"key_thumbprint":         {kind: bodyString},
-	"proof_hash":             {kind: bodyString},
-	"registration_principal": {kind: bodyString},
-}}
-
-var resolvedSessionShape = bodyShape{kind: bodyObject, required: []string{"session_id", "state", "title", "capabilities", "last_seen", "handoff", "from_record"}, fields: map[string]bodyShape{
-	"session_id":   {kind: bodyString, least: 1},
-	"state":        {kind: bodyWord, words: []string{"\"live\"", "\"unresponsive\"", "\"stopped\"", "\"gone\"", "\"unknown\""}},
-	"title":        {kind: bodyString},
-	"capabilities": {kind: bodyArray, items: &bodyShape{kind: bodyString}},
-	"last_seen":    {kind: bodyInteger},
-	"handoff":      {kind: bodyBoolean},
-	"from_record":  {kind: bodyBoolean},
-}}
-
-var sendsResolveAnswerShape = bodyShape{kind: bodyUnion, tag: "outcome", arms: []bodyShape{
-	{kind: bodyObject, required: []string{"request_id", "outcome"}, fields: map[string]bodyShape{
-		"request_id":  {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":     {kind: bodyWord, words: []string{"\"connected\""}},
-		"direct_send": directSendReceiverShape,
-	}},
-	{kind: bodyObject, required: []string{"request_id", "outcome"}, fields: map[string]bodyShape{
-		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":    {kind: bodyWord, words: []string{"\"no_receiver\""}},
-	}},
-	{kind: bodyObject, required: []string{"request_id", "outcome"}, fields: map[string]bodyShape{
-		"request_id":  {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":     {kind: bodyWord, words: []string{"\"stopped\""}},
-		"direct_send": directSendReceiverShape,
-	}},
-	{kind: bodyObject, required: []string{"request_id", "outcome"}, fields: map[string]bodyShape{
-		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":    {kind: bodyWord, words: []string{"\"handed_off\""}},
-	}},
-	{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
-		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":    {kind: bodyWord, words: []string{"\"unknown\""}},
-		"error":      {kind: bodyString, least: 1},
-	}},
-	{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
-		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":    {kind: bodyWord, words: []string{"\"refused\""}},
-		"error":      {kind: bodyString, least: 1},
-	}},
-	{kind: bodyObject, required: []string{"request_id", "outcome"}, fields: map[string]bodyShape{
-		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":    {kind: bodyWord, words: []string{"\"outside_projects\""}},
-	}},
-	{kind: bodyObject, required: []string{"request_id", "outcome", "session"}, fields: map[string]bodyShape{
-		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":    {kind: bodyWord, words: []string{"\"session\""}},
-		"session":    resolvedSessionShape,
-	}},
-	{kind: bodyObject, required: []string{"request_id", "outcome", "registration"}, fields: map[string]bodyShape{
-		"request_id":   {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":      {kind: bodyWord, words: []string{"\"registration\""}},
-		"registration": liveMoveRegistrationShape,
-	}},
-	{kind: bodyObject, required: []string{"request_id", "outcome", "owner"}, fields: map[string]bodyShape{
-		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":    {kind: bodyWord, words: []string{"\"owner\""}},
-		"owner":      stoppedMoveOwnerShape,
-	}},
-	{kind: bodyObject, required: []string{"request_id", "outcome", "stopped_registration"}, fields: map[string]bodyShape{
-		"request_id":           {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":              {kind: bodyWord, words: []string{"\"stopped_registration\""}},
-		"stopped_registration": stoppedMoveRegistrationShape,
-	}},
-	{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
-		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":    {kind: bodyWord, words: []string{"\"not_found\""}},
-		"error":      {kind: bodyString, least: 1},
-	}},
-	{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
-		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":    {kind: bodyWord, words: []string{"\"still_registered\""}},
-		"error":      {kind: bodyString, least: 1},
-	}},
-	dispatchBadRequestShape,
-	dispatchUnavailableShape,
-}}
-
-var sendsResolveMoveRequestShape = bodyShape{kind: bodyObject, closed: true, required: []string{"request_id", "read_only", "session_id"}, fields: map[string]bodyShape{
-	"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-	"read_only":  {kind: bodyWord, words: []string{"\"live_move\"", "\"stopped_move\"", "\"stopped_move_registration\""}},
-	"session_id": {kind: bodyString, least: 1},
-}}
-
-var sendsResolveReadRequestShape = bodyShape{kind: bodyObject, closed: true, required: []string{"request_id", "read_only", "session_id", "project"}, fields: map[string]bodyShape{
-	"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-	"read_only":  {kind: bodyWord, words: []string{"\"send\""}},
-	"session_id": {kind: bodyString, least: 1},
-	"project":    {null: true, kind: bodyString, least: 1},
-}}
-
-var sendsResolveRequestShape = bodyShape{kind: bodyObject, closed: true, required: []string{"request_id", "read_only", "session_id", "subject", "envelope", "project", "handoff", "connected_only", "direct_send"}, fields: map[string]bodyShape{
-	"request_id":     {kind: bodyString, pattern: dispatchRequestIDPattern},
-	"read_only":      {kind: bodyWord, words: []string{"false"}},
-	"session_id":     {kind: bodyString, least: 1},
-	"subject":        {kind: bodyString, least: 1},
-	"envelope":       {kind: bodyEnvelope},
-	"project":        {null: true, kind: bodyString, least: 1},
-	"handoff":        {kind: bodyBoolean},
-	"connected_only": {kind: bodyBoolean},
-	"direct_send": {null: true, kind: bodyObject, closed: true, required: []string{"message_id", "attempt"}, fields: map[string]bodyShape{
+var directSendShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, closed: true, required: []string{"message_id", "attempt"}, fields: map[string]bodyShape{
 		"message_id": {kind: bodyString, least: 1},
 		"attempt":    {kind: bodyInteger, least: 1},
-	}},
-}}
+	}}
+})
 
-var sessionRolesShape = bodyShape{kind: bodyObject, required: []string{"session_id", "roles"}, fields: map[string]bodyShape{
-	"session_id": {kind: bodyString, least: 1},
-	"roles":      {kind: bodyArray, items: &bodyShape{kind: bodyString, least: 1}},
-}}
+var dispatchBadRequestShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
+		"request_id": {kind: bodyString},
+		"outcome":    {kind: bodyWord, words: []string{"\"bad_request\""}},
+		"error":      {kind: bodyString, least: 1},
+	}}
+})
 
-var sessionSuccessorsShape = bodyShape{kind: bodyObject, required: []string{"session_id", "principal", "successors"}, fields: map[string]bodyShape{
-	"session_id":   {kind: bodyString, least: 1},
-	"principal":    {kind: bodyString},
-	"successors":   {kind: bodyArray, items: &bodyShape{kind: bodyString}},
-	"read_pending": {kind: bodyBoolean},
-}}
+var dispatchUnavailableShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, required: []string{"request_id", "outcome", "reason", "error", "retry_after_ms"}, fields: map[string]bodyShape{
+		"request_id":     {kind: bodyString, pattern: dispatchRequestIDPattern()},
+		"outcome":        {kind: bodyWord, words: []string{"\"unavailable\""}},
+		"reason":         {kind: bodyString, least: 1},
+		"error":          {kind: bodyString, least: 1},
+		"retry_after_ms": {kind: bodyInteger, least: 1},
+	}}
+})
 
-var sessionsRolesAnswerShape = bodyShape{kind: bodyUnion, tag: "outcome", arms: []bodyShape{
-	{kind: bodyObject, required: []string{"request_id", "outcome", "registered", "unregistered"}, fields: map[string]bodyShape{
-		"request_id":   {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":      {kind: bodyWord, words: []string{"\"roles\""}},
-		"registered":   {kind: bodyArray, items: &sessionRolesShape},
-		"unregistered": {kind: bodyArray, items: &unregisteredSessionShape},
-	}},
-	dispatchBadRequestShape,
-	dispatchUnavailableShape,
-}}
-
-var sessionsRolesRequestShape = bodyShape{kind: bodyObject, closed: true, required: []string{"request_id"}, fields: map[string]bodyShape{
-	"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-}}
-
-var sessionsSuccessorsAnswerShape = bodyShape{kind: bodyUnion, tag: "outcome", arms: []bodyShape{
-	{kind: bodyObject, required: []string{"request_id", "outcome", "successors"}, fields: map[string]bodyShape{
-		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-		"outcome":    {kind: bodyWord, words: []string{"\"successors\""}},
-		"successors": sessionSuccessorsShape,
-	}},
-	dispatchBadRequestShape,
-	dispatchUnavailableShape,
-}}
-
-var sessionsSuccessorsRequestShape = bodyShape{kind: bodyObject, closed: true, required: []string{"request_id", "session_id"}, fields: map[string]bodyShape{
-	"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern},
-	"session_id": {kind: bodyString, least: 1},
-}}
-
-var stoppedMoveOwnerShape = bodyShape{kind: bodyObject, required: []string{"session_id"}, fields: map[string]bodyShape{
-	"session_id":  {kind: bodyString, least: 1},
-	"person":      {kind: bodyString},
-	"non_person":  {kind: bodyBoolean},
-	"unsupported": {kind: bodyBoolean},
-}}
-
-var stoppedMoveRegistrationShape = bodyShape{kind: bodyObject, required: []string{"session_id", "principal", "key_thumbprint"}, fields: map[string]bodyShape{
-	"session_id":     {kind: bodyString, least: 1},
-	"principal":      {kind: bodyString},
-	"key_thumbprint": {kind: bodyString},
-}}
-
-var unfollowAskerShape = bodyShape{kind: bodyUnion, tag: "kind", arms: []bodyShape{
-	{kind: bodyObject, closed: true, required: []string{"kind"}, fields: map[string]bodyShape{
-		"kind": {kind: bodyWord, words: []string{"\"person\""}},
-	}},
-	{kind: bodyObject, closed: true, required: []string{"kind", "session_id"}, fields: map[string]bodyShape{
-		"kind":       {kind: bodyWord, words: []string{"\"session\""}},
+var interestRowShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, required: []string{"session_id", "machine_id", "dir", "topics", "updated_at"}, fields: map[string]bodyShape{
 		"session_id": {kind: bodyString, least: 1},
-	}},
-}}
+		"machine_id": {kind: bodyString},
+		"dir":        {kind: bodyString},
+		"topics":     {kind: bodyArray, items: &bodyShape{kind: bodyString}},
+		"updated_at": {kind: bodyInteger},
+		"stopped":    {kind: bodyBoolean},
+		"last_seen":  {kind: bodyInteger},
+	}}
+})
 
-var unregisteredSessionShape = bodyShape{kind: bodyObject, required: []string{"session_id", "title", "capabilities", "last_seen", "roles"}, fields: map[string]bodyShape{
-	"session_id":   {kind: bodyString, least: 1},
-	"title":        {kind: bodyString},
-	"capabilities": {kind: bodyArray, items: &bodyShape{kind: bodyString}},
-	"last_seen":    {kind: bodyInteger},
-	"roles":        {kind: bodyArray, items: &bodyShape{kind: bodyString, least: 1}},
-}}
+var interestsListAnswerShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyUnion, tag: "outcome", arms: []bodyShape{
+		{kind: bodyObject, required: []string{"request_id", "outcome", "interests"}, fields: map[string]bodyShape{
+			"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":    {kind: bodyWord, words: []string{"\"interests\""}},
+			"interests":  {kind: bodyArray, items: new(interestRowShape())},
+		}},
+		dispatchBadRequestShape(),
+		dispatchUnavailableShape(),
+	}}
+})
+
+var interestsListRequestShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, closed: true, required: []string{"request_id", "subject"}, fields: map[string]bodyShape{
+		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+		"subject":    {kind: bodyString, least: 1},
+	}}
+})
+
+var interestsUnfollowAnswerShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyUnion, tag: "outcome", arms: []bodyShape{
+		{kind: bodyObject, required: []string{"request_id", "outcome", "removed"}, fields: map[string]bodyShape{
+			"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":    {kind: bodyWord, words: []string{"\"removed\""}},
+			"removed":    {kind: bodyArray, items: &bodyShape{kind: bodyString}},
+		}},
+		dispatchBadRequestShape(),
+		dispatchUnavailableShape(),
+	}}
+})
+
+var interestsUnfollowRequestShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, closed: true, required: []string{"request_id", "session_id", "topics", "asker"}, fields: map[string]bodyShape{
+		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+		"session_id": {kind: bodyString, least: 1},
+		"topics":     {kind: bodyArray, least: 1, most: 16, items: &bodyShape{kind: bodyString, least: 1}},
+		"asker":      unfollowAskerShape(),
+	}}
+})
+
+var liveMoveRegistrationShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, required: []string{"session_id"}, fields: map[string]bodyShape{
+		"session_id":             {kind: bodyString, least: 1},
+		"key_thumbprint":         {kind: bodyString},
+		"proof_hash":             {kind: bodyString},
+		"registration_principal": {kind: bodyString},
+	}}
+})
+
+var resolvedSessionShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, required: []string{"session_id", "state", "title", "capabilities", "last_seen", "handoff", "from_record"}, fields: map[string]bodyShape{
+		"session_id":   {kind: bodyString, least: 1},
+		"state":        {kind: bodyWord, words: []string{"\"live\"", "\"unresponsive\"", "\"stopped\"", "\"gone\"", "\"unknown\""}},
+		"title":        {kind: bodyString},
+		"capabilities": {kind: bodyArray, items: &bodyShape{kind: bodyString}},
+		"last_seen":    {kind: bodyInteger},
+		"handoff":      {kind: bodyBoolean},
+		"from_record":  {kind: bodyBoolean},
+	}}
+})
+
+var sendsResolveAnswerShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyUnion, tag: "outcome", arms: []bodyShape{
+		{kind: bodyObject, required: []string{"request_id", "outcome"}, fields: map[string]bodyShape{
+			"request_id":  {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":     {kind: bodyWord, words: []string{"\"connected\""}},
+			"direct_send": directSendReceiverShape(),
+		}},
+		{kind: bodyObject, required: []string{"request_id", "outcome"}, fields: map[string]bodyShape{
+			"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":    {kind: bodyWord, words: []string{"\"no_receiver\""}},
+		}},
+		{kind: bodyObject, required: []string{"request_id", "outcome"}, fields: map[string]bodyShape{
+			"request_id":  {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":     {kind: bodyWord, words: []string{"\"stopped\""}},
+			"direct_send": directSendReceiverShape(),
+		}},
+		{kind: bodyObject, required: []string{"request_id", "outcome"}, fields: map[string]bodyShape{
+			"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":    {kind: bodyWord, words: []string{"\"handed_off\""}},
+		}},
+		{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
+			"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":    {kind: bodyWord, words: []string{"\"unknown\""}},
+			"error":      {kind: bodyString, least: 1},
+		}},
+		{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
+			"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":    {kind: bodyWord, words: []string{"\"refused\""}},
+			"error":      {kind: bodyString, least: 1},
+		}},
+		{kind: bodyObject, required: []string{"request_id", "outcome"}, fields: map[string]bodyShape{
+			"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":    {kind: bodyWord, words: []string{"\"outside_projects\""}},
+		}},
+		{kind: bodyObject, required: []string{"request_id", "outcome", "session"}, fields: map[string]bodyShape{
+			"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":    {kind: bodyWord, words: []string{"\"session\""}},
+			"session":    resolvedSessionShape(),
+		}},
+		{kind: bodyObject, required: []string{"request_id", "outcome", "registration"}, fields: map[string]bodyShape{
+			"request_id":   {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":      {kind: bodyWord, words: []string{"\"registration\""}},
+			"registration": liveMoveRegistrationShape(),
+		}},
+		{kind: bodyObject, required: []string{"request_id", "outcome", "owner"}, fields: map[string]bodyShape{
+			"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":    {kind: bodyWord, words: []string{"\"owner\""}},
+			"owner":      stoppedMoveOwnerShape(),
+		}},
+		{kind: bodyObject, required: []string{"request_id", "outcome", "stopped_registration"}, fields: map[string]bodyShape{
+			"request_id":           {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":              {kind: bodyWord, words: []string{"\"stopped_registration\""}},
+			"stopped_registration": stoppedMoveRegistrationShape(),
+		}},
+		{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
+			"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":    {kind: bodyWord, words: []string{"\"not_found\""}},
+			"error":      {kind: bodyString, least: 1},
+		}},
+		{kind: bodyObject, required: []string{"request_id", "outcome", "error"}, fields: map[string]bodyShape{
+			"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":    {kind: bodyWord, words: []string{"\"still_registered\""}},
+			"error":      {kind: bodyString, least: 1},
+		}},
+		dispatchBadRequestShape(),
+		dispatchUnavailableShape(),
+	}}
+})
+
+var sendsResolveMoveRequestShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, closed: true, required: []string{"request_id", "read_only", "session_id"}, fields: map[string]bodyShape{
+		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+		"read_only":  {kind: bodyWord, words: []string{"\"live_move\"", "\"stopped_move\"", "\"stopped_move_registration\""}},
+		"session_id": {kind: bodyString, least: 1},
+	}}
+})
+
+var sendsResolveReadRequestShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, closed: true, required: []string{"request_id", "read_only", "session_id", "project"}, fields: map[string]bodyShape{
+		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+		"read_only":  {kind: bodyWord, words: []string{"\"send\""}},
+		"session_id": {kind: bodyString, least: 1},
+		"project":    {null: true, kind: bodyString, least: 1},
+	}}
+})
+
+var sendsResolveRequestShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, closed: true, required: []string{"request_id", "read_only", "session_id", "subject", "envelope", "project", "handoff", "connected_only", "direct_send"}, fields: map[string]bodyShape{
+		"request_id":     {kind: bodyString, pattern: dispatchRequestIDPattern()},
+		"read_only":      {kind: bodyWord, words: []string{"false"}},
+		"session_id":     {kind: bodyString, least: 1},
+		"subject":        {kind: bodyString, least: 1},
+		"envelope":       {kind: bodyEnvelope},
+		"project":        {null: true, kind: bodyString, least: 1},
+		"handoff":        {kind: bodyBoolean},
+		"connected_only": {kind: bodyBoolean},
+		"direct_send": {null: true, kind: bodyObject, closed: true, required: []string{"message_id", "attempt"}, fields: map[string]bodyShape{
+			"message_id": {kind: bodyString, least: 1},
+			"attempt":    {kind: bodyInteger, least: 1},
+		}},
+	}}
+})
+
+var sessionRolesShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, required: []string{"session_id", "roles"}, fields: map[string]bodyShape{
+		"session_id": {kind: bodyString, least: 1},
+		"roles":      {kind: bodyArray, items: &bodyShape{kind: bodyString, least: 1}},
+	}}
+})
+
+var sessionSuccessorsShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, required: []string{"session_id", "principal", "successors"}, fields: map[string]bodyShape{
+		"session_id":   {kind: bodyString, least: 1},
+		"principal":    {kind: bodyString},
+		"successors":   {kind: bodyArray, items: &bodyShape{kind: bodyString}},
+		"read_pending": {kind: bodyBoolean},
+	}}
+})
+
+var sessionsRolesAnswerShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyUnion, tag: "outcome", arms: []bodyShape{
+		{kind: bodyObject, required: []string{"request_id", "outcome", "registered", "unregistered"}, fields: map[string]bodyShape{
+			"request_id":   {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":      {kind: bodyWord, words: []string{"\"roles\""}},
+			"registered":   {kind: bodyArray, items: new(sessionRolesShape())},
+			"unregistered": {kind: bodyArray, items: new(unregisteredSessionShape())},
+		}},
+		dispatchBadRequestShape(),
+		dispatchUnavailableShape(),
+	}}
+})
+
+var sessionsRolesRequestShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, closed: true, required: []string{"request_id"}, fields: map[string]bodyShape{
+		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+	}}
+})
+
+var sessionsSuccessorsAnswerShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyUnion, tag: "outcome", arms: []bodyShape{
+		{kind: bodyObject, required: []string{"request_id", "outcome", "successors"}, fields: map[string]bodyShape{
+			"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+			"outcome":    {kind: bodyWord, words: []string{"\"successors\""}},
+			"successors": sessionSuccessorsShape(),
+		}},
+		dispatchBadRequestShape(),
+		dispatchUnavailableShape(),
+	}}
+})
+
+var sessionsSuccessorsRequestShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, closed: true, required: []string{"request_id", "session_id"}, fields: map[string]bodyShape{
+		"request_id": {kind: bodyString, pattern: dispatchRequestIDPattern()},
+		"session_id": {kind: bodyString, least: 1},
+	}}
+})
+
+var stoppedMoveOwnerShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, required: []string{"session_id"}, fields: map[string]bodyShape{
+		"session_id":  {kind: bodyString, least: 1},
+		"person":      {kind: bodyString},
+		"non_person":  {kind: bodyBoolean},
+		"unsupported": {kind: bodyBoolean},
+	}}
+})
+
+var stoppedMoveRegistrationShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, required: []string{"session_id", "principal", "key_thumbprint"}, fields: map[string]bodyShape{
+		"session_id":     {kind: bodyString, least: 1},
+		"principal":      {kind: bodyString},
+		"key_thumbprint": {kind: bodyString},
+	}}
+})
+
+var unfollowAskerShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyUnion, tag: "kind", arms: []bodyShape{
+		{kind: bodyObject, closed: true, required: []string{"kind"}, fields: map[string]bodyShape{
+			"kind": {kind: bodyWord, words: []string{"\"person\""}},
+		}},
+		{kind: bodyObject, closed: true, required: []string{"kind", "session_id"}, fields: map[string]bodyShape{
+			"kind":       {kind: bodyWord, words: []string{"\"session\""}},
+			"session_id": {kind: bodyString, least: 1},
+		}},
+	}}
+})
+
+var unregisteredSessionShape = sync.OnceValue(func() bodyShape {
+	return bodyShape{kind: bodyObject, required: []string{"session_id", "title", "capabilities", "last_seen", "roles"}, fields: map[string]bodyShape{
+		"session_id":   {kind: bodyString, least: 1},
+		"title":        {kind: bodyString},
+		"capabilities": {kind: bodyArray, items: &bodyShape{kind: bodyString}},
+		"last_seen":    {kind: bodyInteger},
+		"roles":        {kind: bodyArray, items: &bodyShape{kind: bodyString, least: 1}},
+	}}
+})

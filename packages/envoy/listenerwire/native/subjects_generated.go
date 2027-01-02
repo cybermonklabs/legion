@@ -3,7 +3,10 @@
 
 package native
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 // The prefixes and literal subjects of the native families, the prefixes of the four forms that
 // carry a copy for one session, the catch-up, role service and reply prefixes, the token of
@@ -79,7 +82,7 @@ const SessionListMaxBytes = 81920
 // its derivation.
 const SessionIDShape = `[-/_=A-Za-z0-9]+`
 
-var sessionIDPattern = regexp.MustCompile(`^` + SessionIDShape + `$`)
+var sessionIDPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^` + SessionIDShape + `$`) })
 
 // CatchupVerbMaxBytes is the most bytes a catch-up verb holds, so that no session service subject
 // is longer than the presence key subject that sets NativeSessionIDMaxBytes, and catchupVerbPattern
@@ -87,7 +90,7 @@ var sessionIDPattern = regexp.MustCompile(`^` + SessionIDShape + `$`)
 // ENVOY_CATCHUP_VERB_MAX_BYTES and ENVOY_CATCHUP_VERB_PATTERN.
 const CatchupVerbMaxBytes = 15
 
-var catchupVerbPattern = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,14}$`)
+var catchupVerbPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-z][a-z0-9_-]{0,14}$`) })
 
 // The role service's verbs of a session that holds a role or claims one, each a token of its request
 // subject, envoy.roles.v1.<verb>.session.<sid>.<ctx>. Generated from ENVOY_ROLE_CALL_VERBS.
@@ -228,7 +231,7 @@ const ContextDomain = "envoy-context-v1"
 // Generated from ENVOY_CONTEXT_OWNER_MAX_BYTES and ENVOY_CONTEXT_OWNER_PATTERN.
 const ContextOwnerMaxBytes = 64
 
-var contextOwnerPattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
+var contextOwnerPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-z0-9-]{1,64}$`) })
 
 // The words of other contracts the builders and FollowRefusal read: the prefixes of the session
 // names (AGENT_TOPIC_PREFIX), the role lanes (ROLE_TOPIC_PREFIX), the GitHub topics
@@ -244,7 +247,7 @@ const (
 	subjectSegmentReplaced = ".*>\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\b\t\n\u000b\f\r\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f \u007f\u0080\u0081\u0082\u0083\u0084\u0085\u0086\u0087\u0088\u0089\u008a\u008b\u008c\u008d\u008e\u008f\u0090\u0091\u0092\u0093\u0094\u0095\u0096\u0097\u0098\u0099\u009a\u009b\u009c\u009d\u009e\u009f\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000"
 )
 
-var projectKeyPattern = regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`)
+var projectKeyPattern = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[A-Z][A-Z0-9]{1,9}$`) })
 
 func dispatchAgentSubject(project, sid string) string {
 	return "notifications.dispatch.agent." + project + "." + sid

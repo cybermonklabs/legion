@@ -64,7 +64,7 @@ func addressProject(address string) string {
 	if project, valid := IssueProject(owner); valid {
 		return project
 	}
-	if strings.HasPrefix(path, "artifact/") && projectKey.MatchString(owner) {
+	if strings.HasPrefix(path, "artifact/") && projectKey().MatchString(owner) {
 		return owner
 	}
 	return ""

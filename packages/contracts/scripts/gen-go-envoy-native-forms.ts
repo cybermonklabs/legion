@@ -223,7 +223,7 @@ function readExpression(field: FormField): string {
     case "project":
       return `r.matching(${k}, validOriginProject, "a project key or empty")`;
     case "project_key":
-      return `r.matching(${k}, projectKeyPattern.MatchString, "a project key")`;
+      return `r.matching(${k}, projectKeyPattern().MatchString, "a project key")`;
     case "protected_projects":
       return `readProtectedProjects(r, ${k}, ${bound(field)})`;
     case "envelope":

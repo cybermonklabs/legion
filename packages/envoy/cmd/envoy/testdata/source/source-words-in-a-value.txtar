@@ -1,0 +1,38 @@
+# cases13-D rows D30, D31, D32 and D39, and the second part of triage row T23 (parent 54, spec 180):
+# outside an agent session, a word that pflag gives to --message or that a message file holds is the
+# message, not the retired --source flag, and --message - is the literal text -, with stdin unread.
+env ENVOY_TOKEN=source-bearer
+fake-start listener ENVOY_URL
+fake-route listener POST /v1/messages/send sent.route
+fake-route listener POST /v1/messages/publish published.route
+broker-start
+
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message '--source envoy' --idempotency-key key-1
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message=--source=envoy --idempotency-key key-2
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message --source=envoy --idempotency-key key-5
+envoy-exit 0 topic publish notifications.team.example --message-file source.txt --idempotency-key key-3
+stdin body.txt
+envoy-exit 0 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message - --idempotency-key key-4
+broker-trades none
+fake-expect listener expect.json
+
+-- source.txt --
+--source envoy
+-- body.txt --
+hello
+-- sent.route --
+[{"body_file":"sent.json"},{"body_file":"sent.json"},{"body_file":"sent.json"},{"body_file":"sent.json"}]
+-- sent.json --
+{"event_id":"e-1","source":"agent","source_event_id":"","topic":"","dedupe_key":"","payload_summary":"","trace_id":"","recipient":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0","state":"connected"}
+-- published.route --
+[{"body_file":"published.json"}]
+-- published.json --
+{"event_id":"e-2","source":"agent","source_event_id":"","topic":"notifications.team.example","dedupe_key":"","payload_summary":"","trace_id":"","recipients":2}
+-- expect.json --
+[
+  {"method":"POST","path":"/v1/messages/send","headers":{"Authorization":["Bearer source-bearer"]},"body":{"source":"agent","message":"--source envoy","idempotency_key":"key-1","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","headers":{"Authorization":["Bearer source-bearer"]},"body":{"source":"agent","message":"--source=envoy","idempotency_key":"key-2","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/send","headers":{"Authorization":["Bearer source-bearer"]},"body":{"source":"agent","message":"--source=envoy","idempotency_key":"key-5","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}},
+  {"method":"POST","path":"/v1/messages/publish","headers":{"Authorization":["Bearer source-bearer"]},"body":{"source":"agent","message":"--source envoy\n","idempotency_key":"key-3","topic":"notifications.team.example"}},
+  {"method":"POST","path":"/v1/messages/send","headers":{"Authorization":["Bearer source-bearer"]},"body":{"source":"agent","message":"-","idempotency_key":"key-4","target_session":"7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0"}}
+]
