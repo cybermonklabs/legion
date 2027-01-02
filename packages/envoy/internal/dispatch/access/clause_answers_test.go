@@ -94,6 +94,7 @@ func TestEveryClauseAnswersTrueOrFalseNeverNull(t *testing.T) {
 		"CommentClause over a direct post no row holds":           CommentClause("comment_row", "false", "$1"),
 		"PostClause over a comment on a missing issue":            PostClause("unknown_issue_comment_row", "$1"),
 		"DirectPostClause over a post no row holds":               DirectPostClause("comment_row.id", "$1"),
+		"DirectProjectClause over a post no row holds":            DirectProjectClause("comment_row.id", "$1"),
 		"DirectEventClause over a post no row holds":              DirectEventClause("'comment.delivery'", "comment_row.id::text", "$1"),
 		"DirectEventClause over an event that names no post":      DirectEventClause("'comment.accepted'", "null::text", "$1"),
 		"ConversationClause over a direct post no row holds":      ConversationClause("comment_row", "$1"),

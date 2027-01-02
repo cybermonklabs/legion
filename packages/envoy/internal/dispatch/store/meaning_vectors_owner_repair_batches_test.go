@@ -38,14 +38,10 @@ var ownersThatNameNoItem = map[string][]string{
 	"ask_part":       {"ask/" + repairedDocument + "/x", repairedDocument, "comment/" + repairedDocument},
 }
 
-func withoutTriggers(t *testing.T, ctx context.Context, db *Store, statement string) {
+func withoutTriggers(t *testing.T, ctx context.Context, db *Store, statements ...string) {
 	t.Helper()
 	if err := pgx.BeginFunc(ctx, db.Pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `set local session_replication_role = replica`); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, statement)
-		return err
+		return inReplicaRole(ctx, tx, statements...)
 	}); err != nil {
 		t.Fatal(err)
 	}

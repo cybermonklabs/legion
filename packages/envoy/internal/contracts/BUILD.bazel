@@ -108,7 +108,7 @@ go_test(
         "envelope-contracts.md",  # keep
         "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
         "//packages/contracts:fixtures/approval-readers/events.json",  # keep
-        "//packages/contracts:fixtures/base-dispatch-frame-schema.json",  # keep
+        "//packages/contracts:fixtures/base-dispatch-frame-schema.json.txt",  # keep
         "//packages/contracts:fixtures/daemon-api/plan-rating-cases.json",  # keep
         "//packages/contracts:fixtures/dedupe-keys.json",  # keep
         "//packages/contracts:fixtures/dispatch-frame-verdicts.json",  # keep

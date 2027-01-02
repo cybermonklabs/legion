@@ -129,6 +129,14 @@ func (s *Server) getIssueV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if wants("milestones") {
+		milestones, err := (&apiissues.Server{Server: s.Server}).IssueMilestoneMembers(r.Context(), key)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		answer.Milestones = &milestones
+	}
 	reader := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
 	if wants("approval_gate") {
 		gate := parts.ApprovalGate()
