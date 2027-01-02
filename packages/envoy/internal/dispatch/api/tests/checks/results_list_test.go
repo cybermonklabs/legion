@@ -96,9 +96,9 @@ func resultsOfChecks(t *testing.T, response *httptest.ResponseRecorder) map[stri
 	return results
 }
 
-func readResultsOfChecks(t *testing.T, handler http.Handler, issue string) map[string]map[string]any {
+func readResultsOfChecks(t *testing.T, handler http.Handler, issue, parameters string) map[string]map[string]any {
 	t.Helper()
-	return resultsOfChecks(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/checks?limit=200", nil, "alice"))
+	return resultsOfChecks(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue+"/checks?limit=200"+parameters, nil, "alice"))
 }
 
 func without(row map[string]any, members ...string) map[string]any {
@@ -173,7 +173,7 @@ func TestTheResultsListAnswersEachStoredResultOnceNewestFirst(t *testing.T) {
 	if want := rig.every(); !slices.Equal(listed.ids(), want) || listed.Total != len(want) {
 		t.Fatalf("the list answers %v of %d, want %v, newest first", listed.ids(), listed.Total, want)
 	}
-	requireSameResults(t, "the plain list", listed, readResultsOfChecks(t, rig.rig.Handler, rig.issue), standingMembers...)
+	requireSameResults(t, "the plain list", listed, readResultsOfChecks(t, rig.rig.Handler, rig.issue, ""), standingMembers...)
 
 	replaced, later, retracted := listed.row(t, rig.passAtC), listed.row(t, rig.failAtC), listed.row(t, rig.retracted)
 	if replaced["superseded_by"] != rig.failAtC || later["superseded_by"] != nil || retracted["superseded_by"] != nil {
@@ -286,7 +286,7 @@ func TestTheResultsListGivesTheStandingThatTheIssuesAddressGives(t *testing.T) {
 		for _, page := range pages {
 			listed = append(listed, listResults(t, handler, issue, append([]string{"include", "standing"}, page...)...))
 		}
-		before, answers := readResultsOfChecks(t, handler, issue), map[string]bool{}
+		before, answers := readResultsOfChecks(t, handler, issue, ""), map[string]bool{}
 		for index, page := range pages {
 			if len(listed[index].Items) == 0 {
 				t.Errorf("%v answers no result", page)
@@ -312,6 +312,28 @@ func TestTheResultsListGivesTheStandingThatTheIssuesAddressGives(t *testing.T) {
 			[]string{"limit", "2", "check", "c9"}, []string{"check", "c9"}, []string{"limit", "3"}, nil)
 		holdResultsListToTheDocument(t, apitest.DispatchRequest(t, rig.rig.Handler, http.MethodGet,
 			resultsListPath(rig.issue, "include", "standing"), nil, "alice"))
+	})
+	t.Run("at a commit that the request names", func(t *testing.T) {
+		t.Parallel()
+		rig := newResultsListRig(t)
+		for _, at := range []string{branchNewestC, branchNewestH, apitest.HeadCommit} {
+			listed := listResults(t, rig.rig.Handler, rig.issue, "include", "standing", "at", at)
+			requireSameResults(t, "the list at "+at, listed, readResultsOfChecks(t, rig.rig.Handler, rig.issue, "&at="+at))
+			for _, row := range listed.Items {
+				want := "other_commit"
+				if row["commit_sha"] == at {
+					want = "at_basis"
+				}
+				if stands, _ := row["commit_stands"].(map[string]any); stands["answer"] != want {
+					t.Errorf("at %s the result of %v stands %v, want %s", at, row["commit_sha"], row["commit_stands"], want)
+				}
+			}
+			one := apitest.DecodeBody[map[string]any](t, apitest.WantStatus(t, "read one result at "+at, apitest.DispatchRequest(t, rig.rig.Handler,
+				http.MethodGet, "/api/v2/results/"+rig.atHead+"?include=standing&at="+at, nil, "alice"), http.StatusOK))
+			if want := listed.row(t, rig.atHead); !reflect.DeepEqual(one, want) {
+				t.Errorf("at %s one result answers\n\t%v\nwant its row of the list\n\t%v", at, one, want)
+			}
+		}
 	})
 	t.Run("carried to a later head", func(t *testing.T) {
 		t.Parallel()
@@ -403,7 +425,7 @@ func TestTheResultsListHoldsTheResultsOfACheckThatTheDocumentDropped(t *testing.
 	dropped := testserver.RecordStored(t, handler, issue, "k3", apitest.HeadCommit).ID
 	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", parityBeforeMergeCheck)
 
-	before := readResultsOfChecks(t, handler, issue)
+	before := readResultsOfChecks(t, handler, issue, "")
 	if len(before) != 1 || before[kept] == nil {
 		t.Fatalf("the address under the issue answers %v, want the result of the check that is left, %s", before, kept)
 	}
@@ -500,6 +522,8 @@ func TestTheResultsListRefusesWhatItCannotAnswer(t *testing.T) {
 		{"a blank check", "issue=" + issue + "&check=", "INVALID_INPUT", http.StatusBadRequest, "check"},
 		{"a blank commit", "issue=" + issue + "&commit=", "INVALID_INPUT", http.StatusBadRequest, "commit"},
 		{"a short commit", "issue=" + issue + "&commit=1111111", "INVALID_INPUT", http.StatusBadRequest, "commit"},
+		{"a commit to compare with and no standing", "issue=" + issue + "&at=" + apitest.HeadCommit, "INVALID_INPUT", http.StatusBadRequest, "include=standing"},
+		{"a short commit to compare with", "issue=" + issue + "&include=standing&at=1111111", "INVALID_INPUT", http.StatusBadRequest, "at must be"},
 		{"two issues", "issue=" + issue + "&issue=TEST-2", "INVALID_QUERY", http.StatusBadRequest, "issue"},
 		{"an issue that does not exist", "issue=TEST-999", "ISSUE_NOT_FOUND", http.StatusNotFound, "TEST-999"},
 	} {

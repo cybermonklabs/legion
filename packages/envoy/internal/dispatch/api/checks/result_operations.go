@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchops/results"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -68,7 +69,18 @@ func (h resultHandlers) read(ctx context.Context, in *results.ReadInput) (*resul
 func beginResultsRead(ctx context.Context, form results.Form) error {
 	request, _ := routing.RequestOf(ctx)
 	httpanswer.DeclareReadBound(request.Writer(), apiissues.CheckResultsReadBound)
-	return apiform.RefuseFormAtCut(ctx, form.Standing(), "include=standing", "where a result stands is a read of the present")
+	if err := apiform.RefuseFormAtCut(ctx, form.Standing(), "include=standing", "where a result stands is a read of the present"); err != nil {
+		return err
+	}
+	switch {
+	case form.At == checkkit.NoCommitNamed:
+		return nil
+	case !form.Standing():
+		return core.InputErrorf("at", apicode.InvalidInput, "at goes with include=standing, which says where each result stands")
+	case !commitid.Valid(form.At):
+		return core.InputErrorf("at", apicode.InvalidInput, "at must be a commit of %s", commitid.Words)
+	}
+	return nil
 }
 
 // completeResults adds to rows, which are results of the issue's checks, what the request wants beside what
@@ -80,7 +92,7 @@ func (s *Server) completeResults(ctx context.Context, chain *routing.Chain, form
 			return err
 		}
 		credential := caller.(model.Actor).Credential
-		if err := s.addStanding(ctx, issue, credential != nil && credential.ReadOnly, rows); err != nil {
+		if err := s.addStanding(ctx, issue, form.At, credential != nil && credential.ReadOnly, rows); err != nil {
 			return err
 		}
 	}

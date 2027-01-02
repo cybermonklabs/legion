@@ -172,8 +172,8 @@ func addReplacements(ctx context.Context, q core.Queryer, rows []results.ListedR
 }
 
 // addStanding gives each of rows, which are results of the issue's checks, the verdict that the read of
-// those checks gives it.
-func (s *Server) addStanding(ctx context.Context, issue string, readOnly bool, rows []results.ListedResult) error {
+// those checks at the commit at gives it.
+func (s *Server) addStanding(ctx context.Context, issue, at string, readOnly bool, rows []results.ListedResult) error {
 	if len(rows) == 0 {
 		return nil
 	}
@@ -181,7 +181,7 @@ func (s *Server) addStanding(ctx context.Context, issue string, readOnly bool, r
 	for _, row := range rows {
 		compared[row.ID] = true
 	}
-	read, _, err := checkkit.Of(s.Server).ReadIssueChecksView(ctx, issue, checkkit.NoCommitNamed, readOnly, nil, nil, checkkit.ResultsView{Compared: compared, QueueWriters: true})
+	read, _, err := checkkit.Of(s.Server).ReadIssueChecksView(ctx, issue, at, readOnly, nil, nil, checkkit.ResultsView{Compared: compared, QueueWriters: true})
 	if err != nil {
 		return standingUnread(err)
 	}

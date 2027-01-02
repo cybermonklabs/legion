@@ -37,6 +37,7 @@ var reads = routing.Read{
 
 // formRefusals are those of a request for a form of a result that cannot be answered.
 var formRefusals = []apicode.Refusal{
+	{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 	{Condition: apicode.FormNotServedAtACut, Code: apicode.AsOfNotServed},
 	{Condition: apicode.DocumentServiceDown, Code: apicode.DocServiceUnavailable},
 	{Condition: apicode.DocumentNewerContent, Code: apicode.DocNewerContent},
@@ -58,7 +59,6 @@ var List = routing.DeclarePlain(Operations, routing.Operation[ListInput, ListOut
 		Resource: "results", Kind: routing.KindCollection, Key: "{id}",
 		List: resource.Bounds,
 		Refusals: slices.Concat(resource.ListRefusals, Pages.Refusals(), formRefusals, []apicode.Refusal{
-			{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
 		}),
 	},
@@ -102,6 +102,7 @@ type Filters struct {
 type Form struct {
 	AsOf    string   `query:"as_of" doc:"A past time to answer as of."`
 	Include []string `query:"include" enum:"standing" doc:"standing adds what the document, GitHub and the issue's workflow say now, by the rules of GET /api/v2/issues/{key}/checks: commit_stands, check_words_moved, not_counted where the result counts for nothing, and check_removed. It compares the results of this answer and no others. Without it the read asks GitHub nothing."`
+	At      string   `query:"at" doc:"Goes with include=standing alone: the one commit, 40 lowercase hex characters or 64 for a SHA-256 repository, that each result is compared with, in place of the heads and the merges of the issue's pull requests."`
 }
 
 // Standing is whether the request includes where each result stands.
