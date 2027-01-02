@@ -36,7 +36,7 @@ func (s *taskStart) release(err error) {
 	switch {
 	case s.unpin == nil:
 	case s.kind != supervise.EndsWithIssue && errors.Is(err, runtime.ErrAwaitingPodRound):
-		s.w.keepWaitingRetro(waitingRetro{issue: s.snapshot.Issue, worker: s.worker}, s.unpin)
+		s.w.keepWaitingRetro(waitingRetro{issue: s.snapshot.Issue, attempt: s.attempt.ID, worker: s.worker}, s.unpin)
 	default:
 		s.unpin()
 	}
@@ -66,7 +66,7 @@ func (s *taskStart) readLeft() {
 	l.Slot = s.podPlacement != nil
 	l.SlotBusy = l.Slot && (running || c.State == supervise.StateLaunching || c.UnfinishedLaunch() || c.Pending != nil)
 	l.StopHolds = c.StopHolds()
-	l.Over = supervise.ClaimOver(&over) && s.kind != supervise.RetroAfterClose
+	l.Over = supervise.ClaimOver(&over) && (s.kind != supervise.RetroAfterClose || c.Role != claim.RoleRetro)
 	l.SessionPassed = open && claimPassedLaunchSession(c, launch)
 	l.StartUnfinished = c.UnfinishedLaunch() || s.found && !l.StopHolds && taskProcessSearchOwed(c, []store.SavedTaskLaunch{launch})
 	l.OwnProcess = launch.ProcessGeneration == c.Generation

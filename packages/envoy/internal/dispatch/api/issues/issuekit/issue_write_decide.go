@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/boardrank"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
@@ -362,6 +364,9 @@ func (w *issueWrite) decide(ctx context.Context) (*IssueWriteResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseUnreachedRoute(ctx, tx, before, input.Route); err != nil {
+		return nil, err
+	}
 	if w.decided.reopening {
 		w.decided.reopen, err = w.server.Deps.ParentStatusRule.DecidePatchReopen(ctx, tx, call, before, w.owners.chain, fields)
 		if err != nil {
@@ -424,6 +429,30 @@ func (w *issueWrite) decide(ctx context.Context) (*IssueWriteResult, error) {
 		w.decided.previousClaim = before.Claim
 	}
 	return nil, nil
+}
+
+func refuseUnreachedRoute(ctx context.Context, q core.Queryer, before model.Issue, sent *string) error {
+	viewer, limited := core.RestrictedPersonViewer(ctx)
+	if !limited || sent == nil || *sent == "" || before.Route != nil && *before.Route == *sent {
+		return nil
+	}
+	route, err := model.ParseRoute(*sent)
+	if err != nil {
+		return err
+	}
+	if route.Kind == "role" {
+		if !access.WriterReachesRole(viewer, route.ID) {
+			return core.Errorf(apicode.RouteInvalid, "what you write on this issue doesn't reach %s, so it can't be the issue's route: "+
+				"its name gives no project that you see", *sent)
+		}
+		return nil
+	}
+	reaches, err := access.WriterReachesSession(ctx, q, viewer, route.ID, before.Project)
+	if err == nil && !reaches {
+		err = core.Errorf(apicode.RouteInvalid, "what you write on this issue doesn't reach %s, so it can't be the issue's route: "+
+			"Dispatch knows no login of it that names this project", *sent)
+	}
+	return err
 }
 
 func (w *issueWrite) prepareColumns(ctx context.Context) (*IssueWriteResult, error) {
