@@ -12,8 +12,9 @@ import (
 )
 
 func TestCopySearchFillReportsTimesAndRates(t *testing.T) {
-	for _, items := range []int{1000, 5000} {
-		t.Run(fmt.Sprintf("items=%d", items), func(t *testing.T) {
+	for _, size := range []struct{ items, sessions int }{{1000, 1}, {5000, 1}, {10000, 4}} {
+		items := size.items
+		t.Run(fmt.Sprintf("items=%d/sessions=%d", items, size.sessions), func(t *testing.T) {
 			db := openFillCompatibilityDatabase(t, "f860341")
 			fillFixtureExec(t, db, `begin;
 				set local session_replication_role=replica;
@@ -36,7 +37,7 @@ func TestCopySearchFillReportsTimesAndRates(t *testing.T) {
 			baseline := fmt.Sprintf(`{"multiple":1,"search_sources":{"issue":%d,"document":%d,"comment":%d,"ask":%d,"message":%d}}`, items/5, items/5, items/5, items/5, items/5)
 			fillFixtureExec(t, db, `update public.loadtest_copy_progress set record=$1 where copy_id='fixture' and step='census'`, baseline)
 			out := t.TempDir()
-			if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture"}, out); err != nil {
+			if err := runCopySearchFill(t.Context(), db, copyOptions{CopyID: "fixture", FillWorkers: size.sessions}, out); err != nil {
 				t.Fatal(err)
 			}
 			var ahead float64

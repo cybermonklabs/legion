@@ -75,6 +75,7 @@ type copyOptions struct {
 	StopAfterSteps    int
 	CountDump         bool
 	SearchShardRows   int
+	FillWorkers       int
 	TextShardBlocks   int64
 	RowShardBlocks    int64
 	VacuumFrom        int64

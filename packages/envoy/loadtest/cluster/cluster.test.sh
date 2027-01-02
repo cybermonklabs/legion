@@ -12331,6 +12331,7 @@ for bad in "|--prod-address <ip> is required" "--prod-address $cloudsql_prod_add
   "--prod-address $cloudsql_prod_addr --multiply-end-by $da|--multiply-end-by $da is not before --delete-after" \
   "--prod-address $cloudsql_prod_addr --index-allowance 2x|--index-allowance '2x' is not" \
   "--prod-address $cloudsql_prod_addr --index-builds 0|--index-builds '0' is not a whole number from 1 to 24" \
+  "--prod-address $cloudsql_prod_addr --fill-workers 25|--fill-workers '25' is not a whole number from 1 to 24" \
   "--prod-address $cloudsql_prod_addr --graph-start-bound 2h|prepare takes no --graph-start-bound"; do
   read -r -a flags <<<"${bad%%|*}"
   run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_base[@]}" "${flags[@]}"
@@ -13093,7 +13094,7 @@ pass "an instance that holds deadlock_timeout before its multiply gets no connec
 part_prepare_index_builds() {
 
 prepare_stop_setup "$tmp/root-prepare-index-builds"
-FAKE_WORKERS_STUCK=8 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --scrub-first --index-builds 3
+FAKE_WORKERS_STUCK=8 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --scrub-first --index-builds 3 --fill-workers 16
 ((RC == 1)) && grep -qF 'max_worker_processes is 32 on the server after 5m0s, not 8' "$tmp/out" && [ -n "$(kline "select to_char(now() at time zone 'UTC'")" ] &&
   [ ! -s "$fake/mark-ready-runs" ] && [ ! -f "$fake/lock.json" ] ||
   fail "prepare marked a copy ready that stayed at 32 worker processes, or did not name them or run down: exit $RC: $(tail -n 5 "$tmp/out")"
@@ -13106,12 +13107,16 @@ in_order "fills=$(kline '# copy-fills')" "seed-finish=$(kline 'copy-seed-finish'
 [ "$(grep -cF -- ' -index-builds 3 -instance-tier db-custom-32-212992' "$fake/runner-starts")" = 1 ] &&
   grep -A8 -- '^copy-multiply ' "$fake/runner-starts" | grep -qF -- ' -index-builds 3 -instance-tier db-custom-32-212992' ||
   fail "the copy's multiply alone does not take --index-builds and its instance's tier: $(grep -F -- '-index-builds' "$fake/runner-starts")"
+for fill in copy-fills prepare-m1-fills; do
+  grep -A12 -- "^$fill " "$fake/runner-starts" | grep -qE '^/work/loadgen copy-fills .* -fill-workers 16( |$)' ||
+    fail "the fill $fill does not take --fill-workers: $(grep -F 'loadgen copy-fills' "$fake/runner-starts")"
+done
 
 prepare_stop_setup "$tmp/root-prepare-index-builds-held"
 FAKE_SCRATCH_FLAGS='{"max_worker_processes": "32"}' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}" --index-builds 3
 ((RC == 1)) && grep -qF "nothing connects to $inst: its flag max_worker_processes is 32" "$tmp/out" && [ ! -s "$fake/applied.yaml" ] ||
   fail "prepare went on with an instance that held max_worker_processes before its multiply, or did not name it: exit $RC: $(cat "$tmp/out")"
-pass "--index-builds reaches the copy's multiply alone, with its instance's tier; the copy has 32 worker processes until its last index stands, and one that does not come back to 8 is not ready"
+pass "--index-builds reaches the copy's multiply alone, with its instance's tier, and --fill-workers the fill of the copy and of its clone; the copy has 32 worker processes until its last index stands, and one that does not come back to 8 is not ready"
 }
 
 part_prepare_copy_stops() {
