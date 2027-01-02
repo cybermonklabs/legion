@@ -32,12 +32,44 @@ def _github_pin(pin):
         fail("expected a GitHub tool pin, got %s" % pin)
     return (repo, "v" + version)
 
+_FETCH_MAX_TIME = 30
+
+def _download(ctx, urls, output, sha256):
+    if ctx.download(
+        url = "file://%s" % ctx.path("cache-lookup-only/" + urls[0].rpartition("/")[2]),
+        output = output,
+        sha256 = sha256,
+        canonical_id = urls[0],
+        allow_fail = True,
+    ).success:
+        return
+    ctx.file("download-enabled", "", executable = False)
+    ctx.download(url = "file://%s" % ctx.path("download-enabled"), output = "download-enabled.copy")
+    fetched = output + ".fetched"
+    attempt = len(urls) * (_FETCH_MAX_TIME + 10) + 5
+    result = ctx.execute(
+        ["sh", ctx.path(ctx.attr._fetch), str(_FETCH_MAX_TIME), ctx.path(fetched), output] + urls,
+        timeout = 5 * (attempt + 5) + 150 + 30,
+        quiet = False,
+    )
+    if result.return_code:
+        fail("worker notice source did not download from any of: " + " ".join(urls))
+    ctx.download(
+        url = "file://%s" % ctx.path(fetched),
+        output = output,
+        sha256 = sha256,
+        canonical_id = urls[0],
+    )
+    ctx.delete(fetched)
+
 def _worker_notice_sources_impl(ctx):
     pins = _NOTICE_PINS
     cli_manifest = json.decode(ctx.read(ctx.attr.codegraph_install))
     cli_version = cli_manifest["dependencies"]["@colbymchenry/codegraph"]
     node = ctx.path(ctx.attr.codegraph_install).dirname.get_child("node_modules/@colbymchenry/codegraph-linux-x64/node")
     ctx.watch(node)
+    ctx.watch(ctx.attr._fetch)
+    ctx.watch(ctx.attr._retry)
     reported = ctx.execute([node, "--version"], timeout = 10)
     if reported.return_code:
         fail("cannot read the bundled Node version: %s" % reported.stderr)
@@ -134,13 +166,7 @@ def _worker_notice_sources_impl(ctx):
             if (repo, path) in _JSDELIVR_SOURCES:
                 urls.append("https://cdn.jsdelivr.net/gh/%s@%s/%s" % (repo, ref, path))
             files.append(output)
-            ctx.download(
-                url = urls,
-                output = output,
-                sha256 = sha256,
-                # A new ref must prove its bytes even when the old ref used the same digest.
-                canonical_id = url,
-            )
+            _download(ctx, urls, output, sha256)
     ctx.file("BUILD.bazel", """
 load("@rules_pkg//pkg:mappings.bzl", "pkg_attributes", "pkg_files")
 pkg_files(
@@ -156,5 +182,7 @@ worker_notice_sources = repository_rule(
     attrs = {
         "codegraph_install": attr.label(allow_single_file = True, mandatory = True),
         "omp_pin": attr.label(allow_single_file = True, mandatory = True),
+        "_fetch": attr.label(default = Label("//bazel/images:fetch-notice.sh"), allow_single_file = True),
+        "_retry": attr.label(default = Label("//:.github/scripts/ci-retry.sh"), allow_single_file = True),
     },
 )

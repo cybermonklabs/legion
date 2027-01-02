@@ -31,7 +31,10 @@ scratch=$(mktemp -d)
 trap 'rm -rf -- "$scratch"' EXIT
 archive=$scratch/codex.tgz
 url=https://registry.npmjs.org/@openai/codex/-/codex-${version}-${platform}.tgz
-curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$archive" "$url"
+permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'
+# shellcheck source=.github/scripts/ci-retry.sh
+. "$(dirname -- "$0")/../../../.github/scripts/ci-retry.sh"
+retry 310 "Codex download" sh -c "$fetch_url" sh 300 "$archive" "$url"
 openssl dgst -sha512 -binary -out "$scratch/digest" "$archive"
 actual=$(openssl base64 -A -in "$scratch/digest")
 if [ "sha512-$actual" != "$integrity" ]; then

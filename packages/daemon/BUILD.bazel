@@ -195,6 +195,19 @@ harness_test(
     ],
 )
 
+harness_test(
+    name = "worker_retry_test",
+    size = "small",
+    src = "docker/worker-retry.test.sh",
+    data = [
+        "docker/install-codex.sh",
+        "docker/worker.Dockerfile",
+        "//:.github/scripts/ci-retry.sh",
+        "//bazel/sh:test-lib.sh",
+    ],
+    tags = ["block-network"],
+)
+
 # The worker image's system rc, docker/bazel.bazelrc, read by the pinned Bazel: its startup line
 # reaches the server's JVM, and JAVA_TOOL_OPTIONS reaches no server.
 harness_test(

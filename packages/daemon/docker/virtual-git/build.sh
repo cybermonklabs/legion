@@ -7,7 +7,6 @@ prefix=/opt/legion/virtual-git
 version=$(dpkg-query -W -f '${source:Version}' git)
 printf 'Building virtual workspace Git from Debian git %s\n' "$version"
 
-apt-get source --download-only --only-source "git=$version"
 dpkg-source -x "git_${version#*:}.dsc" source
 cd source
 if ! patch --batch --forward --fuzz=0 --no-backup-if-mismatch -p1 < "$patch_file"; then

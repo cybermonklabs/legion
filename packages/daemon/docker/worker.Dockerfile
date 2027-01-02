@@ -70,20 +70,27 @@ RUN --network=none --mount=type=bind,target=/context \
 FROM bun AS plugin-runtime-deps
 WORKDIR /repo
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends jq \
+RUN permanent='URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 && retry 300 "apt-get install" apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 jq \
     && rm -rf /var/lib/apt/lists/*
 COPY package.json bun.lock ./
 COPY patches patches
 COPY --from=workspace-manifests /out/ ./
 COPY packages/proof-editor/proof-sdk-*.tgz packages/proof-editor/
-RUN start=$(date +%s); \
-    BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 540s bun install --frozen-lockfile --ignore-scripts || { \
-      status=$?; \
-      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 540 ]; }; then \
-        echo "worker image, root workspace install: bun install did not finish within its 540 s bound" >&2; \
-      fi; \
-      exit "$status"; \
-    }
+RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    retry 540 "bun install (root workspace)" env BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 bun install --frozen-lockfile --ignore-scripts
 RUN set -eu; \
     biome_pkg="$(bun -e "console.log(require('path').dirname(require.resolve('@biomejs/biome/package.json')))")"; \
     biome_bin="$(bun -e "const p=require('path');console.log(require.resolve('@biomejs/cli-linux-x64/biome',{paths:[p.dirname(require.resolve('@biomejs/biome/package.json'))]}))")"; \
@@ -102,25 +109,25 @@ RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,
 WORKDIR /opt/omp-plugins
 COPY packages/daemon/docker/omp-plugins/package.json packages/daemon/docker/omp-plugins/bun.lock ./
 COPY packages/daemon/docker/omp-plugins/patches patches
-RUN start=$(date +%s); \
-    BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 120s bun install --frozen-lockfile --ignore-scripts || { \
-      status=$?; \
-      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 120 ]; }; then \
-        echo "worker image, Oh My Pi plugins install: bun install did not finish within its 120 s bound" >&2; \
-      fi; \
-      exit "$status"; \
-    }
+RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    retry 120 "bun install (Oh My Pi plugins)" env BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 bun install --frozen-lockfile --ignore-scripts
 WORKDIR /opt/codegraph-cli
 COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegraph/bun.lock ./
-RUN mkdir -p /out \
-    && start=$(date +%s) \
-    && { BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 timeout --kill-after=5s 480s bun install --frozen-lockfile --ignore-scripts || { \
-      status=$?; \
-      if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $(($(date +%s) - start)) -ge 480 ]; }; then \
-        echo "worker image, CodeGraph CLI install: bun install did not finish within its 480 s bound" >&2; \
-      fi; \
-      exit "$status"; \
-    }; } \
+RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    mkdir -p /out \
+    && retry 480 "bun install (CodeGraph CLI)" env BUN_CONFIG_HTTP_IDLE_TIMEOUT=30 bun install --frozen-lockfile --ignore-scripts \
     && cp -a node_modules/@colbymchenry/codegraph-linux-x64 /out/codegraph \
     && /out/codegraph/bin/codegraph --version \
     && /out/codegraph/node --version > /out/codegraph-node-version
@@ -185,12 +192,26 @@ RUN set -eu; \
 
 FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS tools-base
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openssl unzip \
+RUN permanent='URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 && retry 300 "apt-get install" apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 ca-certificates curl openssl unzip \
     && rm -rf /var/lib/apt/lists/*
 
 FROM tools-base AS cgcow-build
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+RUN permanent='URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 && retry 300 "apt-get install" apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 gcc libc6-dev \
     && rm -rf /var/lib/apt/lists/*
 COPY packages/daemon/docker/codegraph/cgcow/build.sh packages/daemon/docker/codegraph/cgcow/cgcow.c packages/daemon/docker/codegraph/cgcow/preload.cjs /src/
 COPY packages/daemon/docker/codegraph/cgcow/vendor/sqlite3.h packages/daemon/docker/codegraph/cgcow/vendor/sqlite3ext.h /src/vendor/
@@ -204,8 +225,16 @@ ARG GH_TOOL
 ARG GH_STACK_TOOL
 ARG WATCHMAN_TOOL
 RUN set -eu; \
+    permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); w=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code} %{http_connect}" -o "$o" "$u"); s=$?; c=${w%% *}; p=${w##* }; if [ "$s" -eq 0 ]; then case $c in 2??) rm -f "$h"; exit 0 ;; esac; elif [ "$s" -eq 56 ] && [ "$c" = 000 ] && [ "$p" -ge 400 ] 2> /dev/null; then c=$p; else rm -f "$h" "$o"; exit "$s"; fi; rm -f "$o"; n=$(grep -n "^HTTP/" "$h" | tail -n 1 | cut -d: -f1); l=$(tail -n +"${n:-1}" "$h" | tr -d "\r"); rm -f "$h"; a=$(printf "%s\n" "$l" | grep -i "^retry-after:" | tail -n 1 | sed "s/^[^:]*: *//; s/ *$//"); z=$(printf "%s\n" "$l" | grep -ic "^x-ratelimit-remaining: *0 *$"); if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; case $a in ""|*[!0-9]*) ;; *) sleep "$a" ;; esac; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     t=/tmp/mise; mkdir -p "$t"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/mise.tar.gz" \
+    retry 160 "mise download" sh -c "$fetch_url" sh 150 "$t/mise.tar.gz" \
       "https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"; \
     printf '%s  %s\n' "$MISE_SHA256" "$t/mise.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -222,6 +251,14 @@ ARG WATCHMAN_SHA256
 ARG GITLEAKS_VERSION
 ARG GITLEAKS_SHA256
 RUN set -eu; \
+    permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); w=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code} %{http_connect}" -o "$o" "$u"); s=$?; c=${w%% *}; p=${w##* }; if [ "$s" -eq 0 ]; then case $c in 2??) rm -f "$h"; exit 0 ;; esac; elif [ "$s" -eq 56 ] && [ "$c" = 000 ] && [ "$p" -ge 400 ] 2> /dev/null; then c=$p; else rm -f "$h" "$o"; exit "$s"; fi; rm -f "$o"; n=$(grep -n "^HTTP/" "$h" | tail -n 1 | cut -d: -f1); l=$(tail -n +"${n:-1}" "$h" | tr -d "\r"); rm -f "$h"; a=$(printf "%s\n" "$l" | grep -i "^retry-after:" | tail -n 1 | sed "s/^[^:]*: *//; s/ *$//"); z=$(printf "%s\n" "$l" | grep -ic "^x-ratelimit-remaining: *0 *$"); if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; case $a in ""|*[!0-9]*) ;; *) sleep "$a" ;; esac; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     omp_pin="$(cat /omp-pin)"; \
     part() { case "$1" in "" | *[!A-Za-z0-9._-]* | *..*) return 1 ;; esac; }; \
     pinned() { \
@@ -243,7 +280,7 @@ RUN set -eu; \
     fetch() { \
       tool=$1; arg=$2; want=$3; url=$4; file=$5; \
       printf '%s\n' "$want" | grep -Eqx '[0-9a-f]{64}' || { echo "tools: $tool: ARG $arg is '$want', which is no 64-hex sha256, so the archive at $url is not fetched" >&2; exit 1; }; \
-      curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (curl exit $?)" >&2; exit 1; }; \
+      retry 310 "$tool download" sh -c "$fetch_url" sh 300 "$file" "$url" || { echo "tools: $tool: the archive did not download from $url (exit $?)" >&2; exit 1; }; \
       got=$(sha256sum "$file"); got=${got%% *}; \
       [ "$got" = "$want" ] || { echo "tools: $tool: the archive from $url has sha256 $got, and ARG $arg pins $want" >&2; exit 1; }; \
       echo "tools: $tool: $url, sha256 $got"; \
@@ -276,8 +313,9 @@ FROM tools-base AS codex
 ARG TARGETARCH
 RUN --mount=type=bind,source=.codex-pin,target=/tmp/codex-pin \
     --mount=type=bind,source=bazel/tools/tools.MODULE.bazel,target=/tmp/codex-tools.MODULE.bazel \
-    --mount=type=bind,source=packages/daemon/docker/install-codex.sh,target=/tmp/install-codex.sh \
-    sh /tmp/install-codex.sh /tmp/codex-pin "$TARGETARCH" /out/codex /tmp/codex-tools.MODULE.bazel
+    --mount=type=bind,source=packages/daemon/docker/install-codex.sh,target=/tmp/codex/packages/daemon/docker/install-codex.sh \
+    --mount=type=bind,source=.github/scripts/ci-retry.sh,target=/tmp/codex/.github/scripts/ci-retry.sh \
+    sh /tmp/codex/packages/daemon/docker/install-codex.sh /tmp/codex-pin "$TARGETARCH" /out/codex /tmp/codex-tools.MODULE.bazel
 
 FROM tools AS bazel
 ARG BAZELISK_VERSION
@@ -285,10 +323,18 @@ ARG BAZELISK_SHA256
 ARG BAZEL_VERSION
 ARG BAZEL_SHA256
 RUN set -eu; \
+    permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); w=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code} %{http_connect}" -o "$o" "$u"); s=$?; c=${w%% *}; p=${w##* }; if [ "$s" -eq 0 ]; then case $c in 2??) rm -f "$h"; exit 0 ;; esac; elif [ "$s" -eq 56 ] && [ "$c" = 000 ] && [ "$p" -ge 400 ] 2> /dev/null; then c=$p; else rm -f "$h" "$o"; exit "$s"; fi; rm -f "$o"; n=$(grep -n "^HTTP/" "$h" | tail -n 1 | cut -d: -f1); l=$(tail -n +"${n:-1}" "$h" | tr -d "\r"); rm -f "$h"; a=$(printf "%s\n" "$l" | grep -i "^retry-after:" | tail -n 1 | sed "s/^[^:]*: *//; s/ *$//"); z=$(printf "%s\n" "$l" | grep -ic "^x-ratelimit-remaining: *0 *$"); if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; case $a in ""|*[!0-9]*) ;; *) sleep "$a" ;; esac; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     t=/tmp/bazel; mkdir -p "$t"; \
-    curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazelisk" \
+    retry 70 "bazelisk download" sh -c "$fetch_url" sh 60 "$t/bazelisk" \
       "https://github.com/bazelbuild/bazelisk/releases/download/v${BAZELISK_VERSION}/bazelisk-linux-amd64"; \
-    curl --retry 1 --retry-all-errors -fsSL --max-time 300 -o "$t/bazel" \
+    retry 190 "bazel download" sh -c "$fetch_url" sh 180 "$t/bazel" \
       "https://github.com/bazelbuild/bazel/releases/download/${BAZEL_VERSION}/bazel-${BAZEL_VERSION}-linux-x86_64"; \
     printf '%s  %s\n' "$BAZELISK_SHA256" "$t/bazelisk" "$BAZEL_SHA256" "$t/bazel" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -305,19 +351,37 @@ WORKDIR /src
 
 ENV GOPROXY=https://proxy.golang.org|direct
 # hadolint ignore=DL3018
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh apk add --no-cache git
+RUN permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404|410): '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    retry 420 "apk add" apk add --no-cache git
 
 FROM go-base AS go-licenses
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh go-third-party-notices.sh --install
+RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    retry 600 "go-licenses install" go-third-party-notices.sh --install
 
 FROM go-base AS gopls
 ARG GOPLS_VERSION
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    CGO_ENABLED=0 GOBIN=/out sh /tmp/retry-fetch.sh go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}"
+RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    retry 600 "gopls install" env CGO_ENABLED=0 GOBIN=/out go install "golang.org/x/tools/gopls@v${GOPLS_VERSION}"
 
 FROM go-base AS go-modules
 ENV GOMODCACHE=/gomodcache
@@ -329,8 +393,14 @@ COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/
 COPY packages/daemon/stockgit/go.mod packages/daemon/stockgit/
 COPY tools/go.mod tools/go.sum tools/
 RUN go work edit -dropuse=./packages/envoy/infra
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    sh /tmp/retry-fetch.sh go mod download \
+RUN permanent='^go: .*: (404 Not Found|410 Gone)$|^go: .*: (invalid version: |reading [^ ]+ at revision [^ ]+: )unknown revision [^ ]+$|^(go: )?([^ ]+: )?verifying [^ ]+: checksum mismatch$|^SECURITY ERROR$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    retry 900 "go mod download" go mod download \
     && find /gomodcache/cache/download \( -path '*/@v/list' -o -name '@latest' \) -delete \
     && rm -rf /gomodcache/cache/download/sumdb
 
@@ -395,22 +465,36 @@ ARG YQ_SHA256
 ARG GO_VERSION
 ARG GO_SHA256
 # hadolint ignore=DL3008
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl unzip xz-utils \
+RUN permanent='URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 && retry 300 "apt-get install" apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 ca-certificates curl unzip xz-utils \
     && rm -rf /var/lib/apt/lists/*
 COPY packages/daemon/docker/language-servers/package.json packages/daemon/docker/language-servers/package-lock.json /opt/language-servers/
 COPY packages/daemon/docker/claude-code-acp/package.json packages/daemon/docker/claude-code-acp/package-lock.json /opt/claude-code-acp/
 COPY packages/daemon/docker/codex-acp/package.json packages/daemon/docker/codex-acp/package-lock.json /opt/codex-acp/
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    --mount=type=bind,source=packages/daemon/docker/change-acp-adapter.sh,target=/tmp/change-acp-adapter.sh \
+RUN --mount=type=bind,source=packages/daemon/docker/change-acp-adapter.sh,target=/tmp/change-acp-adapter.sh \
     set -eu; \
+    permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)|^npm (ERR!|error) code (E401|E403|E404|E410|EINTEGRITY)$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); w=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code} %{http_connect}" -o "$o" "$u"); s=$?; c=${w%% *}; p=${w##* }; if [ "$s" -eq 0 ]; then case $c in 2??) rm -f "$h"; exit 0 ;; esac; elif [ "$s" -eq 56 ] && [ "$c" = 000 ] && [ "$p" -ge 400 ] 2> /dev/null; then c=$p; else rm -f "$h" "$o"; exit "$s"; fi; rm -f "$o"; n=$(grep -n "^HTTP/" "$h" | tail -n 1 | cut -d: -f1); l=$(tail -n +"${n:-1}" "$h" | tr -d "\r"); rm -f "$h"; a=$(printf "%s\n" "$l" | grep -i "^retry-after:" | tail -n 1 | sed "s/^[^:]*: *//; s/ *$//"); z=$(printf "%s\n" "$l" | grep -ic "^x-ratelimit-remaining: *0 *$"); if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; case $a in ""|*[!0-9]*) ;; *) sleep "$a" ;; esac; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     t=/tmp/toolchain; mkdir -p "$t" /out/bin /opt/node; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/uv.tar.gz" \
+    retry 160 "uv download" sh -c "$fetch_url" sh 150 "$t/uv.tar.gz" \
       "https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/yq" \
+    retry 160 "node download" sh -c "$fetch_url" sh 150 "$t/node.tar.xz" "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"; \
+    retry 190 "awscli download" sh -c "$fetch_url" sh 180 "$t/awscli.zip" "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${AWS_CLI_VERSION}.zip"; \
+    retry 190 "go download" sh -c "$fetch_url" sh 180 "$t/go.tar.gz" "https://go.dev/dl/go${GO_VERSION}.linux-amd64.tar.gz"; \
+    retry 190 "kubectl download" sh -c "$fetch_url" sh 180 "$t/kubectl" "https://dl.k8s.io/release/v${KUBECTL_VERSION}/bin/linux/amd64/kubectl"; \
+    retry 160 "yq download" sh -c "$fetch_url" sh 150 "$t/yq" \
       "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_amd64"; \
     printf '%s  %s\n' "$UV_SHA256" "$t/uv.tar.gz" "$NODE_SHA256" "$t/node.tar.xz" \
       "$AWS_CLI_SHA256" "$t/awscli.zip" "$GO_SHA256" "$t/go.tar.gz" \
@@ -425,11 +509,11 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     for shim in pnpm pnpx yarn yarnpkg; do \
       ln -s "/opt/node/lib/node_modules/corepack/dist/$shim.js" "/out/bin/$shim"; \
     done; \
-    (cd /opt/language-servers \
-      && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --no-audit --no-fund); \
+    (cd /opt/language-servers && export PATH="/opt/node/bin:$PATH" \
+      && retry 300 "npm ci (language servers)" npm ci --ignore-scripts --omit=dev --no-audit --no-fund); \
     for adapter in claude-code-acp codex-acp; do \
-      (cd "/opt/$adapter" \
-        && PATH="/opt/node/bin:$PATH" sh /tmp/retry-fetch.sh npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund); \
+      (cd "/opt/$adapter" && export PATH="/opt/node/bin:$PATH" \
+        && retry 300 "npm ci ($adapter)" npm ci --ignore-scripts --omit=dev --omit=optional --no-audit --no-fund); \
     done; \
     test -s /opt/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js; \
     test -s /opt/codex-acp/node_modules/@agentclientprotocol/codex-acp/dist/index.js; \
@@ -450,15 +534,22 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     rm -rf "$t"
 ARG GCLOUD_VERSION
 ARG GCLOUD_SHA256
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    set -eu; \
+RUN set -eu; \
+    permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)|^DEBUG: https://dl\.google\.com:443 "GET /dl/cloudsdk/channels/rapid/components-2\.json HTTP/1\.1" (401|403|404|410) [0-9]+$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); w=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code} %{http_connect}" -o "$o" "$u"); s=$?; c=${w%% *}; p=${w##* }; if [ "$s" -eq 0 ]; then case $c in 2??) rm -f "$h"; exit 0 ;; esac; elif [ "$s" -eq 56 ] && [ "$c" = 000 ] && [ "$p" -ge 400 ] 2> /dev/null; then c=$p; else rm -f "$h" "$o"; exit "$s"; fi; rm -f "$o"; n=$(grep -n "^HTTP/" "$h" | tail -n 1 | cut -d: -f1); l=$(tail -n +"${n:-1}" "$h" | tr -d "\r"); rm -f "$h"; a=$(printf "%s\n" "$l" | grep -i "^retry-after:" | tail -n 1 | sed "s/^[^:]*: *//; s/ *$//"); z=$(printf "%s\n" "$l" | grep -ic "^x-ratelimit-remaining: *0 *$"); if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; case $a in ""|*[!0-9]*) ;; *) sleep "$a" ;; esac; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     t=/tmp/gcloud; mkdir -p "$t"; export CLOUDSDK_CONFIG="$t/config"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/sdk.tar.gz" \
+    retry 190 "gcloud download" sh -c "$fetch_url" sh 180 "$t/sdk.tar.gz" \
       "https://dl.google.com/dl/cloudsdk/channels/rapid/downloads/google-cloud-cli-${GCLOUD_VERSION}-linux-x86_64.tar.gz"; \
     printf '%s  %s\n' "$GCLOUD_SHA256" "$t/sdk.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/sdk.tar.gz" -C /opt --no-same-owner; \
-    sh /tmp/retry-fetch.sh /opt/google-cloud-sdk/install.sh \
+    retry 120 "google cloud sdk install.sh" env CLOUDSDK_CORE_VERBOSITY=debug /opt/google-cloud-sdk/install.sh \
       --quiet --usage-reporting false --path-update false --command-completion false; \
     /opt/google-cloud-sdk/bin/gcloud config set --installation component_manager/disable_update_check true; \
     /opt/google-cloud-sdk/bin/gcloud config set --installation core/custom_ca_certs_file /etc/ssl/certs/ca-certificates.crt; \
@@ -475,9 +566,17 @@ ARG GKE_AUTH_PLUGIN_ARCHIVE
 ARG GKE_AUTH_PLUGIN_SHA256
 ARG CLOUD_PROVIDER_GCP_COMMIT
 RUN set -eu; \
+    permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); w=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code} %{http_connect}" -o "$o" "$u"); s=$?; c=${w%% *}; p=${w##* }; if [ "$s" -eq 0 ]; then case $c in 2??) rm -f "$h"; exit 0 ;; esac; elif [ "$s" -eq 56 ] && [ "$c" = 000 ] && [ "$p" -ge 400 ] 2> /dev/null; then c=$p; else rm -f "$h" "$o"; exit "$s"; fi; rm -f "$o"; n=$(grep -n "^HTTP/" "$h" | tail -n 1 | cut -d: -f1); l=$(tail -n +"${n:-1}" "$h" | tr -d "\r"); rm -f "$h"; a=$(printf "%s\n" "$l" | grep -i "^retry-after:" | tail -n 1 | sed "s/^[^:]*: *//; s/ *$//"); z=$(printf "%s\n" "$l" | grep -ic "^x-ratelimit-remaining: *0 *$"); if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; case $a in ""|*[!0-9]*) ;; *) sleep "$a" ;; esac; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     test "$(cat /opt/google-cloud-sdk/VERSION)" = "$GKE_AUTH_PLUGIN_SDK_VERSION"; \
     t="$(mktemp -d)"; \
-    curl --retry 3 --retry-all-errors --max-time 60 -fsSL -o "$t/plugin.tar.gz" \
+    retry 70 "gke-gcloud-auth-plugin download" sh -c "$fetch_url" sh 60 "$t/plugin.tar.gz" \
       "https://dl.google.com/dl/cloudsdk/channels/rapid/components/${GKE_AUTH_PLUGIN_ARCHIVE}"; \
     printf '%s  %s\n' "$GKE_AUTH_PLUGIN_SHA256" "$t/plugin.tar.gz" | sha256sum --check --strict; \
     tar -xzf "$t/plugin.tar.gz" -C /opt/google-cloud-sdk --no-same-owner bin/gke-gcloud-auth-plugin; \
@@ -487,10 +586,18 @@ RUN set -eu; \
 ARG AZURE_CLI_PYTHON_VERSION
 RUN --mount=type=bind,source=packages/daemon/docker/azure-cli/requirements.txt,target=/tmp/azure-cli/requirements.txt \
     set -eu; \
+    permanent='^  cause: (HTTP status client error \((401|403|404|410) [^)]*\) for url \(|Because [^ ]+ was not found in the package registry)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     py="python${AZURE_CLI_PYTHON_VERSION%.*}"; \
     scratch="$(mktemp -d)"; export HOME="$scratch" UV_CACHE_DIR="$scratch/uv-cache"; \
-    UV_PYTHON_INSTALL_DIR=/opt/azure-cli/python /out/bin/uv venv --python "cpython-${AZURE_CLI_PYTHON_VERSION}-linux-x86_64-gnu" /opt/azure-cli/env; \
-    /out/bin/uv pip install --python /opt/azure-cli/env/bin/python --require-hashes --only-binary :all: --no-deps \
+    retry 120 "cpython ${AZURE_CLI_PYTHON_VERSION} download" env UV_PYTHON_INSTALL_DIR=/opt/azure-cli/python \
+      /out/bin/uv venv --clear --python "cpython-${AZURE_CLI_PYTHON_VERSION}-linux-x86_64-gnu" /opt/azure-cli/env; \
+    retry 300 "azure-cli wheels" /out/bin/uv pip install --python /opt/azure-cli/env/bin/python --require-hashes --only-binary :all: --no-deps \
       --compile-bytecode --no-cache -r /tmp/azure-cli/requirements.txt; \
     rm -rf /opt/azure-cli/python/.lock /opt/azure-cli/python/.temp /opt/azure-cli/python/.gitignore "$scratch"; \
     chmod -R a+rX,go-w /opt/azure-cli; \
@@ -502,10 +609,18 @@ ARG AGENT_BROWSER_VERSION
 ARG AGENT_BROWSER_SHA256
 ARG AGENT_BROWSER_PACKAGE_SHA512
 RUN set -eu; \
+    permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); w=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code} %{http_connect}" -o "$o" "$u"); s=$?; c=${w%% *}; p=${w##* }; if [ "$s" -eq 0 ]; then case $c in 2??) rm -f "$h"; exit 0 ;; esac; elif [ "$s" -eq 56 ] && [ "$c" = 000 ] && [ "$p" -ge 400 ] 2> /dev/null; then c=$p; else rm -f "$h" "$o"; exit "$s"; fi; rm -f "$o"; n=$(grep -n "^HTTP/" "$h" | tail -n 1 | cut -d: -f1); l=$(tail -n +"${n:-1}" "$h" | tr -d "\r"); rm -f "$h"; a=$(printf "%s\n" "$l" | grep -i "^retry-after:" | tail -n 1 | sed "s/^[^:]*: *//; s/ *$//"); z=$(printf "%s\n" "$l" | grep -ic "^x-ratelimit-remaining: *0 *$"); if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; case $a in ""|*[!0-9]*) ;; *) sleep "$a" ;; esac; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     t=/tmp/agent-browser; mkdir -p "$t" /opt/agent-browser/bin; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/agent-browser" \
+    retry 160 "agent-browser download" sh -c "$fetch_url" sh 150 "$t/agent-browser" \
       "https://github.com/vercel-labs/agent-browser/releases/download/v${AGENT_BROWSER_VERSION}/agent-browser-linux-x64"; \
-    curl --retry 1 --retry-all-errors -fsSLo "$t/package.tgz" \
+    retry 70 "agent-browser package download" sh -c "$fetch_url" sh 60 "$t/package.tgz" \
       "https://registry.npmjs.org/agent-browser/-/agent-browser-${AGENT_BROWSER_VERSION}.tgz"; \
     printf '%s  %s\n' "$AGENT_BROWSER_SHA256" "$t/agent-browser" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
@@ -535,9 +650,17 @@ FROM docker.io/library/debian:trixie-slim@sha256:f6b08b09a05725f9431502d3b5714f5
 ARG PGDG_KEY_SHA256
 ARG PG_TEXTSEARCH_COMMIT=fa142d049d08eac45a263f5abc250c8877ae076e
 # hadolint ignore=DL3008
-RUN install -d -m 0755 /etc/apt/keyrings \
-    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && curl --retry 1 --retry-all-errors -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); w=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code} %{http_connect}" -o "$o" "$u"); s=$?; c=${w%% *}; p=${w##* }; if [ "$s" -eq 0 ]; then case $c in 2??) rm -f "$h"; exit 0 ;; esac; elif [ "$s" -eq 56 ] && [ "$c" = 000 ] && [ "$p" -ge 400 ] 2> /dev/null; then c=$p; else rm -f "$h" "$o"; exit "$s"; fi; rm -f "$o"; n=$(grep -n "^HTTP/" "$h" | tail -n 1 | cut -d: -f1); l=$(tail -n +"${n:-1}" "$h" | tr -d "\r"); rm -f "$h"; a=$(printf "%s\n" "$l" | grep -i "^retry-after:" | tail -n 1 | sed "s/^[^:]*: *//; s/ *$//"); z=$(printf "%s\n" "$l" | grep -ic "^x-ratelimit-remaining: *0 *$"); if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; case $a in ""|*[!0-9]*) ;; *) sleep "$a" ;; esac; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
+    install -d -m 0755 /etc/apt/keyrings \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 && retry 300 "apt-get install" apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 ca-certificates curl \
+    && retry 70 "the pgdg key download" sh -c "$fetch_url" sh 60 /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
@@ -546,21 +669,34 @@ RUN install -d -m 0755 /etc/apt/keyrings \
     && printf '%s\n' 'Package: *' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 100' '' \
       'Package: postgresql* libpq5 libpq-dev' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
       > /etc/apt/preferences.d/pgdg \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends build-essential postgresql-server-dev-18 git \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 \
+    && retry 300 "apt-get install" apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 build-essential postgresql-server-dev-18 git \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /src/pg_textsearch
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+RUN permanent='^fatal: repository [^ ]+ not found$|^fatal: unable to access [^ ]+: The requested URL returned error: (401|403|404|410)$|^fatal: (Authentication failed for|could not read (Username|Password) for) |^fatal: remote error: upload-pack: not our ref [0-9a-f]+$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     git init \
-    && sh /tmp/retry-fetch.sh git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$PG_TEXTSEARCH_COMMIT" \
+    && retry 60 "pg_textsearch source" git fetch --depth 1 https://github.com/timescale/pg_textsearch.git "$PG_TEXTSEARCH_COMMIT" \
     && git checkout --detach FETCH_HEAD \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no \
     && make PG_CONFIG=/usr/lib/postgresql/18/bin/pg_config with_llvm=no install DESTDIR=/install
 
 FROM docker.io/library/alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
 # hadolint ignore=DL3018
-RUN apk add --no-cache \
+RUN permanent='^(WARNING: fetching [^ ]+|ERROR: [^ ]+): HTTP (401|403|404|410): '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    retry 420 "apk add" apk add --no-cache \
       acl acl-dev acl-doc acl-static attr autoconf automake binutils bison build-base \
       ca-certificates coreutils curl diffutils file findutils fortify-headers gettext-dev linux-headers \
       lzip patch xz zstd
@@ -569,6 +705,14 @@ RUN adduser -D -u 1000 builder \
 ARG MUSL_VERSION
 ARG MUSL_SHA256
 RUN set -eu; \
+    permanent='^tar: .*: every address gave an answer no retry changes$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); w=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code} %{http_connect}" -o "$o" "$u"); s=$?; c=${w%% *}; p=${w##* }; if [ "$s" -eq 0 ]; then case $c in 2??) rm -f "$h"; exit 0 ;; esac; elif [ "$s" -eq 56 ] && [ "$c" = 000 ] && [ "$p" -ge 400 ] 2> /dev/null; then c=$p; else rm -f "$h" "$o"; exit "$s"; fi; rm -f "$o"; n=$(grep -n "^HTTP/" "$h" | tail -n 1 | cut -d: -f1); l=$(tail -n +"${n:-1}" "$h" | tr -d "\r"); rm -f "$h"; a=$(printf "%s\n" "$l" | grep -i "^retry-after:" | tail -n 1 | sed "s/^[^:]*: *//; s/ *$//"); z=$(printf "%s\n" "$l" | grep -ic "^x-ratelimit-remaining: *0 *$"); if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; case $a in ""|*[!0-9]*) ;; *) sleep "$a" ;; esac; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     apk info -v > /tmp/apk-info; \
     echo "tar: the builder's packages (apk info -v):"; sed 's/^/    /' /tmp/apk-info; \
     musl="$(sed -n 's/^musl-dev-\([0-9][^ ]*\)$/\1/p' /tmp/apk-info)"; \
@@ -580,15 +724,8 @@ RUN set -eu; \
     case "$branch" in [0-9]*.[0-9]*) ;; *) bad ;; esac; \
     case "$branch" in *[!0-9.]*) bad ;; esac; \
     scratch="$(mktemp -d)"; \
-    fetch() { \
-      dest=$1; name=$2; shift 2; \
-      for url in "$@"; do \
-        rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
-        if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
-        rm -f "$dest"; echo "tar: $name did not download from $url (curl exit $rc)" >&2; \
-      done; \
-      return 1; \
-    }; \
+    sweep='dest=$1; name=$2; shift 2; perm=0; n=0; e=$(mktemp); for url in "$@"; do n=$((n+1)); rc=0; timeout 80 sh -c "$fetch_url" sh 60 "$dest" "$url" 2> "$e" || rc=$?; cat "$e" >&2; if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; rm -f "$e"; exit 0; fi; if grep -Eq "curl: \\(22\\) The requested URL returned error: (401|403|404|410)" "$e"; then perm=$((perm+1)); fi; rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; done; rm -f "$e"; [ "$perm" -eq "$n" ] && echo "tar: $name: every address gave an answer no retry changes" >&2; exit 1'; \
+    fetch() { dest=$1; name=$2; shift 2; retry 260 "$name" sh -c "$sweep" sh "$dest" "$name" "$@"; }; \
     fetch "$scratch/musl.tar.gz" "musl-${MUSL_VERSION}.tar.gz" \
       "https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz" \
       "https://distfiles.alpinelinux.org/distfiles/edge/musl-${MUSL_VERSION}.tar.gz" \
@@ -607,6 +744,14 @@ ARG TAR_ORIG_SHA256
 ARG TAR_DEBIAN_SHA256
 ARG UBUNTU_SNAPSHOT
 RUN set -eu; \
+    permanent='^tar: .*: every address gave an answer no retry changes$'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); w=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code} %{http_connect}" -o "$o" "$u"); s=$?; c=${w%% *}; p=${w##* }; if [ "$s" -eq 0 ]; then case $c in 2??) rm -f "$h"; exit 0 ;; esac; elif [ "$s" -eq 56 ] && [ "$c" = 000 ] && [ "$p" -ge 400 ] 2> /dev/null; then c=$p; else rm -f "$h" "$o"; exit "$s"; fi; rm -f "$o"; n=$(grep -n "^HTTP/" "$h" | tail -n 1 | cut -d: -f1); l=$(tail -n +"${n:-1}" "$h" | tr -d "\r"); rm -f "$h"; a=$(printf "%s\n" "$l" | grep -i "^retry-after:" | tail -n 1 | sed "s/^[^:]*: *//; s/ *$//"); z=$(printf "%s\n" "$l" | grep -ic "^x-ratelimit-remaining: *0 *$"); if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; case $a in ""|*[!0-9]*) ;; *) sleep "$a" ;; esac; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
     bad() { echo "tar: ARG TAR_VERSION is '$TAR_VERSION', which is no <upstream>-<revision> version of [A-Za-z0-9.+~-] without an epoch, so no address is fetched" >&2; exit 1; }; \
     case "$TAR_VERSION" in [0-9]*-*) ;; *) bad ;; esac; \
     case "$TAR_VERSION" in *[!A-Za-z0-9.+~-]* | *-) bad ;; esac; \
@@ -615,15 +760,8 @@ RUN set -eu; \
       *) echo "tar: ARG UBUNTU_SNAPSHOT is '$UBUNTU_SNAPSHOT', which is no Snapshot ID of 8 digits, T, 6 digits and Z, so no address is fetched" >&2; exit 1 ;; \
     esac; \
     orig="tar_${TAR_VERSION%-*}.orig.tar.xz"; debian="tar_${TAR_VERSION}.debian.tar.xz"; \
-    fetch() { \
-      dest=$1; name=$2; shift 2; \
-      for url in "$@"; do \
-        rc=0; timeout 125 curl --retry 1 --retry-all-errors -fsSL --connect-timeout 15 --max-time 60 -o "$dest" "$url" || rc=$?; \
-        if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; return 0; fi; \
-        rm -f "$dest"; echo "tar: $name did not download from $url (curl exit $rc)" >&2; \
-      done; \
-      return 1; \
-    }; \
+    sweep='dest=$1; name=$2; shift 2; perm=0; n=0; e=$(mktemp); for url in "$@"; do n=$((n+1)); rc=0; timeout 80 sh -c "$fetch_url" sh 60 "$dest" "$url" 2> "$e" || rc=$?; cat "$e" >&2; if [ "$rc" -eq 0 ]; then echo "tar: $name from $url"; rm -f "$e"; exit 0; fi; if grep -Eq "curl: \\(22\\) The requested URL returned error: (401|403|404|410)" "$e"; then perm=$((perm+1)); fi; rm -f "$dest"; echo "tar: $name did not download from $url (exit $rc)" >&2; done; rm -f "$e"; [ "$perm" -eq "$n" ] && echo "tar: $name: every address gave an answer no retry changes" >&2; exit 1'; \
+    fetch() { dest=$1; name=$2; shift 2; retry 260 "$name" sh -c "$sweep" sh "$dest" "$name" "$@"; }; \
     for file in "$orig" "$debian"; do \
       fetch "/src/$file" "$file" \
         "https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}" \
@@ -702,13 +840,21 @@ ARG PGDG_KEY_SHA256
 ARG PGVECTOR_VERSION
 ARG PGVECTOR_SHA256
 # hadolint ignore=DL3008
-RUN install -d -m 0755 /etc/apt/keyrings \
-    && apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
-    && curl --retry 1 --retry-all-errors -fsSL -o /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^sha256sum: WARNING: .*computed checksum.* did NOT match$|URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+  fetch_url='m=$1; o=$2; u=$3; h=$(mktemp); w=$(curl -sS -L --connect-timeout 15 --max-time "$m" -D "$h" -w "%{http_code} %{http_connect}" -o "$o" "$u"); s=$?; c=${w%% *}; p=${w##* }; if [ "$s" -eq 0 ]; then case $c in 2??) rm -f "$h"; exit 0 ;; esac; elif [ "$s" -eq 56 ] && [ "$c" = 000 ] && [ "$p" -ge 400 ] 2> /dev/null; then c=$p; else rm -f "$h" "$o"; exit "$s"; fi; rm -f "$o"; n=$(grep -n "^HTTP/" "$h" | tail -n 1 | cut -d: -f1); l=$(tail -n +"${n:-1}" "$h" | tr -d "\r"); rm -f "$h"; a=$(printf "%s\n" "$l" | grep -i "^retry-after:" | tail -n 1 | sed "s/^[^:]*: *//; s/ *$//"); z=$(printf "%s\n" "$l" | grep -ic "^x-ratelimit-remaining: *0 *$"); if [ "$c" = 429 ] || { [ "$c" = 403 ] && { [ -n "$a" ] || [ "$z" -gt 0 ]; }; }; then echo "fetch_url: $u answered HTTP $c, a rate limit (Retry-After: ${a:-none})" >&2; case $a in ""|*[!0-9]*) ;; *) sleep "$a" ;; esac; exit 22; fi; echo "curl: (22) The requested URL returned error: $c" >&2; exit 22'; export fetch_url; \
+    install -d -m 0755 /etc/apt/keyrings \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 && retry 300 "apt-get install" apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 ca-certificates curl \
+    && retry 70 "the pgdg key download" sh -c "$fetch_url" sh 60 /etc/apt/keyrings/pgdg.asc https://www.postgresql.org/media/keys/ACCC4CF8.asc \
     && printf '%s  %s\n' "$PGDG_KEY_SHA256" /etc/apt/keyrings/pgdg.asc > /tmp/pgdg-key.sha256 \
     && sha256sum --check --strict /tmp/pgdg-key.sha256 \
     && rm -f /tmp/pgdg-key.sha256 \
-    && curl --retry 1 --retry-all-errors -fsSL -o /tmp/postgresql-18-pgvector.deb \
+    && retry 70 "pgvector download" sh -c "$fetch_url" sh 60 /tmp/postgresql-18-pgvector.deb \
       "https://apt-archive.postgresql.org/pub/repos/apt/pool/main/p/pgvector/postgresql-18-pgvector_${PGVECTOR_VERSION}_amd64.deb" \
     && printf '%s  %s\n' "$PGVECTOR_SHA256" /tmp/postgresql-18-pgvector.deb > /tmp/pgvector.sha256 \
     && sha256sum --check --strict /tmp/pgvector.sha256 \
@@ -718,8 +864,8 @@ RUN install -d -m 0755 /etc/apt/keyrings \
     && printf '%s\n' 'Package: *' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 100' '' \
       'Package: postgresql* libpq5' 'Pin: origin apt.postgresql.org' 'Pin-Priority: 600' \
       > /etc/apt/preferences.d/pgdg \
-    && apt-get update \
-    && apt-get install -y --no-install-recommends bind9-dnsutils busybox bzip2 ca-certificates curl fonts-liberation gcc \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 \
+    && retry 300 "apt-get install" apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 bind9-dnsutils busybox bzip2 ca-certificates curl fonts-liberation gcc \
       git gstreamer1.0-libav gstreamer1.0-plugins-bad gstreamer1.0-plugins-base gstreamer1.0-plugins-good jq \
       libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libatomic1 libavif16 libc6-dev libcairo2 \
       libcups2t64 libcurl4t64 libdbus-1-3 libdrm2 libexpat1 \
@@ -748,10 +894,19 @@ RUN install -d -m 0755 /etc/apt/keyrings \
 # Use the source package of the Git installed in runtime-base so both builds get Debian's updates.
 FROM runtime-base AS virtual-git
 WORKDIR /build/virtual-git
-RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
-    && apt-get -o APT::Update::Error-Mode=any update \
-    && apt-get install -y --no-install-recommends build-essential dpkg-dev gettext \
-      libcurl4-gnutls-dev libexpat1-dev libpcre2-dev zlib1g-dev
+RUN permanent='URI%20Failure.*FailReason:%20HttpError(401|403|404|410)(%0a|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+    && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 \
+    && retry 300 "apt-get install" apt-get install -y --no-install-recommends -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 build-essential dpkg-dev gettext \
+      libcurl4-gnutls-dev libexpat1-dev libpcre2-dev zlib1g-dev \
+    && retry 300 "apt-get source" apt-get source --download-only --only-source -o Debug::pkgAcquire::Worker=1 -o Debug::Acquire::http=1 -o Debug::Acquire::https=1 \
+      "git=$(dpkg-query -W -f '${source:Version}' git)"
 RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/build.sh,target=/tmp/virtual-git/build.sh \
     --mount=type=bind,source=packages/daemon/docker/virtual-git/promised-cache-tree.patch,target=/tmp/virtual-git/promised-cache-tree.patch \
     sh /tmp/virtual-git/build.sh /tmp/virtual-git/promised-cache-tree.patch /out \
@@ -989,9 +1144,16 @@ RUN --mount=type=bind,from=plugin-deps,source=/out/playwright-core,target=/tmp/p
     --mount=type=bind,from=toolchain,source=/opt/node,target=/opt/node \
     --mount=type=bind,source=packages/daemon/docker/webkit-launch.mjs,target=/tmp/webkit-launch.mjs \
     set -eu; \
+    permanent='^Error: Download failed: server returned code (401|403|404|410) body '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     scratch="$(mktemp -d)"; \
     export HOME="$scratch" TMPDIR="$scratch" PLAYWRIGHT_BROWSERS_PATH="$scratch/browsers"; \
-    /opt/node/bin/node /tmp/playwright-core/cli.js install webkit; \
+    retry 300 "webkit download" /opt/node/bin/node /tmp/playwright-core/cli.js install webkit; \
     /opt/node/bin/node /tmp/webkit-launch.mjs /tmp/playwright-core > /out/webkit-check; \
     cat /out/webkit-check; \
     rm -rf "$scratch"
@@ -1197,8 +1359,14 @@ RUN set -eu; \
     rm -rf /home/legion/.omp/profiles/legion/logs
 COPY --from=go-modules --chown=1000:1000 /gomodcache/cache/download /home/legion/go/pkg/mod/cache/download
 ENV AWS_CA_BUNDLE=/etc/ssl/certs/ca-certificates.crt COREPACK_DEFAULT_TO_LATEST=0 CGO_ENABLED=0
-RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
-    set -eu; \
+RUN set -eu; \
+    permanent='^Error: Server answered with HTTP (401|403|404|410) when performing the request to '; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout -k 5 "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && [ "$s" -ne 124 ] && [ "$s" -ne 137 ] && [ "$s" -ne 143 ] && grep -Eiq -e "$permanent" "$e" && ! grep -Eiq -e 'Transient-Failure:%20true|Hash Sum mismatch' "$e" && ! grep -F 'URI%20Failure' "$e" | grep -Eiv -e 'FailReason:%20HttpError(401|403|404|410)(%0a|$)' > /dev/null && ! grep -E '^E: ' "$e" | grep -Ev -e '^E: (Failed to fetch [^ ]+ +(401|403|404|410) |Some files failed to download|Some index files failed to download\. |The repository .* (does not have a Release file|is not signed)\.|Unable to fetch some archives, maybe run apt-get update or try with --fix-missing\?)' > /dev/null && ! grep -E '^(WARNING: fetching [^ ]+|ERROR: [^ ]+): ' "$e" | grep -Ev -e ': HTTP (401|403|404|410): ' > /dev/null && ! grep -Eiq -e '^(retry-after:|x-ratelimit-remaining: *0[[:space:]]*$)' "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
     scratch="$(mktemp -d)"; \
     export TMPDIR="$scratch" COREPACK_HOME="$scratch/corepack" XDG_CONFIG_HOME="$scratch/config" \
       CLOUDSDK_CONFIG="$scratch/gcloud" AZURE_CONFIG_DIR="$scratch/azure"; \
@@ -1207,8 +1375,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/r
     gcloud --version; bq version; gke-gcloud-auth-plugin --version; az version; \
     test "$(gcloud config get-value core/custom_ca_certs_file 2>/dev/null)" = /etc/ssl/certs/ca-certificates.crt; \
     test "$(gcloud config get-value component_manager/disable_update_check 2>/dev/null)" = true; \
-    sh /tmp/retry-fetch.sh pnpm --version; \
-    sh /tmp/retry-fetch.sh yarn --version; \
+    retry 120 "corepack pnpm" pnpm --version; \
+    retry 120 "corepack yarn" yarn --version; \
     yarnpkg --version; \
     pnpx --help > "$scratch/pnpx-help"; sed -n 1p "$scratch/pnpx-help"; \
     go version; goroot="$(go env GOROOT)"; echo "GOROOT: $goroot"; test "$goroot" = /opt/go; gcc --version; \
