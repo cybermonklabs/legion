@@ -488,6 +488,18 @@ func (c *CommentRelay) stampTry(ctx context.Context, outcome SendOutcome, fence 
 	if err := lockIntentAttemptTx(ctx, tx, c.Intent); err != nil {
 		return nil, err
 	}
+	if _, err := tx.Exec(ctx, `
+		with ended as (
+			update comment_deliveries set state = 'failed', error = 'ended at its lock', claimed_at = null
+			where comment_id = $1 and target = $2 and attempt = $3
+		)
+		update delivery_intents set state = 'failed', last_error = 'ended at its lock', settled_at = now() where id = $4`,
+		c.Intent.PostID, c.Intent.Target, c.Intent.Attempt, c.Intent.ID); err != nil {
+		return nil, err
+	}
+	if c.Intent.ID != "" {
+		return nil, tx.Commit(ctx)
+	}
 	err = tx.QueryRow(ctx, stampTrySQL, c.Intent.ID, c.Intent.FirstTriedAt, cause, holder, epoch).Scan(&try.firstTried)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
