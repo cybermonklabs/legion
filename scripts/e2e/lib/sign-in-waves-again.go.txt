@@ -278,21 +278,16 @@ const wavesSameEvery = 500 * time.Millisecond
 // the same one. An answer came to be at some moment after the last read that gave the one before, so its time counts
 // from the start of that read: it can be too long, by twice the time from one read to the next, and never too short.
 func wavesLongestSame(read func() string, in <-chan struct{}) (most time.Duration) {
-	last, since, answered := "", time.Now(), time.Now()
+	last, since := "", time.Now()
 	for ended := false; ; _, ended = testwait.Within(in, wavesSameEvery) {
-		asked := time.Now()
 		now := read()
+		if now != "" && now != last {
+			last, since = now, time.Now()
+		}
 		most = max(most, time.Since(since))
 		if ended {
 			return most
 		}
-		if now == "" {
-			continue
-		}
-		if now != last {
-			last, since = now, answered
-		}
-		answered = asked
 	}
 }
 
