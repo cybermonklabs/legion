@@ -22,7 +22,9 @@ import (
 // empty value. Once Huma has read a body, it gives a key its default where the query said 0 or false, and
 // complete puts that value back. It refuses the body where the body's own check does (JSONBodyValidator), which the
 // server's decoder asks where that reads the request.
-func (shape inputShape) complete(input reflect.Value, request *Request) error {
+//
+// It reads the body where the request picks its schema (picked).
+func (shape inputShape) complete(input reflect.Value, request *Request, picked *pickedBody) error {
 	shape.chain(input, request)
 	var given url.Values
 	for _, key := range shape.keys {
@@ -47,11 +49,51 @@ func (shape inputShape) complete(input reflect.Value, request *Request) error {
 		return nil
 	}
 	body := input.FieldByIndex(shape.body)
+	if picked != nil {
+		if err := picked.read(body, request); err != nil {
+			return err
+		}
+		if body.Kind() == reflect.Interface {
+			held := reflect.New(body.Elem().Type())
+			held.Elem().Set(body.Elem())
+			body = held
+		}
+	}
 	if body.Kind() != reflect.Pointer {
 		body = body.Addr()
 	}
 	if validator, ok := body.Interface().(JSONBodyValidator); ok {
 		return validator.ValidateJSONBody(request.Raw)
+	}
+	return nil
+}
+
+// rendering is the key of a list's query that names what each row holds, with the members that render
+// each listed row, and false where the list has none.
+func (shape inputShape) rendering() (include inputField, renders []string, has bool) {
+	for _, key := range shape.keys {
+		if members, tagged := key.field.Tag.Lookup("renders"); tagged {
+			return key, strings.Split(members, ","), true
+		}
+	}
+	return inputField{}, nil, false
+}
+
+// boundRenderedPage holds the page to its lower bound where the query names a member that renders each
+// listed row.
+func (shape inputShape) boundRenderedPage(policy Policy, input reflect.Value, request *Request) error {
+	key, renders, has := shape.rendering()
+	if !has {
+		return nil
+	}
+	named := input.FieldByIndex(key.index)
+	include := make([]string, named.Len())
+	for index := range include {
+		include[index] = named.Index(index).String()
+	}
+	limit, _ := shape.key("limit")
+	if refusal := holdRenderedPage(renders, include, input.FieldByIndex(limit.index), request.address.Query().Has("limit"), policy.List); refusal != nil {
+		return apicode.RefuseInput("limit", apicode.InvalidInput, "%s", refusal.Message)
 	}
 	return nil
 }
@@ -206,16 +248,12 @@ func (shape inputShape) readByHuma(facts OperationFacts) error {
 		return errors.New("its policy does not say OnlyV2, and nothing served its address before: /api/v1 has none of the codes that Huma's refusals take, so a new address is /api/v2's alone")
 	case facts.Policy.Undecoded:
 		return errors.New("its policy states Undecoded, which only an address that was served before takes")
-	case facts.Policy.Judge != nil:
-		return errors.New("its policy admits a judge, whose query is held to its list only where the server's decoder reads it")
 	case facts.Generated:
 		return errors.New("it is generated, and its handler takes what the server's decoder read")
 	case facts.Huma.Hidden:
 		return errors.New("it is Hidden, and the document states each operation")
 	case facts.Huma.RequestBody != nil:
 		return errors.New("it states a request body beside its input's, and Huma checks the input's alone")
-	case facts.Body.Arms != nil:
-		return errors.New("its body is one of several types: give the input's Body one type with a Schema of its own, a oneOf, and an UnmarshalJSON")
 	case facts.Body.Kind == BodyUpload:
 		return errors.New("its body is an upload, which Huma reads from a RawBody huma.MultipartFormFiles[T]: no operation takes that yet, so build it with the first that does")
 	}
@@ -223,9 +261,6 @@ func (shape inputShape) readByHuma(facts OperationFacts) error {
 		typ := parameter.field.Type
 		if typ.Kind() == reflect.Pointer || typ == querySortType() || reflect.PointerTo(typ).Implements(queryFilterPartsType()) {
 			return fmt.Errorf("its parameter %s is a %s, which Huma does not read: one that the request can leave out is a routing.Optional, and a sort is a string with its orders in an enum tag", parameter.name, typ)
-		}
-		if _, renders := parameter.field.Tag.Lookup("renders"); renders {
-			return fmt.Errorf("its parameter %s renders each listed row, and only the server's decoder holds such a page to its bound", parameter.name)
 		}
 	}
 	return QueryKeys(shape.query).CheckOrders(facts.Policy.Orders)
@@ -256,8 +291,9 @@ func (shape inputShape) boundsPages(bounds ListBounds) error {
 // finishParameters states the parameters of operation, as Huma registered it, as the document states
 // every other: with no null and no width of an integer, which no parameter has, with its description
 // once, and with what Huma does not read of a query key's tags: the values of a closed set, which Huma
-// then checks too, that a list is split at its commas, and that a key can be empty.
-func (shape inputShape) finishParameters(operation *huma.Operation) {
+// then checks too, that a list is split at its commas, that a key can be empty, and the lower bound of a
+// page whose rows are rendered.
+func (shape inputShape) finishParameters(operation *huma.Operation, bounds ListBounds) {
 	for _, parameter := range operation.Parameters {
 		parameter.Schema.Description = ""
 		for schema := parameter.Schema; schema != nil; schema = schema.Items {
@@ -285,6 +321,9 @@ func (shape inputShape) finishParameters(operation *huma.Operation) {
 		}
 		if key.field.Tag.Get("allowEmptyValue") == "true" {
 			parameter.Extensions["allowEmptyValue"] = true
+		}
+		if _, renders, has := shape.rendering(); has && key.name == "limit" {
+			parameter.Description = strings.TrimSpace(parameter.Description + " " + IncludedPageText(bounds, renders) + RendersEachRowText(renders) + ".")
 		}
 	}
 }

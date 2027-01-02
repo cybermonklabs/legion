@@ -26,7 +26,8 @@ import (
 // Request is what the chain read of one request before the operation's handler, from which the
 // binding fills a typed handler's input: the path values, the headers, the body's bytes (Raw), the API
 // version and the caller resolver, and the decoder's read at an address that the decoder reads
-// (Query, Values, Body, Members, File). Huma hands a typed handler a context alone, so the chain puts
+// (Query, Values, Body, Members, File). Raw of an upload sent as a form is the JSON object of the form's fields, where Huma
+// reads it. Huma hands a typed handler a context alone, so the chain puts
 // the value there (WithRequest); a handler outside package api that takes the request itself reads it
 // from the request's context (RequestOf).
 //
@@ -237,9 +238,13 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 		return output, err
 	}
 	return Binding{facts: facts, shape: shape, hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
+		picked := pickedBodyOf(api, facts)
 		register(api, facts, shape, func(ctx context.Context, input *I) (*O, error) {
 			return handle(ctx, input, func(value reflect.Value, request *Request) error {
-				if err := shape.complete(value, request); err != nil {
+				if err := shape.complete(value, request, picked); err != nil {
+					return err
+				}
+				if err := shape.boundRenderedPage(facts.Policy, value, request); err != nil {
 					return err
 				}
 				return shape.openPage(facts.Policy, value, request)
@@ -268,8 +273,11 @@ func register[I, O any](api huma.API, facts OperationFacts, shape inputShape, re
 		huma.Register(api, facts.Huma, func(ctx context.Context, _ *struct{}) (*O, error) { return given(ctx) })
 		return
 	}
+	if facts.Body.Arms != nil {
+		facts.Huma.RequestBody = anyBody(facts.Body.Optional)
+	}
 	huma.Register(api, facts.Huma, read)
-	shape.finishParameters(RegisteredOperation(api, facts.Huma))
+	shape.finishParameters(RegisteredOperation(api, facts.Huma), facts.Policy.List)
 }
 
 // RegisteredOperation is the operation that Huma registered on api for registered.
