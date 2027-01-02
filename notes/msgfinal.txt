@@ -1,0 +1,7 @@
+fix(dispatch): the edits that wait in a document are restored one after the other (INFRA-7364)
+
+A load joined every edit that waits for an earlier one into one update before it restored them.
+It now restores them in the order of their rows, and joins only neighbours that have at most 1 MiB together.
+The later ones are restored in an observer of the first one's transaction, so none lands before the last one is restored, and edits that wait together are judged together, as before.
+
+A copy in which an update waits for a missing one keeps its deleted text apart, since each waiting item counts twice for the limit that asks for the join.

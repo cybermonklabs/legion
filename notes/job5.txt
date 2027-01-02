@@ -1,0 +1,95 @@
+cd packages/envoy || exit 1; mkdir -p /work/out; bad=0; echo "HEAD $(git rev-parse HEAD)"; D=internal/dispatch/docs
+show() { grep -aE '\.go:[0-9]+:[0-9]+: ' $1 | head -n 5; grep -aE '_test\.go:[0-9]+: ' $1 | grep -av 'cloned from' | cut -c1-330 | sort | uniq -c | head -n 30; grep -aE '^(--- |FAIL|ok|panic)|^ +--- ' $1 | head -n 40; }
+run() { local name=$1 want=$2; shift 2; "$@" >/work/out/$name.log 2>&1 && got=green || got=red; echo "RUN $name $got, want $want"; [ "$got" = "$want" ] || { bad=1; echo "BAD: $name"; }; show /work/out/$name.log; }
+broken() { local name=$1 file=$2 from=$3; shift 3; sed -i "$from" $file; git diff -U0 | grep -E '^[-+][^-+]'; run "$name" red "$@"; git checkout -q -- $file; }
+go vet ./$D >/work/out/vet-plain.log 2>&1 && go vet -tags testhooks ./$D >/work/out/vet.log 2>&1 && echo "VET green" || { bad=1; echo "BAD: vet"; tail -n 20 /work/out/vet*.log | cut -c1-300; }
+NEW='^(TestWaitingEditsOfSeveralPartsLandAtAnOpening|TestWaitingEditsOfSeveralPartsLandOnceTheMissingOnesArrive|TestAWaitingPasteAndItsReplacementAreJudgedTogether|TestReadyPartsAreJudgedInOneLanding)$'
+ONCE='^(TestAWaitingPasteAndItsReplacementAreJudgedTogether|TestReadyPartsAreJudgedInOneLanding)$'
+run new green go test -tags testhooks -count=2 -v -timeout 10m -run "$NEW" ./$D
+broken first-part-only $D/guarded_markers.go '/^func applyGuardedUpdates/,/^}/ s/updates = updates\[1:\]/updates = nil/' go test -count=1 -v -timeout 10m -run '^TestWaitingEditsOfSeveralPartsLandAtAnOpening$' ./$D
+broken one-by-one $D/guarded_markers.go 's/txn.Origin == guardedRestore \&\& !inObserver/txn.Origin == doc \&\& !inObserver/' go test -tags testhooks -count=1 -v -timeout 10m -run "$ONCE" ./$D
+cat > $D/zz_time_test.go <<'G'
+//go:build !race
+
+package docs
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/reearth/ygo/crdt"
+
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+func TestTimeOfManyParts(t *testing.T) {
+	const letters, pasted = 1_000_000, 530_000
+	for _, more := range []int{0, 10, 50, 200} {
+		for _, arrived := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%d more parts, the missing edits arrived %t", more, arrived), func(t *testing.T) {
+				ctx, database := context.Background(), storetest.Open(t)
+				room := createDocument(t, database, "Earlier.")
+				p, base := NewPgVersioned(database), makeGuardedHistory(t, false).base
+				appendUpdates(t, p, room, base)
+				var missing [][]byte
+				letter := func(client crdt.ClientID) *crdt.Doc {
+					page := copyPageDocument(t, base, client)
+					text := firstPageText(t, elementOfType(t, page.GetXmlFragment(fragmentName), "paragraph"))
+					missing = append(missing, docspeer.Transact(page, func(txn *crdt.Transaction) { text.Insert(txn, text.Len(), "y", nil) }))
+					return page
+				}
+				letter(73)
+				storeWaitingRow(t, database, room, lettersWithGaps(73, letters, letters))
+				page := letter(74)
+				text := firstPageText(t, elementOfType(t, page.GetXmlFragment(fragmentName), "paragraph"))
+				paste := docspeer.Transact(page, func(txn *crdt.Transaction) { text.Insert(txn, text.Len(), strings.Repeat("p", pasted), nil) })
+				for range more {
+					storeWaitingRow(t, database, room, paste)
+				}
+				if arrived {
+					appendUpdates(t, p, room, missing...)
+				}
+				started := time.Now()
+				history, err := loadRoomHistory(ctx, p, room)
+				if err != nil {
+					t.Fatal(err)
+				}
+				read := time.Since(started)
+				started = time.Now()
+				loaded, err := p.LoadDocument(ctx, room)
+				if err != nil {
+					t.Fatal(err)
+				}
+				cold := time.Since(started)
+				loaded.Doc.Destroy()
+				service := newTestServiceOn(t, database)
+				service.settle = time.Hour
+				started = time.Now()
+				if err := service.warmLiveDocument(ctx, room); err != nil {
+					t.Fatal(err)
+				}
+				opened := time.Since(started)
+				held := service.srv.GetDoc(room).PendingStats().Guarded
+				t.Logf("TIME more=%d arrived=%t parts=%d: read %v, stored copy %v, opening %v, still waiting %d", more, arrived, len(history.guarded.updates), read, cold, opened, held)
+				if arrived != (held == 0) {
+					t.Errorf("%d items wait after the opening", held)
+				}
+				waitForLandedAppends(t, service, room)
+			})
+		}
+	}
+}
+G
+run time-once green go test -count=1 -v -timeout 40m -run '^TestTimeOfManyParts$' ./$D
+if git fetch -q --depth=1 origin 0640c7d120a9268508d0e19a4d84c0172f825a87 && git checkout -q FETCH_HEAD -- $D; then
+  sed -i 's/\[\]int{0, 10, 50, 200}/[]int{10, 50}/' $D/zz_time_test.go
+  run time-held green go test -count=1 -v -timeout 40m -run '^TestTimeOfManyParts$' ./$D
+else echo "the earlier commit could not be fetched"; fi
+git checkout -q HEAD -- $D; rm $D/zz_time_test.go; git status --short | head -5
+run docs green go test -tags testhooks -count=1 -timeout 60m ./$D
+run api-documents green go test -tags testhooks -count=1 -timeout 30m ./internal/dispatch/api/tests/documents/...
+echo "ONCE done, bad=$bad"; exit $bad
