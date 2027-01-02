@@ -962,6 +962,31 @@ describe("a skill sent as an Aside that waits while the session compacts", () =>
 describe("an outage of the session's mail", () => {
   const linesOf = (host: RecordedTestHost): number =>
     host.journal().cards("").filter(isLine).length;
+
+  test(
+    "is not told while a message waits for the end of a tool call",
+    inRow(async () => {
+      const { host, envoy } = await start("waits-for-a-tool");
+      const library = envoy.library.options.host;
+      await host.startTurn();
+      const word = envoy.library.give("m-1", sessionMail("during the call"));
+      await until(
+        "Oh My Pi to queue the message",
+        rowProbe(() => host.queuedCards() === 1)
+      );
+      library.tellSession({ kind: "mail-silent", since: Date.now() });
+      await settle();
+      await host.beat();
+      expect(host.queuedCards()).toBe(1);
+      library.tellSession({ kind: "mail-answers" });
+      await host.endTurn();
+      expect(await word).toBe("handled");
+      expect(await envoy.library.give("m-2", sessionMail("after the call"))).toBe("handled");
+      await host.beat();
+      expect(host.shown("words during the call")).toHaveLength(1);
+      expect(linesOf(host)).toBe(2);
+    })
+  );
   const savesEnd = (row: Readonly<Record<string, unknown>>): boolean =>
     (hostRecordsFromEntry(row) ?? []).some((record) =>
       JSON.stringify(record).includes('"outage:over:')

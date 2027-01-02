@@ -399,6 +399,7 @@ interface Carried {
   readonly off: AbortController;
   isPutOff: boolean;
   held: "never" | "now" | "before";
+  isHanded: boolean;
   takeBack: () => Promise<boolean>;
 }
 
@@ -2066,8 +2067,10 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   const tellSilence = (): void => {
     const since = silentSince;
     const isClosed = setup.turnAdmission?.closed === true;
-    const isHeld = [...inHand].some(({ held }) => isClosed || held !== "never");
-    if (since === undefined || isHeld) return;
+    const waits = [...inHand].some(
+      ({ held, isHanded }) => isClosed || isHanded || held !== "never"
+    );
+    if (since === undefined || waits) return;
     silentSince = undefined;
     outage.silent("mail", since);
   };
@@ -2083,13 +2086,18 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
       off,
       isPutOff: false,
       held: "never",
+      isHanded: false,
       takeBack: async () => {
         off.abort(new Error(EARLIER_FIRST));
         return true;
       },
     };
     inHand.add(carried);
-    const { promise, resolve: admit } = Promise.withResolvers<void>();
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const admit = (): void => {
+      carried.isHanded = true;
+      resolve();
+    };
     lane = before.then(() => promise);
     let reply = (): void => given.answer("not-now");
     try {
