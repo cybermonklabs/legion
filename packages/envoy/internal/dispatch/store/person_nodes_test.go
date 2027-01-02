@@ -955,10 +955,9 @@ func TestTheFillTakesABatchAgainThatADeadlockWithADeletionEnded(t *testing.T) {
 	ctx := t.Context()
 	s := openTestStore(t)
 	seedPersonNodeOwners(t, s)
-	execFixture(t, ctx, s, "an attempt from before the mark", `
-		alter table comment_deliveries disable trigger comment_deliveries_reached;
-		`+attemptReaches(nodeOnIssue, "ses_a")+`;
-		alter table comment_deliveries enable trigger comment_deliveries_reached`)
+	execFixture(t, ctx, s, "the mark's trigger off", `alter table comment_deliveries disable trigger comment_deliveries_reached`)
+	execFixture(t, ctx, s, "an attempt from before the mark", attemptReaches(nodeOnIssue, "ses_a"))
+	execFixture(t, ctx, s, "the mark's trigger on", `alter table comment_deliveries enable trigger comment_deliveries_reached`)
 	for _, table := range []string{"comments", "comment_deliveries"} {
 		execFixture(t, ctx, s, "the rows of "+table+" that the key fill has not reached", `
 			alter table `+table+` disable trigger user;
