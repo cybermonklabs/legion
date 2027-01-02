@@ -669,6 +669,7 @@ func (l Loader) list(ctx context.Context) ([]secretstore.Listing, bool, error) {
 	if held, ok := l.Store.(secretstore.HeldLister); ok {
 		return held.ListHeld(ctx, l.Configuration.Prefix, secretstore.ReadOptions{})
 	}
+	// arch: sends id=broker-secretstores-read in="Secrets broker" to="Other outside services" via="AWS Secrets Manager HTTPS API, Google Secret Manager gRPC, or 1Password SDK" crosses="Secret inventory, current values, version metadata and annotations" direction="two-way"
 	listings, err := l.Store.List(ctx, l.Configuration.Prefix, secretstore.ReadOptions{})
 	return listings, false, err
 }
@@ -733,39 +734,6 @@ func refusalOf(ls secretstore.Listing, reason, detail string) Refusal {
 // the store created it, and its superseded-by tag.
 func pendingOf(ls secretstore.Listing) Pending {
 	return Pending{Owner: ls.Tags[TagOwner], Created: ls.Created, SupersededBy: ls.Tags[TagSupersededBy]}
-}
-
-// BrokerCredentialFault says what keeps the secret ls lists from the shape of the broker's own
-// GitHub App credential (the ordinary grades' App secret, which the broker reads itself and
-// never serves), and is "" for a secret of that shape. Such a secret is the one secret of its
-// name (ReasonNameDuplicated); it carries no owner tag and no tier tag, so no rule of the policy
-// serves it to a caller; its type tag names a GitHub App type (ActsAsGitHubApp); the store names
-// its source; and it holds a current value. A tag counts by its presence, an empty one included.
-// It reads the listing's metadata alone and never calls ls.OnKey: whether the secret is on the
-// agent-secrets key is the store's answer to a call, which the credential's reader makes beside
-// this check, and whether its value decodes only a read of the value tells. The policy refuses a
-// secret of this shape ReasonOwnerTagMissing, and broker_unservable_secrets leaves a private
-// secret out only while it has this shape (NewUnservableSecrets).
-func BrokerCredentialFault(ls secretstore.Listing) string {
-	if len(ls.Duplicates) > 1 {
-		return "more than one secret holds its name"
-	}
-	if _, tagged := ls.Tags[TagOwner]; tagged {
-		return "it carries an owner tag"
-	}
-	if _, tagged := ls.Tags[TagTier]; tagged {
-		return "it carries a tier tag"
-	}
-	if !ActsAsGitHubApp(ls.Tags[TagType]) {
-		return "its type tag names no GitHub App type"
-	}
-	if ls.Source == "" {
-		return "the store names no source for it"
-	}
-	if !ls.HasCurrentValue {
-		return "it holds no current value"
-	}
-	return ""
 }
 
 // Lookup is LoadOne's answer: Served with the Secret; or Reason, a Reason* refusal constant, with

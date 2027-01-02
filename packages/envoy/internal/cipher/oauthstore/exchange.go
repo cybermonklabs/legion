@@ -58,6 +58,8 @@ type ExchangeSession struct {
 
 	ActorPrincipal string `json:"-"`
 
+	RequestedProjects []string `json:"-"`
+
 	AdmittedUntil time.Time `json:"-"`
 
 	DelegatingSession string `json:"-"`

@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 
-# The daemon test has 112 shards.
+# The daemon test has 110 shards.
 RUNNER_BOUND = {'//packages/daemon/internal/daemon:daemon_test'}
 
 # In Main cache run 52807069992, each of the 8 jobs ran its 14 shards one at a time in 423 to 809 s, and
@@ -45,12 +45,19 @@ def bound_test(label):
     return test if shard and test in RUNNER_BOUND and re.fullmatch(r'[1-9][0-9]*', number) else None
 
 
+def shard_order(label):
+    """The place of a runner-bound shard: its test, then its number."""
+    test, _, number = local(label).rpartition('_shard_')
+    return test, int(number)
+
+
 def hosted_parts(labels):
-    """The fewest parts of at most HOSTED_LABELS_PER_WORKER labels. Label i of the sorted labels goes to
-    part i mod K + 1, so each part gets the same mix of shards whatever their names."""
-    labels = sorted(labels)
+    """The fewest parts of at most HOSTED_LABELS_PER_WORKER labels, in the order of the shards' numbers. Shards
+    that stand side by side run from one test binary (go_sliced_test, bazel/go/slices.bzl), so each job builds the
+    binaries of its own shards and few others."""
+    labels = sorted(labels, key=shard_order)
     count = math.ceil(len(labels) / HOSTED_LABELS_PER_WORKER)
-    return [labels[index::count] for index in range(count)]
+    return [labels[len(labels) * index // count:len(labels) * (index + 1) // count] for index in range(count)]
 
 
 def signs_in():

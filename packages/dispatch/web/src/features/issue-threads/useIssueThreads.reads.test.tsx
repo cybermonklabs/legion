@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, jest, spyOn } from "bun:test";
 import type {
+  Ask,
   AskRead,
   AskThreadRow,
   CommentRead,
@@ -7,6 +8,7 @@ import type {
   DispatchEvent,
   Handoff,
   HandoffSummary,
+  InboxRow,
   IssueAskThreadRow,
   IssueDetails,
   MessageThreadPage,
@@ -63,6 +65,7 @@ import { PanelShown } from "../../components/KeptPanel";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { useKeymap, useKeymapScope } from "../../hooks/keymap";
 import { dashboardRepliesQuery } from "../dashboard/unread-replies";
+import { openAsk } from "../inbox/ask-card-fixture";
 import { useAskThreadRead } from "../inbox/useAskThreadRead";
 import askBody from "../issue-page/threads/fixtures/ask.json";
 import asksBody from "../issue-page/threads/fixtures/asks-thread.json";
@@ -327,6 +330,29 @@ function unread(kind: "ask" | "message", id: string): MyReplyThreadRow {
     unread: true,
     unread_count: 1,
     version: 0,
+  };
+}
+
+function inboxAsk(overrides: Partial<Ask>): InboxRow {
+  return {
+    ...openAsk(overrides),
+    issue: { assignee: "alice", key: overrides.issue_key ?? "CORE-1", title: "Fix the thing" },
+    last_reply: null,
+    priority: null,
+    priority_from: null,
+    resolved_priority: null,
+    snoozed_until: null,
+    thread: {
+      answers: null,
+      claimant: null,
+      edits: null,
+      followers: null,
+      replies: null,
+      route: null,
+      route_holder: null,
+      route_status: null,
+      route_status_reason: null,
+    },
   };
 }
 
@@ -1550,6 +1576,66 @@ test("an open thread that newer unread ones push out of a full Waiting on me kee
   );
   const row = list.current.rows.find((entry) => entryRecord(entry) === "healthy-message")?.row;
   expect(row?.kind === "thread" ? row.thread.unread : undefined).toBe(true);
+});
+
+test("the open thread a read takes out from between two unread ones of Waiting on me keeps its place, without its Unread mark", () => {
+  const at = (row: MyReplyThreadRow, minute: string): MyReplyThreadRow => ({
+    ...row,
+    reply: { ...row.reply, created_at: `2026-11-26T11:${minute}:00Z` },
+  });
+  const newer = at(unread("message", "newer"), "40");
+  const older = at(unread("message", "older"), "20");
+  const client = seededClient({
+    replies: [newer, at(unread("message", "healthy-message"), "30"), older],
+  });
+  const { result: list } = renderHook(
+    () => useIssueThreads(ISSUE, "waiting", "alice", "healthy-message"),
+    within(client)
+  );
+  const drawn = () =>
+    list.current.rows.map((entry) => [
+      entryRecord(entry),
+      entry.row.kind === "thread" && entry.row.thread.unread,
+    ]);
+  expect(drawn()).toEqual([
+    ["newer", true],
+    ["healthy-message", true],
+    ["older", true],
+  ]);
+  act(() =>
+    client.setQueryData(dashboardRepliesQuery(ISSUE.key).queryKey, {
+      as_of: "2026-11-26T12:01:00Z",
+      limit: 50,
+      offset: 0,
+      rows: [newer, older],
+      total: 2,
+    })
+  );
+  expect(drawn(), "once its read takes it out").toEqual([
+    ["newer", true],
+    ["healthy-message", false],
+    ["older", true],
+  ]);
+});
+
+test("an open unread reply whose question comes to the reader's Inbox is one row of Waiting on me, the question", () => {
+  const read = askBody as unknown as AskRead;
+  const client = seededClient({
+    asks: [{ ...read, ask: { ...read.ask, id: "detail-ask", issue_key: ISSUE.key } }],
+    replies: [unread("ask", "detail-ask")],
+  });
+  const { result: list } = renderHook(
+    () => useIssueThreads(ISSUE, "waiting", "alice", "detail-ask"),
+    within(client)
+  );
+  const drawn = () => list.current.rows.map((entry) => [entry.row.kind, entryRecord(entry)]);
+  expect(drawn()).toEqual([["thread", "detail-ask"]]);
+  act(() =>
+    client.setQueryData(inboxQuery().queryKey, [
+      inboxAsk({ id: "detail-ask", issue_key: ISSUE.key, waiting_on_person: "alice" }),
+    ])
+  );
+  expect(drawn(), "once the question waits on the reader").toEqual([["ask", "detail-ask"]]);
 });
 
 type OpenKind = "ask" | "comment";

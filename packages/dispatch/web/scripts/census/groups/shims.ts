@@ -17,10 +17,6 @@
 // and a relative name resolves to one file in TypeScript's order. A facade groups modules into one
 // lazily loaded chunk of the web build, so deleting it changes what the build emits. A test's
 // static import does not keep a file from being a facade.
-//
-// One named file passes with its owner (INFRA-7727 v28 R8): web/src/api/types.ts, owner
-// INFRA-7737, while INFRA-7737's parts move its importers to @legion/contracts. The pass fails the
-// run when that path does not exist, so INFRA-7737's last part, which deletes the file, removes it.
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
 import ts from "typescript";
@@ -39,7 +35,6 @@ const EXTENSION_SOURCES: Record<string, string[]> = {
   ".cjs": [".cts", ".d.cts", ".cjs"],
 };
 const NAME_SUFFIXES = [".ts", ".tsx", ".d.ts", ".js", ".jsx"];
-const OWNED_PASS = { path: "packages/dispatch/web/src/api/types.ts", owner: "INFRA-7737" };
 
 function isRequire(expression: ts.Expression): boolean {
   if (!ts.isCallExpression(expression) || expression.questionDotToken || expression.typeArguments) {
@@ -260,7 +255,6 @@ export default {
     }
     const facades: string[] = [];
     const notes: CensusHit[] = [];
-    let passed = 0;
     for (const path of reExportOnly) {
       if (loaded.has(path) && !imported.has(path)) {
         facades.push(path);
@@ -270,24 +264,10 @@ export default {
         });
         continue;
       }
-      if (path === OWNED_PASS.path) {
-        passed++;
-        notes.push({
-          path,
-          detail: `re-exports only; it passes with the owner ${OWNED_PASS.owner} while that issue's parts move its importers`,
-        });
-        continue;
-      }
       hits.push({
         path,
         detail:
           "every statement re-exports another module: import the module that declares each name, and delete this file",
-      });
-    }
-    if (!tracked.has(OWNED_PASS.path)) {
-      hits.push({
-        path: OWNED_PASS.path,
-        detail: `the pass with the owner ${OWNED_PASS.owner} names a file that does not exist: remove the pass from census/groups/shims.ts`,
       });
     }
     return {
@@ -295,9 +275,8 @@ export default {
       hits,
       notes,
       counts: {
-        "re-export-only files": reExportOnly.length - facades.length - passed,
+        "re-export-only files": reExportOnly.length - facades.length,
         "chunk facades": facades.length,
-        "passes with an owner": passed,
       },
     };
   },

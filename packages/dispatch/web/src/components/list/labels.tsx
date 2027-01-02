@@ -1,10 +1,9 @@
 import type { IssueSummary } from "@legion/contracts";
+import { ChipText } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext } from "react";
 import { pageLabelChip, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { CappedGroup, type CappedGroupOpenState, type OpenedGroups } from "../CappedGroup";
-import { LabelPill } from "../Pill";
-import { TruncatedText } from "../TruncatedText";
 import { type PageWords, usePageWords } from "../tooltips";
 
 export const OpenedLabelsContext = createContext<OpenedGroups | undefined>(undefined);
@@ -24,7 +23,7 @@ export function LabelsGroup({
   const openState: CappedGroupOpenState = held === undefined ? {} : held.stateFor(issue.key);
   return (
     <CappedGroup
-      className={`${className} [&>span]:min-w-0 [&>span]:max-w-full`}
+      className={className}
       data-list-part="labels"
       data-list-form="group"
       label="labels"
@@ -34,11 +33,12 @@ export function LabelsGroup({
       {...openState}
     >
       {labels.map((label) => (
-        <LabelPill key={label}>
-          <TruncatedText className="min-w-0" title={max === undefined ? label : undefined}>
-            {label}
-          </TruncatedText>
-        </LabelPill>
+        <ChipText
+          key={label}
+          label={label}
+          title={max === undefined ? label : undefined}
+          tone="label"
+        />
       ))}
     </CappedGroup>
   );
@@ -46,9 +46,13 @@ export function LabelsGroup({
 
 export function LabelsInline({ labels }: { labels: readonly string[] }): ReactNode {
   return labels.map((label) => (
-    <LabelPill data-list-part="labels" data-list-form="inline" key={label}>
-      {label}
-    </LabelPill>
+    <ChipText
+      key={label}
+      label={label}
+      marks={{ "data-list-form": "inline", "data-list-part": "labels" }}
+      tone="label"
+      wrap
+    />
   ));
 }
 

@@ -126,7 +126,7 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		return m.clearRefused(request, err)
 	}
 	m.confirmWork(c.WorkAdvance)
-	m.rowWritten(bound.State)
+	m.rowWritten(bound.State, c.TurnOutcomes)
 	m.claim.Over = bound.Over
 	m.settleOwedWrite(ctx, "AdmitClaim")
 	m.recorded(ctx, nil)

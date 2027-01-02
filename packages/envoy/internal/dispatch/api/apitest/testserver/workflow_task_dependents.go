@@ -61,6 +61,7 @@ func RunTaskDependencyOutbox(t *testing.T, tour *RouteTour) *envoybustest.Client
 			Events:             wake,
 			RunRankOrders:      api.ServerRunRankOrdersFuncForTest(tour.Served),
 			TaskPlanDependents: workflowstore.DependentTaskPlanIssueKeysOfSources,
+			OwnSubjectEvents:   api.ServerBackgroundForTest(tour.Served).OwnSubjectEvents,
 		}).Run(ctx)
 	}()
 	testcleanup.Add(t, func() {

@@ -308,11 +308,11 @@ func (r *versionNewsLive) tree(name string, verification, decision bool, members
 			Key     string `json:"key"`
 			Primary string `json:"primary_artifact_id"`
 		}
-		r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/issues", body, &created)
+		r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v2/issues", body, &created)
 		if created.Key == "" || (i == 0 && created.Primary == "") {
 			r.fail("Dispatch created %s with key %q and spec %q", title, created.Key, created.Primary)
 		}
-		r.dispatchAs(versionNewsPerson, http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
+		r.dispatchAs(versionNewsPerson, http.MethodPatch, "/api/v2/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, nil)
 		member.key, member.tree = created.Key, created.Key
 		if i == 0 {
 			tree.spec = created.Primary
@@ -331,7 +331,7 @@ func (r *versionNewsLive) tree(name string, verification, decision bool, members
 				Number int `json:"number"`
 			} `json:"version"`
 		}
-		r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/issues/"+tree.root().key+"/artifacts",
+		r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v2/issues/"+tree.root().key+"/artifacts",
 			map[string]string{"name": "verification.md", "content": versionNewsVerification(tree.check, versionNewsCheck)}, &uploaded)
 		if uploaded.Artifact.ID == "" || uploaded.Version.Number != 1 {
 			r.fail("the Verification document of %s uploaded as %q at version %d, want a document at version 1", tree.root().key, uploaded.Artifact.ID, uploaded.Version.Number)
@@ -764,7 +764,7 @@ func (r *versionNewsLive) requestApproval(architect *versionNewsClaimant, tree *
 	var opened struct {
 		Ask *versionNewsApproval `json:"ask"`
 	}
-	r.dispatchAgent(http.MethodPost, "/api/v1/artifacts/"+tree.spec+"/approval-requests", body, http.StatusCreated, &opened)
+	r.dispatchAgent(http.MethodPost, "/api/v2/artifacts/"+tree.spec+"/approval-requests", body, http.StatusCreated, &opened)
 	if opened.Ask == nil {
 		r.fail("the approval request of %s's spec opened no ask", tree.root().key)
 	}
@@ -777,11 +777,11 @@ func (r *versionNewsLive) approve(artifact string, want int) {
 		Version int    `json:"version"`
 		State   string `json:"state"`
 	}
-	r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v1/artifacts/"+artifact+"/reviews", map[string]string{"state": "approved"}, &review)
+	r.dispatchAs(versionNewsPerson, http.MethodPost, "/api/v2/artifacts/"+artifact+"/reviews", map[string]string{"state": "approved"}, &review)
 	if review.Version != want || review.State != "approved" {
 		r.fail("%s's review of %s = %s at version %d, want approved at version %d", versionNewsPerson, artifact, review.State, review.Version, want)
 	}
-	r.note("POST /api/v1/artifacts/%s/reviews as %s: approved version %d", artifact, versionNewsPerson, want)
+	r.note("POST /api/v2/artifacts/%s/reviews as %s: approved version %d", artifact, versionNewsPerson, want)
 }
 
 func (r *versionNewsLive) openTree(tree *versionNewsTree) {
@@ -824,14 +824,14 @@ func (r *versionNewsLive) newVersion(tree *versionNewsTree, step record.DesignSt
 			Number int `json:"number"`
 		} `json:"version"`
 	}
-	r.dispatchAgent(http.MethodPost, "/api/v1/artifacts/"+artifact+"/edits", map[string]any{
+	r.dispatchAgent(http.MethodPost, "/api/v2/artifacts/"+artifact+"/edits", map[string]any{
 		"ops":   []map[string]string{{"op": "replace", "find": find, "with": with}},
 		"actor": map[string]string{"kind": "session", "id": architect.session},
 	}, http.StatusOK, &edited)
 	if edited.Version == nil || edited.Version.Number != want {
 		r.fail("the architect's edit of %s's %s document %s stored version %+v, want version %d", tree.root().key, step, artifact, edited.Version, want)
 	}
-	r.note("POST /api/v1/artifacts/%s/edits as %s: version %d of %s's %s document", artifact, architect.session, want, tree.root().key, step)
+	r.note("POST /api/v2/artifacts/%s/edits as %s: version %d of %s's %s document", artifact, architect.session, want, tree.root().key, step)
 	if len(r.cfg.Gates.Design) == 0 {
 		return
 	}

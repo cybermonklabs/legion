@@ -35,8 +35,8 @@ type RepositoryResolver func(context.Context, PullRequest) ([]PullRequest, error
 
 // Reader asks GitHub for the pull requests whose records owe a read. One process calls Pass at a
 // time (Run), or two would each ask at the full pace. What the unexported fields remember may be
-// lost: the records are the only queue. Those fields are Pass's alone, so ResolveTopics can run
-// beside it.
+// lost: the records are the only queue. Those fields are Pass's alone, but for resolveLost, which is
+// ResolveTopics's alone, so ResolveTopics can run beside it.
 //
 // Installation answers the App installation that covers a repository, and ErrNoInstalledRepository
 // where none does.
@@ -57,11 +57,16 @@ type Reader struct {
 	recs     []Record
 	listed   time.Time
 	of       map[repository]int64
+	known    map[repository]int64
 	rest     map[int64]time.Time
 	streak   map[int64]int
+	down     map[int64]int
 	tried    map[PullRequest]try
 	failures failures
 	counts   readTally
+	woke     bool
+
+	resolveLost int
 }
 
 type try struct {
@@ -85,6 +90,7 @@ func (r *Reader) pass(ctx context.Context) (next time.Time, found health) {
 	soon := now.Add(PassInterval)
 	if r.tried == nil {
 		r.tried, r.rest, r.streak = map[PullRequest]try{}, map[int64]time.Time{}, map[int64]int{}
+		r.known, r.down = map[repository]int64{}, map[int64]int{}
 	}
 	b, err := r.Bucket()
 	if err != nil {
@@ -93,6 +99,7 @@ func (r *Reader) pass(ctx context.Context) (next time.Time, found health) {
 	}
 	pulls, rested := r.pick(now)
 	if len(pulls) == 0 && rested.IsZero() || now.Sub(r.listed) >= PassInterval {
+		// arch: receives id=listener-dispatch-merge-state at="Dispatch server"
 		recs, err := records(ctx, b, pullKeys, r.log())
 		if err != nil {
 			r.log().Warn("merge state pass could not list the records", slog.String("error", err.Error()))
@@ -105,7 +112,11 @@ func (r *Reader) pass(ctx context.Context) (next time.Time, found health) {
 		r.forget()
 		r.sort()
 		if !slices.ContainsFunc(r.recs, func(rec Record) bool { return readable(&rec, now) }) {
-			return r.idle(now, time.Time{}), well
+			idle := well
+			if slices.ContainsFunc(r.recs, Record.parked) {
+				idle = unclear
+			}
+			return r.idle(now, time.Time{}), idle
 		}
 		found = r.findInstallations(ctx, b, now)
 		pulls, rested = r.pick(now)
@@ -134,6 +145,9 @@ func (r *Reader) pass(ctx context.Context) (next time.Time, found health) {
 			found = well
 		case notSent, failed:
 			found = gitHubLost
+		}
+		if q.recovered {
+			r.wakeParked(ctx, b, r.of[q.pulls[0].repository()])
 		}
 	}
 	return r.now(), found
@@ -238,7 +252,7 @@ func (r *Reader) inTurn(installation int64, now time.Time) []*Record {
 		return due
 	}
 	place := func(rec *Record) int {
-		if rec.Unknown > 0 && unknownWait(rec.Unknown) < LadderWait && !r.tried[rec.PullRequest].failed() {
+		if rec.Unknown > 0 && settleStep(rec.Unknown) < LadderWait && !r.tried[rec.PullRequest].failed() {
 			return 0
 		}
 		return 1
@@ -305,7 +319,7 @@ func (r *Reader) findInstallations(ctx context.Context, b Bucket, now time.Time)
 		}
 		id, err := r.Installation(ctx, rec.Owner, rec.Repo)
 		if err == nil {
-			r.of[rec.repository()] = id
+			r.of[rec.repository()], r.known[rec.repository()] = id, id
 			continue
 		}
 		r.of[rec.repository()] = 0
@@ -324,6 +338,8 @@ func (r *Reader) findInstallations(ctx context.Context, b Bucket, now time.Time)
 
 func (r *Reader) failLookup(ctx context.Context, b Bucket, recs []Record, of repository, cause error, now time.Time) error {
 	notInstalled := errors.Is(cause, ErrNoInstalledRepository)
+	var held *HeldError
+	missed := !notInstalled && !errors.As(cause, &held)
 	for i := range recs {
 		if ctx.Err() != nil {
 			return nil
@@ -336,20 +352,28 @@ func (r *Reader) failLookup(ctx context.Context, b Bucket, recs []Record, of rep
 		last.at = r.now()
 		if !notInstalled {
 			last.next = last.at.Add(LadderWait)
-			r.tried[p] = last
-			continue
 		}
 		r.tried[p] = last
-		_, _, err := update(b, p, false, func(rec *Record) error {
+		if !notInstalled && !missed {
+			continue
+		}
+		t := r.now()
+		kept, _, err := update(b, p, false, func(rec *Record) error {
 			if !rec.Due(now) {
 				return ErrUnchanged
 			}
-			rec.Fail(r.now(), UnresolvedWait)
+			if missed {
+				rec.miss(t, rec.OwedSeq)
+				rec.keepWake(now, t)
+				return nil
+			}
+			rec.unresolved(t)
 			return nil
 		})
 		if err != nil {
 			return err
 		}
+		r.logPark(kept, t, cause)
 	}
 	return nil
 }
@@ -388,12 +412,13 @@ func (r *Reader) ask(ctx context.Context, b Bucket, q *query) error {
 		if lost != nil {
 			continue
 		}
-		kept, err := settleClaim(b, p, q.claims[p], change)
-		if err != nil {
-			lost = err
+		kept, werr := settleClaim(b, p, q.claims[p], change)
+		if werr != nil {
+			lost = werr
 			continue
 		}
 		written++
+		r.logPark(kept, q.ended, cmp.Or(err, q.err))
 		if kept.OwedSeq != q.claims[p].Seq {
 			last := r.tried[p]
 			last.next = time.Time{}
@@ -414,6 +439,7 @@ type query struct {
 	read         Read
 	err          error
 	result       result
+	recovered    bool
 }
 
 type result int
@@ -445,15 +471,19 @@ func (r *Reader) settle(installation int64, q *query) {
 	rest := later(q.ended.Add(QuerySpacing-q.read.Took), q.ended.Add(q.read.Took))
 	switch q.result {
 	case answered:
+		q.recovered = r.down[installation] >= probeAfter
 		r.streak[installation] = 0
+		delete(r.down, installation)
 	case held:
 		var limited *HeldError
 		errors.As(q.err, &limited)
 		rest = later(rest, q.ended.Add(limited.Wait))
 	case notSent:
 		rest = q.ended.Add(LadderWait)
+		r.down[installation]++
 	case failed:
 		r.streak[installation]++
+		r.down[installation]++
 	}
 	r.rest[installation] = rest
 }
@@ -461,21 +491,34 @@ func (r *Reader) settle(installation int64, q *query) {
 func (r *Reader) outcome(p PullRequest, q *query) (change func(*Record), unanswered error) {
 	last := r.tried[p]
 	last.at, last.next = q.began, time.Time{}
+	seq := q.claims[p].Seq
 	change = (*Record).GiveBack
+	missed := func(rec *Record) {
+		rec.GiveBack()
+		rec.miss(q.ended, seq)
+		rec.keepWake(q.began, q.ended)
+	}
 	switch {
 	case q.result == answered:
 		last.most, last.alone = 0, 0
 		answer, ok := q.read.Answers[p]
 		if ok && answer.Err == nil {
-			answer.Seq = q.claims[p].Seq
-			change = func(rec *Record) { rec.Apply(answer, q.ended) }
+			answer.Seq = seq
+			change = func(rec *Record) {
+				rec.Apply(answer, q.ended)
+				rec.keepWake(q.began, q.ended)
+			}
 			break
 		}
 		unanswered = answer.Err
-		change = func(rec *Record) { rec.Fail(q.ended, LadderWait) }
+		change = func(rec *Record) {
+			rec.Fail(q.ended, LadderWait)
+			rec.miss(q.ended, seq)
+			rec.keepWake(q.began, q.ended)
+		}
 	case q.result == notInstalled && p.repository() == q.pulls[0].repository():
 		last.most, last.alone = 0, 0
-		change = func(rec *Record) { rec.Fail(q.ended, UnresolvedWait) }
+		change = func(rec *Record) { rec.unresolved(q.ended) }
 	case q.result == failed && len(q.pulls) > 1:
 		last.most = (len(q.pulls) + 1) / 2
 	case q.result == failed:
@@ -484,6 +527,9 @@ func (r *Reader) outcome(p PullRequest, q *query) (change func(*Record), unanswe
 		if !q.probe {
 			last.most = 1
 		}
+		change = missed
+	case q.result == notSent:
+		change = missed
 	}
 	r.tried[p] = last
 	return change, unanswered

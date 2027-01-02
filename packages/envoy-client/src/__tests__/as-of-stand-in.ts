@@ -8,9 +8,8 @@ import {
   DISPATCH_AS_OF_TOKEN_NOT_SERVED,
   type SearchResult,
   type SessionAnswer,
-  type WhoamiAgent,
 } from "@legion/contracts";
-import type { AgentStateRow } from "@legion/contracts/dispatch-api-v2";
+import type { AgentStateRow, MeV2 } from "@legion/contracts/dispatch-api-v2";
 import { cipherTokenResponse } from "@legion/test-fixtures/cipher-exchange";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -26,6 +25,7 @@ import {
   actor,
   askBody,
   askReadBody,
+  checksPageBody,
   commentBody,
   coverageBody,
   ISSUE,
@@ -36,7 +36,7 @@ import { fakeSearchResponse } from "./fake-search-response";
 import { WHOAMI_NO_CUT } from "./whoami-stand-in";
 
 const SESSION = WHOAMI_NO_CUT.session;
-export const OWNER = WHOAMI_NO_CUT.owner;
+export const OWNER = WHOAMI_NO_CUT.person;
 const HOLDER = "ses-holder";
 export const HOLDER_TITLE = "Implementer";
 
@@ -51,7 +51,6 @@ export type RouteKind = "answers" | "no history" | "caller now";
 
 const ANSWERS_ROUTES = [
   "/api/v2/issues/{key}",
-  "/api/v1/issues",
   "/api/v2/issues",
   "/api/v1/issues/{key}/events",
   "/api/v1/artifacts/{id}/events",
@@ -86,14 +85,15 @@ const ANSWERS_ROUTES = [
 ];
 
 const NO_HISTORY_ROUTES = [
+  "/api/v2/issues/{key}/checks",
   "/api/v2/references",
   "/api/v2/issues/{key}/reference-summary",
-  "/api/v1/issues/{key}/coverage",
+  "/api/v2/issues/{key}/coverage",
   "/api/v2/agents/states",
   "/api/v2/credential-requests",
 ];
 
-const WHOAMI_ROUTE = "/api/v1/whoami";
+const WHOAMI_ROUTE = "/api/v2/me";
 
 interface MatchedRoute {
   readonly route: string;
@@ -323,17 +323,17 @@ function issueListing(when: When): Answered {
   };
   return {
     body: {
-      issues: [presentOnly(row, when, ["route_status", "route_holder", "route_status_reason"])],
+      items: [presentOnly(row, when, ["route_status", "route_holder", "route_status_reason"])],
       total: 1,
       limit: 50,
       offset: 0,
     },
     absent: [
-      "/issues/*/route_status",
-      "/issues/*/route_holder",
-      "/issues/*/route_status_reason",
-      "/issues/*/components/ids",
-      "/issues/*/components/unknown",
+      "/items/*/route_status",
+      "/items/*/route_holder",
+      "/items/*/route_status_reason",
+      "/items/*/components/ids",
+      "/items/*/components/unknown",
     ],
   };
 }
@@ -644,7 +644,7 @@ function answerFor(
   when: When
 ): Answered | undefined {
   switch (route) {
-    case "GET /api/v1/issues":
+    case "GET /api/v2/issues":
       return issueListing(when);
     case "GET /api/v2/issues/{key}":
       return params["key"] === ISSUE ? issueRead(when, partsAskedIn(query)) : undefined;
@@ -662,6 +662,8 @@ function answerFor(
       return documentText(when, query.get("blocks") === "true");
     case "GET /api/v1/issues/{key}/results":
       return results(when);
+    case "GET /api/v2/issues/{key}/checks":
+      return { body: checksPageBody(issueResultsBody()) };
     case "GET /api/v1/search":
     case "GET /api/v1/search/results":
       return searchResults(when);
@@ -683,7 +685,7 @@ function answerFor(
       const none = { deliberate: [], mentions: { items: [], total: 0, limit: 50, offset: 0 } };
       return { body: { links: none, linked_from: none } };
     }
-    case "GET /api/v1/issues/{key}/coverage":
+    case "GET /api/v2/issues/{key}/coverage":
       return { body: coverageBody() };
     case "GET /api/v2/agents/states":
       return { body: { items: [HOLDER_AGENT], total: 1, limit: 100, offset: 0 } };
@@ -814,7 +816,7 @@ export function startAsOfStandIn(name: string): AsOfStandIn {
         return Response.json({
           ...WHOAMI_NO_CUT,
           cut: options.whoamiCut ?? null,
-        } satisfies WhoamiAgent);
+        } satisfies MeV2);
       }
       const tokenCut = options.whoamiCut;
       if (tokenCut !== undefined && kind === "no history") {
@@ -936,7 +938,7 @@ export function callsAtCutProblems(run: Run, cut: string): string[] {
   return [
     ...(first?.kind === "caller now"
       ? []
-      : [`the first call was ${first?.text ?? "none"}, not GET /api/v1/whoami`]),
+      : [`the first call was ${first?.text ?? "none"}, not GET /api/v2/me`]),
     ...run.calls.flatMap((call) => {
       if (call.method !== "GET") return [`${call.text}: a read command wrote`];
       if (call.kind === "no history") return [`${call.text}: a route that holds no history`];

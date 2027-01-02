@@ -36,6 +36,20 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
         },
       ],
     }),
+  checkInReportForm: (client) => client.checkInReportForm("DSP-1"),
+  sendCheckInReport: (client) =>
+    client.sendCheckInReport("DSP-1", {
+      actor,
+      check_in_id: "0193f0aa-0000-7000-8000-000000000002",
+      fields: {
+        overall: "On time: the report reaches the thread today.",
+        finished: [],
+        doing: ["The command's tests."],
+        blocked: [],
+        from_you: [],
+        tasks: [],
+      },
+    }),
   issueTreeViewPage: (client) => client.issueTreeViewPage("DSP-1", "plan", "next-page"),
   resolveIssue: (client) => client.resolveIssue("owner/repo#1", AT),
   outsideDeadline: (client) => client.outsideDeadline(() => client.whoami()),
@@ -235,7 +249,6 @@ export const CALLS: Record<ClientMethod, (client: DispatchClient) => Promise<unk
   unfollowCommentThread: (client) => client.unfollowCommentThread("comment-1", "session-1", actor),
   listCommentThreadFollowers: (client) => client.listCommentThreadFollowers("comment-1"),
   getComment: (client) => client.getComment("comment-1", AT),
-  commentBlocks: (client) => client.commentBlocks("comment-1"),
   resolveComment: (client) => client.resolveComment("comment-1", actor),
   reopenComment: (client) => client.reopenComment("comment-1", actor),
   acceptSuggestion: (client) => client.acceptSuggestion("comment-1", actor),

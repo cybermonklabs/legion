@@ -175,6 +175,48 @@ func TestConfirmTaskWorkerKeyCannotUseTheLegacyQueryOnAMixedReplica(t *testing.T
 	}
 }
 
+func TestEachTaskLaunchAsksWhetherTheReportCatalogueItReadStillStands(t *testing.T) {
+	const durable = `{"paths":{"/api/v2/issues/{key}/runs/{run}/reports":{"put":{}}}}`
+	const prior = `{"paths":{"/api/v2/issues/{key}/runs/{run}/report":{"put":{}}}}`
+	var tag, catalogue string
+	var sent []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			sent = append(sent, "bind")
+			writeJSON(t, w, json.RawMessage(`{"placement":{"workspace":"issue","place_key":"LEGION-208"},"report_write_route":"reports"}`))
+			return
+		}
+		w.Header().Set("ETag", tag)
+		if r.Header.Get("If-None-Match") == tag {
+			sent = append(sent, "unchanged")
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		sent = append(sent, "whole")
+		writeJSON(t, w, json.RawMessage(catalogue))
+	}))
+	defer server.Close()
+	client := New(server.URL, dispatchtest.Contract, BearerTransport(dispatchToken, nil))
+	for _, launch := range []struct {
+		name, tag, catalogue string
+		want                 []string
+		refused              bool
+	}{
+		{"the first launch reads the catalogue", `"first"`, durable, []string{"whole", "bind"}, false},
+		{"the same catalogue is not read again", `"first"`, durable, []string{"unchanged", "bind"}, false},
+		{"a replica without the route refuses before binding", `"prior"`, prior, []string{"whole"}, true},
+		{"it refuses each time", `"prior"`, prior, []string{"whole"}, true},
+		{"the catalogue that has the route still stands", `"first"`, durable, []string{"unchanged", "bind"}, false},
+		{"a new catalogue is read", `"second"`, durable, []string{"whole", "bind"}, false},
+	} {
+		tag, catalogue, sent = launch.tag, launch.catalogue, nil
+		_, err := client.ConfirmTaskLaunch(t.Context(), "LEGION-208", "da744dc4-98bb-43b1-88a5-ae2606370011", 1, report.Binding{})
+		if (err != nil) != launch.refused || !slices.Equal(sent, launch.want) {
+			t.Errorf("%s: Dispatch answered %q and the confirmation said %v, want %q and a refusal: %t", launch.name, sent, err, launch.want, launch.refused)
+		}
+	}
+}
+
 func TestConfirmTaskLaunchTellsADispatchThatKeepsNoTaskTextsFromOneThatDoes(t *testing.T) {
 	bound := time.Date(2026, 12, 29, 6, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
@@ -650,7 +692,7 @@ func TestIssueRowReadsTheRowWithOneRequest(t *testing.T) {
 		{name: "an issue that does not exist", answer: issueNotFound, fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
 		{name: "an issue that does not exist, answered as an RFC 9457 problem", answer: issueNotFoundProblem,
 			fails: refused(http.StatusNotFound, IssueNotFound), missing: true},
-		{name: "a router with no such route", answer: noRouteV2Problem, fails: refused(http.StatusNotFound, "NO_ROUTE"), missing: true},
+		{name: "a router with no such route", answer: noRouteV2Problem, fails: refused(http.StatusNotFound, "NO_ROUTE")},
 		{name: "a codeless 404 from a proxy",
 			answer: issueRowAnswer{status: http.StatusNotFound, contentType: "text/plain; charset=utf-8", body: "404 page not found\n"},
 			fails:  refused(http.StatusNotFound, ""), missing: true},

@@ -40,7 +40,8 @@ const servedFenceOrigin = "http://dispatch.fence.example"
 const servedFenceBucket = "example-fence-files"
 
 var servedFenceWriteTables = []string{
-	"artifact_versions", "artifacts", "comment_block_state", "comment_blocks", "comment_deliveries", "comments", "doc_pending_authors",
+	"artifact_versions", "artifacts", "comment_block_state", "comment_blocks", "comment_deliveries", "comments", "delivery_rank_issue_revisions",
+	"delivery_rank_order_wakes", "delivery_rank_project_revisions", "doc_pending_authors",
 	"doc_settlements_pending", "document_edit_notices", "events", "issue_role_holder_revisions",
 	"issue_role_session_holders", "issues", "legion_fences", "projects", "request_keys",
 }
@@ -208,6 +209,12 @@ func (s *servedFence) fingerprint(t *testing.T) map[string]string {
 	return fingerprint
 }
 
+func (s *servedFence) fingerprintWithEveryOrderPublished(t *testing.T) map[string]string {
+	t.Helper()
+	waitForEveryOrderPublished(t, s.database)
+	return s.fingerprint(t)
+}
+
 func (s *servedFence) requireNothingStored(t *testing.T, what string, before map[string]string, puts int) {
 	t.Helper()
 	after := s.fingerprint(t)
@@ -291,11 +298,13 @@ type servedDaemonWrite struct {
 // nothing and a status PATCH of an issue of FENCEB, whose fence stands at 5, is sent at FENCEA/1
 // and with no header (409 STALE_EPOCH), at FENCEA/3 (409 EPOCH_NOT_RAISED), and at FENCEB/2,
 // FENCEA/0, FENCEA/-1, FENCEA/x and FENCEA2 (400 EPOCH_INPUT). After each refusal every row of each
-// table servedFenceWriteTables lists (the business rows, request_keys and the document versions
-// among them), less the two columns of comment_block_state that the served process's block-index
-// pass sets and clears on its own schedule (owed_at, windows_owed_at) and the search words of a
-// document version, which the process makes after the save, is as it stood before the
-// write's first refusal, the bucket was asked to store no object, and each write's own rows, read
+// table servedFenceWriteTables lists (the business rows, request_keys, the document versions and the
+// project orders asked for among them), less the two columns of comment_block_state that the served
+// process's block-index pass sets and clears on its own schedule (owed_at, windows_owed_at) and the
+// search words of a document version, which the process makes after the save, is as it stood before
+// the write's first refusal, and the bucket was asked to store no object. The publisher stores the
+// event of a project's order after the write that moved it has answered, so the rows to compare with
+// are read once no order waits for it. Each write's own rows, read
 // by name, are absent: no tester, no status, no new version of the spec and its settlement still
 // owed, no row of the message's key, no object or version of the refused bytes. A control upload
 // first shows that an upload's object does reach the bucket. Then each is sent at FENCEA/2 and
@@ -511,7 +520,7 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 
 	for _, daemonWrite := range writes {
 		t.Run(daemonWrite.name, func(t *testing.T) {
-			before, puts := served.fingerprint(t), served.bucketRequests()
+			before, puts := served.fingerprintWithEveryOrderPublished(t), served.bucketRequests()
 			for _, refusal := range servedFenceRefusals {
 				what := daemonWrite.name + " at " + describeEpoch(refusal.epoch)
 				checks := served.fenceChecks(t)
@@ -538,7 +547,7 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 
 	t.Run("a daemon of FENCEC, which has no fence", func(t *testing.T) {
 		patch := encodedBody(t, map[string]any{"status": "in_progress", "actor": servedDaemonActor(servedFenceC)})
-		before, checks := served.fingerprint(t), served.fenceChecks(t)
+		before, checks := served.fingerprintWithEveryOrderPublished(t), served.fenceChecks(t)
 		if answer := served.daemonWrite(t, servedFenceC, http.MethodPatch, "/api/v1/issues/"+unfencedIssue, servedFenceC+"/1", nil, patch); answer.status != http.StatusConflict || answer.code() != contracts.EpochNotRaisedCode {
 			t.Errorf("FENCEC's daemon's write at FENCEC/1 answered %s, want 409 %s", answer, contracts.EpochNotRaisedCode)
 		}
@@ -554,7 +563,7 @@ func TestTheServedFenceRefusesADeposedDaemonsWrites(t *testing.T) {
 
 	t.Run("a daemon write that no route serves", func(t *testing.T) {
 		const what = "FENCEA's daemon's write that no route serves at FENCEA/2"
-		before, puts, checks := served.fingerprint(t), served.bucketRequests(), served.fenceChecks(t)
+		before, puts, checks := served.fingerprintWithEveryOrderPublished(t), served.bucketRequests(), served.fenceChecks(t)
 		reply := encodedBody(t, map[string]any{"actor": actor, "attempt": 1, "target": "session:ses-a-deposed-tester", "body": "A reply of a deposed daemon."})
 		if answer := served.daemonWrite(t, servedFenceA, http.MethodPost, "/api/v2/comments/c-of-no-route/no-such-write", servedFenceA+"/2", nil, reply); answer.status != http.StatusNotFound || answer.code() != "NO_ROUTE" {
 			t.Errorf("%s answered %s, want 404 NO_ROUTE", what, answer)

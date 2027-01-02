@@ -2380,6 +2380,13 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
+const COMMENT_STATE_COMMANDS = [
+  "resolve-comment",
+  "reopen-comment",
+  "accept-suggestion",
+  "reject-suggestion",
+];
+
 const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   issue: "issue",
   updateIssue: ISSUE_PATCH_COMMANDS,
@@ -2402,12 +2409,13 @@ const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   unfollowCommentThread: "unfollow",
   comment: "comment",
   suggest: "comment",
+  sendCheckInReport: "check-in",
   artifactComment: "comment",
   artifactSuggest: "comment",
-  resolveComment: "resolve-comment",
-  reopenComment: "reopen-comment",
-  acceptSuggestion: "accept-suggestion",
-  rejectSuggestion: "reject-suggestion",
+  resolveComment: COMMENT_STATE_COMMANDS,
+  reopenComment: COMMENT_STATE_COMMANDS,
+  acceptSuggestion: COMMENT_STATE_COMMANDS,
+  rejectSuggestion: COMMENT_STATE_COMMANDS,
   editComment: "edit-comment",
   deleteComment: "delete-comment",
   message: "message",

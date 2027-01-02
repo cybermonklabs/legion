@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
@@ -32,15 +33,16 @@ func TestTheServedV1RoutesAreTheListedOnes(t *testing.T) {
 // of testdata/v1-ended/ and routes/v2/ended/, so that a line shows which of them an old program calls.
 func TestTheLogNamesAnEndedRouteThatIsCalled(t *testing.T) {
 	t.Parallel()
+	loggedPath := routes.LoggedPathsForTest(app.DeclaredRoutes())
 	placeholder := regexp.MustCompile(`\{[^}]*\}`)
 	for _, route := range slices.Concat(listedRoutes(t, v1Ended), listedRoutes(t, v2Ended)) {
 		_, pattern, _ := strings.Cut(route, " ")
 		called := placeholder.ReplaceAllLiteralString(pattern, "0190b6a1-7c3e-7d52-9f4e-2a1b3c4d5e6f")
-		if logged := routes.LoggedPathForTest(called); logged != called {
+		if logged := loggedPath(called); logged != called {
 			t.Errorf("a call of %s is logged as %s, want %s: endedV1Forms in routes/router.go takes the words that only an ended /api/v1 route had", route, logged, called)
 		}
 	}
-	if logged := routes.LoggedPathForTest("/api/v2/a-planted-title"); logged != "/api/v2/{name}" {
+	if logged := loggedPath("/api/v2/a-planted-title"); logged != "/api/v2/{name}" {
 		t.Errorf("a path that no route ever had is logged as %s, want /api/v2/{name}", logged)
 	}
 }

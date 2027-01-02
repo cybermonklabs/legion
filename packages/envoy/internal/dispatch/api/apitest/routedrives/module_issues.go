@@ -24,7 +24,7 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/projects/{key}/rank-order": {Target: "/api/v2/projects/$project/rank-order",
 		Statement: apitest.StatementOf(`\bselect\s+array\(select\s+key\s+from\s+issues\s+where\s+project_key\s*=\s*\$1\s+and\s+status\s*<>\s*all\(`)},
 	"GET /api/v1/issues/{key}/map":   {Target: "/api/v1/issues/$issue/map", Statement: apitest.IssueMapReadStatement},
-	"GET /api/v2/issues/{key}/close": {Target: "/api/v2/issues/$issue/close", Statement: apitest.StatementOf(`\bfrom\s+issue_close_requests\b`)},
+	"GET /api/v2/issues/{key}/close": {Target: "/api/v2/issues/$issue/close", Statement: apitest.StatementOf(`\bfrom\s+issue_close_requests\b`), ReadsForWriter: true},
 	"GET /api/v2/issues/{key}/map":   {Target: "/api/v2/issues/$issue/map", Statement: apitest.IssueMapReadStatement},
 	"GET /api/v2/issues/{key}/tree": {Target: "/api/v2/issues/$issue/tree",
 		Statement: apitest.StatementOf(`\bfrom\s+comments\s+c\s+where\s+c\.issue_key\s*=\s*\$1\s+and\s+c\.deleted_at\s+is\s+null`)},
