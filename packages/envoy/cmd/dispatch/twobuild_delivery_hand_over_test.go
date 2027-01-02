@@ -225,7 +225,9 @@ func TestTwoBuildsPassTheRightToSendWhileBothWrite(t *testing.T) {
 	roll.requireAttemptsAndQueueAlike(t)
 	events := roll.events(t, began, ended)
 	roll.requireEventsInStreamOnce(t, js, head, events)
-	roll.requireRows(t, events, nil)
+	sessions := roll.requireRows(t, events, nil)
+	roll.wantAtLeast(t, "sessions_with_a_row", sessions.ofCurrent, 1)
+	roll.wantAtLeast(t, "sessions_of_agents_comments_with_a_row", sessions.ofAgentsByCurrent, 1)
 	roll.requireNoDeadlockSince(t, deadlocks)
 	roll.ended(t, "checks")
 }

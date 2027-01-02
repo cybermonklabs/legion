@@ -1022,7 +1022,11 @@ func rollSessionsOf(subjects []string) []string {
 	return sessions
 }
 
-func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration []rollRow) {
+type rollSessionsWithARow struct {
+	ofCurrent, ofAgentsBefore, ofAgentsByCurrent int
+}
+
+func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration []rollRow) (sessions rollSessionsWithARow) {
 	t.Helper()
 	rows := r.rows(t)
 	recorded, older, stored := map[string]bool{}, map[string]bool{}, map[string]rollRow{}
@@ -1080,23 +1084,22 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 	r.wantNone(t, "rows_of_others", "a comment's event has a row for no one but the sessions that the load wrote it for", strangers)
 
 	var lost []string
-	byCurrent, late := 0, 0
-	agentsBeforeKill, agentsByCurrent, agentsLate := 0, 0, 0
+	late, agentsLate := 0, 0
 	for _, event := range events {
 		if !event.About {
 			continue
 		}
 		for _, session := range readers[event.Comment] {
 			if event.ByCurrent {
-				byCurrent++
+				sessions.ofCurrent++
 			}
 			byAgent := !event.ByPerson && event.Type == model.CommentCreated.Type()
 			if recorded[place(event.ID, model.RecipientKindSession, session)] {
 				switch {
 				case byAgent && event.BeforeKill:
-					agentsBeforeKill++
+					sessions.ofAgentsBefore++
 				case byAgent && event.ByCurrent:
-					agentsByCurrent++
+					sessions.ofAgentsByCurrent++
 				}
 				continue
 			}
@@ -1110,16 +1113,10 @@ func (r *deliveryRoll) requireRows(t *testing.T, events []rollEvent, atMigration
 			}
 		}
 	}
-	r.wantAtLeast(t, "sessions_that_the_current_build_sent_to", byCurrent, 1)
 	r.counted(t, "sessions_that_the_previous_build_sent_to_without_a_row", late)
-	wantOfPrevious := 0
-	if r.previousRecords {
-		wantOfPrevious = 1
-	}
-	r.wantAtLeast(t, "sessions_of_agents_comments_with_a_row_previous", agentsBeforeKill, wantOfPrevious)
-	r.wantAtLeast(t, "sessions_of_agents_comments_with_a_row_current", agentsByCurrent, 1)
 	r.counted(t, "sessions_of_agents_comments_without_a_row_previous", agentsLate)
 	r.wantNone(t, "sessions_without_a_row", "each session that the current build sent to has its row, and each of a person's new comment too where the previous build records recipients", lost)
+	return sessions
 }
 
 func (r *deliveryRoll) requireStoredRows(t *testing.T) {
@@ -1215,7 +1212,13 @@ func TestTwoBuildsKeepEachPostThroughTheMigrations(t *testing.T) {
 	roll.requireAttemptsAndQueueAlike(t)
 	events := roll.events(t, currentAlone, currentStops)
 	roll.wantAtLeast(t, "comment_events_sent_by_the_current_build_alone", roll.requireEventsInStreamOnce(t, js, head, events), 1)
-	roll.requireRows(t, events, atMigration)
+	sessions, wantOfPrevious := roll.requireRows(t, events, atMigration), 0
+	if roll.previousRecords {
+		wantOfPrevious = 1
+	}
+	roll.wantAtLeast(t, "sessions_that_the_current_build_sent_to", sessions.ofCurrent, 1)
+	roll.wantAtLeast(t, "sessions_of_agents_comments_with_a_row_previous", sessions.ofAgentsBefore, wantOfPrevious)
+	roll.wantAtLeast(t, "sessions_of_agents_comments_with_a_row_current", sessions.ofAgentsByCurrent, 1)
 	roll.requireStoredRows(t)
 	roll.requireNoDeadlockSince(t, deadlocks)
 	roll.ended(t, "checks")
