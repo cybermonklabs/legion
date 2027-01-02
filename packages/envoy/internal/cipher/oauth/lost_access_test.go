@@ -223,8 +223,7 @@ type memberWordTrade struct {
 	dispatch *holdDispatch
 	trade    func() (int, map[string]any)
 	refused  string
-	// lives is the most that the token of a limited member may live, 0 for no such limit.
-	lives time.Duration
+	lives    time.Duration
 }
 
 func (m memberWordTrade) knowsTheLimit(t *testing.T, what string) {
