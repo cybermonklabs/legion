@@ -223,9 +223,14 @@ A call to a server of the unit's own is no gap, but the kernel has to pick a por
 has more than half as many sockets as there are ports to pick from, nobody can say that one was left, and that is a gap too.
 
 The recorder asks from its own world. Each socket stays in the network in which it was made, and a name of the machine is that of one
-namespace. So a call that takes a process into another network, or where the machine has another name or other limits, is a gap: `host`
-for `unshare` or `clone` with `CLONE_NEWNET`, `CLONE_NEWUTS`, `CLONE_NEWIPC` or `CLONE_NEWCGROUP`, also for a thread, and `namespace`
-for `setns`, whatever its kind. Each unit that is open then and each that begins later in the recording has the gap `namespace` too.
+namespace. So a call that takes a process into another network, or where the machine has another name, other limits or other mounts, is a
+gap: `host` for `unshare` or `clone` with `CLONE_NEWNET`, `CLONE_NEWNS`, `CLONE_NEWUTS`, `CLONE_NEWIPC` or `CLONE_NEWCGROUP`, also for a
+thread, and `namespace` for `setns`, whatever its kind. Each unit that is open then and each that begins later in the recording has the
+gap `namespace` too, and so has what is used outside the units.
+
+It is the same where the work sets how the machine itself is: by `sethostname` or `setdomainname`, by a netlink request or an `ioctl` that
+does more than ask, or by opening a file below `/proc/sys` or `/sys` for writing. Another unit can ask in between, and get an answer that
+is gone at the recorder's next look. A call that the kernel refuses counts as well.
 
 A fact of the machine that changed after the work asked for it and before the record was made is the gap `host`.
 

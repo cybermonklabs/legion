@@ -33,6 +33,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering::Relaxed};
 
+/// Why no answer holds once the work changed its world ([`Spans::breaks`]).
+const ELSEWHERE: &str =
+    "the work changed its network, its mounts, its root or the machine's name, and the recorder asks from outside";
+
 /// How many units began or ended in this program.
 static TURNS: AtomicU64 = AtomicU64::new(0);
 
@@ -1376,8 +1380,13 @@ impl Spans {
     }
 
     fn is_elsewhere(&mut self, unit: usize) {
-        let what = "the work changed its network, its mounts, its root or the machine's name, and the recorder asks from outside";
-        self.gap(unit, "namespace", b"", what.to_owned());
+        self.gap(unit, "namespace", b"", ELSEWHERE.to_owned());
+    }
+
+    /// What is used outside the units has the same gap from then on, for who asks for that alone. A unit that ended before has all that is
+    /// its own, and what came later outside the units is only more than that, so this is none for it.
+    pub fn outside(&self) -> Option<Gap> {
+        self.is_broken.then(|| Gap { kind: "namespace", at: Vec::new(), what: ELSEWHERE.to_owned() })
     }
 
     /// The span of a unit, or why its use can not be told apart from that of others.

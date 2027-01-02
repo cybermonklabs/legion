@@ -1219,8 +1219,9 @@ fn who_took_the_place_of_the_units_own_server_is_a_stranger() {
 
 /// Something that the work made or opened before it changed its world, used after the change: a socket of the network before, or a
 /// handle or a path of the mounts and the root before. Or the name of the machine is another one after it. The recorder asks from
-/// outside. So the call that changes the world is a gap, and each unit has one that is open then or begins later. Where the kernel
-/// here refuses the change, the test says NOT CHECKED.
+/// outside. So the call that changes the world is a gap, and each unit has one that is open then or begins later, and so has what is used
+/// outside the units. A change of the machine itself is the same, also one that the kernel refuses: another unit can ask just before it
+/// is taken back. Where the kernel here refuses a world of its own, the test says NOT CHECKED.
 #[test]
 fn what_was_made_before_a_change_of_world_is_no_answer_after_it() {
     const MOVED: &str = "it went into a network of its own, with the sockets that it had";
@@ -1246,6 +1247,16 @@ fn what_was_made_before_a_change_of_world_is_no_answer_after_it() {
         ("units-socket", false, Some("two"), Some(CHANGED), "connect: No such file"),
         ("units-name", false, Some("two"), Some(CHANGED), "the name is other"),
         ("units-name-setns", true, Some("two"), Some(CHANGED), "the name is other"),
+        ("units-mounts", false, Some("two"), Some(CHANGED), "two"),
+        ("outside-root", false, Some(""), Some(CHANGED), "two"),
+        ("beside-name", false, Some("two"), Some(CHANGED), "two"),
+        ("beside-domain", false, Some("two"), Some(CHANGED), "two"),
+        ("beside-setting", false, Some("two"), Some(CHANGED), "two"),
+        ("beside-ioctl", false, Some("two"), Some(CHANGED), "two"),
+        ("beside-netlink", false, Some("two"), Some(CHANGED), "two"),
+        // Who only asks changes nothing.
+        ("beside-ioctl-asks", false, Some("two"), None, "two"),
+        ("beside-netlink-asks", false, Some("two"), None, "two"),
         ("units-plain", false, Some("two"), None, "two"),
     ];
     let runs: Vec<_> = ways().into_iter().flat_map(|way| all.iter().map(move |one| (way, one))).collect();
@@ -1299,7 +1310,9 @@ fn world_of(how: &str, is_root: bool, unit: Option<&str>, way: &str) -> Result<(
         [*OBSERVE, "run", "--by", way, "--root", at, "-o", "record.json", "--variable", "PATH"].map(str::to_owned),
     );
     if let Some(unit) = unit {
-        words.extend(["--mark".to_owned(), format!("{at}/marks"), "--unit".to_owned(), unit.to_owned()]);
+        words.extend(["--mark".to_owned(), format!("{at}/marks")]);
+        // No name: what is used outside the units.
+        words.extend((!unit.is_empty()).then(|| ["--unit".to_owned(), unit.to_owned()]).into_iter().flatten());
     }
     words.extend(["--", *ODD, "world", how, &port].map(str::to_owned));
     let mut work = Command::new(&words[0])

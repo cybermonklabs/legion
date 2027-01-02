@@ -1201,6 +1201,38 @@ unsafe fn received_fd(over: c_int) -> c_int {
     }
 }
 
+/// Gives the machine the name that it has, or asks for the network in a way in which it can be changed too.
+unsafe fn changes_the_machine(what: &str) {
+    unsafe {
+        let mut is: utsname = std::mem::zeroed();
+        uname(&raw mut is);
+        match what {
+            "name" => drop(sethostname(is.nodename.as_ptr(), strlen(is.nodename.as_ptr()))),
+            "domain" => drop(setdomainname(is.domainname.as_ptr(), strlen(is.domainname.as_ptr()))),
+            "setting" => drop(std::fs::OpenOptions::new().write(true).open("/proc/sys/kernel/hostname")),
+            // An interface that is not there.
+            "ioctl" | "ioctl-asks" => {
+                let mut of: ifreq = std::mem::zeroed();
+                of.ifr_name[..4].copy_from_slice(&[b'n' as _, b'o' as _, b'n' as _, b'e' as _]);
+                let call = if what == "ioctl" { SIOCSIFFLAGS } else { SIOCGIFMTU };
+                ioctl(socket(AF_INET, SOCK_DGRAM, 0), call as _, &raw mut of);
+            }
+            "netlink" | "netlink-asks" => {
+                let mut request = [0_u32; 8];
+                request[0] = 32;
+                request[1] = u32::from(if what == "netlink" { RTM_DELLINK } else { RTM_GETROUTE })
+                    | (NLM_F_REQUEST as u32) << 16;
+                request[5] = u32::MAX >> 1; // the number of no interface
+                let mut to: sockaddr_nl = std::mem::zeroed();
+                to.nl_family = AF_NETLINK as _;
+                let over = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+                sendto(over, request.as_ptr().cast(), 32, 0, (&raw const to).cast(), 12);
+            }
+            _ => panic!("{what}"),
+        }
+    }
+}
+
 /// Something made before a change of its world, used after that: a socket of the network before, a handle or a path of the mounts
 /// and the root before, or the machine's name. Where it marks units, the change is in the first and the use in the second.
 unsafe fn world(how: &str, port: u16) {
@@ -1322,6 +1354,50 @@ unsafe fn world(how: &str, port: u16) {
                 must(uname(&raw mut is) as _, "uname");
                 println!("the name is {}", std::ffi::CStr::from_ptr(is.nodename.as_ptr()).to_str().unwrap());
                 mark("end", "two");
+            }
+            // Mounts of its own alone, where the kernel gives each of them another number.
+            "units-mounts" => {
+                mark("begin", "one");
+                must(unshare(CLONE_NEWUSER | CLONE_NEWNS) as _, "unshare");
+                mark("end", "one");
+                mark("begin", "two");
+                println!("two {}", std::fs::read("/proc/self/mountinfo").unwrap().len());
+                mark("end", "two");
+            }
+            // After the unit that got another root, the program goes on and marks nothing.
+            "outside-root" => {
+                mark("begin", "one");
+                must(unshare(CLONE_NEWUSER) as _, "unshare");
+                must(chroot(c"d2".as_ptr()) as _, "chroot");
+                mark("end", "one");
+                show("/x");
+            }
+            // One child changes the machine itself, in a unit of its own, while the unit of another child is open, which then asks. Without the
+            // right to do that it only tries, and with it nothing is another one after the call.
+            _ if let Some(what) = how.strip_prefix("beside-") => {
+                let mut pair = [0; 2];
+                must(socketpair(AF_UNIX, SOCK_STREAM, 0, pair.as_mut_ptr()) as _, "socketpair");
+                let says = |over: c_int| must(write(over, c"1".as_ptr().cast(), 1) as _, "write");
+                let waits = |over: c_int| must(read(over, [0_u8; 1].as_mut_ptr().cast(), 1) as _, "read");
+                if fork() == 0 {
+                    waits(pair[1]);
+                    mark("begin", "one");
+                    changes_the_machine(what);
+                    mark("end", "one");
+                    says(pair[1]);
+                    _exit(0);
+                }
+                if fork() == 0 {
+                    mark("begin", "two");
+                    says(pair[0]);
+                    waits(pair[0]);
+                    let mut is: utsname = std::mem::zeroed();
+                    must(uname(&raw mut is) as _, "uname");
+                    println!("two");
+                    mark("end", "two");
+                    _exit(0);
+                }
+                while wait(std::ptr::null_mut()) > 0 {}
             }
             // The same where the child does it in a unit of its own, beside the one that gets the directory.
             "units-beside" => {

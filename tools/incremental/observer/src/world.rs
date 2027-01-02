@@ -52,6 +52,11 @@ const OWN_NETWORK: &str = "it went into a network of its own, with the sockets t
 /// The namespaces in which the machine can have another name ([`World::host`]) or `/proc` other values, and why one of them is a gap.
 pub const OTHER_ANSWERS: i32 = CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP;
 const OWN_ANSWERS: &str = "it went where the machine can have another name or other limits than the recorder sees";
+/// Why mounts of the work's own are a gap before anything is mounted there.
+const OWN_MOUNTS: &str = "it has mounts of its own, and each of them has another number than the recorder sees";
+/// Why a change of the machine itself is a gap for each unit: one that asks just before it is taken back gets an answer that is gone at
+/// the next look.
+const SETS: &str = "the work sets how the machine is";
 /// A call that stopped.
 #[derive(Clone, Copy, Debug)]
 pub struct Call {
@@ -493,7 +498,7 @@ impl World {
         self.gap_at(tid, kind, b"", what);
     }
 
-    /// The work changes its world: its network, its mounts, its root or the name of the machine. The recorder asks from outside, and a
+    /// The work changes its world, or the machine: its network, its mounts, its root or the name. The recorder asks from outside, and a
     /// process keeps what it made or opened before the change, gives it to others and does the next unit with it. So this is a gap for
     /// each unit from here on ([`Spans::breaks`]). The kernel can still refuse the call, but the recorder does not see its answer without
     /// a second stop, so a try counts.
@@ -1934,6 +1939,9 @@ impl World {
         }
         let reads = flags & O_ACCMODE != O_WRONLY;
         let writes = flags & O_ACCMODE != O_RDONLY || flags & O_TRUNC != 0;
+        if writes && [&b"/proc/sys/"[..], b"/sys/"].iter().any(|dir| path.starts_with(dir)) {
+            self.changes(tid, "host", format!("{SETS}: {}", answer::text(path)));
+        }
         if flags & O_NOFOLLOW != 0 {
             self.look_at(tid, path);
         }
@@ -3334,7 +3342,11 @@ impl World {
                 Err(error) => self.unread(call, error),
             },
             SYS_ioctl if INTERFACES.contains(&args[1]) => self.interfaces(tid),
-            SYS_ioctl => self.gap(tid, "host", format!("a question about the network, ioctl {:#x}", args[1])),
+            SYS_ioctl if ONLY_ASKS.contains(&args[1]) => {
+                self.gap(tid, "host", format!("a question about the network, ioctl {:#x}", args[1]));
+            }
+            SYS_ioctl => self.changes(tid, "host", format!("{SETS}: ioctl {:#x} of the network", args[1])),
+            SYS_sethostname | SYS_setdomainname => self.changes(tid, "host", format!("{SETS}: its name")),
             SYS_kill | SYS_tkill | SYS_rt_sigqueueinfo => {
                 self.sends(tid, args[0], args[1]);
                 self.process(tid, args[0] as i32);
@@ -3564,7 +3576,7 @@ impl World {
 
     /// A call with these flags gives a process or a thread a network of its own, or a name and limits of the machine.
     fn own_world(&self, tid: i32, call: &str, flags: u64) {
-        for (kind, why) in [(CLONE_NEWNET, OWN_NETWORK), (OTHER_ANSWERS, OWN_ANSWERS)] {
+        for (kind, why) in [(CLONE_NEWNET, OWN_NETWORK), (CLONE_NEWNS, OWN_MOUNTS), (OTHER_ANSWERS, OWN_ANSWERS)] {
             if flags & kind as u64 != 0 {
                 self.changes(tid, "host", format!("{call}: {why}"));
             }
@@ -3644,9 +3656,11 @@ impl World {
     fn netlink(&self, call: &Call, at: u64) {
         match mem::words::<1>(call.tid, at).map(|[head]| (head >> 32) as u16) {
             Ok(RTM_GETLINK | RTM_GETADDR) => self.interfaces(call.tid),
-            Ok(kind) => {
+            // Each kind of thing has four requests, one after the other: to make it, to take it away, to ask for it and to set it.
+            Ok(kind) if kind > RTM_GETLINK && kind % 4 == RTM_GETLINK % 4 => {
                 self.gap(call.tid, "host", format!("a question about the network, netlink request {kind}"));
             }
+            Ok(kind) => self.changes(call.tid, "host", format!("{SETS}: netlink request {kind}")),
             Err(error) => self.unread(call, error),
         }
     }
@@ -4323,6 +4337,9 @@ impl World {
                 *gaps.entry(gap.clone()).or_default() += times;
             }
         }
+        if let Some(gap) = state.spans.outside().filter(|_| unit.is_none()) {
+            *gaps.entry(gap).or_default() += 1;
+        }
         if target != SHARED {
             self.raced(&state, target, &parts, &mut seen);
             let state = &mut *state;
@@ -4592,6 +4609,12 @@ const OF_ITSELF: &[&[u8]] = &[
 
 /// The questions by `ioctl` that ask for a name, an address, whether an interface is up, or its number.
 const INTERFACES: &[u64] = &[0x8910, 0x8912, 0x8913, 0x8915, 0x8933];
+
+/// Those that ask for something else of a socket or an interface, and change nothing. Each other one can.
+const ONLY_ASKS: &[u64] = &[
+    0x8904, 0x8905, 0x8906, 0x8907, 0x8917, 0x8919, 0x891b, 0x891d, 0x8921, 0x8927, 0x8929, 0x8935, 0x8938, 0x8942,
+    0x8954, 0x8970,
+];
 
 const KNOWN_DEVICES: &[&[u8]] = &[
     b"/dev/null",
