@@ -20,6 +20,7 @@ import (
 func TestMigratedContentStampsOldWritersAndRefusesMissingParents(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	plant(t, database, "projects", map[string]any{"key": "ALPHA"})
 	plant(t, database, "issues", map[string]any{"key": "ALPHA-1", "project_key": "ALPHA"})
@@ -51,6 +52,7 @@ func TestGoingStoredContentRefusesMissingRequestsAndPlanRows(t *testing.T) {
 func TestMigratedQuotesKeepSourceProtectionInEventsAndDeliveries(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	for _, project := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": project})
@@ -127,6 +129,7 @@ func TestLiveTargetReplacementDropsOldProjectAndKeepsCopiedSource(t *testing.T) 
 func TestContentRevocationHidesOnlyTheRevokedProject(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	for _, key := range []string{"ALPHA", "BETA"} {
 		plant(t, database, "projects", map[string]any{"key": key})
@@ -163,6 +166,7 @@ func TestContentRevocationHidesOnlyTheRevokedProject(t *testing.T) {
 func TestACopyOfARowWithoutKeysIsServedOnlyOnceItsSourceHasThem(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	seedContentProjects(t, database)
 	turnRowSecurityOnForTest(t, database)
 	request, err := openRequestPoolAtItsShare(t.Context(), database.Pool)
@@ -649,6 +653,7 @@ func TestEveryContentRelationHasItsRequiredPolicy(t *testing.T) {
 		})
 	}
 	requireContentCatalogConsumers(t, database, required)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	requireContentPolicyRows(t, database, required)
 }
 
@@ -763,6 +768,8 @@ func contentPolicyDifferences(ctx context.Context, tx pgx.Tx, name string, polic
 // viewProofs names the test that reads a view of content as a request does.
 var viewProofs = map[string]string{
 	"answer_agreements":             "TestAnAgreementIsReadByThoseWhoMayReadItsThing",
+	"ask_answers":                   "TestEachViewOfAQuestionsFactsIsReadByTheRuleOfItsQuestion",
+	"ask_follows":                   "TestEachViewOfAQuestionsFactsIsReadByTheRuleOfItsQuestion",
 	"document_block_history":        "TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument",
 	"document_block_text_store":     "TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument",
 	"event_delivery":                "TestTheDeliveryViewsReadTheEventLogByItsRule",

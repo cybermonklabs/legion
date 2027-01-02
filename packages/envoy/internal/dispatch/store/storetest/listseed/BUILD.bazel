@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "listseed",
@@ -8,9 +8,22 @@ go_library(
     deps = [
         "//packages/envoy/internal/dispatch/envoy",
         "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/listenerwire",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "listseed_test",
+    size = "small",
+    srcs = ["listseed_test.go"],
+    embed = [":listseed"],
+    services = ["postgres_dispatch"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
     ],
 )

@@ -980,8 +980,10 @@ func cutReadsFewItems(t *testing.T, database *store.Store, few bool) {
 		return
 	}
 	cutReadsWriteNodes(t, database, func() {
-		if _, err := database.Pool.Exec(t.Context(), `delete from graph_nodes where source_event = -7`); err != nil {
-			t.Fatal(err)
+		for _, show := range []string{`delete from graph_nodes where source_event = -7`, `update graph_nodes set visibility = 'project' where visibility <> 'project'`} {
+			if _, err := database.Pool.Exec(t.Context(), show); err != nil {
+				t.Fatal(err)
+			}
 		}
 	})
 }
@@ -999,7 +1001,7 @@ func cutReadsShowOneItemIn(t *testing.T, database *store.Store, items int) {
 			if _, err := database.Pool.Exec(t.Context(), `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
 			select $1, s.id, $1, case when hashtext('visibility:' || s.id) % $2 = 0 then 'project' else 'author' end,
 			       'live', now(), '{"kind":"user","id":"carol"}'::jsonb, -7
-			  from (`+part.from+`) s on conflict (kind, id) do nothing`, part.kind, items); err != nil {
+			  from (`+part.from+`) s on conflict (kind, id) do update set visibility = excluded.visibility`, part.kind, items); err != nil {
 				t.Fatal(err)
 			}
 		}

@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func finishMessagesAtOnce(t *testing.T, database *Store) {
@@ -58,6 +60,7 @@ func TestAMessageToAnUnrecordedAgentWaitsForTheFill(t *testing.T) {
 		t.Run(stamp.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			facts.LetRowsDiffer(t, database.Pool)
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			if !stamp.waits {
@@ -109,6 +112,7 @@ func TestAnEntryOfAnUnrecordedSessionWaitsForTheFillOfItsTable(t *testing.T) {
 		t.Run(stamp.name, func(t *testing.T) {
 			t.Parallel()
 			database := openTestStore(t)
+			facts.LetRowsDiffer(t, database.Pool)
 			seedContentProjects(t, database)
 			fillClock(t, database)
 			if !stamp.waits {

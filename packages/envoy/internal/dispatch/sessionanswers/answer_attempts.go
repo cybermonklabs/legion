@@ -233,9 +233,7 @@ func receiptTarget(receipt string) string {
 // asks' ask.answered events by their payload id alone (presentAnswerEvents, through
 // events_ask_payload_id; cutAnswerEvents at a cut) and is materialized, so the actor check runs on
 // those few rows: with it inside the scan, the planner ANDs in events_person_words_with_declines,
-// whose predicate the check implies, and reads every entry of that index for each ask. row_answer
-// is the row's own answer beside it, whose act scan lays on the node's answer; it is null on every
-// other arm.
+// whose predicate the check implies, and reads every entry of that index for each ask.
 var queries = statementsOf(func(reader readerFlags) string { return presentQuery(reader, "", sourceFilter{}) })
 
 // asOfQueries are queries as of the position whose event id is $4 (itemSources), which ListAsOf reads

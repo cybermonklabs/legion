@@ -75,7 +75,6 @@ func OneSourceCodeOwed(column string) string {
 	return "(" + column + " ~ " + OneSourceCodeMarker + " and " + column + " ~ " + OneSourceBareToken + ")"
 }
 
-// oneSourceAskJSON is an ask's options and answer as the JSON text of their columns.
 const oneSourceAskJSON = "(coalesce(options::text, '') || coalesce(answer::text, ''))"
 
 // OneSourceAskOwed is the seed's test of an ask: held by a document block, or holding a code
@@ -122,7 +121,9 @@ const oneSourceTextColumns = `case when c.candidate then b.%s end, null::jsonb, 
 func oneSourceSeedKinds() map[string]oneSourceSeedKind {
 	return map[string]oneSourceSeedKind{
 		"ask": oneSourceSeedRead(
-			`select id, block_id, block_artifact_id, question, options, answer from asks %s order by id limit $1`,
+			`select id, block_id, block_artifact_id, question, options,
+		   (select held.answer from ask_answers held where held.ask_id = asks.id) as answer
+		 from asks %s order by id limit $1`,
 			OneSourceAskOwed,
 			`case when c.candidate then b.question end, case when c.candidate then coalesce(b.options, '[]'::jsonb) end,
 		 case when c.candidate then b.answer end, coalesce(`+AskBlockHeldSQL("b")+`, false)`),

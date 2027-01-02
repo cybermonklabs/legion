@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -470,12 +471,31 @@ func (w *seedWriter) writeEvalAsks(ctx context.Context) error {
 			value := string(encoded)
 			answerJSON = &value
 		}
-		if _, err := w.tx.Exec(ctx, `
-			insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, state, answer, created_at, kind)
-			values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7, $8::jsonb, $9, 'question')
-		`, id, where.issue, where.artifact, authorJSON, ask.Question, string(optionsJSON), ask.State, answerJSON,
-			ask.CreatedAt); err != nil {
+		project, document, err := w.placeOf(ctx, where)
+		if err != nil {
 			return fmt.Errorf("ask %s: %w", ask.ID, err)
+		}
+		nodes, tuples := graphstore.AskFacts(id, project, nil, author, ask.CreatedAt, graphstore.NoEvent, graphstore.AskPlaces{Owner: document})
+		if err := graphstore.Write(ctx, w.tx, restated(nodes), tuples); err != nil {
+			return fmt.Errorf("the node of ask %s: %w", ask.ID, err)
+		}
+		if _, err := w.tx.Exec(ctx, `
+			insert into asks (id, issue_key, artifact_id, author, question, options, multiple, urgency, state, answer, created_at, kind, node_kind, node_address)
+			values ($1, $2, $3, $4::jsonb, $5, $6::jsonb, false, 'med', $7, $8::jsonb, $9, 'question', $10, $11)
+		`, id, where.issue, where.artifact, authorJSON, ask.Question, string(optionsJSON), ask.State, answerJSON,
+			ask.CreatedAt, graphstore.KindAsk, id); err != nil {
+			return fmt.Errorf("ask %s: %w", ask.ID, err)
+		}
+		if answer != nil {
+			change := asks.Change{State: ask.State, Answer: answer}
+			change.Who, change.At, change.Event = w.actor(answer.User), answer.At, graphstore.NoEvent
+			nodes, tuples, err := asks.AnswerFacts(id, change, nil, nil)
+			if err == nil {
+				err = graphstore.Write(ctx, w.tx, restated(nodes), tuples)
+			}
+			if err != nil {
+				return fmt.Errorf("the answer of ask %s: %w", ask.ID, err)
+			}
 		}
 		opening := model.Ask{
 			ID: id, IssueKey: where.issue, ArtifactID: where.artifact, Author: author, Kind: "question",
@@ -575,22 +595,12 @@ func (w *seedWriter) writeComment(ctx context.Context, id string, comment Commen
 	if !named {
 		return fmt.Errorf("its author %q names nobody the store can name", comment.Author)
 	}
-	ownerAddress, project := "", ""
-	if where.artifact != nil {
-		if err := w.tx.QueryRow(ctx, `select ref_key, coalesce(project_key, '') from artifacts where id = $1`, *where.artifact).Scan(&ownerAddress, &project); err != nil {
-			return fmt.Errorf("read the address of its document: %w", err)
-		}
+	project, document, err := w.placeOf(ctx, where)
+	if err != nil {
+		return err
 	}
-	if project == "" && where.issue != nil {
-		if err := w.tx.QueryRow(ctx, `select project_key from issues where key = $1`, *where.issue).Scan(&project); err != nil {
-			return fmt.Errorf("read the project of its issue: %w", err)
-		}
-	}
-	node, tuples := graphstore.CommentFacts(nil, id, actor, comment.CreatedAt, graphstore.NoEvent, "", ownerAddress, project, nil)
-	for index := range authorNodes {
-		authorNodes[index].Restates = true
-	}
-	if err := graphstore.Write(ctx, w.tx, append([]graphstore.Node{node}, authorNodes...), append(tuples, authored...)); err != nil {
+	node, tuples := graphstore.CommentFacts(nil, id, actor, comment.CreatedAt, graphstore.NoEvent, "", document, project, nil)
+	if err := graphstore.Write(ctx, w.tx, append([]graphstore.Node{node}, restated(authorNodes)...), append(tuples, authored...)); err != nil {
 		return fmt.Errorf("its node: %w", err)
 	}
 	if _, err := w.tx.Exec(ctx, `
@@ -635,6 +645,27 @@ func (w *seedWriter) writeComment(ctx context.Context, id string, comment Commen
 		return fmt.Errorf("its event: %w", err)
 	}
 	return nil
+}
+
+func (w *seedWriter) placeOf(ctx context.Context, where owner) (project, document string, err error) {
+	if where.artifact != nil {
+		if err := w.tx.QueryRow(ctx, `select ref_key, coalesce(project_key, '') from artifacts where id = $1`, *where.artifact).Scan(&document, &project); err != nil {
+			return "", "", fmt.Errorf("read the address of its document: %w", err)
+		}
+	}
+	if project == "" && where.issue != nil {
+		if err := w.tx.QueryRow(ctx, `select project_key from issues where key = $1`, *where.issue).Scan(&project); err != nil {
+			return "", "", fmt.Errorf("read the project of its issue: %w", err)
+		}
+	}
+	return project, document, nil
+}
+
+func restated(nodes []graphstore.Node) []graphstore.Node {
+	for index := range nodes {
+		nodes[index].Restates = true
+	}
+	return nodes
 }
 
 func (w *seedWriter) writeMessages(ctx context.Context) error {

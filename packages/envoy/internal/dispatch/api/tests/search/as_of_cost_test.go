@@ -48,13 +48,14 @@ func deriveAsOfCorpusWith(t testing.TB, database *store.Store, statements string
 	t.Helper()
 	ctx := t.Context()
 	started := time.Now()
+	facts.LoadHandWrittenRows(t, database.Pool)
 	facts.LetRowsDiffer(t, database.Pool)
 	if err := storetest.RunScript(ctx, database.Pool, statements); err != nil {
 		t.Fatalf("derive the present tables from the copy: %v", err)
 	}
 	t.Logf("derived the present tables from corpus.events in %v", time.Since(started).Round(time.Millisecond))
 	started = time.Now()
-	for _, table := range asOfCorpusDerived {
+	for _, table := range append([]string{"graph_nodes", "graph_tuples"}, asOfCorpusDerived...) {
 		if err := testdb.ExecSetupMaintenance(ctx, database.Pool, "vacuum analyze public."+table); err != nil {
 			t.Fatalf("vacuum public.%s: %v", table, err)
 		}

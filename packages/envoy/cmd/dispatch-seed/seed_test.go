@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/searchtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -102,9 +103,13 @@ const pairScale = 0.001
 // database is changed.
 func TestSeedAtASmallScale(t *testing.T) {
 	first, second := storetest.Open(t), storetest.Open(t)
+	facts.DropHandWrittenRows(t, first.Pool)
 	runs := seedAtOnce(t, pairScale, first, second)
 	firstRun := runs[0]
 
+	t.Run("every ask, comment, answer and follower says what the graph says", func(t *testing.T) {
+		storetest.RequireItemsFollowTheGraph(t, first)
+	})
 	t.Run("issue_sessions equals main's group by over the seeded events", func(t *testing.T) {
 		checkSeededPairs(t, first)
 	})
@@ -151,7 +156,6 @@ func TestSeedAtASmallScale(t *testing.T) {
 		assertNoClosedIssueHoldsAnOpenAsk(t, first)
 	})
 	t.Run("every arm of graph_edges holds rows", func(t *testing.T) {
-		leaveAsksUnmarked(t, first)
 		assertEveryGraphArmHoldsRows(t, first)
 	})
 	t.Run("every dependency edge is stored with the plan's kind", func(t *testing.T) {
@@ -462,6 +466,27 @@ func TestSeedOnTheSchemaBeforeTheEndsOfVersions(t *testing.T) {
 	}
 	if stored == 0 {
 		t.Error("the seed stored no version of a text on the schema before the ends of versions")
+	}
+}
+
+func TestSeedOnTheSchemaBeforeTheAnswersView(t *testing.T) {
+	t.Parallel()
+	database := storetest.OpenThrough(t, storetest.MigrationBefore(t, 20270101000000))
+	if _, err := storetest.MigrateVersions(t.Context(), database, []int{20270101153000}); err != nil {
+		t.Fatalf("make the function dispatch_block_live_placement, which the seed's writers call: %v", err)
+	}
+	if err := Seed(t.Context(), Options{DatabaseURL: databaseURLOf(t, database), Sizes: newSizes(pairScale), Out: io.Discard}); err != nil {
+		t.Fatalf("Seed on the schema before the view: %v", err)
+	}
+	var answered int
+	var left bool
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from search_items s join asks a on a.id::text = s.id where s.kind = 'ask' and a.state = 'answered'),
+		       to_regclass('public.ask_answers') is not null`).Scan(&answered, &left); err != nil {
+		t.Fatal(err)
+	}
+	if answered == 0 || left {
+		t.Errorf("the seed on the schema before the view ask_answers put %d answered questions in the search table and left the view: %v; want some, and no view", answered, left)
 	}
 }
 
@@ -1655,14 +1680,14 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	}
 }
 
-const graphArmCount = 30
+const graphArmCount = 25
 
 var (
 	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
 	armToKindLiteral = regexp.MustCompile(`'([a-z_]+)'::text AS to_kind`)
 )
 
-var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks|block_refs)\b.*\bnode_kind IS NULL\b`)
+var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (document_blocks|block_refs)\b.*\bnode_kind IS NULL\b`)
 
 var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 
@@ -1732,89 +1757,6 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 			t.Errorf("no mention names a %s, so the backlink count of that kind reads nothing", kind)
 		}
 	}
-}
-
-// kept for one release: asks-arms
-func leaveAsksUnmarked(t *testing.T, database *store.Store) {
-	t.Helper()
-	ctx := context.Background()
-	var cleared, followerAsks, followerSessions []string
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			with legacy as (
-				(select k.id from asks k
-				   join artifacts a on a.id = coalesce(k.block_artifact_id, (k.anchor->>'artifact_id')::uuid)
-				  where k.node_kind = $1 and k.node_address = k.id::text
-				  order by k.id limit 1)
-				union
-				(select k.id from asks k
-				   join artifacts a on a.id = k.artifact_id
-				  where k.node_kind = $1 and k.node_address = k.id::text
-				  order by k.id limit 1)
-				union
-				(select k.id from asks k
-				  where k.node_kind = $1 and k.node_address = k.id::text
-				    and exists (select 1 from ask_followers f
-				                where f.ask_id = k.id and f.node_kind = $1 and f.node_address = f.ask_id::text)
-				  order by k.id limit 1)
-			)
-			update asks k set node_kind = null, node_address = null
-			from legacy where k.id = legacy.id
-			returning k.id::text`, graphstore.KindAsk)
-		if err != nil {
-			return err
-		}
-		if cleared, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
-			return err
-		}
-		rows, err = tx.Query(ctx, `
-			update ask_followers set node_kind = null, node_address = null
-			where ask_id = any($1::uuid[]) and node_kind = $2 and node_address = ask_id::text
-			returning ask_id::text, session_id`, cleared, graphstore.KindAsk)
-		if err != nil {
-			return err
-		}
-		var askID, session string
-		_, err = pgx.ForEachRow(rows, []any{&askID, &session}, func() error {
-			followerAsks = append(followerAsks, askID)
-			followerSessions = append(followerSessions, session)
-			return nil
-		})
-		return err
-	}); err != nil {
-		t.Fatalf("clear the node columns of the asks graph_edges' old arms read, and of their followers: %v", err)
-	}
-	t.Cleanup(func() {
-		var asksBack, followersBack int64
-		if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-			tag, err := tx.Exec(ctx, `
-				update asks set node_kind = $2, node_address = id::text
-				where id = any($1::uuid[]) and node_kind is null`, cleared, graphstore.KindAsk)
-			if err != nil {
-				return err
-			}
-			asksBack = tag.RowsAffected()
-			tag, err = tx.Exec(ctx, `
-				update ask_followers f set node_kind = $3, node_address = p.ask_id
-				from unnest($1::text[], $2::text[]) as p (ask_id, session_id)
-				where f.ask_id = p.ask_id::uuid and f.session_id = p.session_id and f.node_kind is null`,
-				followerAsks, followerSessions, graphstore.KindAsk)
-			if err != nil {
-				return err
-			}
-			followersBack = tag.RowsAffected()
-			return nil
-		}); err != nil {
-			t.Errorf("put back the node columns of asks %v and of their followers: %v", cleared, err)
-			return
-		}
-		if asksBack != int64(len(cleared)) || followersBack != int64(len(followerAsks)) {
-			t.Errorf("put back the node columns of %d of the %d asks and %d of the %d follower rows cleared",
-				asksBack, len(cleared), followersBack, len(followerAsks))
-		}
-	})
-	t.Logf("cleared the node columns of asks %v and of their %d follower rows until this subtest ends",
-		cleared, len(followerAsks))
 }
 
 func assertRareWordFindsItsDocuments(t *testing.T, database *store.Store, run *seedRun) {

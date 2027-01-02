@@ -651,23 +651,27 @@ want_value G11 "the store holds a node of the session that wrote" 1 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$session'"
 want_value G11 "the store holds a node of the session that only follows" 1 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$followed_session'"
-query G11 "write a follower row as the release before the store writes one" \
+query G11 "write a follower row that no fact of the graph stands for" \
   "insert into ask_followers (ask_id, session_id) values ('$ask', '$unseen_session')"
-want_value G11 "the store holds no node of the session it never recorded" 0 \
+want_value G11 "the store holds no node of the session that only the row names" 0 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$unseen_session'"
+get "/api/v1/asks/$ask/followers"
+want_status 200 G11 "read the ask's followers"
+expect G11 "the ask's followers are the sessions whose follow the graph holds" \
+  "[\"$session\",\"$followed_session\"]" '[.followers[].session_id]'
 get "/api/v1/references?from=$(q "dispatch://$key/ask/$ask")&kind=followed_by"
-want_status 200 G11 "read the ask's followers through the graph"
+want_status 200 G11 "read the ask's followed_by references"
 for recorded in "$session" "$followed_session"; do
   expect G11 "the recorded session $recorded answers a node" "[\"$recorded\"]" \
     --arg id "$recorded" '[.edges[] | select(.node.id == $id) | .node.id]'
 done
-expect G11 "a session the store never recorded answers no node at all" "[]" \
+expect G11 "the session that only the row names answers no node at all" "[]" \
   --arg id "$unseen_session" '[.edges[] | select(.node.id == $id) | .node.id]'
-want_value G11 "the read wrote no node" 0 \
+want_value G11 "the reads wrote no node" 0 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$unseen_session'"
-query G11 "remove the row written as the release before the store writes one" \
+query G11 "remove the row that no fact stands for" \
   "delete from ask_followers where ask_id = '$ask' and session_id = '$unseen_session'"
-want_value G11 "the row the release before the store wrote is gone" 0 \
+want_value G11 "the row that no fact stands for is gone" 0 \
   "select count(*) from ask_followers where ask_id = '$ask' and session_id = '$unseen_session'"
 
 comment G12 "a comment mentioning a session whose every send the listener refuses" agent \

@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // A direct conversation whose root is a comment comes back to the Inbox of each person who
@@ -17,6 +19,7 @@ func TestASessionsReplyClearsItsDirectThreadsDismissal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	const (
 		alice   = `{"kind":"user","id":"alice"}`
 		session = `{"kind":"session","id":"sess-1"}`

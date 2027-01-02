@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -799,11 +800,7 @@ func TestAgentTargetedMessagesNeedThePersonScopeAndKeepTheirOwnConversation(t *t
 		t.Fatalf("reply to issue-less message: status=%d body=%s", reply.Code, reply.Body.String())
 	}
 
-	if _, err := database.Pool.Exec(context.Background(),
-		`update comments set created_at = created_at + interval '1 second' where id = $1`, failedMessage.ID,
-	); err != nil {
-		t.Fatalf("order issue-less messages: %v", err)
-	}
+	facts.ExecItems(t, database.Pool, `update comments set created_at = created_at + interval '1 second' where id = $1`, failedMessage.ID)
 	messages := testserver.AgentConversations(t, handler, "s1", "alice")
 	if len(messages) != 2 || messages[0].Message.ID != failedMessage.ID ||
 		len(messages[0].Message.Deliveries) != 2 || len(messages[0].Replies) != 1 ||

@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/agreements"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -786,6 +787,7 @@ func TestAnEndedKeyFillOfThePreviousReleaseStaysEnded(t *testing.T) {
 	older := b.startPrevious(t, quick)
 	requireOlderBuildWithoutAgreements(t, b)
 	ask := answeredAsk{}
+	facts.LoadHandWrittenRows(t, b.database.Pool)
 	if err := b.database.Pool.QueryRow(testwait.Context(t), `
 		with file as (
 			insert into artifacts (session_id, slug, name, kind, created_by)
@@ -794,7 +796,7 @@ func TestAnEndedKeyFillOfThePreviousReleaseStaysEnded(t *testing.T) {
 		), ask as (
 			insert into asks (artifact_id, author, question, state, answer)
 			select id, jsonb_build_object('kind', 'session', 'id', $1::text), 'Which photo goes on the cover?', 'answered',
-				jsonb_build_object('user', $2::text, 'text', 'The second one.', 'at', now())
+				jsonb_build_object('user', $2::text, 'text', 'The second one.', 'at', to_char(now() at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'))
 			from file returning *
 		), answered as (
 			insert into events (artifact_id, seq, type, actor, payload, notify)
@@ -804,6 +806,7 @@ func TestAnEndedKeyFillOfThePreviousReleaseStaysEnded(t *testing.T) {
 		select ask.id::text, answered.id from ask, answered`, "ses_two_builds_without_a_project", dispatchTestLogin).Scan(&ask.id, &ask.event); err != nil {
 		t.Fatalf("store an answered question without a project: %v", err)
 	}
+	facts.DropHandWrittenRows(t, b.database.Pool)
 	log := agreementLog{}
 	if err := markAnswer(older, log, agreer{login: "ada"}, ask, true); err != nil {
 		t.Fatalf("on the %s: %v", b.previousName(), err)

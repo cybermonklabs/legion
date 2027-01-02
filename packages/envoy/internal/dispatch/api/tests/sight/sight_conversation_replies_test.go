@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -87,7 +88,7 @@ func plantConversations(t *testing.T, f *routedrives.SightFixture, listener *api
 			t.Fatalf("%s: %d %s, want 201", what, response.Code, response.Body.String())
 		}
 		message, at := apitest.DecodeBody[model.Message](t, response), base.Add(time.Duration(minute)*time.Minute)
-		apitest.SeedExec(t, f.Rig.Database, "date a message", `update comments set created_at = $2 where id = $1`, message.ID, at)
+		facts.ExecItems(t, f.Rig.Database.Pool, `update comments set created_at = $2 where id = $1`, message.ID, at)
 		return message, at
 	}
 	type writing struct {
@@ -641,7 +642,7 @@ func TestAPersonsConversationsCountOnlyTheRepliesTheyMayRead(t *testing.T) {
 			t.Fatalf("%s answers in the conversation where %s: %d %s, want 201", owner.login, hiddenWroteBetween, response.Code, response.Body.String())
 		}
 		owner.conversations[asked].ownAnswer = apitest.DecodeBody[model.Message](t, response).ID
-		apitest.SeedExec(t, f.Rig.Database, "date the answer before the replies", `update comments set created_at = $2 where id = $1`,
+		facts.ExecItems(t, f.Rig.Database.Pool, `update comments set created_at = $2 where id = $1`,
 			owner.conversations[asked].ownAnswer, base.Add(9*time.Minute))
 		wantMarked("after their own answer", owner, hiddenWroteBetween)
 		reset(owner)

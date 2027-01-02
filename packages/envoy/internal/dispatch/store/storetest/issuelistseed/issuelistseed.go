@@ -4,9 +4,9 @@
 // (Tenfold), a tree of two projects, one of them private, for the access rule and the descendants
 // filter (AccessTree), and one project of any size in Production's per-issue shape for the
 // streamed listing (Scale). The api package's issue list tests and the built-server tests of
-// cmd/dispatch seed it into a database of their own, the load test's seed of the stack (`loadgen
-// seed-issue-lists`) calls the same body on its pool, and a copy of the package builds in the
-// tree of the base commit, whose tests run against it there.
+// cmd/dispatch seed it into a database of their own, and the load test's seed of the stack (`loadgen
+// seed-issue-lists`) calls the same body on its pool, beside a server of this build or of an older
+// one.
 //
 // It writes every row by COPY or by set-based SQL (insert ... select over the rows it copied), in
 // the shapes the server's own writers write those rows, and through no Go writer of the server, so
@@ -17,16 +17,17 @@
 // progress as the boot's reconciliation leaves it (issueColumns). Production, Tenth, Scale, Sized
 // and the access trees fill issue_resolved and priority_members through the functions their
 // triggers call, in batches, and session_titles in one statement, and the three hold the rows the
-// triggers would write. The fixture freezes the SQL and JSON shapes shared with the base server,
-// without importing its domain packages, so the same corpus builds against both versions: on a
+// triggers would write. The fixture freezes the SQL and JSON shapes shared with an older server,
+// without importing its domain packages, so the same corpus lands on both schemas: on a
 // schema without issue_resolved_recompute the seed leaves every trigger on, and it turns off no
-// trigger that the schema lacks.
+// trigger that the schema lacks. The database refuses an ask without its node, so on every schema
+// the triggers of facts.HandWrittenRows give each ask of the board its node and its facts.
 //
 // What each row holds is decided in Go first (layout.go) from the profile and each issue's key
 // alone, nothing drawn at random, so every run writes the same corpus: the same keys, statuses,
 // parents, fields and moments, and events in the same order. The routes write more beside these
-// rows than the seed does: no issue has a document, a comment but the thread of its check-in
-// (WriteBoard), or the graph node its create writes (graphstore), no check-in has its owner's place
+// rows than the seed does: no issue has a document, an ask but the board's or a comment but the thread of its check-in
+// (both WriteBoard), or the graph node its create writes (graphstore), no check-in has its owner's place
 // in its thread (user_threads) or its check_in.changed event, no project has its project.created
 // event, no architecture import appends its events, and no priority's write appends its ownerless
 // `priority.updated` (the store's own write appends none either). No project has a controller, so
@@ -46,6 +47,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 // DB is what Seed writes through: a store's pool (store.Pool) and a plain pgx pool are both one.
@@ -324,8 +327,8 @@ func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error
 		{"the priorities", l.writePriorities},
 		{"the events", l.writeEvents},
 		{"the pins", l.writePins},
-		{"the board's asks, read marks and check-ins", l.writeBoard},
 		{"the derived tables", l.fillDerived},
+		{"the board's asks, read marks and check-ins", l.writeBoard},
 	} {
 		if err := step.write(ctx, tx); err != nil {
 			return Corpus{}, fmt.Errorf("issuelistseed: write %s of %s: %w", step.what, profile, err)
@@ -866,6 +869,10 @@ func WriteBoard(ctx context.Context, db DB, corpus Corpus) (Corpus, error) {
 
 func writeBoard(ctx context.Context, tx pgx.Tx, corpus *Corpus) error {
 	keys := corpus.ProjectKeys()
+	takeBack, err := facts.LendHandWrittenRows(ctx, tx)
+	if err != nil {
+		return err
+	}
 	asked, err := tx.Exec(ctx, `
 		insert into asks (issue_key, author, question, state)
 		select i.key, '{"kind":"session","id":"loadtest-asker"}'::jsonb, 'Which way does ' || i.key || ' go?', 'open'
@@ -910,6 +917,9 @@ func writeBoard(ctx context.Context, tx pgx.Tx, corpus *Corpus) error {
 		)
 		select count(*) from written where session_id = $2::text and state <> 'removed'`,
 		keys, CheckInSession, busiestCheckInEvery, Login(0)).Scan(&held); err != nil {
+		return err
+	}
+	if err := takeBack(ctx); err != nil {
 		return err
 	}
 	corpus.OpenAsks, corpus.ReadMarks = int(asked.RowsAffected()), int(marked.RowsAffected())

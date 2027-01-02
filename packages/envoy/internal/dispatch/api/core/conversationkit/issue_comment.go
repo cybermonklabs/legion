@@ -30,7 +30,7 @@ func (prepared *PreparedIssueComment) mention() threads.Write {
 	comment := prepared.comment
 	return threads.Write{
 		ThreadID: comment.ID, Kind: "comment", ItemKind: "comment", IssueKey: comment.IssueKey, ArtifactID: comment.ArtifactID,
-		ID: comment.ID, At: comment.CreatedAt, Author: comment.Author,
+		ID: comment.ID, Author: comment.Author,
 	}
 }
 

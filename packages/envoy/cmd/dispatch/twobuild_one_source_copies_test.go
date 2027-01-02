@@ -85,6 +85,18 @@ const oneSourceCopies = `
 			('created_at', r.created_at::text, n.made_at::text),
 			('conversation_id', coalesce(r.conversation_id, r.id)::text, n.attributes->>'conversation'),
 			('conversation_id', coalesce(r.conversation_id, r.id)::text, c.conversation)) v
+		union all
+		select 'user_threads', u.thread_id, v.*
+		from user_threads u
+		left join asks answered on answered.id = u.thread_id and answered.id = u.last_reply_id
+		left join graph_nodes n on answered.id is null and n.id = coalesce(u.last_reply_id, u.thread_id)::text
+			and n.kind = case when u.kind = 'ask' and u.last_reply_id is not null then 'comment' else u.kind end
+		cross join lateral (values (coalesce((answered.answer->>'at')::timestamptz, n.made_at))) item (at)
+		cross join lateral (values
+			('replied_at', u.replied_at::text, item.at::text),
+			('read_through', case when u.version = 0 then u.read_through::text end,
+				case when u.version = 0 then (item.at - interval '1 microsecond')::text end)) v
+		where u.replied_at is not null
 	)
 	select format('%s.%s of %s is %s, and the graph has %s', tbl, col, id, coalesce(held, 'null'), coalesce(stated, 'null'))
 	from copies where held is distinct from stated

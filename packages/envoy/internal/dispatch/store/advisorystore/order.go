@@ -187,6 +187,8 @@ var Order = []string{
 	LegionFenceGate.Name,
 	PriorityMembers.Name,
 	CommandBarItem.Name,
+	CommentItem.Name,
+	AskItem.Name,
 	PersonNodesSession.Name,
 	PersonNodesPerson.Name,
 	ClickHouseMigration.Name,

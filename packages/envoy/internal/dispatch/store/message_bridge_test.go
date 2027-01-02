@@ -24,11 +24,15 @@ type messageBridge struct {
 	database *store.Store
 }
 
-const bridgeIssue = "BRIDGE-1"
+const (
+	bridgeIssue     = "BRIDGE-1"
+	bridgeMigration = 20261230200104
+)
 
 func newMessageBridge(t *testing.T) *messageBridge {
 	t.Helper()
 	b := &messageBridge{T: t, database: store.OpenMigratedTestStoreForTest(t, store.LatestMigrationVersionForTest())}
+	facts.LetRowsDiffer(t, b.database.Pool)
 	b.exec(queryOne[string](t, context.Background(), b.database, "the search_path of each function", `
 		select string_agg(format('alter routine %s set search_path = %s', p.oid::regprocedure,
 			case when p.proname = any($1) then quote_literal('') else 'public' end), ';')
@@ -129,7 +133,6 @@ func TestAMessageOfTheReleaseBeforeIsACommentAtOnce(t *testing.T) {
 // answers without adding mentions or deliveries, and leaves ordinary posts without an answer target.
 func TestACarriedAnswerWithNoDeliveryKeepsItsTarget(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
 	b := &messageBridge{T: t, database: store.OpenMigratedTestStoreForTest(t, storetest.MovedPostsBaseMigration)}
 	b.exec(`insert into projects (key, name, default_assignee) values ('BRIDGE', 'The bridge', 'alice')`)
 	b.exec(`insert into issues (key, project_key, number, title, created_by, rank)
@@ -139,9 +142,7 @@ func TestACarriedAnswerWithNoDeliveryKeepsItsTarget(t *testing.T) {
 	person := uuid.NewString()
 	b.exec(`insert into messages (id, issue_key, author, body, target, in_reply_to)
 		values ($1, $2, '{"kind":"user","id":"alice"}', 'A targeted reply.', 'session:s1', $3)`, person, bridgeIssue, root)
-	if err := b.database.Migrate(ctx); err != nil {
-		t.Fatal(err)
-	}
+	storetest.MigrateOverMessages(t, b.database)
 	storetest.CopyMovedPosts(t, b.database)
 	b.want("the carried answer's target", "session:s1", `select answer_target from comments where id = $1`, answer)
 	b.want("the ordinary message's answer target", "null", `select answer_target from comments where id = $1`, root)
@@ -626,7 +627,7 @@ func TestTheBridgeRefusesAMessageWithNeitherAnIssueNorASession(t *testing.T) {
 	refused("20261230200104 refuses: 2 message(s)")
 
 	b.exec(`update messages set issue_key = 'BRIDGE-1' where issue_key is null and target not like 'session:_%'`)
-	if err := b.database.Migrate(ctx); err != nil {
+	if err := storetest.MigrateThrough(ctx, b.database, bridgeMigration); err != nil {
 		t.Fatalf("the migrations once each message names an issue or a session: %v", err)
 	}
 }
@@ -658,7 +659,7 @@ func TestTheBridgeLetsGoOfAMessageWhileAnotherOfItsTablesIsHeld(t *testing.T) {
 		holders[index] = holder
 	}
 	migrated := make(chan error, 1)
-	go func() { migrated <- b.database.Migrate(ctx) }()
+	go func() { migrated <- storetest.MigrateThrough(ctx, b.database, bridgeMigration) }()
 	storetest.WaitForLockWaiters(t, holders[0], 1)
 	writer := make(chan error, 1)
 	go func() {

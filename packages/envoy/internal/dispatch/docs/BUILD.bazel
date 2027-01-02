@@ -469,6 +469,11 @@ _ROOM_BUS_GROUPS = {
 _ROOM_BUS = [case for cases in _ROOM_BUS_GROUPS.values() for case in cases]
 
 # keep
+_ONE_SOURCE = [
+    "TestApproverAnswerFromTheGraph",
+]
+
+# keep
 _FIFTY_REWRITES_BY_WORDS = ["TestFiftyRewritesByWordsKeepTheHistorySmall"]
 
 # keep
@@ -494,6 +499,7 @@ go_test(
         "anchor_refresh_test.go",
         "anchor_refreshed_ask_test.go",
         "anchor_spelling_fill_test.go",
+        "answer_from_graph_test.go",
         "answer_parties_test.go",
         "append_author_overlays_test.go",
         "append_gate_test.go",
@@ -520,7 +526,6 @@ go_test(
         "ask_options_keep_code_test.go",
         "ask_readings_hooks_test.go",
         "ask_readings_test.go",
-        "ask_roll_window_test.go",
         "ask_row_line_feeds_test.go",
         "ask_text_hooks_test.go",
         "ask_text_test.go",
@@ -1120,7 +1125,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_DOCUMENTS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_FOLDED_CAP + _EDIT_REBUILD_COPIED_MARK + _EDIT_REBUILD_REFUSALS + _JOINED_TEXT + _REBUILD_ONCE + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _LARGE_REUPLOADS + _ROOM_BUS),
+        anchored(_SETTLEMENT_STRESS + _DECODE_CAP_REBUILDS + _DECODE_CAP_CHECK + _UNLOADABLE_DOCUMENTS + _PLACEMENT_REBUILD + _CONDITIONAL_PLACEMENT_REBUILD + _SETTLEMENT_ITEM_LIMIT + _EDIT_REBUILD + _EDIT_REBUILD_FOLDED_CAP + _EDIT_REBUILD_COPIED_MARK + _EDIT_REBUILD_REFUSALS + _JOINED_TEXT + _REBUILD_ONCE + _LARGE_TEXTS + MEASUREMENTS + _ANCHOR_REFRESH_COST + _FIFTY_REWRITES_BY_WORDS + _FIFTY_REWRITES_BY_PARAGRAPHS + _FIFTY_REWRITES_WITH_PAGES + _LARGE_REUPLOADS + _ROOM_BUS + _ONE_SOURCE),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/envoy/internal/dispatch/docs/docs_test.tsv",
     data = glob([
@@ -1161,7 +1166,6 @@ go_test(
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/asks",
         "//packages/envoy/internal/dispatch/asks/askstest",
-        "//packages/envoy/internal/dispatch/asks/rows",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/blockwire",
         "//packages/envoy/internal/dispatch/displaymodel",
@@ -1270,6 +1274,23 @@ go_test_by_hand(
     )
     for name, cases in _ROOM_BUS_GROUPS.items()
 ]
+
+# keep
+go_test_part(
+    name = "docs_one_source_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_test",
+    args = [
+        "-test.run",
+        anchored(_ONE_SOURCE),
+        "-test.v",
+    ],
+    check = "//packages/envoy/scripts:database_skips_check",
+    deadline = 60,
+    shared = True,
+    tags = ["resources:memory:3900"],
+)
 
 # keep
 go_test_part(

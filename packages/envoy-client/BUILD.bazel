@@ -110,9 +110,7 @@ _STACK_TESTS = glob(["src/__tests__/*.live.test.ts"]) + [
     "test/dispatch-stack-ready.test.ts",
 ]
 
-_RELEASE_ONE_STACK_LANES = glob(["src/__tests__/release-one-stack/*.live.test.ts"])
-
-_BASE_RELEASE_TEST = "src/__tests__/base-release-decodes-release-one-frames.test.ts"
+_LOCAL_STACK_LANES = glob(["src/__tests__/release-one-stack/*.live.test.ts"])
 
 _DISPATCH_CLI = ["src/__tests__/dispatch-cli.test.ts"]
 
@@ -286,7 +284,7 @@ _DISPATCH_SUBCOMMANDS = [
             "bun_test",
             glob(
                 ["**/*.test.ts"],
-                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_SESSION + _NATIVE_SESSION_LONG + _NATIVE_SESSION_ORDERS + _NATIVE_SESSION_REPLACED_PLAYS + _NATIVE_SESSION_SEARCH + _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_SESSION_HUB_LIVE + _TRANSPORT_PATH + _PACKAGE_EXPORTS + _STACK_TESTS + _RELEASE_ONE_STACK_LANES + [_BASE_RELEASE_TEST],
+                exclude = _DELIVERY_TESTS + _DEVICE_LOGIN + _DISPATCH_CLI + _DISPATCH_CONFIG_CLI + _DISPATCH_CONFIG_SHAPES + _DISPATCH_IO + _DISPATCH_PROXY + _DISPATCH_PROXY_PROCESS + _DISPATCH_SUBCOMMANDS + _DISPATCH_TESTS + _CONNECTION_TESTS + _SETTINGS_TESTS + _TRANSPORT_TESTS + _NATS_LIVE + _LONG + _NATIVE_ROLE_FAULTS + _NATIVE_ROLE_ORDERS + _NATIVE_ROLE_ORDERS_LATER_STARTS + _NATIVE_ROLE_CASES + _NATIVE_ROLES + _NATIVE_SESSION + _NATIVE_SESSION_LONG + _NATIVE_SESSION_ORDERS + _NATIVE_SESSION_REPLACED_PLAYS + _NATIVE_SESSION_SEARCH + _NATIVE_HUB + _NATIVE_HUB_LIVE + _NATIVE_SESSION_HUB_LIVE + _TRANSPORT_PATH + _PACKAGE_EXPORTS + _STACK_TESTS + _LOCAL_STACK_LANES,
             ),
         ),
         ("bun_test_connections", _CONNECTION_TESTS),
@@ -766,38 +764,9 @@ envoy_bun_test(
     ]
 ]
 
-envoy_bun_test(
-    name = "bun_test_base_release",
-    size = "small",
-    timeout = "short",
-    srcs = [_BASE_RELEASE_TEST],
-    bun_args = [
-        "--timeout",
-        "45000",
-        "./" + _BASE_RELEASE_TEST,
-    ],
-    candidates = _TEST_SUPPORT,
-    data = _SETTINGS + [
-        "//packages/contracts:srcs",
-        "//packages/envoy/cmd/listener:testdata/release_one_direct_post_frames.json",
-        "//packages/test-fixtures:srcs",
-        "@legion_release_one_base_42f3fd73//:root_package_json",
-        "@legion_release_one_base_42f3fd73//:srcs",
-    ],
-    deadline = 60,
-    env = {
-        "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE_PACKAGE_JSON": "$(rlocationpath @legion_release_one_base_42f3fd73//:root_package_json)",
-    },
-    reads = _RUNTIME_READS,
-    script = None,
-    tmpdir_left_empty = True,
-)
+_LOCAL_STACK_OLDER_PI_ENVOY = "@pi_envoy_33_5_5//"
 
-_RELEASE_ONE_BASE = "//packages/envoy/scripts:dispatch_release_one_base_release"
-
-_RELEASE_ONE_OLDER_PI_ENVOY = "@pi_envoy_33_5_5//"
-
-_RELEASE_ONE_OLDER_CLAUDE = "@claude_envoy_18_2_13//"
+_LOCAL_STACK_OLDER_CLAUDE = "@claude_envoy_18_2_13//"
 
 cc_binary(
     name = "release_one_chromium_netlink.so",
@@ -878,35 +847,33 @@ bun_output(
     tools = ["//bazel/tools:jq"],
 )
 
-_RELEASE_ONE_STACK_DATA = _STALL_DATA + _TEST_SUPPORT + [
+_LOCAL_STACK_DATA = _STALL_DATA + _TEST_SUPPORT + [
     "scripts/release-one-stack-run.sh",
     "bin/dispatch.ts",
-    _RELEASE_ONE_BASE,
     "//packages/dispatch:web_dist",
-    "//packages/envoy/scripts:dispatch-build-pins.txt",
     ":release_one_pi_envoy_plugin",
     "//packages/pi-envoy:wss_test_support",
     "//packages/pi-shared:test_support",
     "//skills:tree",
 ]
 
-_RELEASE_ONE_STACK_ENV = _STALL_ENV | {
-    "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_BASE": "$(rlocationpath %s)" % _RELEASE_ONE_BASE,
-    "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_PI_ENVOY_PLUGIN": "$(rlocationpath :release_one_pi_envoy_plugin)",
-    "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_WEB_DIST": "$(rlocationpath //packages/dispatch:web_dist)",
+_LOCAL_STACK_ENV = _STALL_ENV | {
+    "BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_PI_ENVOY_PLUGIN": "$(rlocationpath :release_one_pi_envoy_plugin)",
+    "BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_WEB_DIST": "$(rlocationpath //packages/dispatch:web_dist)",
 }
 
-_RELEASE_ONE_CLAUDE_LANES = [
+_LOCAL_STACK_CLAUDE_LANES = [
     "src/__tests__/release-one-stack/" + lane + ".live.test.ts"
     for lane in [
         "answer-not-stored-claude",
-        "base-first",
         "claude",
         "direct",
     ]
 ]
 
-_RELEASE_ONE_CODEX_LANES = glob(["src/__tests__/release-one-stack/*-codex-*.live.test.ts"])
+_LOCAL_STACK_CODEX_LANES = glob(["src/__tests__/release-one-stack/*-codex-*.live.test.ts"])
+
+_ANSWER_NOT_STORED_LANES = glob(["src/__tests__/release-one-stack/answer-not-stored-*.live.test.ts"])
 
 [
     bun_script_test(
@@ -917,33 +884,35 @@ _RELEASE_ONE_CODEX_LANES = glob(["src/__tests__/release-one-stack/*-codex-*.live
             "scripts/release-one-stack-run.sh",
             lane,
         ],
-        data = _RELEASE_ONE_STACK_DATA + [lane] + (
+        data = _LOCAL_STACK_DATA + [lane] + (
             [
                 ":release_one_claude_plugin",
                 "//packages/claude-envoy:channel_server",
-            ] if lane in _RELEASE_ONE_CLAUDE_LANES else []
-        ) + ([":release_one_codex_plugin"] if lane in _RELEASE_ONE_CODEX_LANES else []) + ([
+            ] if lane in _LOCAL_STACK_CLAUDE_LANES else []
+        ) + ([":release_one_codex_plugin"] if lane in _LOCAL_STACK_CODEX_LANES else []) + (
+            ["//packages/contracts:reads_envoy_client"] if lane in _ANSWER_NOT_STORED_LANES else []
+        ) + ([
             "//packages/contracts:dist",
             "//packages/dispatch:e2e/agents-direct-post.e2e.ts",
             "//packages/dispatch:e2e_harness_data",
             ":release_one_chromium_netlink.so",
         ] if lane.endswith("/browser.live.test.ts") else []) + ([
-            _RELEASE_ONE_OLDER_CLAUDE + ":package.json",
-            _RELEASE_ONE_OLDER_CLAUDE + ":plugin",
-            _RELEASE_ONE_OLDER_PI_ENVOY + ":package.json",
-            _RELEASE_ONE_OLDER_PI_ENVOY + ":plugin",
+            _LOCAL_STACK_OLDER_CLAUDE + ":package.json",
+            _LOCAL_STACK_OLDER_CLAUDE + ":plugin",
+            _LOCAL_STACK_OLDER_PI_ENVOY + ":package.json",
+            _LOCAL_STACK_OLDER_PI_ENVOY + ":plugin",
         ] if lane.endswith("/older-plugins.live.test.ts") else []),
         deadline = 60,
         directory = "packages/envoy-client",
-        env = _RELEASE_ONE_STACK_ENV | ({
-            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CLAUDE_PLUGIN": "$(rlocationpath :release_one_claude_plugin)",
-        } if lane in _RELEASE_ONE_CLAUDE_LANES else {}) | ({
-            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CODEX_PLUGIN": "$(rlocationpath :release_one_codex_plugin)",
-        } if lane in _RELEASE_ONE_CODEX_LANES else {}) | ({
-            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_CHROMIUM_NETLINK": "$(rlocationpath :release_one_chromium_netlink.so)",
+        env = _LOCAL_STACK_ENV | ({
+            "BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_CLAUDE_PLUGIN": "$(rlocationpath :release_one_claude_plugin)",
+        } if lane in _LOCAL_STACK_CLAUDE_LANES else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_CODEX_PLUGIN": "$(rlocationpath :release_one_codex_plugin)",
+        } if lane in _LOCAL_STACK_CODEX_LANES else {}) | ({
+            "BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_CHROMIUM_NETLINK": "$(rlocationpath :release_one_chromium_netlink.so)",
         } if lane.endswith("/browser.live.test.ts") else {}) | ({
-            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_CLAUDE_MANIFEST": "$(rlocationpath %s:package.json)" % _RELEASE_ONE_OLDER_CLAUDE,
-            "BUN_RUNNER_RUNFILE_ONLY_RELEASE_ONE_OLDER_PI_ENVOY_MANIFEST": "$(rlocationpath %s:package.json)" % _RELEASE_ONE_OLDER_PI_ENVOY,
+            "BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_OLDER_CLAUDE_MANIFEST": "$(rlocationpath %s:package.json)" % _LOCAL_STACK_OLDER_CLAUDE,
+            "BUN_RUNNER_RUNFILE_ONLY_LOCAL_STACK_OLDER_PI_ENVOY_MANIFEST": "$(rlocationpath %s:package.json)" % _LOCAL_STACK_OLDER_PI_ENVOY,
         } if lane.endswith("/older-plugins.live.test.ts") else {}),
         overlay = API_GENERATED,
         services = _DISPATCH_SERVICES,
@@ -957,19 +926,19 @@ _RELEASE_ONE_CODEX_LANES = glob(["src/__tests__/release-one-stack/*-codex-*.live
             "envoy_stack",
             "omp",
             "tmux",
-        ] + (["codex"] if lane in _RELEASE_ONE_CODEX_LANES else []) + ([
+        ] + (["codex"] if lane in _LOCAL_STACK_CODEX_LANES else []) + ([
             "node",
             "playwright_chromium",
         ] if lane.endswith("/browser.live.test.ts") else []),
     )
-    for lane in _RELEASE_ONE_STACK_LANES
+    for lane in _LOCAL_STACK_LANES
 ]
 
 test_suite(
     name = "bun_test_release_one_stack",
     tests = [
         ":bun_test_release_one_stack_" + lane.removeprefix("src/__tests__/release-one-stack/").removesuffix(".live.test.ts").replace("-", "_")
-        for lane in _RELEASE_ONE_STACK_LANES
+        for lane in _LOCAL_STACK_LANES
     ],
 )
 
@@ -1053,11 +1022,6 @@ filegroup(
 exports_files(
     ["package.json"],
     visibility = ["//visibility:public"],
-)
-
-exports_files(
-    ["test/base-release-reader.ts"],
-    visibility = ["//packages/envoy/internal/dispatch/releaseonepin:__pkg__"],
 )
 
 # keep

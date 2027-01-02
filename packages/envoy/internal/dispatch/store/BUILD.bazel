@@ -55,14 +55,22 @@ _TABLE_CLASSES = [
 # keep
 _ONE_SOURCE = [
     "TestEachCopiedColumn",
+    "TestOneSourceFactsAreReadyWhereTheGuidesQueryAnswersZero",
     "TestOneSourceFactsHoldWhereARowIsAddedWhileItsNodeChanges",
     "TestOneSourceFactsHoldWhereTheNodeIsReplacedOrNotCommittedYet",
     "TestOneSourceFactsLetTheSecondOfTwoWritersSeeTheFirst",
+    "TestOneSourceFactsLetTheSecondWriterOfAnItemSeeTheFirst",
+    "TestOneSourceFactsLetTwoWritersOfTwoItemsEnd",
     "TestOneSourceFactsPassWhereBothSidesAgree",
+    "TestOneSourceFactsReadTheFactsOfOneItemAlone",
     "TestOneSourceFactsRefuseAFixedSnapshot",
+    "TestOneSourceFactsRefuseAnItemWhereOneSideChangesAlone",
+    "TestOneSourceFactsRefuseTruncate",
     "TestOneSourceFactsRefusedWhereOneSideChangesAlone",
     "TestOneSourceFactsStartNoFunctionForAnotherItem",
     "TestOneSourceFactsStopTheMigrationAtARowThatDiffers",
+    "TestOneSourceFactsStopTheMigrationAtAnItemThatDiffers",
+    "TestOneSourceFactsWaitForNoWriterOfAnItemOrItsNode",
     "TestOneSourceFactsWaitForNoWriterOfTheNodeOrTheRow",
 ]
 
@@ -326,6 +334,7 @@ go_test_part(
         "-test.run",
         anchored(_ONE_SOURCE),
     ],
+    data = ["//docs/site:src/content/docs/dispatch/running-dispatch.md"],
     deadline = 60,
     services = ["postgres"],
     shared = True,

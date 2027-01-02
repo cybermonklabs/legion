@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -33,7 +34,7 @@ func TestALimitedMembersPostForARoleNamesTheLoginsProjectAndTheHolderThatTheServ
 	for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 		t.Run(kind, func(t *testing.T) {
 			post := rig.seed(t, kind)
-			rig.exec(t, `update comments set author = jsonb_build_object('kind', 'user', 'id', $2::text) where id = $1`, post.ID, limited)
+			facts.ExecItems(t, rig.database.Pool, `update comments set author = jsonb_build_object('kind', 'user', 'id', $2::text) where id = $1`, post.ID, limited)
 			rig.sender.tell(rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.TooLarge},
 				rolesend.Answer{Outcome: rolesend.Delivered, EventID: "stored-first", Holder: roleHolder})
 			requireRelayed(t, rig.server, post.ID)
@@ -100,7 +101,7 @@ func TestTheListenersWayNamesTheHolderOfARoleOnlyWithALoginThatNamesTheProject(t
 			rig.exec(t, `insert into agent_sessions (id, person, target_project_keys) values ($1, 'alice', $2::text[])`, roleHolder, row.logins)
 			for _, kind := range []string{listenerwire.DispatchPostComment, listenerwire.DispatchPostMessage} {
 				post, want := rig.seed(t, kind), row.want
-				rig.exec(t, `update comments set author = jsonb_build_object('kind', 'user', 'id', $2::text) where id = $1`, post.ID, limited)
+				facts.ExecItems(t, rig.database.Pool, `update comments set author = jsonb_build_object('kind', 'user', 'id', $2::text) where id = $1`, post.ID, limited)
 				requireRelayed(t, rig.server, post.ID)
 				if got := attemptOfPost(t, rig.database, post, 1); got != want {
 					t.Errorf("the attempt of the %s is %+v, want %+v", kind, got, want)

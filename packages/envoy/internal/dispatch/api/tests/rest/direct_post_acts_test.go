@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -418,6 +419,7 @@ func TestTheSessionOfADirectPostAnswersItsFailedFirstAttempt(t *testing.T) {
 			if err := rig.Database.Pool.QueryRow(t.Context(), `select author::text from comments where id = $1`, post).Scan(&author); err != nil {
 				t.Fatalf("read the author of %s: %v", post, err)
 			}
+			facts.LetRowsDiffer(t, rig.Database.Pool)
 			apitest.SeedExec(t, rig.Database, "write an author no build reads", `update comments set author = '{"kind": 7}' where id = $1`, post)
 			pastItsFirstDay(t, post)
 			apitest.SeedExec(t, rig.Database, "write the author again", `update comments set author = $2::jsonb where id = $1`, post, author)
@@ -679,7 +681,7 @@ func TestADirectPostIsRetriedByItsSessionAndItsWriter(t *testing.T) {
 				"/api/v1/agents/"+apitest.DirectSession+"/messages?session="+writer, map[string]any{"body": text, "delivery": "btw"}, person))
 			testserver.AwaitIntentsSettled(t, rig.Database, post)
 			if wrote.author != "" {
-				apitest.SeedExec(t, rig.Database, "name the writer as the author", `update comments set author = $2::jsonb where id = $1`, post, wrote.author)
+				facts.SetAuthor(t, rig.Database.Pool, "comment", post, wrote.author)
 			}
 			attempts := len(testserver.SettledCommentDeliveries(t, rig.Database, post))
 			for _, route := range []string{"/api/v2/comments/", "/api/v1/messages/"} {

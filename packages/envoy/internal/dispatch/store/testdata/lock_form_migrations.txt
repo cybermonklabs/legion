@@ -49,6 +49,8 @@
 20261231073900_agent_token_revoked_by.up.sql
 20261231190000_worker_tables_closed.up.sql
 20261231204200_request_tables_closed.up.sql
+20270101000100_items_follow_graph.up.sql
+20270101000500_named_person_times.up.sql
 20270101032400_drop_merge_bot_staging_prefix_index.up.sql
 20270101054700_graph_tuples_work_record_triggers.up.sql
 20270101054800_graph_nodes_work_record_triggers.up.sql

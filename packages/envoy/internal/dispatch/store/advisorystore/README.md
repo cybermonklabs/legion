@@ -161,6 +161,8 @@ The published order is `Order`, which `TestTheREADMEStatesThePublishedOrder` (`o
 - `legion-fence-gate`
 - `priority-members`
 - `command-bar-item`
+- `comment-item`
+- `ask-item`
 - `person-nodes-session`
 - `person-nodes-person`
 - `clickhouse-migration`

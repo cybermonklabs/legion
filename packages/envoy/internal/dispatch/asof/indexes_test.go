@@ -44,6 +44,11 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			index:     "events_ask_state",
 		},
 		{
+			name:      "the answer of an ask",
+			statement: `select a.id, (select held.answer from ask_answers held where held.ask_id = a.id) from asks a where a.id = md5('ask-7')::uuid`,
+			index:     "events_ask_state",
+		},
+		{
 			name:      "the claim of each issue",
 			statement: `select i.key, i.claimed_by from issues i where ($1 = '' or i.project_key = $1) order by i.key`,
 			arguments: []any{"IDX"},
@@ -63,7 +68,7 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		},
 		{
 			name:      "the followers of an ask",
-			statement: `select f.session_id, f.since from ask_followers f where f.ask_id = md5('ask-7')::uuid`,
+			statement: `select f.session_id, f.since from ask_follows f where f.ask_id = md5('ask-7')::uuid`,
 			index:     "events_ask_follower",
 		},
 		{
@@ -354,7 +359,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 				},
 				{
 					name:      "an ask's followers",
-					statement: `select f.session_id, f.since from ask_followers f where f.ask_id = $1`,
+					statement: `select f.session_id, f.since from ask_follows f where f.ask_id = $1`,
 					arguments: []any{post},
 					indexes:   []string{"events_ask_state", "events_comment_state", "events_ask_follower"},
 				},

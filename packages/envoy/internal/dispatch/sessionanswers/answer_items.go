@@ -7,9 +7,8 @@ import (
 )
 
 // ownsAsk is the SQL predicate, on the ask that the alias a names, that holds when the session $1
-// owns that ask: it wrote the ask (asks.author) or follows it, read through the primary
-// key of its followers (ask_id, session_id). It is false, never null, where a is null: a comment outside an
-// ask's thread.
+// owns that ask: it wrote the ask (asks.author) or follows it. It is false, never null, where a is
+// null: a comment outside an ask's thread.
 const ownsAsk = `((a.author->>'kind' = 'session' and a.author->>'id' = $1) is true
 	       or exists (select 1 from ` + askrows.FollowersUnchecked + ` f where f.ask_id = a.id and f.session_id = $1))`
 
@@ -137,9 +136,9 @@ func postKind(reader readerFlags, bound string) string {
 	return `case when ` + deliveredAsMessage(bound) + ` then '` + model.SessionAnswerKindMessage + `' else '` + model.SessionAnswerKindComment + `' end`
 }
 
-// itemRows reads each item that itemSources lists at its current words, an ask's answer as its node
-// holds it (askrows.Answer). At a cut the asks shadow names no node, so that read takes the answer
-// that the ask's newest state event at the cut carries. A comment's kind and its targeted mark
+// itemRows reads each item that itemSources lists at its current words, an ask's answer as the graph
+// holds it (askrows.Answer). At a cut that is the answer that the ask's newest state event at the cut
+// carries. A comment's kind and its targeted mark
 // depend on the reader: one that does not declare targetedComments is given a message where the
 // newest attempt that reached the session reached it by a message's frame, as the first receipt of
 // that attempt at or below bound says (deliveredAsMessage). A later receipt of the attempt, such as
@@ -162,7 +161,7 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	return `
 	select 'answer' as kind, a.id::text as id, (a.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
-	       null::jsonb as author, null::text as body, null::text as dispatch_words, a.answer, a.row_answer,
+	       null::jsonb as author, null::text as body, null::text as dispatch_words, a.answer,
 	       (select count(distinct ae.answer->>'at') from answer_events ae
 	         where ae.id = x.id and ae.actor->>'kind' = 'user' and ae.actor->>'id' = ae.answer->>'user') > 1 as replaced,
 	       a.id::text as ask_id, a.question as ask_question,
@@ -174,12 +173,12 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	       false as direct,
 	       false as targeted
 	from answer_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` +
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt, askrows.Question, askrows.Answer) + ` a on a.id::text = x.id` +
 		postOwnerJoins("a", access.WriterLoginsSQL(answeredBy("a.answer->>'user'"), asked), viewer, atCut) + `
 	where a.answer is not null and (a.answer->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
-	select post.kind, c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
+	select post.kind, c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, false,
 	       a.id::text, a.question,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       coalesce(x.mentioned, false),
@@ -273,7 +272,7 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	-- after the resolution it carries.
 	select 'declined', a.id::text, (x.resolution->>'at')::timestamptz, null, null, null,
 	       x.resolution->'actor', x.resolution->>'reason', x.resolution->>'dispatch_words',
-	       null, null, false,
+	       null, false,
 	       a.id::text, a.question,
 	       i.key, i.title, ar.project_key, ar.slug, ar.name,
 	       false, false, false,

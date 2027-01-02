@@ -1744,6 +1744,21 @@ func seedRemovalRow(t *testing.T, builds *twoBuilds, what, statement string, arg
 	}
 }
 
+func seedRemovalItem(t *testing.T, builds *twoBuilds, kind, relation, issue, document, insert string) {
+	t.Helper()
+	seedRemovalRow(t, builds, "the "+kind+" of document "+document, `
+		with made as (
+			insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, project_key)
+			select $1, gen_random_uuid()::text, $1, 'project', 'live', now(), '{"kind":"user","id":"`+dispatchTestLogin+`"}', 0, project_key
+			from issues where key = $2
+			returning *
+		), stated as (
+			insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select made.kind, made.id, $3, 'artifact', document.ref_key, made.made_at, made.made_by, 0
+			from made, artifacts document where document.id = $4::uuid
+		)`+insert, kind, issue, relation, document)
+}
+
 func removalCases(t *testing.T, builds *twoBuilds, p *dispatchProcess, project, open, spec, label string, current bool) []removalCase {
 	t.Helper()
 	person := asUser(dispatchTestLogin)
@@ -1751,15 +1766,15 @@ func removalCases(t *testing.T, builds *twoBuilds, p *dispatchProcess, project, 
 	agents := makeTypedDocument(t, p, label, open, "Asked of an agent by "+label+".md")
 	written, _ := uploadVersionedDocument(t, p, open, "Written by "+label+".md", "# Written\n\nWords somebody wrote.\n")
 	commented := makeTypedDocument(t, p, label, open, "Commented by "+label+".md")
-	seedRemovalRow(t, builds, "a comment anchored in "+commented.id, `
-		insert into comments (issue_key, author, body, anchor)
-		values ($1, '{"kind":"user","id":"`+dispatchTestLogin+`"}', 'A remark.', jsonb_build_object('artifact_id', $2::text))
-	`, open, commented.id)
+	seedRemovalItem(t, builds, "comment", "anchored_to", open, commented.id, `
+		insert into comments (id, issue_key, author, created_at, body, anchor, node_kind, node_address)
+		select made.id::uuid, $2, made.made_by, made.made_at, 'A remark.', jsonb_build_object('artifact_id', $4::text), made.kind, made.id from made
+	`)
 	asked := makeTypedDocument(t, p, label, open, "Asked by "+label+".md")
-	seedRemovalRow(t, builds, "an ask pointing at "+asked.id, `
-		insert into asks (issue_key, author, question, block_artifact_id, block_id)
-		values ($1, '{"kind":"user","id":"`+dispatchTestLogin+`"}', 'Which way?', $2::uuid, 'q1')
-	`, open, asked.id)
+	seedRemovalItem(t, builds, "ask", "part_of", open, asked.id, `
+		insert into asks (id, issue_key, author, created_at, question, block_artifact_id, block_id, node_kind, node_address)
+		select made.id::uuid, $2, made.made_by, made.made_at, 'Which way?', $4::uuid, 'q1', made.kind, made.id from made
+	`)
 	marked := makeTypedDocument(t, p, label, open, "Marked by "+label+".md")
 	seedRemovalRow(t, builds, "the delete mark of "+marked.id, `
 		insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)

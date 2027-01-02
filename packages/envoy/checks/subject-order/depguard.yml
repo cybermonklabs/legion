@@ -2644,9 +2644,10 @@ linters:
             - "!**/internal/dispatch/textversions/filltest/*.go"
             - "!**/internal/dispatch/textversions/textversionstest/*.go"
             - "!**/internal/dispatch/workflowstore/*.go"
-          # store/sqlstate stands in store's folder and imports nothing of Dispatch.
+          # store/sqlstate and store/storetest/facts stand in store's folder and import nothing of Dispatch.
           allow:
             - "github.com/sjawhar/envoy/internal/dispatch/store/sqlstate$"
+            - "github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts$"
           deny: &every-subject
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "a package of no subject stands below platform"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest/", desc: "a package of no subject stands below platform"}
@@ -2779,6 +2780,7 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/horizontest$", desc: "a file that ships may not import test support"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/refs/refstest$", desc: "a file that ships may not import test support"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/startup$", desc: "a file that ships may not import test support"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts$", desc: "a file that ships may not import test support"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest$", desc: "a file that ships may not import test support"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/testlimits$", desc: "a file that ships may not import test support"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/xidwindowtest$", desc: "a file that ships may not import test support"}
@@ -3062,13 +3064,13 @@ linters:
         - name: imports-blocklist
           arguments:
             - 'github.com/sjawhar/envoy/([^"]*/)?(test[^/"]*|[^/"]*test)(/[^"]*)?'
-            - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|releaseonepin|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)(/[^"]*)?'
+            - 'github.com/sjawhar/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/(fixtureenv|going/eval|linequery|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|skewpostgres|wirecheck))(/[^"]*)?'
             - 'github.com/sjawhar/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed|dispatch-side-by-side)(/[^"]*)?'
             - 'github.com/sjawhar/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)(/[^"]*)?'
           exclude:
             - '~/packages/envoy/(.*/)?(test[^/]*|[^/]*test)/'
-            - '~/packages/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|releaseonepin|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)/'
+            - '~/packages/envoy/internal/dispatch/(answerswindow|app/scratch|benchtime|delivery/linearhistory|docs/docspeer|legion/legionbench|model/answercases|model/payloadcases|pmdoc/genbytealg|pmdoc/heavybodies|refs/refsindex|sidebyside|store/advisorystore/lockrecords|store/dbcompare|store/internal/sqlparse|store/kepttriggers|store/meaningwork|text/fencecases|text/units16cases)/'
             - '~/packages/envoy/(fixtureenv|going/eval|linequery|modelreplay|internal/(auditreader/(audithub|cmd/harness)|cipherclient/repeatprobe|skewpostgres|wirecheck))/'
             - '~/packages/envoy/cmd/(dev-oidc-issuer|dev-proxy-stands|dispatch-seed|dispatch-side-by-side)/'
             - '~/packages/envoy/internal/dispatch/store/cmd/(baseline|classcorpus|coldmigration|connections)/'

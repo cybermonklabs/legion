@@ -8,7 +8,10 @@ go_library(
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed",
     visibility = ["//packages/envoy:__subpackages__"],
-    deps = ["@com_github_jackc_pgx_v5//:pgx"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
 )
 
 go_test(
@@ -29,6 +32,7 @@ go_test(
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )

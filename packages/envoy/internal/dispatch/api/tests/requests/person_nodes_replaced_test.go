@@ -480,6 +480,7 @@ func personNodesDifference(got, want string) string {
 func TestAPageLeavesOutAKeptCommentThatARepairByHandTookAway(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	issue := apitest.CreateInteractionIssue(t, handler, "OPEN", "An issue", "# Spec\n\nA passage.\n").Key
 	var written []string
 	for _, body := range []string{"The first", "Deleted by hand", "Moved by hand to a session's file", "The last"} {

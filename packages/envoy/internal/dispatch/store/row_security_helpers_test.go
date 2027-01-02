@@ -108,6 +108,7 @@ func (l RowSecurityList) fillStatement(name string) (string, error) {
 func openKeyedStore(t *testing.T, materialized ...string) (*Store, RowSecurityList) {
 	t.Helper()
 	database, classes := openTestStore(t), maps.Clone(RowSecurityClasses)
+	facts.LetRowsDiffer(t, database.Pool)
 	for _, name := range materialized {
 		table, found := classes[name]
 		if !found || !table.Keyed() || table.View || table.PartitionOf != "" || !table.Unkeyed || table.Activated || table.Surface == "" {

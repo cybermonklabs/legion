@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const insertCheckInForRowSecurity = `insert into check_ins
@@ -16,6 +18,7 @@ const insertCheckInForRowSecurity = `insert into check_ins
 func openCheckInRowSecurityStore(t *testing.T) *Store {
 	t.Helper()
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	changeRow(t, database, `update projects set visibility = 'private', owner = 'dave' where key = 'SEEDB'`)
 	changeRow(t, database, `insert into comments (issue_key, author, body)

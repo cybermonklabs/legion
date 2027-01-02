@@ -215,7 +215,7 @@ export async function seedBulkAgentThreads({
   prefix: string;
   session?: FakeSession;
 }): Promise<void> {
-  await sql(`
+  await insertItems(`
     with roots as (
       insert into messages (issue_key, author, body, target, created_at)
       select null, ${authorLiteral({ id: login, kind: "user" })},

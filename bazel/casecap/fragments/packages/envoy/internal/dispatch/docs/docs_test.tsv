@@ -515,7 +515,6 @@
 ["TestAVersionWithCarriageReturnsReadsItsBlocksAsItsLineFeedCopy"]	300
 ["TestAVersionWithCarriageReturnsReadsItsTextAsItsLineFeedCopy"]	300
 ["TestAVersionWritesChangedAnchorsInRoundTripsThatDoNotGrowWithTheirCount"]	300
-["TestAVersionWrittenBeforeTheCatchUpKeepsTheAnswerTheReleaseBeforeWroteIntoTheRow"]	300
 ["TestAVersionedAuthorIsNotCreditedAgainAfterACrashRestart"]	300
 ["TestAVersionedAuthorIsNotCreditedAgainAfterAReopen"]	300
 ["TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands"]	300
@@ -1240,7 +1239,6 @@
 ["TestTheAdapterReportsEachUpdateAsStoredOrNot"]	300
 ["TestTheAppendGateClosesARoomWhoseRecordAlreadyReadsItsIssueClosed"]	300
 ["TestTheAppendGatesCloseStandsOverASocketAdmittedWhileItRan"]	300
-["TestTheAsksArmsAnswerEachRowOnce"]	300
 ["TestTheAsksOfADocumentPastTheBoundCanStillBeAnsweredAndResolved"]	300
 ["TestTheBackfillsStaleMarkLeavesARetiredDocumentUnmarked"]	300
 ["TestTheBackgroundPassesAnswerADeclaredNewerVersionAsUnknownContent"]	300

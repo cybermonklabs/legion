@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -317,14 +318,15 @@ func TestASearchAtACutGoesOnPastTheFirstOfItsCopies(t *testing.T) {
 }
 
 // TestASearchAtACutCountsItsBestAmongTheItemsThatItsReaderMaySee: of the 120 nearest items of a kind 80 are for
-// their author alone, and 20 have no row of graph_nodes, which hides nothing. The best are counted without the
-// hidden ones, so that each of them takes its exact distance. The control counts the hidden ones too, and then
-// the copies order the texts behind the 120. The last texts that the search keeps stand farther away again, since
-// it reads the exact distance of each text near its last one.
+// their author alone, and 20 hide nothing: a question is for its project, and an issue has no row of graph_nodes.
+// The best are counted without the hidden ones, so that each of them takes its exact distance. The control counts
+// the hidden ones too, and then the copies order the texts behind the 120. The last texts that the search keeps
+// stand farther away again, since it reads the exact distance of each text near its last one.
 func TestASearchAtACutCountsItsBestAmongTheItemsThatItsReaderMaySee(t *testing.T) {
 	t.Parallel()
 	s := newCopiedSearch(t)
 	s.textsStandNearlyAt(t, "case when n.place <= 120 then 0.9 when n.place <= 250 then 0.84 else 0.78 end")
+	facts.LetRowsDiffer(t, s.database.Pool)
 	cutReadsWriteNodes(t, s.database, func() {
 		apitest.SeedExec(t, s.database, "items for their author alone", `
 			insert into public.graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
@@ -332,7 +334,8 @@ func TestASearchAtACutCountsItsBestAmongTheItemsThatItsReaderMaySee(t *testing.T
 			  from (select distinct case x.kind when 'ask_part' then 'ask' when 'message_block' then 'message' else 'issue' end as kind, `+fmt.Sprintf(copiedOwner, "x")+` as id,
 			               dense_rank() over (partition by x.kind order by md5(`+fmt.Sprintf(copiedOwner, "x")+`)) as place
 			          from public.embeddings x where x.kind = any($1)) near
-			 where near.place <= 120 and near.place % 6 > 0`, copiedKinds)
+			 where near.place <= 120 and near.place % 6 > 0
+			on conflict (kind, id) do update set visibility = excluded.visibility, made_by = excluded.made_by`, copiedKinds)
 	})
 	const limit = 300
 	if !s.answersTheSame(t, s.sql, limit) {

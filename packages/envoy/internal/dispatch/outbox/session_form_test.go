@@ -367,8 +367,8 @@ func TestEachRecordedRecipientGetsOneCopyOnDispatchsFormAndListsTheItemOnce(t *t
 	}
 }
 
-// TestARecordedSessionThatDispatchsFormCannotName has both switches on and an asker whose id the
-// form cannot hold. An id of another shape keeps its agent subject, its row and its place in the
+// TestARecordedSessionThatDispatchsFormCannotName has both switches on and a claimant whose id
+// the form cannot hold. An id of another shape keeps its agent subject, its row and its place in the
 // answers. An id past Envoy's bound has no row, so it gets no copy under either name.
 //
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault).
@@ -376,35 +376,35 @@ func TestARecordedSessionThatDispatchsFormCannotName(t *testing.T) {
 	bound := strings.Repeat("s", native.NativeSessionIDMaxBytes)
 	const noForm, noRow = "a copy stays on the session's agent subject", "a session id is past Envoy's bound"
 	for _, tc := range []struct {
-		name, asker         string
+		name, claimant      string
 		onForm, onAgent     uint64
 		row                 bool
 		formWarns, rowWarns int
 	}{
-		{name: "the longest id that the form holds", asker: bound, onForm: 1, row: true},
-		{name: "an id one byte longer", asker: bound + "s", rowWarns: 1},
-		{name: "a short id of another shape", asker: "ses~x", onAgent: 1, row: true, formWarns: 1},
+		{name: "the longest id that the form holds", claimant: bound, onForm: 1, row: true},
+		{name: "an id one byte longer", claimant: bound + "s", rowWarns: 1},
+		{name: "a short id of another shape", claimant: "ses~x", onAgent: 1, row: true, formWarns: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newRoleRig(t)
 			var logged logtest.Recorder
 			logtest.SetDefault(t, &logged)
-			event, replyID := oweReply(t, rig, tc.asker, "router", "claimant")
+			event, replyID := oweReply(t, rig, "asker", "router", tc.claimant)
 			deps := rig.deps()
 			deps.SessionCopyForm = true
 			holding(t, deps).scan(context.Background(), unfenced{})
 
 			recordedOn(t, rig, event)
-			copies := copiesPerSubject(t, rig, tc.asker)
-			if onForm, onAgent := copies["notifications.dispatch.agent.*."+tc.asker], copies[contracts.LegacyAgentSubject(tc.asker)]; onForm != tc.onForm || onAgent != tc.onAgent {
+			copies := copiesPerSubject(t, rig, tc.claimant)
+			if onForm, onAgent := copies["notifications.dispatch.agent.*."+tc.claimant], copies[contracts.LegacyAgentSubject(tc.claimant)]; onForm != tc.onForm || onAgent != tc.onAgent {
 				t.Errorf("the stream holds %d copies on Dispatch's form and %d on the agent subject, want %d and %d", onForm, onAgent, tc.onForm, tc.onAgent)
 			}
 			named := slices.ContainsFunc(storetest.ReadRecipientRows(t, rig.database, []int64{event.ID})[event.ID], func(row storetest.RecipientRow) bool {
-				return row.Kind == model.RecipientKindSession && row.Addressee == tc.asker
+				return row.Kind == model.RecipientKindSession && row.Addressee == tc.claimant
 			})
-			listed := slices.Equal(answersOf(t, rig, tc.asker), []string{replyID})
+			listed := slices.Equal(answersOf(t, rig, tc.claimant), []string{replyID})
 			if named != tc.row || listed != tc.row {
-				t.Errorf("the asker has a row %t and its answers list the reply %t, want both %t", named, listed, tc.row)
+				t.Errorf("the claimant has a row %t and its answers list the reply %t, want both %t", named, listed, tc.row)
 			}
 			if copies := storedCopies(t, rig.client, dispatchForm(t, "TT", "router")); copies != 1 {
 				t.Errorf("the stream holds %d copies for the issue's route, want one", copies)

@@ -151,7 +151,7 @@ _NO_DATABASE = {
 
 # The tests of release 1 of the move of the messages to the comments. //packages/envoy/internal/dispatch/api/tests:api_release_one_test
 # runs them all, and release 2 deletes them by these groups.
-_RELEASE_ONE_GROUPS = [
+_MOVED_POST_GROUPS = [
     "release_one_acceptances_and_answer_routes",
     "release_one_agent_lists",
     "release_one_answer_gate",
@@ -516,8 +516,33 @@ _PARTS = {
         ["one_list_counted"],
         check = _SKIPS_CHECK,
     ),
+    "one_source_followers_test": _part(
+        ["one_source_followers"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "one_source_test": _part(
         ["one_source"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "one_source_answers_test": _part(
+        ["one_source_answers"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "one_source_past_test": _part(
+        ["one_source_past"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "one_source_reads_1_test": _part(
+        ["one_source_reads_1"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "one_source_reads_2_test": _part(
+        ["one_source_reads_2"],
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
@@ -888,7 +913,7 @@ _PARTS = {
         check = _SKIPS_CHECK,
         env = {"DISPATCH_TEST_TEMPLATES_ON_DEMAND": "1"},
     )
-    for group in _RELEASE_ONE_GROUPS
+    for group in _MOVED_POST_GROUPS
 } | {
     group + "_test": _part(
         [group],

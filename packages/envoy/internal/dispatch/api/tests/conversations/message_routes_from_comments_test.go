@@ -1692,9 +1692,7 @@ func TestACarriedBaseMessageToAnUnknownSessionIsQueued(t *testing.T) {
 				t.Fatalf("write the base's committed intent: %v", err)
 			}
 			if copied {
-				if err := database.Migrate(ctx); err != nil {
-					t.Fatalf("carry the base's message through release one's migrations: %v", err)
-				}
+				storetest.MigrateOverMessages(t, database)
 				storetest.CopyMovedPosts(t, database)
 			}
 			live := false

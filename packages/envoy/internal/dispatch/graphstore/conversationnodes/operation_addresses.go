@@ -71,7 +71,18 @@ func needsSource(key nodeKey, address string) error {
 }
 
 func (b *batch) treeNode(address string) (nodeKey, bool) {
-	return treeNodeOf(b.issue, address)
+	node, ok := treeNodeOf(b.issue, address)
+	return node.asStored(), ok
+}
+
+func (n nodeKey) asStored() nodeKey {
+	switch n.kind {
+	case graphstore.KindAsk, graphstore.KindComment, graphstore.KindMessage:
+		if uuid.Validate(n.id) == nil {
+			n.id = uuid.MustParse(n.id).String()
+		}
+	}
+	return n
 }
 
 func treeNodeOf(issue, address string) (nodeKey, bool) {

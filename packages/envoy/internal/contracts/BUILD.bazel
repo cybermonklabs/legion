@@ -63,6 +63,7 @@ go_test(
     size = "small",  # keep
     srcs = [
         "approval_frame_test.go",
+        "base_frame_reader_test.go",
         "ci_lane_test.go",
         "ci_observations_test.go",
         "ci_reference_test.go",
@@ -124,7 +125,6 @@ go_test(
     embed = [":contracts"],
     deps = [
         "//packages/envoy/checknames",
-        "//packages/envoy/internal/dispatch/releaseonepin",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/routing",
         "//packages/envoy/listenerwire/native",

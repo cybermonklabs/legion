@@ -359,7 +359,8 @@ func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Read
 // holds that block, which decide what each of the ask's own indexes reads of that text
 // (AskIndexedText).
 func askPartColumns() string {
-	return `a.question, coalesce(a.options, '[]'::jsonb), a.answer, coalesce(a.edited_at, a.created_at), a.block_id, ` +
+	return `a.question, coalesce(a.options, '[]'::jsonb), (select held.answer from ask_answers held where held.ask_id = a.id),
+		coalesce(a.edited_at, a.created_at), a.block_id, ` +
 		AskBlockHeldSQL("a")
 }
 

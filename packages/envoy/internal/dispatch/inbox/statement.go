@@ -660,7 +660,7 @@ func rankJoin(atCut bool, issue string) string {
 }
 
 // pageTexts is every text the page's asks may register with the request's reader, each in the
-// mode it registers it in (latest and body name the one-element mode arrays): an ask's own texts,
+// mode it registers it in (latest and body name the one-element mode arrays): an open ask's own texts,
 // the excerpt of an ask's part a reply names and its rewordings in the latest mode, and a reply's
 // body and the excerpt of a comment's block it names in the body mode (texttrees.ModeOfKind). A text
 // it leaves out is read for display instead, so it errs on the side of naming more.
@@ -669,16 +669,12 @@ func pageTexts(askIDs, latest, body string) string {
 		return `cross join lateral jsonb_array_elements(case when jsonb_typeof(` + options + `) = 'array' then ` + options + ` else '[]'::jsonb end) choice
 			cross join (values ('label'), ('description')) field(name)`
 	}
-	texts := askrows.Judged(askrows.ID, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.RowResolution)
+	texts := askrows.Judged(askrows.ID, askrows.Question, askrows.Options)
 	return `
 			select a.question as text, ` + latest + ` as mode from ` + texts + ` a where a.id = any(` + askIDs + `)
 			union all
 			select choice.value->>field.name, ` + latest + ` from ` + texts + ` a ` + optionTexts(`a.options`) + `
 			where a.id = any(` + askIDs + `)
-			union all
-			select a.row_answer->>'text', ` + latest + ` from ` + texts + ` a where a.id = any(` + askIDs + `)
-			union all
-			select a.row_resolution->>'reason', ` + latest + ` from ` + texts + ` a where a.id = any(` + askIDs + `)
 			union all
 			select b.excerpt, ` + latest + ` from ask_named b
 			union all

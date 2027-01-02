@@ -31,6 +31,7 @@ var sessionHistoryControl = flag.String("session-history-control", "",
 func openSessionHistoryStore(t *testing.T) (*Store, *Pool) {
 	t.Helper()
 	database := openTestStore(t)
+	facts.LetRowsDiffer(t, database.Pool)
 	if *sessionHistoryControl != "" {
 		edit, known := sessionHistoryControls[*sessionHistoryControl]
 		if !known {

@@ -931,7 +931,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Only the seed of a test database and tests write one beside it, through `askstest.SettleAtOnce`, which takes no such proof.
   The row security triggers and the key fill write that column, as they write the access columns of a search item (the item on the search word counts, below).
   A write leaves its result with the transaction (`asks.Unsent`), and the next write of the same ask starts from it and not from the table.
-  Who follows an ask, and whom it waits on, are read from the tables.
+  Who follows an ask is read from the graph, and whom it waits on from the tables.
   It hands its caller the event to append, and a commit that misses one of those events fails, so no ask changes without an open page hearing of it, but for the two changes below.
   `asks.RespellAnchor` hands out none: it writes the id of the document in its canonical spelling, and the ask quotes the same text of the same document as before.
   `asks.RefreshAnchors` hands out none for a refresh that changes only the record of an ask's torn words, which no page shows, or that only says of an answered ask that its text is gone.
@@ -946,7 +946,7 @@ The six share one module, which pins their dependency versions, and one image; t
   An ask of this package (`asks.Ask`) has no JSON names and refuses to be encoded or decoded, since it would lose fields there without an error.
   `Ask.Wire` makes the form that answers and stored events carry, `model.Ask`, and the compiler refuses it when the two types differ.
   A list that joins several subjects puts a finished select of `asks/rows` in its statement, by the names of the columns that it needs, and pays for no lookup that it does not name.
-  `asks/followrows` holds the select of the followers' rows alone and imports nothing, because the append of an event reads them too (`internal/dispatch/recipients`) and `asks/rows` stands above `events`.
+  `asks/followrows` holds only the select of who follows each ask and imports nothing, because the append of an event reads it too (`internal/dispatch/recipients`) and `asks/rows` stands above `events`.
   Two places keep a rule of their own.
   The answers of a session (`internal/dispatch/sessionanswers`) show an ask on a file of an agent's conversation to everyone who gets the session's list, except to a reader for whom the answers of that agent are closed, as the text of their route says.
   The delivery audit (`internal/dispatch/deliveryaudit/trace.sql` and `comments.sql`) names the table `asks`, because people also run it with `psql`, and a test holds the state that `trace.sql` shows of an ask to the one that `asks/rows` reads.
@@ -1348,6 +1348,16 @@ The six share one module, which pins their dependency versions, and one image; t
   A trigger writes the comment's id into the row (`comment_id`), so that a build that does not know the column writes it too.
   While its event stands, a second trigger keeps a row that has a `comment_id`, with no error, so a statement that deletes one answers `DELETE 0`, and who must delete one sets `comment_id` to null first.
   A session's row of a person's words that is older than the first trigger can have no `comment_id`, which no reader needs yet.
+
+- The view `ask_follows` lists who follows each question, from the graph alone: the newest `followed_by` fact of a question and a session counts, unless it ends the follow.
+  Each list reads the followers from it, except the references, which `graph_edges` answers.
+  The server writes the table `ask_followers` only for a server of the release before, which reads the followers there.
+  The view is read from both sides, by question and by session, and two parts of its SQL keep each read to its own rows.
+  It looks the newest fact up by the question and never by the session, because PostgreSQL expects one row for a session and would read all its follows again for each question.
+  The expression `newest.to_id || ''` does that, because no index holds it.
+  Its joins start from conditions that cast no column of the table they look in, each behind an `offset 0`.
+  Under a row policy PostgreSQL takes no condition that casts a column of the protected table as an index condition, so a cast there would read every follow for one question.
+  The cast of a fact's id to `uuid` checks the id first, so that a fact with an id of another form leaves the list and does not fail the read.
 
 - Each statement of the Go code that writes an attempt's row in the queue (`delivery_intents`), or the notice that its kept copy ran out (`kept_delivery_expiries`), locks the attempt (`comment_deliveries`) first.
   The whole order is the issue or document, the post, the attempt, the row in the queue, the publisher hold; `internal/dispatch/store/README.md` ("The locks of a delivery attempt") says how a write takes it.
@@ -2453,7 +2463,9 @@ The six share one module, which pins their dependency versions, and one image; t
   `goingplan.PlanOf` takes a login, so for a caller it is called only behind such a read.
   The worker that holds a run's lease reads without that condition (`ReadLeased`, `ReadContext`, `PlanOf`), because what the worker writes is held to whoever reads the run.
   The earlier turns of a conversation are the exception: `EarlierTurns` gives the worker none once the run's caller may not read the run.
-  `asked_by` names the personal token that asked, since every personal token of a person writes as the same author; in `going_requests` it can also name a session.
+  `asked_by` names the personal token that asked, since every personal token of a person writes as the same author.
+  In `going_requests` the server writes it for a personal token alone, and leaves it null for every other asker.
+  It stands only in the two tables: the graph has no such fact, so the fill and the guard of the next item leave it alone.
 
 - The reference graph is the one source of who asked the command bar, when, in which project and in which conversation.
   `going_requests` and `going_runs` repeat only what a list, a limit or the row's protection needs, and the database keeps these columns: it fills them from the graph at the insert, and at the end of the transaction it refuses a row that differs from the graph or has no node.
@@ -2463,6 +2475,14 @@ The six share one module, which pins their dependency versions, and one image; t
   An answer whose `going_requests` row is gone is answered to nobody, although its node can still be there: the rows that say what the answer quotes went with that row.
   A writer of a part locks the run's node first, because the newest part of the graph decides the next number and whether the answer has ended.
   `internal/dispatch/store/README.md`, "Columns that repeat a fact of the graph", holds the rules and says how to add such a column.
+
+- The reference graph is the one source of who wrote a comment or a question, when, and about which documents.
+  `comments` and `asks` repeat these facts for the lists and for the row's protection, and the database fills and checks them by the same rules.
+  Of an anchor the graph states the document alone: the quoted text and its place stand only in the row.
+  A question in a block that quotes nothing has the block's document in the graph as its quoted document too, and there alone the two are not compared.
+  The answer or the resolution of a question is read from the graph alone, through the view `ask_answers` or from the same facts.
+  A read at a past time takes both from the question's events, because the view's stand-in there is made of them.
+  The server writes `asks.answer` and `asks.resolution` only for a server of the release before.
 
 - Each function that a trigger runs to keep `priority_members`, and each function it calls, runs as its owner, with `search_path` set to `pg_catalog, public, pg_temp` (`pg_temp` last, so a caller's temporary schema names no type or table a body reads) and every table named with its schema, so a writer whose row security shows it some projects still computes the projection from every issue.
   Those triggers are on `issues` and `priority_tuples`, except the one that keeps `newest_event_hour`, which is on `priority_members` itself.
@@ -2556,6 +2576,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A write that marks a thread as read or dismissed, or takes a dismissal back, passes over both, and takes no lock of their projects, issues or documents.
   Another person's reply leaves a row without `read_through` as it is.
   The person's own post gives it a part, and so does a mention of the person in a new post, if they can read the project and the writer may see them there.
+  A new row of a person whom an item names takes its times from that item: where `read_through` is a microsecond before `replied_at`, as `threads.Record` writes them, the trigger `user_threads_item_time` puts the stored item's time in both, whatever time the server gave.
+  It refuses the row where the item is not stored yet, so a writer stores the item first.
   A mention that an edit adds gives no part.
 
 - An issue-tree page reads block text, authored order and rendering context from one indexed document revision in its repeatable-read transaction.

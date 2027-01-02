@@ -4,8 +4,63 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
+
+const questionNodesSQL = `
+	select by_hand.write('ask', a.id::text, a.created_at, a.author,
+		('ask', a.id::text, owned.project, owned.members)::by_hand.node || author.nodes,
+		by_hand.documents_of(a.anchor, a.artifact_id, a.block_artifact_id) || author.facts, author.links)
+	from asks a
+	cross join lateral by_hand.owner_of(a.issue_key, a.artifact_id, a.block_artifact_id) owned
+	cross join lateral by_hand.author_of(a.author) author
+	where a.node_kind is null`
+
+func giveOpenQuestionsNodes(ctx context.Context, tx pgx.Tx) error {
+	takeBack, err := facts.LendHandWrittenRows(ctx, tx)
+	if err != nil {
+		return err
+	}
+	for _, statement := range []string{questionNodesSQL, `update asks set node_kind = 'ask', node_address = id::text where node_kind is null`} {
+		if _, err := tx.Exec(ctx, statement); err != nil {
+			return err
+		}
+	}
+	return takeBack(ctx)
+}
+
+// MigrateOverMessages applies every embedded migration to a database that holds messages without a comment.
+// Migration 20270101000000 refuses such a database: the release before it copies the messages and gives each
+// comment its node. A test of that copy runs it after the migrations. So the record of the copy says that it
+// is done while they run, and afterwards a comment can stand without its node. An open question gets its node
+// before them, as the server's fill of older questions gives it.
+func MigrateOverMessages(t testing.TB, database *store.Store) {
+	t.Helper()
+	ctx := context.Background()
+	var done bool
+	if err := MigrateThrough(ctx, database, MigrationBefore(t, 20270101000000)); err != nil {
+		t.Fatalf("apply the migrations up to the guards of a comment: %v", err)
+	}
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error { return giveOpenQuestionsNodes(ctx, tx) }); err != nil {
+		t.Fatalf("give the older questions their nodes: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, `select done from moved_posts_copy`).Scan(&done); err != nil {
+		t.Fatalf("read whether the copy is done: %v", err)
+	}
+	if _, err := database.Pool.Exec(ctx, `update moved_posts_copy set done = true`); err != nil {
+		t.Fatalf("record the copy as done: %v", err)
+	}
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("apply the migrations over the messages: %v", err)
+	}
+	facts.LetRowsDiffer(t, database.Pool)
+	if _, err := database.Pool.Exec(ctx, `update moved_posts_copy set done = $1`, done); err != nil {
+		t.Fatalf("record the copy as it was: %v", err)
+	}
+}
 
 // CopyMovedPosts runs release 1's copy of the moved posts on database to its end
 // (store.CopyMovedPosts), gives the messages' rows of search_items to their comments

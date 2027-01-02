@@ -1,13 +1,10 @@
-package contracts
+package contracts_test
 
 import (
-	"bytes"
 	"encoding/json"
 	"os"
 	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/releaseonepin"
 )
 
 var releaseOneFrameKinds = []string{
@@ -26,9 +23,9 @@ type releaseOneFrame struct {
 
 // TestEachReleaseOneFrameIsValidUnderTheBaseSchema holds each frame release 1 sends for a direct
 // post (packages/envoy/cmd/listener/testdata/release_one_direct_post_frames.json, which the capture
-// of TestReleaseOneWritesNoMessage writes) to the base build's reader: the base's
-// DispatchPayloadIsEvent reading the frozen base schema, which a plugin of the base release reads a
-// frame by, so such a plugin shows a direct post as a card and refuses none. Each is a targeted
+// of TestReleaseOneWritesNoMessage writes) to the reader of the release before direct posts became
+// comments (baseDispatchPayloadIsEvent) over that release's frozen schema, which a plugin of it reads
+// a frame by, so such a plugin shows a direct post as a card and refuses none. Each is a targeted
 // comment.created frame marked by its payload's direct_session_id. A frame with a member or a value
 // the base's schema refuses, a frame of a message.created event, and a fixture that lacks one of
 // the six kinds fail here.
@@ -38,9 +35,7 @@ func TestEachReleaseOneFrameIsValidUnderTheBaseSchema(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the frozen base schema: %v", err)
 	}
-	if string(bytes.TrimSuffix(schema, []byte("\n"))) != releaseonepin.FrameSchema {
-		t.Fatal("the base's reader (releaseonepin) does not read the frozen base schema")
-	}
+	shapes := baseDispatchShapes(t, schema)
 	data, err := os.ReadFile("../../cmd/listener/testdata/release_one_direct_post_frames.json")
 	if err != nil {
 		t.Fatalf("read the frames fixture: %v", err)
@@ -67,8 +62,8 @@ func TestEachReleaseOneFrameIsValidUnderTheBaseSchema(t *testing.T) {
 			if frame == nil {
 				t.Fatalf("the frames fixture holds no frame of kind %q; the capture of TestReleaseOneWritesNoMessage writes one of each of the six kinds", kind)
 			}
-			if !releaseonepin.DispatchPayloadIsEvent(frame) {
-				t.Errorf("the base's DispatchPayloadIsEvent refuses the %s frame %s under the frozen base schema", kind, frame)
+			if !baseDispatchPayloadIsEvent(shapes, frame) {
+				t.Errorf("the base's reader refuses the %s frame %s under the frozen base schema", kind, frame)
 			}
 			var read struct {
 				Event struct {

@@ -263,6 +263,7 @@ func TestMigrateLogsTheOutsideAnchorCountEvenWhenItIsZero(t *testing.T) {
 			db := storetest.Open(t)
 			env := migrateEnv(t, db.Pool.Config().ConnString())
 			if count > 0 {
+				facts.LetRowsDiffer(t, db.Pool)
 				migrateSQL(t, db, migrateProject+`
 					insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
 					values ('REL-1', 'REL', 'body', 'body.md', 'doc', true, '{"kind":"session","id":"old"}');
@@ -576,9 +577,7 @@ func TestTheMigrateStepDrainsTheCopiedBlockTexts(t *testing.T) {
 				insert into messages (id, issue_key, author, body) values ($1, 'REL-1', '{"kind":"user","id":"alice"}', $2)`, id, body)
 			indexBasePost(t, db, id)
 		}
-		if err := db.Migrate(testwait.Context(t)); err != nil {
-			t.Fatalf("apply this release's migrations over the base's posts: %v", err)
-		}
+		storetest.MigrateOverMessages(t, db)
 		if done, err := store.CopyMovedPosts(testwait.Context(t), db.Pool, store.MovedPostsCopy{}); err != nil || done {
 			t.Fatalf("run every step of the copy: done %t, %v; want the steps run over the base's posts", done, err)
 		}
@@ -676,9 +675,7 @@ func TestTheReleasePassWritesACopiedPostsSearchRowBeforeItDeletesTheMessages(t *
 		insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
 		select 'message', id::text, 'REL', issue_key, created_at, 'message', id::text, body, to_tsvector('english', body) from messages`)
 	migrateSQL(t, db, `delete from search_items_queue`)
-	if err := db.Migrate(ctx); err != nil {
-		t.Fatalf("apply this release's migrations over the base's posts: %v", err)
-	}
+	storetest.MigrateOverMessages(t, db)
 	migrateSQL(t, db, `
 		create function found_by_its_words() returns trigger language plpgsql as $$
 		begin
@@ -717,6 +714,7 @@ func TestAStepOffBootRunsTheCopyPassBeforeItListens(t *testing.T) {
 	message := migrateRead[string](t, db, `
 		insert into messages (issue_key, author, body) values ('REL-1', '{"kind":"user","id":"alice"}', 'A post the base wrote.')
 		returning id::text`)
+	storetest.MigrateOverMessages(t, db)
 	migrateSQL(t, db, fmt.Sprintf(`
 		create function step_off_copy_pause() returns trigger language plpgsql set lock_timeout = 0 as $$
 		begin

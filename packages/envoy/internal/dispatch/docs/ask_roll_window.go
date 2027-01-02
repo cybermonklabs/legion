@@ -86,15 +86,10 @@ func onItsNode(ask asks.Ask, nodes map[string]askNodeAnswer) asks.Ask {
 
 // kept for one release: stored-ask-state
 func keptFromItsNode(ask asks.Ask, nodes map[string]askNodeAnswer) asks.Ask {
-	if held, stated := nodes[ask.ID]; stated && !held.planned && (held.State != ask.State || answeredOtherwise(ask, held.NodeAnswer)) {
+	if held, stated := nodes[ask.ID]; stated && !held.planned && held.State != ask.State {
 		return ask
 	}
 	return onItsNode(ask, nodes)
-}
-
-// kept for one release: stored-ask-state
-func answeredOtherwise(ask asks.Ask, node asks.NodeAnswer) bool {
-	return ask.State == asks.StateAnswered && ask.Answer != nil && !node.Gave(*ask.Answer)
 }
 
 // kept for one release: stored-ask-state

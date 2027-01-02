@@ -255,11 +255,11 @@ var reopenOwedAskDocuments = `
 				where k.block_artifact_id = a.id and k.block_id is not null
 					and (k.row_open or k.id = any($5::uuid[])))
 			or exists (
-				select from ` + askrows.Unchecked(askrows.BlockArtifactID, askrows.BlockID, askrows.RowState, askrows.RowResolution) + ` k
+				select from ` + askrows.Unchecked(askrows.BlockArtifactID, askrows.BlockID, askrows.RowState, askrows.Resolution) + ` k
 				where k.block_artifact_id = a.id and k.block_id is not null and k.row_state = 'resolved'
-					and k.row_resolution->>'kind' = 'retracted'
-					and ((k.row_resolution->'actor'->>'kind' = $2 and k.row_resolution->'actor'->>'id' = $3)
-						or starts_with(k.row_resolution->>'reason', $4))))
+					and k.resolution->>'kind' = 'retracted'
+					and ((k.resolution->'actor'->>'kind' = $2 and k.resolution->'actor'->>'id' = $3)
+						or starts_with(k.resolution->>'reason', $4))))
 	order by a.id`
 
 func (s *Service) MarkReopenOwedAskDocuments(ctx context.Context, issueKey string, reopened []string) error {

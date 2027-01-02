@@ -3,10 +3,8 @@
 -- asks.FollowedBy. It is for a database of tests or of a seed, and never for a test of what the
 -- server or a migration writes. To load it again replaces it.
 --
--- A statement that names node_kind says itself which node its row has, and each insert of the server
--- does. Its rows stay as they are, so a server that forgets a node is not hidden. So do a comment that
--- a message was moved to and a direct post: the server's pass gives the first its node, and the node of
--- a direct post names its two parties, which a hand-written row does not say.
+-- A statement that names the column node_kind says itself which node its row has, and each insert of the
+-- server does. Its rows stay as they are, so a server that forgets a node is not hidden.
 --
 -- The facts name no event (source_event 0), and the links in a row's words are not among them.
 
@@ -122,6 +120,12 @@ create function by_hand.owner_of(p_issue text, p_owner uuid, p_block uuid) retur
     from (values (coalesce(p_block, p_owner))) one (id) left join public.artifacts document on document.id = one.id) named
 $$;
 
+-- The parties of a direct post: the writer of the first post of its conversation, and the session.
+create function by_hand.parties_of(p_session text, p_head jsonb) returns text[] language sql stable as $$
+  select array_remove(array[(head.nodes[1]).kind || ':' || (head.nodes[1]).id, 'session:' || p_session], null)
+  from by_hand.author_of(p_head) head where p_session is not null
+$$;
+
 create function by_hand.answer_of(p_state text, p_answer jsonb, p_resolution jsonb) returns setof by_hand.fact language sql stable as $$
   select fact.kind, fact.to_kind, fact.to_id
   from (select nullif(public.user_threads_login(p_answer ->> 'user'), '') as login) answerer
@@ -168,11 +172,9 @@ begin
   from by_hand.answer_of(p_state, p_answer, p_resolution) given;
 end $$;
 
--- The text of a bulk insert grows with its rows, so one trigger reads it once for each statement and
--- the triggers of the rows read the answer.
 create function by_hand.read_statement() returns trigger language plpgsql as $$
 begin
-  perform set_config('by_hand.statement_names_node_kind', (current_query() ~* '\mnode_kind\M')::text, true);
+  perform set_config('by_hand.statement_names_node_kind', (current_query() ~* ('insert\s+into\s+(public\.)?' || tg_table_name || '\s*\([^)]*\mnode_kind\M'))::text, true);
   return null;
 end $$;
 
@@ -201,12 +203,19 @@ begin
     new.node_address := new.ask_id::text;
     return new;
   end if;
-  if item = 'comment' and (to_jsonb(new) ->> 'moved' = 'true' or to_jsonb(new) ->> 'direct_session_id' is not null) then return new; end if;
-  if exists (select from public.graph_nodes node where node.kind = item and node.id = new.id::text) then return new; end if;
+  if exists (select from public.graph_nodes node where node.kind = item and node.id = new.id::text) then
+    new.node_kind := item;
+    new.node_address := new.id::text;
+    return new;
+  end if;
   if item = 'ask' then block := new.block_artifact_id; end if;
   documents := by_hand.documents_of(new.anchor, new.artifact_id, block);
   if exists (select from unnest(documents) document where octet_length(document.to_id) > 1024) then return new; end if;
   select * into owned from by_hand.owner_of(new.issue_key, new.artifact_id, block);
+  if item = 'comment' then
+    owned.members := coalesce(by_hand.parties_of(to_jsonb(new) ->> 'direct_session_id',
+      coalesce((select head.author from public.comments head where head.id = new.reply_to), new.author)), owned.members);
+  end if;
   select * into author from by_hand.author_of(new.author);
   perform by_hand.write(item, new.id::text, new.created_at, new.author,
     (item, new.id::text, owned.project, owned.members)::by_hand.node || author.nodes, documents || author.facts, author.links);
@@ -273,13 +282,16 @@ declare
   held record;
 begin
   for held in
-    select item.*, node.made_by, node.made_at, node.project_key as node_project, node.parties, owned.project, owned.members,
+    select item.*, node.made_by, node.made_at, node.project_key as node_project, node.parties, owned.project, coalesce(item.direct, owned.members) as members,
       by_hand.documents_of(item.anchor, item.artifact_id, item.block)
         <> array(select fact from by_hand.held_of(item.kind, item.id, array['anchored_to', 'owned_by', 'part_of']) fact where fact.to_kind = 'artifact' order by fact.kind) as moved,
       case when item.kind = 'ask' then array(select fact from by_hand.held_of('ask', item.id, by_hand.answer_relations()) fact order by fact) end as answered
     from (select 'comment' as kind, id::text as id, author, created_at, anchor, artifact_id, null::uuid as block, issue_key,
-        null as state, null::jsonb as answer, null::jsonb as resolution from public.comments where node_kind is not null
-      union all select 'ask', id::text, author, created_at, anchor, artifact_id, block_artifact_id, issue_key, state, answer, resolution
+        null as state, null::jsonb as answer, null::jsonb as resolution,
+        by_hand.parties_of(to_jsonb(comments) ->> 'direct_session_id',
+          coalesce((select head.author from public.comments head where head.id = comments.reply_to), comments.author)) as direct
+        from public.comments where node_kind is not null
+      union all select 'ask', id::text, author, created_at, anchor, artifact_id, block_artifact_id, issue_key, state, answer, resolution, null
         from public.asks where node_kind is not null) item
     join public.graph_nodes node on node.kind = item.kind and node.id = item.id
     cross join lateral by_hand.owner_of(item.issue_key, item.artifact_id, item.block) owned

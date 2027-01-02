@@ -449,11 +449,11 @@ func TestARequirementPlacedUnderAMessageStandsUnderItsComment(t *testing.T) {
 	requireOrder("moved away and back", next, last, older)
 }
 
-// TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten: an older build's message is a comment at once,
-// and a pass writes its graph node later. Until then a comment moves after the post, a
-// requirement stands under the post and names it in informed_by, an ask moves under it, and the post
-// itself moves, each as with its node. Production change that fails it: a check that asks for the node of a comment.
-func TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten(t *testing.T) {
+// TestATreeWriteNamesAMovedPostByItsMessage: an older build's message is a comment, and its address as a
+// message still names it. By that address a comment moves after the post, a requirement stands under the
+// post and names it in informed_by, an ask moves under it, and the post itself moves. Production change
+// that fails it: a tree write that looks for a message of that id.
+func TestATreeWriteNamesAMovedPostByItsMessage(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
 	ctx := context.Background()
@@ -463,17 +463,6 @@ func TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten(t *testing.T) {
 		rig.issue).Scan(&post); err != nil {
 		t.Fatalf("write the older build's message: %v", err)
 	}
-	holds := func(when string, want bool) {
-		t.Helper()
-		var held bool
-		if err := rig.database.Pool.QueryRow(ctx, `select exists (select from graph_nodes where kind = 'comment' and id = $1)`, post).Scan(&held); err != nil {
-			t.Fatal(err)
-		}
-		if held != want {
-			t.Fatalf("%s the store holds a node of the post: %t, want %t", when, held, want)
-		}
-	}
-	holds("before the writes", false)
 	here := "dispatch://" + rig.issue + "/message/" + post
 	first := rig.comment("alice", map[string]any{"body": "Which comes first?"})
 	after := rig.write("a comment moves after the post", "alice", map[string]any{
@@ -488,7 +477,6 @@ func TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten(t *testing.T) {
 	ask := rig.item("ask", "/api/v1/issues/"+rig.issue+"/asks", map[string]any{"question": "Which order?", "type": "text", "actor": apitest.SessionActor()}, nodeOperationsAgent)
 	rig.write("an ask moves under the post", "alice", map[string]any{"op": "move", "node": "dispatch://" + rig.issue + "/ask/" + ask, "under": here})
 	moved := rig.write("the post moves", "alice", map[string]any{"op": "move", "node": here, "under": "dispatch://" + rig.issue, "after": after.Address})
-	holds("after the writes", false)
 	if len(moved) != 1 || moved[0].State != graphstore.StateLive || moved[0].Revision == "" {
 		t.Errorf("the post's move answers %+v, want it live at a revision", moved)
 	}

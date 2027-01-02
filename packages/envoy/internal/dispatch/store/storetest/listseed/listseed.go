@@ -1,18 +1,19 @@
-// Package listseed writes the corpus Dispatch's list pages are measured on (dispatch://INFRA-7293,
-// plan task 1): a roster of sessions with their events and asks, people with marks of every kind
-// and direct threads to sessions, an issue with many comments and events, and a document with many
-// comments. The api package's page tests (list_pages_test.go) seed one template with TestSizes and
-// clone it for each test, and the load test's seed of the stack (`loadgen seed-lists`) calls the
-// same body on its own pool.
+// Package listseed writes the corpus Dispatch's list pages are measured on: a roster of sessions
+// with their events and asks, people with marks of every kind and direct threads to sessions, an
+// issue with many comments and events, and a document with many comments. The load test's seed of
+// the stack (`loadgen seed-lists`) writes it with TestSizes.
 //
 // It writes by SQL alone, in the shapes the server's own writers write those rows, and through no
 // Go writer of the server, so every value a trigger keeps from these rows is the value the trigger
-// kept, as on a deployment. The one exception is a document's version: the module reads and writes
-// a version's text only through internal/dispatch/versions, so the seed writes each version, with
-// its form row, by that package's insert (versions.Insert), and seeds only a database that has the
-// version form's migrations. The roster row is written with the statement the server stores a
-// listener answer with (storeRouteRosterQuery), without that statement's rule for an answer the
-// listener failed to give, which the seed never writes.
+// kept, as on a deployment. The graph holds who wrote an ask or a comment, when and about which
+// document, and the ask's answer, and the database refuses a row without its node: while the seed
+// writes these rows, the triggers of facts.HandWrittenRows give each one its node and its facts. The
+// one exception is a document's version: the module reads and writes a version's text only through
+// internal/dispatch/versions, so the seed writes each version, with its form row, by that package's
+// insert (versions.Insert), and seeds only a database that has the version form's migrations. The
+// roster row is written with the statement the server stores a listener answer with
+// (storeRouteRosterQuery), without that statement's rule for an answer the listener failed to give,
+// which the seed never writes.
 //
 // It writes many rows through set-based inserts (insert ... select from generate_series), which
 // run each table's row triggers as a deployment's writes run them, and it vacuums nothing: a
@@ -25,6 +26,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -35,6 +37,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -93,7 +96,7 @@ type Sizes struct {
 	People           []Person
 }
 
-// TestSizes are the sizes the api package's page tests seed (plan task 1): 22,890 sessions;
+// TestSizes are the sizes of the load test's corpus: 22,890 sessions;
 // person-0 with 10,000 issue marks and 1,000 of each other stored kind, and 10,000 threads to 10
 // sessions; person-1 with 10,000 threads to 10,000 sessions; person-2 with 10 threads to the same
 // 10 sessions as person-0; four more people with a little of everything; an issue with 10,000
@@ -262,17 +265,13 @@ func Seed(ctx context.Context, db DB, sizes Sizes) (Corpus, error) {
 		{"the sessions' events", sessionEventsStatement, []any{sessionIDs, Epoch, sizes.SessionEvents}},
 		{"the owners' event counters", settleCountersStatement, nil},
 	})
-	for _, step := range steps {
-		if _, err := db.Exec(ctx, step.statement, step.arguments...); err != nil {
-			return Corpus{}, fmt.Errorf("listseed: write %s: %w", step.what, err)
-		}
-	}
 	for index, person := range sizes.People {
-		written, err := seedPerson(ctx, db, index, person, sessionIDs, sizes.IssueComments)
-		if err != nil {
-			return Corpus{}, err
-		}
+		written, personSteps := personCorpus(index, person, sessionIDs, sizes.IssueComments)
 		corpus.People = append(corpus.People, written)
+		steps = append(steps, personSteps...)
+	}
+	if err := writeSteps(ctx, db, steps); err != nil {
+		return Corpus{}, fmt.Errorf("listseed: %w", err)
 	}
 	roster, err := json.Marshal(corpus.Sessions)
 	if err != nil {
@@ -321,7 +320,7 @@ func rosterSession(i, n int, newest int64) envoy.Session {
 
 func markIssueKey(n int) string { return SecondProject + "-" + strconv.Itoa(n+2) }
 
-func seedPerson(ctx context.Context, db DB, index int, person Person, sessionIDs []string, comments int) (PersonCorpus, error) {
+func personCorpus(index int, person Person, sessionIDs []string, comments int) (PersonCorpus, []seedStep) {
 	login := Login(index)
 	prefix := login + "/"
 	written := PersonCorpus{Login: login}
@@ -354,31 +353,21 @@ func seedPerson(ctx context.Context, db DB, index int, person Person, sessionIDs
 		written.AskMarks = append(written.AskMarks, ID("ask", k))
 	}
 	sessions := written.Sessions
-	steps := []struct {
-		what      string
-		statement string
-		arguments []any
-	}{
-		{"direct posts", rootsStatement, []any{idPrefix + prefix, login, sessions, person.Threads, Epoch}},
-		{"sessions' answers", answersStatement, []any{idPrefix + prefix, sessions, person.Threads, Epoch}},
-		{"sessions' answers to their answers", answersAgainStatement, []any{idPrefix + prefix, sessions, person.Threads, Epoch}},
-		{"own replies", ownRepliesStatement, []any{idPrefix + prefix, login, sessions, person.Threads, Epoch}},
-		{"read marks", readMarksStatement, []any{login, sessions, person.Threads, Epoch}},
-		{"Clears", clearsStatement, []any{login, sessions, person.Threads, Epoch}},
-		{"pins", pinsStatement, []any{login, sessions, Epoch}},
-		{"replies read by id", repliesReadStatement, []any{idPrefix + prefix, login, sessions, person.Threads}},
-		{"message marks", messageMarksStatement, []any{idPrefix + prefix, login, person.MessageMarks, Epoch}},
-		{"issue marks", issueMarksStatement, []any{login, person.IssueMarks}},
-		{"document marks", documentMarksStatement, []any{login, person.DocumentMarks, Epoch}},
-		{"thread marks", threadMarksStatement, []any{login, comments, person.ThreadMarks, Epoch}},
-		{"ask marks", askMarksStatement, []any{login, person.AskMarks, Epoch}},
+	return written, []seedStep{
+		{login + "'s direct posts", rootsStatement, []any{idPrefix + prefix, login, sessions, person.Threads, Epoch}},
+		{login + "'s sessions' answers", answersStatement, []any{idPrefix + prefix, sessions, person.Threads, Epoch}},
+		{login + "'s sessions' answers to their answers", answersAgainStatement, []any{idPrefix + prefix, sessions, person.Threads, Epoch}},
+		{login + "'s own replies", ownRepliesStatement, []any{idPrefix + prefix, login, sessions, person.Threads, Epoch}},
+		{login + "'s read marks", readMarksStatement, []any{login, sessions, person.Threads, Epoch}},
+		{login + "'s Clears", clearsStatement, []any{login, sessions, person.Threads, Epoch}},
+		{login + "'s pins", pinsStatement, []any{login, sessions, Epoch}},
+		{login + "'s replies read by id", repliesReadStatement, []any{idPrefix + prefix, login, sessions, person.Threads}},
+		{login + "'s message marks", messageMarksStatement, []any{idPrefix + prefix, login, person.MessageMarks, Epoch}},
+		{login + "'s issue marks", issueMarksStatement, []any{login, person.IssueMarks}},
+		{login + "'s document marks", documentMarksStatement, []any{login, person.DocumentMarks, Epoch}},
+		{login + "'s thread marks", threadMarksStatement, []any{login, comments, person.ThreadMarks, Epoch}},
+		{login + "'s ask marks", askMarksStatement, []any{login, person.AskMarks, Epoch}},
 	}
-	for _, step := range steps {
-		if _, err := db.Exec(ctx, step.statement, step.arguments...); err != nil {
-			return PersonCorpus{}, fmt.Errorf("listseed: write %s's %s: %w", login, step.what, err)
-		}
-	}
-	return written, nil
 }
 
 const projectsStatement = `
@@ -427,6 +416,20 @@ type seedStep struct {
 	arguments []any
 }
 
+func writeSteps(ctx context.Context, db DB, steps []seedStep) (err error) {
+	takeBack, err := facts.LendHandWrittenRows(ctx, db)
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, takeBack(context.WithoutCancel(ctx))) }()
+	for _, step := range steps {
+		if _, err := db.Exec(ctx, step.statement, step.arguments...); err != nil {
+			return fmt.Errorf("write %s: %w", step.what, err)
+		}
+	}
+	return nil
+}
+
 func documentVersionSteps(documents []documentName) ([]seedStep, error) {
 	steps := make([]seedStep, 0, len(documents))
 	for _, document := range documents {
@@ -450,6 +453,8 @@ func documentVersionSteps(documents []documentName) ([]seedStep, error) {
 	return steps, nil
 }
 
+const askEnded = `to_char(($3::timestamptz + k * interval '1 minute' + interval '1 hour') at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"')`
+
 const asksStatement = `
 	insert into asks (id, issue_key, artifact_id, author, question, state, answer, resolution, created_at)
 	select md5('` + idPrefix + `ask/' || k)::uuid,
@@ -461,12 +466,12 @@ const asksStatement = `
 	       'Question ' || k,
 	       case (k / 5) % 4 when 0 then 'open' when 1 then 'answered' else 'resolved' end,
 	       case when (k / 5) % 4 = 1 then jsonb_build_object('user', '` + Answerer + `', 'selected', '[]'::jsonb,
-	            'text', 'Yes.', 'at', $3::timestamptz + k * interval '1 minute' + interval '1 hour') end,
+	            'text', 'Yes.', 'at', ` + askEnded + `) end,
 	       case (k / 5) % 4
 	            when 2 then jsonb_build_object('kind', 'resolved', 'reason', 'Settled.',
-	                 'actor', '{"kind":"user","id":"` + Answerer + `"}'::jsonb, 'at', $3::timestamptz + k * interval '1 minute' + interval '1 hour')
+	                 'actor', '{"kind":"user","id":"` + Answerer + `"}'::jsonb, 'at', ` + askEnded + `)
 	            when 3 then jsonb_build_object('kind', 'withdrawn', 'reason', '',
-	                 'actor', '{"kind":"user","id":"` + Author + `"}'::jsonb, 'at', $3::timestamptz + k * interval '1 minute' + interval '1 hour') end,
+	                 'actor', '{"kind":"user","id":"` + Author + `"}'::jsonb, 'at', ` + askEnded + `) end,
 	       $3::timestamptz + k * interval '1 minute'
 	from generate_series(0, $2::int - 1) k`
 

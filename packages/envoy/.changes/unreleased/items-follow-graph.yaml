@@ -1,0 +1,23 @@
+kind: Changed
+body: |-
+  PostgreSQL now keeps the author, the time and the documents of each comment and question equal to
+  the graph. It fills these columns from the graph when `comments` or `asks` gets a row, and it
+  refuses a transaction that leaves such a row different from the graph, without a node there, or
+  without the name of its own node in `node_kind` and `node_address`. The refusal's text starts with
+  `comments_follow_graph` or `asks_follow_graph` and names the row.
+  So SQL that an operator writes by hand against `comments`, `asks`, `graph_nodes`, `graph_tuples`
+  or the address of a document (`artifacts.ref_key`) has to change both sides in one transaction.
+  `graph_nodes` and `graph_tuples` refuse `TRUNCATE`.
+  The answer and the followers of a question are read from the graph, through the views
+  `ask_answers` and `ask_follows`. The old columns and `ask_followers` are still written, so a
+  server of the release before runs beside this one and after a return to it.
+  Seven migrations put this in place, from `20270101000000` to `20270101000500`. They read every
+  comment and question, which takes some minutes on a large database, and no save waits for these
+  reads. Two of them stop where they find something that they cannot correct, and name each row. `20270101000000` stops at
+  a comment without a node, and while the copy of old messages into comments has not ended: let the
+  background work of the release before finish, and then deploy again. It also stops at a node whose
+  id has another spelling than its row, and at a document whose address is longer than 512 bytes.
+  `20270101000200` stops at a row that differs from the graph.
+time: 2027-01-01T08:00:00Z
+custom:
+    Issue: INFRA-10253

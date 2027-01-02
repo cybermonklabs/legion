@@ -496,6 +496,20 @@ var (
 		ReachedBy:     "The deferred constraint triggers item_guard_insert and item_guard_update of going_requests and going_runs, and interaction_guard_insert, interaction_guard_update and interaction_guard_delete of graph_nodes and graph_tuples, call going_request_guard and going_run_guard, which take it through going_copies_lock before they read.",
 		KeyCapturedAt: "77b6bcfc3ada",
 	}
+	CommentItem = Row{
+		Name: "comment-item", Key: single(extendedHash("comment:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One comment, its row and its facts in the graph alike: each transaction that changes either compares the two under this lock, and keeps it until it ends.",
+		ChanceMeeting: chance64,
+		ReachedBy:     "The deferred constraint triggers item_guard_insert and item_guard_update of comments, item_guard_insert, item_guard_update and item_guard_delete of graph_tuples, and item_guard_update and item_guard_delete of graph_nodes and artifacts, call comment_guard, which takes it through item_copies_lock before it reads.",
+		KeyCapturedAt: "f9f8509c5368",
+	}
+	AskItem = Row{
+		Name: "ask-item", Key: single(extendedHash("ask:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "One question, its row and its facts in the graph alike: each transaction that changes either compares the two under this lock, and keeps it until it ends.",
+		ChanceMeeting: chance64,
+		ReachedBy:     "The deferred constraint triggers item_guard_insert and item_guard_update of asks, item_guard_insert, item_guard_update and item_guard_delete of graph_tuples, and item_guard_update and item_guard_delete of graph_nodes and artifacts, call ask_guard, which takes it through item_copies_lock before it reads.",
+		KeyCapturedAt: "f9f8509c5368",
+	}
 	GitHubSnippetCache = Row{
 		Name: "github-snippet-cache", Key: pair(hashName("dispatch-github-snippet-cache"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
 		Guards:        "The publication of fetched files into github_snippet_files, the deletion of a name's files there when the name passes to another repository, and the prune of that cache to its byte bounds.",

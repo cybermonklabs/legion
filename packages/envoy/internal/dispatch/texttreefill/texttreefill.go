@@ -132,8 +132,8 @@ var treeSources = withTreeStatements([]treeSource{
 	textSource(kindComment, "comments", "body"),
 	textSource(kindBroadcast, "broadcasts", "body"),
 	{kind: kindAsk, row: `'', stored.id::text`,
-		texts: []string{`stored.question`, `stored.options`, `stored.row_answer`, `stored.row_resolution`},
-		from:  askrows.Unchecked(askrows.ID, askrows.Question, askrows.Options, askrows.RowAnswer, askrows.RowResolution, askrows.CreatedAt) + ` stored`,
+		texts: []string{`stored.question`, `stored.options`, `stored.held`},
+		from:  askrows.Unchecked(askrows.ID, askrows.Question, askrows.Options, askrows.Held, askrows.CreatedAt) + ` stored`,
 		walk:  `true`, written: `stored.created_at`, take: `true`,
 		key: `stored.id`, after: `stored.id > $2::uuid`, scan: scanAsk},
 	textSource(kindReview, "artifact_reviews", "reason"),
@@ -517,8 +517,12 @@ func scanText(rows pgx.Rows) (owner, id string, texts []string, err error) {
 
 func scanAsk(rows pgx.Rows) (owner, id string, texts []string, err error) {
 	var question *string
-	var options, answer, resolution []byte
-	if err := rows.Scan(&owner, &id, &question, &options, &answer, &resolution); err != nil || question == nil {
+	var options, held []byte
+	if err := rows.Scan(&owner, &id, &question, &options, &held); err != nil || question == nil {
+		return owner, id, nil, err
+	}
+	var said struct{ Answer, Resolution json.RawMessage }
+	if _, err := decodeAskPart(held, &said); err != nil {
 		return owner, id, nil, err
 	}
 	var carried []model.AskOption
@@ -528,14 +532,14 @@ func scanAsk(rows pgx.Rows) (owner, id string, texts []string, err error) {
 	}
 	var given model.AskAnswer
 	var carriedAnswer *model.AskAnswer
-	if _, err := decodeAskPart(answer, &given); err != nil {
+	if _, err := decodeAskPart(said.Answer, &given); err != nil {
 		slog.Warn("dispatch: display tree fill read an ask's answer", "ask", id, "error", err)
 	} else {
 		carriedAnswer = &given
 	}
 	var resolved model.AskResolution
 	var carriedResolution *model.AskResolution
-	if held, err := decodeAskPart(resolution, &resolved); err != nil {
+	if held, err := decodeAskPart(said.Resolution, &resolved); err != nil {
 		slog.Warn("dispatch: display tree fill read an ask's resolution", "ask", id, "error", err)
 	} else if held {
 		carriedResolution = &resolved

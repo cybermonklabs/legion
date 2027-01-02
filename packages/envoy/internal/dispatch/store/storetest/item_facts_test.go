@@ -112,7 +112,7 @@ func TestAHandWrittenRowHasTheFactsThatTheServerWrites(t *testing.T) {
 		Actor: model.Actor{Kind: "user", ID: "carol", Act: &model.ActorAct{TokenID: "t1", TokenName: "laptop", Scopes: []string{"read", "write"}}},
 	}
 	question := func(author model.Actor, project string, parties []string, places graphstore.AskPlaces) ([]graphstore.Node, []graphstore.Tuple) {
-		nodes, facts, _ := graphstore.AskFacts(handID, project, parties, author, handAt, graphstore.NoEvent, places)
+		nodes, facts := graphstore.AskFacts(handID, project, parties, author, handAt, graphstore.NoEvent, places)
 		return nodes, facts
 	}
 	ended := func(t *testing.T, nodes []graphstore.Node, facts []graphstore.Tuple, state string, answer *model.AskAnswer, resolution *model.AskResolution, who model.Actor, at time.Time) ([]graphstore.Node, []graphstore.Tuple) {
@@ -244,7 +244,7 @@ func TestAHandWrittenRowOfAnAnswerSaysWhoActedForThePerson(t *testing.T) {
 	}
 }
 
-func TestAHandWrittenRowWhoseStatementNamesItsNodeIsLeftAsItIs(t *testing.T) {
+func TestAHandWrittenRowGetsANodeUnlessItsStatementNamesOne(t *testing.T) {
 	t.Parallel()
 	database := openHandWritten(t)
 	tx, err := database.Pool.Begin(t.Context())
@@ -270,14 +270,15 @@ func TestAHandWrittenRowWhoseStatementNamesItsNodeIsLeftAsItIs(t *testing.T) {
 		t.Errorf("a server that forgets the node gets %d nodes and %d facts from the fixture, want none", nodes, facts)
 	}
 	for _, next := range []struct {
-		id, columns, values string
-		want                bool
+		id, columns, values, body string
+		want                      bool
 	}{
-		{"0a000000-0000-4000-8000-000000000002", "", "", true},
-		{"0a000000-0000-4000-8000-000000000003", ", node_kind", ", null", false},
+		{"0a000000-0000-4000-8000-000000000002", "", "", "Here.", true},
+		{"0a000000-0000-4000-8000-000000000003", ", node_kind", ", null", "Here.", false},
+		{"0a000000-0000-4000-8000-000000000004", "", "", "What is node_kind?", true},
 	} {
 		if _, err := tx.Exec(t.Context(), `insert into comments (id, issue_key, author, body`+next.columns+`)
-			values ($1, 'HAND-1', '{"kind":"user","id":"alice"}', 'Here.'`+next.values+`)`, next.id); err != nil {
+			values ($1, 'HAND-1', '{"kind":"user","id":"alice"}', '`+next.body+`'`+next.values+`)`, next.id); err != nil {
 			t.Fatalf("insert a later comment of the transaction: %v", err)
 		}
 		var given bool
@@ -285,8 +286,26 @@ func TestAHandWrittenRowWhoseStatementNamesItsNodeIsLeftAsItIs(t *testing.T) {
 			t.Fatalf("look for the node of the later comment: %v", err)
 		}
 		if given != next.want {
-			t.Errorf("a later comment of the transaction whose statement names the columns body%s has a node: %t, want %t", next.columns, given, next.want)
+			t.Errorf("a later comment %q of the transaction whose statement names the columns body%s has a node: %t, want %t", next.body, next.columns, given, next.want)
 		}
+	}
+}
+
+func TestADocumentMovedByHandTakesItsItemsAlong(t *testing.T) {
+	t.Parallel()
+	database := openHandWritten(t)
+	if _, err := database.Pool.Exec(t.Context(), `
+		with document as (insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			values ('HAND-1', 'HAND', 'before', 'before.md', 'doc', '{"kind":"user","id":"alice"}') returning id)
+		insert into comments (id, issue_key, author, body, anchor)
+		select $1, 'HAND-1', '{"kind":"user","id":"alice"}', 'Here.', jsonb_build_object('artifact_id', id) from document`, handID); err != nil {
+		t.Fatalf("insert a document and a comment that quotes it: %v", err)
+	}
+	facts.ExecItems(t, database.Pool, `update artifacts set slug = 'after' where slug = 'before'`)
+	var quoted string
+	if err := database.Pool.QueryRow(t.Context(), `
+		select to_id from graph_tuples where from_kind = 'comment' and from_id = $1 and kind = 'anchored_to'`, handID).Scan(&quoted); err != nil || quoted != "HAND-1/after" {
+		t.Errorf("the comment quotes %q, %v, want HAND-1/after", quoted, err)
 	}
 }
 

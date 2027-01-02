@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -297,9 +298,7 @@ func TestASendWithACheckOfItsOwnDoesNotTakeTheRoleService(t *testing.T) {
 				post.ID, finding, row.addressee); err != nil {
 				t.Fatalf("make the message for %s the finding: %v", row.target, err)
 			}
-			if _, err := f.Database.Pool.Exec(t.Context(), `update comments set author = '{"kind":"system","id":"dispatch-task-workflow"}' where id = $1`, post.ID); err != nil {
-				t.Fatalf("make the task workflow the author of the finding for %s: %v", row.target, err)
-			}
+			facts.SetAuthor(t, f.Database.Pool, "comment", post.ID, `{"kind":"system","id":"dispatch-task-workflow"}`)
 			requireRelayed(t, relay, post.ID)
 			if intent := testserver.IntentOfPost(t, f.Database, post.ID); intent.State != row.state {
 				t.Errorf("the finding for %s ended %s (%s), want %s", row.target, intent.State, core.DerefForTest(intent.LastError), row.state)

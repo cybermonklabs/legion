@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -49,7 +50,7 @@ func TestAgentMessageListRespectsIssueVisibility(t *testing.T) {
 	apitest.SeedExec(t, database, "a mention-only root", `delete from comment_deliveries where comment_id = $1`, targeted.ID)
 	apitest.SeedExec(t, database, "a mention-only root is a message that was carried with no attempt", `update comments set moved = true where id = $1`, targeted.ID)
 	apitest.SeedExec(t, database, "a delivery-only root", `delete from comment_mentions where comment_id = $1`, delivered.ID)
-	apitest.SeedExec(t, database, "the delivery-only root sorts first", `update comments set created_at = now() - interval '1 hour' where id = $1`, targeted.ID)
+	facts.ExecItems(t, database.Pool, `update comments set created_at = now() - interval '1 hour' where id = $1`, targeted.ID)
 	makeVaultPrivateBesideItsAgent(t, handler, deps)
 
 	for _, login := range []string{"alice", "bob"} {

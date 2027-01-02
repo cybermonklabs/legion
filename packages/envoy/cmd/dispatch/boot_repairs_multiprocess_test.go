@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -256,6 +257,7 @@ var bootRepairTakeovers = []struct {
 	{
 		name: "issue-ask-repair", first: 1,
 		seed: func(t *testing.T, db *store.Store) {
+			facts.LoadHandWrittenRows(t, db.Pool)
 			migrateSQL(t, db, bootRepairTwoIssues+`
 				update issues set status = 'done', closed_at = now() - interval '1 day';
 				insert into asks (issue_key, author, question, state)

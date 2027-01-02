@@ -219,7 +219,8 @@ status="$(curl -sS -X POST -o "$work/body" -w '%{http_code}' -H "@$work/auth" \
   -F "name=photo-$stamp.png" -F "actor=$(actor)" -F "file=@$work/photo.png;type=image/png" \
   "$base/api/v1/agents/$(q "$agent")/artifacts" 2>"$work/curl")" || status="curl failed: $(<"$work/curl")"
 want_status 201 "$section" "send a file in $agent's conversation"
-node_names_parties "$section" artifact "$(jq -r .artifact.ref_key "$work/body")" "session:$agent"
+photo="$(jq -r .artifact.ref_key "$work/body")"
+node_names_parties "$section" artifact "$photo" "session:$agent"
 
 sender_party() {
   quotable "$section" "read the sender of $1" "$1"
@@ -263,49 +264,24 @@ envoy-dispatch backfill-graph-store >"$work/backfill" 2>&1 ||
 pass "$section" "backfill-graph-store runs"
 census_complete "$section" "after the backfill"
 
-section=pass
-query "$section" "an earlier build sends a direct message with its event and no node" "
-  with message as (
-    insert into messages (issue_key, author, body, target)
-    values (null, '{\"kind\":\"user\",\"id\":\"$person\"}', 'Before the control $stamp.', 'session:$agent')
-    returning id
-  ), event as (
-    insert into events (seq, type, actor, payload, notify)
-    select 0, 'message.created', '{\"kind\":\"user\",\"id\":\"$person\"}', jsonb_build_object('id', message.id::text), false
-    from message
-    returning id
-  )
-  select message.id::text || ' ' || event.id from message, event"
-read -r before written <<<"$answer"
-for attempt in $(seq 1 180); do
-  query "$section" "read whether the server's object pass has run after event $written" "
-    select exists (select 1 from block_index_event_cursors where event_id >= $written and object_nodes_owed_at is null)
-       and exists (select 1 from graph_nodes where kind = 'comment' and id = '$before')"
-  [[ "$answer" == t ]] && break
-  [[ "$attempt" == 180 ]] && fail "$section" "the server's object pass runs" "no cursor past event $written without a debt, and no comment node of message $before, within 180 s"
-  sleep 1
-done
-pass "$section" "the server's object pass wrote the comment node of message $before after event $written and owes nothing"
-
 section=control
-query "$section" "take the ask's node away" "
-  with tuples as (delete from graph_tuples where from_kind = 'ask' and from_id = '$ask' returning 1),
-       inbound as (delete from graph_tuples where to_kind = 'ask' and to_id = '$ask' returning 1),
-       followers as (update ask_followers set node_kind = null, node_address = null where ask_id = '$ask' returning 1),
-       unnamed as (update asks set node_kind = null, node_address = null where id = '$ask' returning 1)
-  delete from graph_nodes where kind = 'ask' and id = '$ask' returning (select count(*) from tuples)"
-pass "$section" "took the ask's node away"
+query "$section" "take the file's node away" "
+  with tuples as (delete from graph_tuples where from_kind = 'artifact' and from_id = '$photo' returning 1),
+       inbound as (delete from graph_tuples where to_kind = 'artifact' and to_id = '$photo' returning 1)
+  delete from graph_nodes where kind = 'artifact' and id = '$photo' returning (select count(*) from tuples)"
+pass "$section" "took the file's node away"
 envoy-dispatch census --store >"$work/census" 2>&1 && fail "$section" "the census refuses" "it exited 0" || true
-line="$(census_line ask)"
-[[ "$line" =~ missing=1\ gone=0\ differs=0\ unscoped=0\ orphaned=0$ ]] || fail "$section" "the ask census reads one missing node" "${line:-no line for ask}"
-pass "$section" "the ask census reads one missing node"
-grep -qxF "census: project incomplete ask $ask: missing; run envoy-dispatch backfill-graph-store" "$work/census" ||
-  fail "$section" "the census names the ask" "$(grep '^census: project incomplete' "$work/census" | head -n 5)"
-pass "$section" "the census names ask $ask"
+line="$(census_line artifact)"
+[[ "$line" =~ missing=1\ gone=0\ differs=0\ unscoped=0\ orphaned=0$ ]] || fail "$section" "the artifact census reads one missing node" "${line:-no line for artifact}"
+pass "$section" "the artifact census reads one missing node"
+grep -qxF "census: project incomplete artifact $photo: missing; run envoy-dispatch backfill-graph-store" "$work/census" ||
+  fail "$section" "the census names the file" "$(grep '^census: project incomplete' "$work/census" | head -n 5)"
+pass "$section" "the census names file $photo"
 
 envoy-dispatch backfill-graph-store >"$work/backfill" 2>&1 ||
-  fail "$section" "backfill-graph-store writes the ask's node again" "$(tail -n 5 "$work/backfill")"
-census_complete "$section" "after the ask's node is written again"
+  fail "$section" "backfill-graph-store writes the file's node again" "$(tail -n 5 "$work/backfill")"
+census_complete "$section" "after the file's node is written again"
+node_names_parties "$section" artifact "$photo" "session:$agent"
 
 section=roll
 query "$section" "an earlier build makes a document at $scratch_ref, whose node is gone" "

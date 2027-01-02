@@ -4,7 +4,6 @@ package asks_test
 
 import (
 	"context"
-	"crypto/rand"
 	"net/http"
 	"testing"
 	"time"
@@ -14,11 +13,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asks/askstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func requireReadingParent(t *testing.T, database *store.Store, document apitest.DecisionDocument, reading, want string) {
@@ -172,62 +171,29 @@ func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {
 	}
 }
 
-func incompressibleText(t *testing.T, n int) string {
-	t.Helper()
-	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
-	text := make([]byte, n)
-	if _, err := rand.Read(text); err != nil {
-		t.Fatalf("read random bytes: %v", err)
-	}
-	for index, b := range text {
-		text[index] = alphabet[int(b)%len(alphabet)]
-	}
-	return string(text)
-}
-
-func TestTheCensusHoldsTheAuthorOfAnAskPastTheBound(t *testing.T) {
+func TestTheCensusReadsAFollowWhoseRowNamesNoNode(t *testing.T) {
 	t.Parallel()
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
-	ctx := context.Background()
-	facts.LetRowsDiffer(t, database.Pool)
-	apitest.CreateReferenceAPIProject(t, handler, "LKY")
-	slug := incompressibleText(t, 2688)
-	var document, refKey string
-	if err := database.Pool.QueryRow(ctx, `
-		insert into artifacts (project_key, slug, name, kind, created_by)
-		values ('LKY', $1, $1, 'doc', '{"kind":"user","id":"alice"}')
-		returning id::text, ref_key
-	`, slug).Scan(&document, &refKey); err != nil {
-		t.Fatalf("create the long-keyed document: %v", err)
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "FOLLOW", "An issue", "# Spec\n").Key
+	ask := testserver.OpenAskAs(t, handler, issue, "ses_follows", "Who follows?")
+	if tag, err := database.Pool.Exec(t.Context(), `update ask_followers set node_kind = null, node_address = null where ask_id = $1::uuid`, ask); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("take the node from the follower's row: %d rows, %v", tag.RowsAffected(), err)
 	}
-	if graphstore.AddressFits(refKey) {
-		t.Fatalf("the document's ref_key fits the store's bound, so this proves nothing")
-	}
-	asked := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/asks", map[string]any{
-		"question": "Keep the document's long name?",
-	}, "bob")
-	if asked.Code != http.StatusCreated {
-		t.Fatalf("bob asks on the long-keyed document: status=%d body=%s", asked.Code, asked.Body.String())
-	}
-	askID := apitest.DecodeBody[apitest.WrittenRecord](t, asked).ID
-	var marked bool
-	if err := database.Pool.QueryRow(ctx, `select node_kind is not null from asks where id = $1::uuid`, askID).Scan(&marked); err != nil {
-		t.Fatalf("read the ask's row: %v", err)
-	}
-	authors, err := graphstore.CurrentOut(ctx, database.Pool, graphstore.KindAsk, askID, []string{graphstore.TupleAuthoredBy})
+	report, err := graphcensus.StoreCensus(t.Context(), database.Pool.Config().ConnString())
 	if err != nil {
-		t.Fatalf("read the ask's authored_by: %v", err)
+		t.Fatal(err)
 	}
-	_, bobHeld, err := graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, graphstore.KindPerson, "bob")
-	if err != nil || marked || !bobHeld || len(authors) != 1 || authors[0].ToID != "bob" {
-		t.Fatalf("the ask's row names its node %t, bob holds a node %t (%v), and the ask states the authored_by %+v; want an unmarked row, bob's node and one authored_by to him",
-			marked, bobHeld, err, authors)
-	}
-	report := apitest.RequireTheCensusAgreesOver(t, database, "over an ask past the bound", graphstore.KindPerson)
+	compared := false
 	for _, kind := range report.Kinds {
-		if kind.Kind == "ask_parent" && (kind.PastBound != 1 || kind.Unmarked != 0) {
-			t.Errorf("ask_parent counts %d ask(s) past the bound and %d unmarked, want the one ask past the bound and none unmarked",
-				kind.PastBound, kind.Unmarked)
+		if kind.Kind != graphstore.TupleFollowedBy+"_edge" {
+			continue
 		}
+		compared = true
+		if kind.Rows != 1 || kind.RowDifferences != 0 || kind.NodeDifferences != 0 {
+			t.Errorf("the census reads %d followed_by edges with %d and %d differences, want the one of the fact and none", kind.Rows, kind.RowDifferences, kind.NodeDifferences)
+		}
+	}
+	if !compared {
+		t.Error("the census compares no followed_by edges")
 	}
 }

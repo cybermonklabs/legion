@@ -763,7 +763,7 @@ func TestCountReadJoinsNoEntryColumns(t *testing.T) {
 		if err := rows.Err(); err != nil {
 			t.Fatal(err)
 		}
-		for _, read := range []string{"text_trees", "priority_members", "artifact_reviews", "ask_followers",
+		for _, read := range []string{"text_trees", "priority_members", "artifact_reviews", "'followed_by'",
 			"ask_blocks", "CTE entries", "CTE thread_rows", "CTE agent_rows", "CTE paged"} {
 			if strings.Contains(plan.String(), read) {
 				t.Fatalf("a half's count statement reads %s, which only an entry draws:\n%s\n%s", read, plan.String(), statement)

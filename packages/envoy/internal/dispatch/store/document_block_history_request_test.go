@@ -19,9 +19,14 @@ func TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument(t *testing.T) {
 		('b3000000-0000-4000-8000-000000000001', 1, 'private words'), ('b3000000-0000-4000-8000-000000000002', 1, 'public words')`)
 	changeRow(t, database, `insert into document_block_texts (artifact_id, block_id, version, text) values
 		('b3000000-0000-4000-8000-000000000001', 'b1', 1, 'private words'), ('b3000000-0000-4000-8000-000000000002', 'b1', 1, 'public words')`)
-	inside := Viewer{Person: "inside", Sees: []string{"HISTP", "HISTQ"}, Open: true}
-	outside := Viewer{Person: "outside", Sees: []string{"HISTP"}, Open: true}
-	for view, column := range map[string]string{"document_block_history": "text", "document_block_text_store": "kept_text"} {
+	requireViewsReadAsTheirViewer(t, database, "HISTP", "HISTQ", map[string]string{"document_block_history": "text", "document_block_text_store": "kept_text"})
+}
+
+func requireViewsReadAsTheirViewer(t *testing.T, database *Store, public, private string, wordsOf map[string]string) {
+	t.Helper()
+	inside := Viewer{Person: "inside", Sees: []string{public, private}, Open: true}
+	outside := Viewer{Person: "outside", Sees: []string{public}, Open: true}
+	for view, column := range wordsOf {
 		for _, read := range []struct {
 			name, change string
 			viewer       Viewer

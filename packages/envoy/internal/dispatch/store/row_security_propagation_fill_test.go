@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -160,6 +161,7 @@ func TestARowGetsItsParentsProjectEvenIfItsParentGotItsKeysDuringTheFill(t *test
 	t.Parallel()
 	const keys = `select string_agg(coalesce(project_key, '-') || '/' || coalesce(owner, '-'), ' ' order by answer_event_id) from agreements`
 	database := openTestStore(t)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedContentProjects(t, database)
 	files := map[string]string{"placed": firstKeysOne, "unplaced": firstKeysTwo}
 	for session, file := range files {

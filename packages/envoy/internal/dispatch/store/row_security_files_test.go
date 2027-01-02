@@ -9,6 +9,8 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 const (
@@ -149,6 +151,7 @@ func TestACommentOnAFileFromBeforeTheKeyFillGetsTheKeysOfTheFile(t *testing.T) {
 	changeRow(t, database, `insert into projects (key, name, default_assignee) values ('DIRPUB', 'direct public', 'alice')`)
 	changeRow(t, database, `insert into agent_sessions (id, person) values ($1, 'bob')`, agentUnplaced)
 	file := storeFile(t, database, nil, "session_id", agentUnplaced, carolWrites)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	comment := storeCommentOnFile(t, database, file, erinWrites, "")
 	_, complete, found := RowSecurityKeyCheck(RowSecurityClasses, "comments")
 	if !found {
