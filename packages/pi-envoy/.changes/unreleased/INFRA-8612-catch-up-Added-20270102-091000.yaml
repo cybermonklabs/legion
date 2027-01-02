@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  On Envoy's native path, the line after a long absence also says how to catch up: a command for the log of
+  each Dispatch issue that the session follows, and a link to each of its pull requests, at most ten of each.
+time: 2027-01-02T09:10:00Z
+custom:
+  Issue: INFRA-8612
