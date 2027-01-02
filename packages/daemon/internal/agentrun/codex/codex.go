@@ -63,6 +63,9 @@ import (
 // that Codex or its config.toml names. ToolServers are the tool servers that the agent gets beside those
 // of config.toml. Codex gives such a server only the environment that the request names, so the package
 // adds the role's.
+//
+// Hooks are hooks as Codex's own settings have them. Codex runs a hook only when it is trusted, so a start that
+// cannot have Hooks trusted fails.
 type Settings struct {
 	Adapter     []string
 	Codex       string
@@ -75,6 +78,7 @@ type Settings struct {
 	Effort      string
 	Gateway     Gateway
 	ToolServers []acp.McpServer
+	Hooks       map[string]any
 }
 
 // Gateway is a server of the Responses API at URL. Codex reads its key from TokenFile, or gets it from the
@@ -122,6 +126,7 @@ type config struct {
 	Updates   bool                `json:"check_for_update_on_startup"`
 	Features  features            `json:"features"`
 	Tools     tools               `json:"tools"`
+	Hooks     map[string]any      `json:"hooks,omitempty"`
 }
 
 type provider struct {
@@ -175,7 +180,7 @@ type enabled struct {
 // the second version of its subagents with each model: with the first one, it gives the model only the first result
 // of a subagent (jobs). The adapter keeps no log of its own, which would hold the environment of each tool server.
 func (c *Codex) Command() agentrun.Command {
-	chosen := config{RoleText: c.settings.RoleText, Model: c.settings.Model, Effort: c.settings.Effort, Approval: "never", Sandbox: "danger-full-access",
+	chosen := config{RoleText: c.settings.RoleText, Model: c.settings.Model, Effort: c.settings.Effort, Approval: "never", Sandbox: "danger-full-access", Hooks: c.settings.Hooks,
 		Features: features{CodeMode: true, Subagents: subagents{Enabled: true, WaitForAgent: true}}}
 	if gateway := c.settings.Gateway; gateway != (Gateway{}) {
 		chosen.Provider = "legion"
@@ -230,6 +235,9 @@ func (c *Codex) toolServers() []acp.McpServer {
 
 // Open opens the conversation.
 func (c *Codex) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acpclient.Session, error) {
+	if err := c.trustHooks(ctx, conn); err != nil {
+		return nil, fmt.Errorf("have Codex trust the hooks of this start: %w", err)
+	}
 	servers := c.toolServers()
 	if id == "" {
 		return conn.New(ctx, acp.NewSessionRequest{Cwd: c.settings.Directory, McpServers: servers})
@@ -239,6 +247,55 @@ func (c *Codex) Open(ctx context.Context, conn *acpclient.Conn, id string) (*acp
 		return nil, fmt.Errorf("%w: %w", agentrun.ErrConversationGone, err)
 	}
 	return session, err
+}
+
+const (
+	listHooks  = "_codex/hooks/list"
+	trustHooks = "_codex/hooks/trust"
+	ownHooks   = "sessionFlags"
+)
+
+type hook struct {
+	Key    string `json:"key"`
+	Hash   string `json:"currentHash"`
+	Source string `json:"source,omitempty"`
+}
+
+func (c *Codex) trustHooks(ctx context.Context, conn *acpclient.Conn) error {
+	if c.settings.Hooks == nil {
+		return nil
+	}
+	listed, err := conn.Call(ctx, listHooks, map[string]any{"cwd": c.settings.Directory})
+	if err != nil {
+		return err
+	}
+	var known struct {
+		Hooks  []hook            `json:"hooks"`
+		Errors []json.RawMessage `json:"errors"`
+	}
+	if err := json.Unmarshal(listed, &known); err != nil {
+		return fmt.Errorf("read its list of hooks: %w", err)
+	}
+	var own []hook
+	for _, each := range known.Hooks {
+		if each.Source == ownHooks {
+			own = append(own, hook{Key: each.Key, Hash: each.Hash})
+		}
+	}
+	if len(own) == 0 {
+		return fmt.Errorf("its list of hooks has none of them, and the errors %s", known.Errors)
+	}
+	answer, err := conn.Call(ctx, trustHooks, map[string]any{"cwd": c.settings.Directory, "hooks": own})
+	if err != nil {
+		return err
+	}
+	var trusted struct {
+		Trusted bool `json:"trusted"`
+	}
+	if err := json.Unmarshal(answer, &trusted); err != nil || !trusted.Trusted {
+		return fmt.Errorf("it answered %s (%v)", answer, err)
+	}
+	return nil
 }
 
 // Ask asks for the list of the conversations, which the adapter reads from Codex. After several crashes

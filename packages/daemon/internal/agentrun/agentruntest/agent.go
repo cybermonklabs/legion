@@ -57,6 +57,7 @@ const Model = "claude-scripted-1"
 // the model, a result with num_turns 0, and the text of the answer once more from the adapter. A message that comes into
 // such a command runs after it, with a request of its own. The adapter then gives the text of that result once more too,
 // since its open prompt is still the command, and it answers that prompt last.
+// Extensions are the answers to requests of other methods, by the method.
 //
 // One Agent can serve one run after the other, as a program that starts again does.
 type Agent struct {
@@ -83,6 +84,8 @@ type Agent struct {
 	Rewinds   func(cursor string) (reason string, refusal *acp.RequestError)
 	Empty     bool
 	Local     []string
+
+	Extensions map[string]string
 
 	mu       sync.Mutex
 	requests []Request
@@ -649,6 +652,10 @@ func (l *live) handle(id json.RawMessage, method string, params json.RawMessage)
 	case legionacp.MethodRewind:
 		l.rewind(id, asked.Cursor)
 	default:
+		if answer, known := l.agent.Extensions[method]; known {
+			l.reply(id, json.RawMessage(answer))
+			return
+		}
 		l.refuse(id, &acp.RequestError{Code: -32601, Message: "Method not found: " + method})
 	}
 }

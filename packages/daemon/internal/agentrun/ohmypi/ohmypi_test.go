@@ -97,6 +97,29 @@ func TestTheSkillsAndTaskAgentsOfARoleInASharedHomeStandInADirectoryOfItsOwn(t *
 	}
 }
 
+func TestTheCommandAfterACompactionComesWithItsExtension(t *testing.T) {
+	t.Parallel()
+	role := environment(t.TempDir(), "/tmp/a7/sessions-url")
+	program, err := ohmypi.Prepare(ohmypi.Settings{
+		Program:     []string{"/opt/omp/bin/omp", "acp"},
+		Environment: role,
+		RoleText:    "/tmp/a7/role.md",
+
+		AfterCompaction: "echo the goal",
+		ExtensionFile:   "/tmp/a7/after-compaction.ts",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	command := program.Command()
+	if want := []string{"--extension", "/tmp/a7/after-compaction.ts"}; !slices.Equal(command.Argv[len(command.Argv)-2:], want) {
+		t.Errorf("the command is %q, want %q at its end", command.Argv, want)
+	}
+	if want := "LEGION_AFTER_COMPACTION=echo the goal"; !slices.Contains(command.Environment, want) || !strings.Contains(ohmypi.Extension, "process.env.LEGION_AFTER_COMPACTION") {
+		t.Errorf("the environment is %q, want %q, which the extension reads", command.Environment, want)
+	}
+}
+
 // header is the first row of each conversation of Oh My Pi.
 const header = `{"type":"session","version":3,"id":"` + conversation + `","timestamp":"2026-12-30T05:36:54.907Z","cwd":"/work"}`
 

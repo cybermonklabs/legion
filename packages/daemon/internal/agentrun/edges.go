@@ -54,6 +54,8 @@ type Agent struct {
 // command that the runner itself starts: SkillInstaller, the path of activate-role, which installs the
 // skills of RoleType before each start of the program. It is empty where the program has them without it.
 //
+// Goal puts what GoalCommand prints before the first prompt of the run that is no command of the program.
+//
 // NewTries is how many times in a row the runner tries again after a model error. Limits say when the
 // runner cancels a turn because of a call in it that has not ended.
 //
@@ -77,6 +79,7 @@ type Settings struct {
 	Environment    []string
 	SkillInstaller string
 	RoleType       string
+	Goal           bool
 	NewTries       int
 	Limits         CallLimits
 	LoginMade      time.Time

@@ -6,6 +6,7 @@ package ohmypi
 import (
 	"cmp"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -52,6 +53,9 @@ var errUnwritten = errors.New("Oh My Pi did not say that it has written the turn
 // the conversation must be in the database. Sessions is the URL by which the launcher itself reaches that database,
 // where the launcher serves the role's way to it. Without it, the launcher reads the URL from the file that the
 // environment names for Oh My Pi.
+//
+// AfterCompaction is a shell command. The model gets what it prints after the summary of each compaction, in each
+// request until the next one. The caller has put the text Extension in the file ExtensionFile for it.
 type Settings struct {
 	Program     []string
 	Environment []string
@@ -63,7 +67,17 @@ type Settings struct {
 	ToolServers []acp.McpServer
 	Sessions    string
 	SeesFiles   bool
+
+	AfterCompaction string
+	ExtensionFile   string
 }
+
+// Extension is the extension of Oh My Pi that runs Settings.AfterCompaction.
+//
+//go:embed after-compaction.ts
+var Extension string
+
+const afterCompactionVariable = "LEGION_AFTER_COMPACTION"
 
 // OhMyPi is Oh My Pi, for one run. The launcher reaches the sessions database by databaseURL, or by the URL in
 // databaseFile when that is empty. When sessionsDir is not empty, the conversation is in a file below it instead.
@@ -144,11 +158,12 @@ func (o *OhMyPi) Command() agentrun.Command {
 		_, skills := o.Skills()
 		argv = append(argv, "--extension", o.settings.RoleFiles, "--skill", skills)
 	}
-	return agentrun.Command{
-		Argv:        argv,
-		Environment: append(slices.Clone(o.settings.Environment), launcherwire.SocketVariable+"="+o.settings.Socket),
-		Directory:   o.settings.Directory,
+	env := append(slices.Clone(o.settings.Environment), launcherwire.SocketVariable+"="+o.settings.Socket)
+	if o.settings.AfterCompaction != "" {
+		argv = append(argv, "--extension", o.settings.ExtensionFile)
+		env = append(env, afterCompactionVariable+"="+o.settings.AfterCompaction)
 	}
+	return agentrun.Command{Argv: argv, Environment: env, Directory: o.settings.Directory}
 }
 
 // Open opens the conversation. What it cost before belongs to no turn of this run.

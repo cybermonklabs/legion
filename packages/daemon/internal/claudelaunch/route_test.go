@@ -501,7 +501,7 @@ func TestTheLaunchersRouteReportsTheIssueOnTheHeldRoutesAlone(t *testing.T) {
 			if tc.brought != "" {
 				env = append(env, "ANTHROPIC_CUSTOM_HEADERS="+tc.brought)
 			}
-			_, got, err := PrepareModelRouteOfRole(testwait.Context(t), append(env, tc.env...), realTempDir(t), runOfRole)
+			_, got, err := PrepareModelRouteOfRole(testwait.Context(t), append(env, tc.env...), realTempDir(t), nil, runOfRole)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -522,7 +522,7 @@ func TestTheQuietFileOfTheLaunchersRouteHasTheSameSettingsWithoutHooks(t *testin
 	keyCommand := filepath.Join(t.TempDir(), "model-key")
 	writeText(t, keyCommand, "printf '%s\\n' synthetic-key\n")
 	env := []string{"HOME=/home/legion", "PATH=/usr/bin:/bin", runtime.ClaudeModelKeyCommandFileVariable + "=" + keyCommand}
-	settings, _, err := PrepareModelRouteOfRole(testwait.Context(t), env, realTempDir(t), runOfRole)
+	settings, _, err := PrepareModelRouteOfRole(testwait.Context(t), env, realTempDir(t), nil, runOfRole)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -543,6 +543,40 @@ func TestTheQuietFileOfTheLaunchersRouteHasTheSameSettingsWithoutHooks(t *testin
 	want["disableAllHooks"] = true
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the settings of a copy are %v, want %v", got, want)
+	}
+}
+
+func TestEachRouteOfTheLauncherHoldsTheHooksOfTheRole(t *testing.T) {
+	t.Parallel()
+	keyCommand := filepath.Join(t.TempDir(), "model-key")
+	writeText(t, keyCommand, "printf '%s\\n' synthetic-key\n")
+	hooks := map[string]any{"SessionStart": []any{"a hook"}}
+	for name, tc := range map[string]struct{ variable, keeps string }{
+		"the environment key":  {"ANTHROPIC_API_KEY=x", "env"},
+		"the key command":      {runtime.ClaudeModelKeyCommandFileVariable + "=" + keyCommand, "apiKeyHelper"},
+		"the role's own route": {"LEGION_ISSUE=ABC-12", "hooks"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			env := []string{"HOME=/home/legion", "PATH=/usr/bin:/bin", tc.variable}
+			route, _, err := PrepareModelRouteOfRole(testwait.Context(t), env, realTempDir(t), hooks, runOfRole)
+			if err != nil {
+				t.Fatal(err)
+			}
+			content := []byte(route.Inline)
+			if route.File != "" {
+				if content, err = os.ReadFile(route.File); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var settings map[string]any
+			if err := json.Unmarshal(content, &settings); err != nil {
+				t.Fatalf("the settings are %q: %v", content, err)
+			}
+			if !reflect.DeepEqual(settings["hooks"], any(hooks)) || settings[tc.keeps] == nil {
+				t.Errorf("the settings are %s, want the hooks and what the route sets", content)
+			}
+		})
 	}
 }
 
@@ -579,7 +613,7 @@ func bridgeLaunch(t *testing.T, env []string) ([]string, []string) {
 // to Claude Code's adapter, which passes them on as --settings.
 func launcherLaunch(t *testing.T, env []string) ([]string, []string) {
 	t.Helper()
-	settings, env, err := PrepareModelRouteOfRole(testwait.Context(t), env, realTempDir(t), runOfRole)
+	settings, env, err := PrepareModelRouteOfRole(testwait.Context(t), env, realTempDir(t), nil, runOfRole)
 	return launchOn(t, settings, env, err)
 }
 

@@ -262,10 +262,15 @@ func (r *runner) unheard() []*item {
 	})
 }
 
-func (r *runner) before(t *turn, unheard []*item) []acp.ContentBlock {
+func (r *runner) standsAlone(t *turn) bool {
 	// Words before a command of the program would make it a prompt to the model. A text that begins with a path is a plain
 	// message. Before the program has listed its commands, each text that begins with "/" counts as a command.
-	if name := commandIn(t.blocks); t.kind == journal.KindCompact || r.commands[name] || r.commands == nil && name != "" {
+	name := commandIn(t.blocks)
+	return t.kind == journal.KindCompact || r.commands[name] || r.commands == nil && name != ""
+}
+
+func (r *runner) before(t *turn, unheard []*item) []acp.ContentBlock {
+	if r.standsAlone(t) {
 		return nil
 	}
 	var items []*item

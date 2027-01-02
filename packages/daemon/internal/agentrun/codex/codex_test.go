@@ -215,6 +215,72 @@ func TestOpenAddsNothingToCodexsInstructions(t *testing.T) {
 	}
 }
 
+func TestCodexOpensNoConversationUntilItTrustsTheHooksOfTheStart(t *testing.T) {
+	t.Parallel()
+	const listed = `{"cwd":"/work","hooks":[{"key":"/home/config.toml:stop:0:0","currentHash":"sha256:b","source":"user","trustStatus":"untrusted"},` +
+		`{"key":"/<session-flags>/config.toml:session_start:0:0","currentHash":"sha256:a","source":"sessionFlags","trustStatus":"untrusted"}],"warnings":[],"errors":[]}`
+	for name, tc := range map[string]struct {
+		answers map[string]string
+		refusal string
+	}{
+		"it trusts them":             {answers: map[string]string{"_codex/hooks/list": listed, "_codex/hooks/trust": `{"trusted":true}`}},
+		"it knows no hooks":          {refusal: "Method not found"},
+		"it did not read them":       {answers: map[string]string{"_codex/hooks/list": `{"hooks":[],"errors":["bad hook"]}`}, refusal: "bad hook"},
+		"it does not trust them":     {answers: map[string]string{"_codex/hooks/list": listed, "_codex/hooks/trust": `{"trusted":false}`}, refusal: `{"trusted":false}`},
+		"it has no way to trust one": {answers: map[string]string{"_codex/hooks/list": listed}, refusal: "Method not found"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, settings := prepare(t)
+			settings.Hooks = agentrun.GoalHooks()
+			program, err := codex.Prepare(settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			agent := &agentruntest.Agent{ConfigDir: t.TempDir(), Extensions: tc.answers}
+			_, err = program.Open(t.Context(), agentruntest.Connect(t, agent), "")
+			var opened, trusted bool
+			for _, request := range agent.Requests() {
+				opened = opened || request.Method == acp.AgentMethodSessionNew
+				if request.Method == "_codex/hooks/trust" {
+					trusted = true
+					var asked, want any
+					if err := errors.Join(json.Unmarshal(request.Params, &asked), json.Unmarshal([]byte(`{"cwd":"`+settings.Directory+
+						`","hooks":[{"key":"/<session-flags>/config.toml:session_start:0:0","currentHash":"sha256:a"}]}`), &want)); err != nil {
+						t.Fatal(err)
+					}
+					if !reflect.DeepEqual(asked, want) {
+						t.Errorf("Codex is asked to trust %s, want the hook of this start alone", request.Params)
+					}
+				}
+			}
+			if tc.refusal == "" {
+				if err != nil || !opened || !trusted {
+					t.Errorf("the conversation is open: %t, the hooks are trusted: %t (%v)", opened, trusted, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.refusal) || opened {
+				t.Errorf("the conversation is open: %t, with the error %v, want none and %q", opened, err, tc.refusal)
+			}
+		})
+	}
+}
+
+func TestCodexGetsTheHooksOfTheStart(t *testing.T) {
+	t.Parallel()
+	_, settings := prepare(t)
+	settings.Model, settings.Hooks = "", map[string]any{"SessionStart": []string{"a hook"}}
+	program, err := codex.Prepare(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	environment := strings.Join(program.Command().Environment, "\n")
+	if !strings.Contains(environment, `"hooks":{"SessionStart":["a hook"]}`) {
+		t.Errorf("Codex gets %s, want its hooks", environment)
+	}
+}
+
 func TestOpenOfAnUnknownConversationHasItsOwnError(t *testing.T) {
 	t.Parallel()
 	program, _ := prepare(t)

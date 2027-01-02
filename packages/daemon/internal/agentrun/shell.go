@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"path/filepath"
 	"slices"
@@ -83,15 +84,7 @@ func (r *runner) runShell(run *shellRun) {
 	ctx, done := context.WithTimeout(r.serving, shellLimit)
 	defer done()
 	output := &shellOutput{}
-	program := r.program.Command()
-	err := r.host.Run(ctx, Command{
-		Argv: []string{"/bin/bash", "-c", `exec /bin/bash -c "$1" 2>&1`, "bash", run.Command},
-		Environment: slices.DeleteFunc(slices.Clone(program.Environment), func(variable string) bool {
-			return strings.HasPrefix(variable, "BASH_ENV=") || strings.HasPrefix(variable, "ENV=")
-		}),
-		Directory: program.Directory,
-		Output:    output,
-	})
+	err := r.host.Run(ctx, r.inShell(run.Command, output))
 	result := legionacp.ShellResult{Ended: legionacp.ShellExit}
 	exit := &ExitError{}
 	switch {
@@ -113,6 +106,18 @@ func (r *runner) runShell(run *shellRun) {
 	r.shell = nil
 	r.endShell(run, result)
 	close(run.done)
+}
+
+func (r *runner) inShell(line string, output io.Writer) Command {
+	program := r.program.Command()
+	return Command{
+		Argv: []string{"/bin/bash", "-c", `exec /bin/bash -c "$1" 2>&1`, "bash", line},
+		Environment: slices.DeleteFunc(slices.Clone(program.Environment), func(variable string) bool {
+			return strings.HasPrefix(variable, "BASH_ENV=") || strings.HasPrefix(variable, "ENV=")
+		}),
+		Directory: program.Directory,
+		Output:    output,
+	}
 }
 
 func (r *runner) endShell(run *shellRun, result legionacp.ShellResult) {

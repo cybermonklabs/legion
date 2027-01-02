@@ -267,6 +267,7 @@ type runner struct {
 	shells       []*shellRun
 	shell        *shellRun
 	serving      context.Context
+	goalGiven    bool
 	running      []journal.Held
 	listed       []journal.Held
 	cancelled    []journal.Held

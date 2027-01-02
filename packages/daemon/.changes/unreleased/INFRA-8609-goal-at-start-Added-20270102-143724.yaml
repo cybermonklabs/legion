@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Over ACP, a root architect gets its goal context (what `dispatch goal` prints) before the first prompt of each new process, and in the first request to the model after each compaction, on Claude Code, Codex and Oh My Pi, without Legion's plugins. Where the daemon does not give it, the prompt says so and names `dispatch goal`. An ordinary message brings no goal context.
+  Codex runs a hook of its start only when it trusts it. An architect on a Codex that cannot trust it does not start.
+time: 2027-01-02T14:37:24Z
+custom:
+  Issue: INFRA-8609

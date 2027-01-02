@@ -14,7 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/agentrun"
+	"github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -284,6 +287,56 @@ func TestAnAgentProgramOnTheModelKeyRouteSendsTheTagsOfItsIssue(t *testing.T) {
 	}
 }
 
+func TestTheProgramOfAnArchitectGetsTheGoalContextAfterACompaction(t *testing.T) {
+	t.Parallel()
+	const generation = 7
+	for program, given := range map[string]func(t *testing.T, a *agentLive, seen string, env []string) bool{
+		shimwire.AgentProgramClaudeCode: func(t *testing.T, _ *agentLive, seen string, _ []string) bool {
+			return strings.Contains(string(metaOfTheConversation(t, seen).Claude.Options.Settings), "dispatch goal")
+		},
+		shimwire.AgentProgramCodex: func(_ *testing.T, _ *agentLive, _ string, env []string) bool {
+			return strings.Contains(shimwire.EnvValue(env, "CODEX_CONFIG"), "dispatch goal")
+		},
+		shimwire.AgentProgramOhMyPi: func(t *testing.T, a *agentLive, _ string, env []string) bool {
+			extension, err := os.ReadFile(filepath.Join(generationDir(a.private, generation), ompExtensionFile))
+			if err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+			return string(extension) == ohmypi.Extension && shimwire.EnvValue(env, "LEGION_AFTER_COMPACTION") == agentrun.GoalCommand
+		},
+	} {
+		for role, want := range map[string]bool{"architect": true, "tester": false} {
+			t.Run(program+" "+role, func(t *testing.T) {
+				t.Parallel()
+				a := newAgentLive(t)
+				var store []string
+				if program == shimwire.AgentProgramOhMyPi {
+					store = []string{ompsessions.StorageVariable + "=" + ompsessions.SQLStorage, ompsessions.DSNFileVariable + "=/nowhere"}
+				}
+				order, seen := a.routeOrder(t, generation, "", store...)
+				order.Agent.Program, order.Agent.Role = program, role
+				if result := a.conn.start(order); !result.OK {
+					t.Fatalf("the start: %s; the launcher's log:\n%s", result.Error, a.log.String())
+				}
+				var env []string
+				waitFor(t, "the program writes its environment", func() bool {
+					content, err := os.ReadFile(filepath.Join(seen, "messages"))
+					if err != nil || len(content) == 0 {
+						return false
+					}
+					content, err = os.ReadFile(filepath.Join(seen, "env"))
+					env = strings.Split(string(content), "\n")
+					return err == nil
+				})
+				if got := given(t, a, seen, env); got != want {
+					t.Errorf("the %s on %s gets the goal context after a compaction: %t, want %t", role, program, got, want)
+				}
+				a.conn.stop(generation)
+			})
+		}
+	}
+}
+
 func TestAModelKeyCommandThatGivesNoKeyRefusesTheStart(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
@@ -326,7 +379,7 @@ func TestAShellThatTracesItsCommandsDoesNotTellTheKey(t *testing.T) {
 		t.Fatalf("UNKNOWN: bash with %s does not trace its commands: %q (%v)", trace, said, err)
 	}
 	var said []byte
-	_, _, err := claudelaunch.PrepareModelRouteOfRole(t.Context(), []string{trace, "PATH=/usr/bin:/bin", runtime.ClaudeModelKeyCommandFileVariable + "=" + command}, t.TempDir(),
+	_, _, err := claudelaunch.PrepareModelRouteOfRole(t.Context(), []string{trace, "PATH=/usr/bin:/bin", runtime.ClaudeModelKeyCommandFileVariable + "=" + command}, t.TempDir(), nil,
 		func(ctx context.Context, argv, env []string) error {
 			cmd := exec.CommandContext(ctx, "bash", argv[1:]...)
 			cmd.Env = env

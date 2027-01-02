@@ -127,7 +127,7 @@ func TestAnActorsClaudeCodeStartReportsItsSpecsIssueOnTheModelKeyRoute(t *testin
 				prepare := claudelaunch.PrepareModelRoute
 				if program != "" {
 					prepare = func(ctx context.Context, env []string) (claudelaunch.ModelRouteSettings, []string, error) {
-						return claudelaunch.PrepareModelRouteOfRole(ctx, env, dir, func(ctx context.Context, argv, env []string) error {
+						return claudelaunch.PrepareModelRouteOfRole(ctx, env, dir, nil, func(ctx context.Context, argv, env []string) error {
 							cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 							cmd.Env = env
 							if said, err := cmd.CombinedOutput(); err != nil {

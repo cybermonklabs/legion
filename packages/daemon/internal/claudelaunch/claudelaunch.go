@@ -215,9 +215,10 @@ func PrepareModelRoute(ctx context.Context, env []string) (ModelRouteSettings, [
 
 // PrepareModelRouteOfRole is PrepareModelRoute for a launcher, which is outside the role. The settings file goes
 // into dir, and no symlink is followed on the way there. The command that prints the credential runs through run, as
-// a command of the role, and its output stays there: the launcher never holds the credential.
+// a command of the role, and its output stays there: the launcher never holds the credential. The settings hold
+// hooks, and they are the only settings where the role has a route of its own.
 func PrepareModelRouteOfRole(
-	ctx context.Context, env []string, dir string, run func(ctx context.Context, argv, env []string) error,
+	ctx context.Context, env []string, dir string, hooks map[string]any, run func(ctx context.Context, argv, env []string) error,
 ) (ModelRouteSettings, []string, error) {
 	check := func(ctx context.Context, path string, env []string) error {
 		return CheckModelKeyCommandOfRole(ctx, path, env, run)
@@ -229,8 +230,25 @@ func PrepareModelRouteOfRole(
 		},
 		remove: rolefile.Remove,
 		quiet:  true,
+		hooks:  hooks,
 	}
-	return prepareModelRoute(ctx, env, file, check, systemCAFiles, systemCADirectories)
+	route, env, err := prepareModelRoute(ctx, env, file, check, systemCAFiles, systemCADirectories)
+	if err == nil && route.File == "" && hooks != nil {
+		route.Inline, err = withHooks(route.Inline, hooks)
+	}
+	return route, env, err
+}
+
+func withHooks(settings string, hooks map[string]any) (string, error) {
+	all := map[string]any{}
+	if settings != "" {
+		if err := json.Unmarshal([]byte(settings), &all); err != nil {
+			return "", fmt.Errorf("read the settings of the model route: %w", err)
+		}
+	}
+	all["hooks"] = hooks
+	written, err := json.Marshal(all)
+	return string(written), err
 }
 
 const settingsFilePrefix, settingsFileSuffix = ".legion-model-route-", ".json"
@@ -241,6 +259,7 @@ type settingsFile struct {
 	create func() (*os.File, error)
 	remove func(path string) error
 	quiet  bool
+	hooks  map[string]any
 }
 
 func (made settingsFile) write(settings map[string]any) (string, error) {
@@ -333,6 +352,9 @@ func prepareModelRoute(
 		command = "unset " + strings.Join(unsetEnv, " ") + "; " + command
 	}
 	settings := map[string]any{"apiKeyHelper": command, "env": routeEnv, "model": ""}
+	if made.hooks != nil {
+		settings["hooks"] = made.hooks
+	}
 	file, err := made.write(settings)
 	if err != nil {
 		return ModelRouteSettings{}, nil, err

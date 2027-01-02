@@ -328,7 +328,7 @@ func (h *agentHost) runIn(directory string) func(ctx context.Context, argv, env 
 // its settings lie in dir, the private directory of the generation, which the next start clears.
 func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, dir string) (claudelaunch.ModelRouteSettings, []string, error) {
 	route, env, err := claudelaunch.PrepareModelRouteOfRole(
-		ctx, settings.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), h.runIn(settings.Directory))
+		ctx, settings.Environment, onRealRoot(cmp.Or(h.m.cfg.RolesDir, h.m.private), dir), goalHooks(settings), h.runIn(settings.Directory))
 	for _, file := range []*string{&route.File, &route.QuietFile} {
 		if *file != "" {
 			*file = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(*file))
@@ -690,6 +690,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 		Environment:    env,
 		SkillInstaller: order.SkillInstaller,
 		RoleType:       order.RoleType,
+		Goal:           order.Role == string(claim.RoleArchitect),
 		NewTries:       order.NewTries,
 		CutTurn:        order.CutTurn,
 		Limits: agentrun.CallLimits{
@@ -755,11 +756,19 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			Effort:      order.Effort,
 			Gateway:     gateway,
 			ToolServers: servers,
+			Hooks:       goalHooks(settings),
 		})
 	case shimwire.AgentProgramOhMyPi:
 		var roleFiles string
 		if m.inPane() && order.SkillInstaller != "" {
 			roleFiles = filepath.Join(state, paneRoleFilesDir)
+		}
+		var afterCompaction string
+		if settings.Goal {
+			afterCompaction = agentrun.GoalCommand
+			if err := writeNew(onRealRoot(root, filepath.Join(dir, ompExtensionFile)), ohmypi.Extension); err != nil {
+				return agentrun.Settings{}, nil, fmt.Errorf("write the extension of Oh My Pi: %w", err)
+			}
 		}
 		program, err = ohmypi.Prepare(ohmypi.Settings{
 			Program:     command.Argv,
@@ -772,11 +781,32 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 			ToolServers: servers,
 			Sessions:    sessions,
 			SeesFiles:   m.inPane(),
+
+			AfterCompaction: afterCompaction,
+			ExtensionFile:   filepath.Join(roleDir, ompExtensionFile),
 		})
 	default:
 		err = fmt.Errorf("this launcher runs no agent program %q; it runs %q", order.Program, agentPrograms)
 	}
 	return settings, program, err
+}
+
+const ompExtensionFile = "after-compaction.ts"
+
+func goalHooks(settings agentrun.Settings) map[string]any {
+	if !settings.Goal {
+		return nil
+	}
+	return agentrun.GoalHooks()
+}
+
+func writeNew(path, text string) error {
+	file, err := rolefile.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = file.WriteString(text)
+	return errors.Join(err, file.Close())
 }
 
 // agentConfig is where the agent program keeps its conversations.
