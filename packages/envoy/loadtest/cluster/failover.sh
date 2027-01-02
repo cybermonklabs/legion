@@ -5,7 +5,7 @@ FAILOVER_LEAD_DEFAULT=3m FAILOVER_TAIL_DEFAULT=2m FAILOVER_WAIT_DEFAULT=15m
 FAILOVER_REGIONAL_SECONDS=3600
 FAILOVER_MATCH_SECONDS=7200
 FAILOVER_EXIT_FAILED=3 FAILOVER_EXIT_NOT_JUDGED=4
-FAILOVER_WEBS=3 FAILOVER_WORKERS=2
+FAILOVER_WORKERS=2
 FAILOVER_FILES=(failover.json failover.md failover.log operation.txt acknowledged.jsonl.gz unacknowledged.jsonl.gz people.jsonl.gz failover-run.log.gz)
 
 cmd_failover() {
@@ -57,8 +57,8 @@ cmd_failover() {
     die "failover: --intake-merge '${OPT[intake-merge]:-}' is neither none nor a full 40-hex commit sha: the merge that gives the servers the requirement of --intake-requirement, or none where they do not hold it"
   [ -n "${OPT[intake-requirement]:-}" ] ||
     die "failover: --intake-requirement TEXT is required: the requirement that no GitHub event of the delivery intake is lost in a failover, in the words that the result names it with"
-  [ "${OPT[layout]:-} ${OPT[api-replicas]:-} ${OPT[worker-replicas]:-}" = "split $FAILOVER_WEBS $FAILOVER_WORKERS" ] ||
-    die "failover: --layout split --api-replicas $FAILOVER_WEBS --worker-replicas $FAILOVER_WORKERS is required: the run measures the return of each of $FAILOVER_WEBS web servers, beside $FAILOVER_WORKERS workers"
+  [[ "${OPT[layout]:-} ${OPT[api-replicas]:-} ${OPT[worker-replicas]:-}" =~ ^split\ [34]\ $FAILOVER_WORKERS$ ]] ||
+    die "failover: --layout split --api-replicas 3 or 4 --worker-replicas $FAILOVER_WORKERS is required: the run measures the return of each of its web servers, beside $FAILOVER_WORKERS workers"
   replay_mix_check_opts failover
   for f in kill-at rollout-at drain-at fleet rollback-after-ddl; do
     [ -z "${OPT[$f]:-}" ] || die "failover: takes no --$f: the failover is the run's one disturbance"
@@ -193,7 +193,7 @@ failover_loadgen() {
     [ -z "$ip" ] || webs+=(-web "$pod=http://$ip:$REPLAY_METRICS_PORT")
   done < <(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch,$API_LABEL=true" -o json |
     jq -r '.items[] | select(.metadata.deletionTimestamp == null) | "\(.metadata.name) \(.status.podIP // "")"')
-  ((${#webs[@]} == 2 * FAILOVER_WEBS)) || die "failover: $((${#webs[@]} / 2)) web server pods have an address, and the run needs $FAILOVER_WEBS: each one's return is measured"
+  ((${#webs[@]} == 2 * ${OPT[api-replicas]})) || die "failover: $((${#webs[@]} / 2)) web server pods have an address, and --api-replicas asks for ${OPT[api-replicas]}: each one's return is measured"
   workers=$(kube get pods -l "$RUN_LABEL=$RUN,$ROLE_LABEL=dispatch,$API_LABEL=false" -o json |
     jq '[.items[] | select(.metadata.deletionTimestamp == null and .status.phase == "Running")] | length') || die "failover: reading the run's workers failed"
   [ "$workers" = "$FAILOVER_WORKERS" ] || die "failover: ${workers:-0} worker pods run, and the run needs $FAILOVER_WORKERS"

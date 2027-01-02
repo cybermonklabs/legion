@@ -1876,7 +1876,7 @@
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP --reuse-copy copy.json --private-projects none --public-projects FILE
 #                  --harness-commit SHA --intake-merge SHA|none --intake-requirement TEXT
-#                  --layout split --api-replicas 3 --worker-replicas 2
+#                  --layout split --api-replicas 3|4 --worker-replicas 2
 #                  --sql-proxy-image REF:<version>@sha256:DIGEST --sql-proxy-service-account SA --sql-proxy-admin-address IP
 #                  [--make-regional] [--drop-neighbours] [--keep-earlier]
 #                  [--failover-lead 3m] [--failover-wait 15m] [--failover-tail 2m]
@@ -1897,7 +1897,7 @@
 #       the failover that sent under 95% of its offer, makes the run not judged. The
 #       servers and the replay connect through the Cloud SQL Auth Proxy, as in shape. NAME must hold
 #       the database dispatch and the system's alone; --drop-neighbours drops the neighbour databases of a
-#       shape first. The layout is --layout split --api-replicas 3 --worker-replicas 2. Given
+#       shape first. The layout is --layout split --worker-replicas 2 with --api-replicas 3 or 4. Given
 #       --production-flags, NAME is held to production's flags before the load, as prepare's instance
 #       is, and the run's output names each admitted difference. --flag sets a database flag on NAME before
 #       the clone and the servers, which restarts NAME where the flag needs it; the run reads each flag back
