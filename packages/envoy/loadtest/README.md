@@ -958,6 +958,7 @@ It works on one or two copies whose servers it starts itself, writes to them, an
 Its output holds names of tables, indexes and routes, ids, counts and times, and no text of a row, no login and no title.
 With `-cluster-file` the servers and the load are those of a run of `cluster.sh`: `cluster.sh one-source-lists` starts it, the copies come from Secrets and the result of each half goes into a ConfigMap of its own, and into more of them where one cannot hold it.
 `onesource/stored.sh` runs it on two copies of a stored dump of made-up rows.
+`NO_MEANINGS=1` empties `meaning_vectors` there first, for a run whose older build serves while `20270101053000_meaning_vectors_item_vector` runs: that migration rewrites the table, and Dispatch ends a migration that holds a read or a save up for over three seconds.
 It is started by the runner of tests outside the pod: `FROM` names the stored dump, and `BUILDS` each build as `<build>=<commit>`, in the order in which the copy meets them.
 `MIX` names a file of *testdata/mix* with the mix of a day: then the program measures beside the load of that mix, at `RATE` and `SESSIONS` times the day, and each hour is judged.
 Without a load nothing measures the times of the routes, so part 2 does not pass.

@@ -899,7 +899,7 @@ func (t *There) Anew(ctx context.Context) error {
 		if time.Now().After(end) {
 			return Fail("the database does not come back", cmp.Or(err, error(Refuse("its server is the old one"))))
 		}
-		if err := pause(ctx, t.lookEvery()); err != nil {
+		if err := pause(ctx, min(t.lookEvery(), troubleEvery)); err != nil {
 			return err
 		}
 	}

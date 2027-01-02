@@ -71,6 +71,10 @@ PGSERVICEFILE="$W/services.conf" pg_restore -j "$JOBS" --exit-on-error --no-owne
 rm -rf "$W/dump"
 sql first -f "$W/after-restore.sql"
 sql first -c "delete from going_requests" -c "create extension if not exists pg_stat_statements"
+if [ -n "${NO_MEANINGS:-}" ]; then
+  echo "stored.sh: the copies of the vectors of the meanings are emptied, and their fill waits at its start"
+  sql first -c "truncate public.meaning_vectors" -c "update public.meaning_vectors_fill set done = false, paused = true, kind = '', id = ''"
+fi
 if [ -n "${OLDER_DAYS:-}" ]; then
   step "older"
   if [ "$OLDER_DAYS" = now ]; then
