@@ -1085,11 +1085,12 @@ type indexOwner struct {
 // constraint, and a RENAME CONSTRAINT renames it, but an index that a CREATE INDEX made and a sequence
 // stay, since a foreign key or CHECK constraint on the table can have the same name; the new name of a
 // RENAME CONSTRAINT of a constraint with no index here counts too, since a constraint that a statement
-// made elsewhere can have an index. An index or a sequence of a name that its schema has already fails,
-// or with IF NOT EXISTS does nothing, so it changes nothing here; names does not tell a type from a
-// relation, so a type's name in public counts too, although an index can take it. A DROP ... CASCADE
-// removes nothing else that depends on what it drops, such as a view, and an ALTER TABLE that drops a
-// column or an identity keeps the index or the sequence of the column.
+// made elsewhere can have an index, but not on a temporary table, where a name in temporary would hide
+// a table of public from a later statement. An index or a sequence of a name that its schema has
+// already fails, or with IF NOT EXISTS does nothing, so it changes nothing here; names does not tell a
+// type from a relation, so a type's name in public counts too, although an index can take it. A
+// DROP ... CASCADE removes nothing else that depends on what it drops, such as a view, and an ALTER
+// TABLE that drops a column or an identity keeps the index or the sequence of the column.
 func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]string]indexOwner, temporary map[string]bool) {
 	// made is the schema where the statement creates what it names in schema: public where it names
 	// none, and pg_temp for a temporary relation or in a temporary schema.
@@ -1244,7 +1245,7 @@ func publicNames(stmt *pgquery.Node, names map[string]bool, indexes map[[2]strin
 			schema := found(table.GetSchemaname(), table.GetRelname())
 			if indexes[[2]string{schema, rename.GetSubname()}] == (indexOwner{table.GetRelname(), true}) {
 				relocate(schema, rename.GetSubname(), schema, rename.GetNewname())
-			} else {
+			} else if schema != "pg_temp" {
 				add(schema, rename.GetNewname())
 			}
 		case types[rename.GetRenameType()]:
