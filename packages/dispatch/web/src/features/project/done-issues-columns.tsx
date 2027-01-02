@@ -1,7 +1,6 @@
 import type { PlanFacts, PlanRecord } from "@legion/contracts/dispatch-api-v2";
 import { durationText } from "@legion/contracts/elapsed-text";
 import { LEGION_PLAN_RATING_MOST } from "@legion/contracts/legion-roles";
-import { Count } from "@legion/design/ui";
 import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, type ReactNode, useContext, useState } from "react";
 import { Link } from "react-router-dom";
@@ -193,10 +192,7 @@ export type FactColumnId = (typeof FACT_COLUMNS)[number]["id"];
 
 export function TwoLineTitle({ issue }: { issue: Item["issue"] }): ReactNode {
   const more =
-    issue.open_asks > 0 ||
-    issue.parent !== null ||
-    issue.progress.children !== null ||
-    issue.progress.tasks !== null;
+    issue.parent !== null || issue.progress.children !== null || issue.progress.tasks !== null;
   return (
     <div className="line-clamp-2 max-h-10 min-w-0 break-words" title={issue.title}>
       {more ? (
@@ -204,7 +200,6 @@ export function TwoLineTitle({ issue }: { issue: Item["issue"] }): ReactNode {
           <span aria-hidden className="float-right h-5 w-0" />
           <span className="clear-both float-right flex h-5 max-w-full items-center justify-end gap-1 pl-2">
             <span className="flex h-5 min-w-0 flex-wrap items-center gap-x-1 overflow-hidden before:h-5 before:content-[''] *:h-5 *:py-0 empty:hidden">
-              {issue.open_asks > 0 ? <Count attention value={issue.open_asks} /> : null}
               <ProgressChips progress={issue.progress} />
             </span>
             {issue.parent === null ? null : (

@@ -2,7 +2,6 @@ import type { PlanFacts } from "@legion/contracts/dispatch-api-v2";
 import { http } from "msw";
 
 import type { IssueSummary } from "../api/types";
-import { issueStatuses } from "../features/project/board-model";
 import { issueSummary } from "./issue-picks";
 import { answerRequests } from "./network";
 
@@ -83,10 +82,6 @@ const inWindow = (at: string | null, from: string | null, to: string | null) =>
   (from === null || (at !== null && Date.parse(at) >= Date.parse(from))) &&
   (to === null || (at !== null && Date.parse(at) < Date.parse(to)));
 
-const statusOrder: readonly string[] = issueStatuses;
-const statusThenRank = (left: IssueSummary, right: IssueSummary) =>
-  statusOrder.indexOf(left.status) - statusOrder.indexOf(right.status) ||
-  left.rank.localeCompare(right.rank);
 const newestCloseFirst = (left: IssueSummary, right: IssueSummary) =>
   Date.parse(right.closed_at ?? "") - Date.parse(left.closed_at ?? "");
 
@@ -147,11 +142,9 @@ export function answerDoneReads(
       return (
         refusal(params) ??
         Response.json(
-          readable(params)
-            .filter(({ closed_at: at }) =>
-              inWindow(at, params.get("closed_since"), params.get("closed_before"))
-            )
-            .sort(statusThenRank)
+          readable(params).filter(({ closed_at: at }) =>
+            inWindow(at, params.get("closed_since"), params.get("closed_before"))
+          )
         )
       );
     }),
@@ -164,7 +157,7 @@ export function answerDoneReads(
         .filter(({ closed_at: at }) =>
           inWindow(at, params.get("closed_from"), params.get("closed_to"))
         )
-        .sort(params.get("sort") === "-closed_at" ? newestCloseFirst : statusThenRank);
+        .sort(newestCloseFirst);
       const limit = Number(params.get("limit") ?? 50);
       const offset = Number(params.get("offset") ?? 0);
       return (

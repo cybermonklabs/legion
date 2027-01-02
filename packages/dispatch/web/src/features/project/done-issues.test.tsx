@@ -272,11 +272,10 @@ test.each([
       overrides: (number) => ({
         claim: { actor: agentOf(number), at: "2026-12-01T10:00:00Z" },
         closed_at: null,
-        rank: String(121 - number).padStart(3, "0"),
         status: "in_progress",
       }),
     });
-    answerDoneReads({ issues });
+    answerDoneReads({ issues: issues.toReversed() });
     openProject("/projects/CORE/issues?view=list");
     await waitFor(() => expect(keysShown()).toContain("CORE-120"));
     expect(keysShown()).not.toContain("CORE-3");

@@ -80,7 +80,6 @@ const rows = [
   done("WAREHOUSES-10498", {
     created_by: { id: AUTHOR, kind: "session" },
     labels: [...LONG_LABELS, "type:proof", "legion"],
-    open_asks: 2,
     parent: "WAREHOUSES-10508",
     priority_from: "WAREHOUSES-10508",
     progress: { children: { done: 4, total: 12 }, tasks: { done: 3, total: 14 } },
