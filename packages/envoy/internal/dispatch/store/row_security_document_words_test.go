@@ -136,6 +136,8 @@ func TestTheWordsOfADocumentComeFromItsRowsWhileTheyAreCurrent(t *testing.T) {
 		}
 	}
 	insertDocumentVersion(t, database, behind, 2, "Forward lies the marlinspike.")
+	makeVersionWords(t, database)
+	names[seed("DEM-8", "The marlinspike waits for its words.")] = "unmade"
 	asReplica(t, database, `update document_words set places = '77' where word = 'marlinspik'`)
 	asReplica(t, database, `update document_search set project_key = 'OTHER' where artifact_id = $1::uuid`, elsewhere)
 	asReplica(t, database, `update document_search set project_key = null, owner = null, parties = null where artifact_id = $1::uuid`, keyless)

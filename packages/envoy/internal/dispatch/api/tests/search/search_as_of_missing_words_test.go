@@ -28,19 +28,21 @@ func takeEveryVersionsWordsOut(t *testing.T, database *store.Store) {
 
 func storeTheRowsOfEachDocument(t *testing.T, database *store.Store, stored func(document string)) {
 	t.Helper()
-	for {
-		documents, err := database.DocumentsWithoutWordRows(t.Context(), true)
-		if err != nil {
-			t.Fatalf("DocumentsWithoutWordRows: %v", err)
-		}
-		if len(documents) == 0 {
-			return
-		}
-		for _, document := range documents {
-			if done, err := database.StoreDocumentWords(t.Context(), document); err != nil || !done {
-				t.Fatalf("store the words of document %s in rows: %t, %v", document.ArtifactID, done, err)
+	for _, first := range []bool{false, true} {
+		for {
+			documents, err := database.DocumentsWithoutWordRows(t.Context(), first)
+			if err != nil {
+				t.Fatalf("DocumentsWithoutWordRows: %v", err)
 			}
-			stored(document.ArtifactID)
+			if len(documents) == 0 {
+				break
+			}
+			for _, document := range documents {
+				if done, err := database.StoreDocumentWords(t.Context(), document); err != nil || !done {
+					t.Fatalf("store the words of document %s in rows: %t, %v", document.ArtifactID, done, err)
+				}
+				stored(document.ArtifactID)
+			}
 		}
 	}
 }
@@ -67,6 +69,7 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 	upload("kept.md", keptNow)
 	later := upload("later.md", "# Later\n\nThe marlinspike came later.\n")
 	w.Fill(t, cut)
+	storetest.MakeVersionWords(t, w.database)
 
 	var keptVersion string
 	if err := w.database.Pool.QueryRow(t.Context(), `select id::text from artifact_versions where artifact_id = $1 and number = 2`, kept).Scan(&keptVersion); err != nil {
@@ -193,6 +196,37 @@ func TestASearchAtACutAnswersTheSameWhereVersionsStandWithoutTheirWords(t *testi
 	if found := documents("without words"); len(found) != 0 {
 		t.Errorf("where no words can be made, the search at the cut still finds the documents %v, so it does not rest on them", found)
 	}
+}
+
+func TestASearchAtACutReadsTheNewTextOfADocumentWhoseWordsAreNotMadeYet(t *testing.T) {
+	t.Parallel()
+	w := newSearchAtCutWorld(t, "ASNW", "Stow the marlinspike", "The stowage notes.")
+	upload := func(text string) string {
+		t.Helper()
+		return apitest.AsOfUpload(t, w.handler, "/api/v1/issues/"+w.issue, "locker.md", text).ID
+	}
+	document := upload("# Locker\n\nThe marlinspike lies aft.\n")
+	storetest.MakeVersionWords(t, w.database)
+	storeTheRowsOfEachDocument(t, w.database, func(string) {})
+	upload("# Locker\n\nThe sextant lies forward.\n")
+	cut := w.Cut(t)
+	w.Fill(t, cut)
+	if without := apitest.CountRows(t, w.database, versionsWithoutWords); without != 1 {
+		t.Fatalf("after the save, %d versions stand without their words, want the saved one", without)
+	}
+	requireNewText := func(when string) {
+		t.Helper()
+		for word, want := range map[string]bool{"sextant": true, "marlinspike": false} {
+			if found := w.searchAt(t, apitest.Keywords(word), cut).hit("document", document) != nil; found != want {
+				t.Errorf("%s, a search for %s finds the document: %t, want %t", when, word, found, want)
+			}
+		}
+	}
+	requireNewText("between the save and the builder")
+	storetest.MakeVersionWords(t, w.database)
+	requireNewText("with the new words and the rows of the version before")
+	storeTheRowsOfEachDocument(t, w.database, func(string) {})
+	requireNewText("with the rows of the new version")
 }
 
 func TestASearchAtACutMakesNoWordsOfATextItsReaderMayNotSee(t *testing.T) {
