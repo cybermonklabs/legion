@@ -117,7 +117,7 @@ export function useBulletDrag({
       };
       held.current = hold;
       const moved = (next: globalThis.PointerEvent) => {
-        if (next.pointerType !== "mouse") return;
+        if (next.pointerId !== event.pointerId) return;
         if (!hold.started) {
           if (Math.hypot(next.clientX - hold.x, next.clientY - hold.y) < START_PX) return;
           hold.started = true;
@@ -125,8 +125,12 @@ export function useBulletDrag({
         next.preventDefault();
         aim(hold, next.clientX, next.clientY);
       };
-      const up = () => end(true);
-      const cancel = () => end(false);
+      const up = (next: globalThis.PointerEvent) => {
+        if (next.pointerId === event.pointerId) end(true);
+      };
+      const cancel = (next: globalThis.PointerEvent) => {
+        if (next.pointerId === event.pointerId) end(false);
+      };
       const key = (next: KeyboardEvent) => {
         if (next.key !== "Escape" || !hold.started) return;
         next.preventDefault();

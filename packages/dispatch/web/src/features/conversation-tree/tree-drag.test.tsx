@@ -1,5 +1,5 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
-import { screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor } from "@testing-library/react";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import "../writes/kinds";
 import { KEY, READER } from "./tree-fixtures";
@@ -176,6 +176,51 @@ test("a touch drag on a bullet moves nothing", () =>
     await Bun.sleep(50);
     expect(ids(tree)).toEqual([ONE, TWO, THREE]);
     expect(movesOf(server)).toEqual([]);
+  }));
+
+test("in a zoomed row a drag left of its branch shows no line and moves nothing, as Shift+Tab does there", () =>
+  withServer(async (server) => {
+    server.nodes = threeRows();
+    server.reply = moving();
+    const tree = await openTree(READER.id, undefined, ONE);
+    laidOut(tree);
+    await dragTo(tree, TWO, BULLET_X + 14, ROW_PX - 4);
+    await waitFor(() => expect(movesOf(server)).toHaveLength(1));
+    await waitFor(() => expect(tree.row(TWO).getAttribute("aria-level")).toBe("2"));
+    act(() => tree.row(ONE).focus());
+    await tree.user.keyboard(".");
+    await waitFor(() => expect(ids(tree)).toEqual([ONE, TWO]));
+    await press(tree, TWO);
+    await moveTo(tree, BULLET_X, middleOf(tree, TWO) + 2);
+    await moveTo(tree, BULLET_X - 14, 2 * ROW_PX - 2);
+    expect(dropLine(tree), "a line outside the zoomed row").toBeNull();
+    await tree.user.pointer({ keys: "[/MouseLeft]" });
+    await Bun.sleep(50);
+    expect(ids(tree), "the row left the zoomed row").toEqual([ONE, TWO]);
+    expect(movesOf(server)).toHaveLength(1);
+  }));
+
+test("a finger lifted while the mouse drags a row ends nothing: the row moves when the mouse button is released", () =>
+  withServer(async (server) => {
+    server.nodes = threeRows();
+    server.reply = moving();
+    const tree = await openTree(READER.id, undefined, ONE);
+    laidOut(tree);
+    await press(tree, ONE);
+    await moveTo(tree, BULLET_X, middleOf(tree, ONE) + 2);
+    await moveTo(tree, BULLET_X, 3 * ROW_PX - 2);
+    for (const type of ["pointermove", "pointerup", "pointercancel"]) {
+      act(() => {
+        window.dispatchEvent(
+          new PointerEvent(type, { clientX: 0, clientY: 0, pointerId: 22, pointerType: "touch" })
+        );
+      });
+    }
+    expect(dropLine(tree), "the finger ended the drag").not.toBeNull();
+    expect(ids(tree)).toEqual([ONE, TWO, THREE]);
+    await tree.user.pointer({ keys: "[/MouseLeft]" });
+    await waitFor(() => expect(serverOrder(server)).toEqual([TWO, THREE, ONE]));
+    expect(movesOf(server)).toHaveLength(1);
   }));
 
 test("one Undo takes a drop back: the row goes back to its place on the server and in the tree", () =>

@@ -129,16 +129,26 @@ function checksFirst(
   return above === null ? checks.length === 0 : !isCheck(above) || above === checks.at(-1);
 }
 
+function isInZoom(tree: AssembledTree, zoom: string | null, under: string | null): boolean {
+  const top = nodeAbove(tree, zoom);
+  if (top === null) return true;
+  for (let up = under; up !== null; up = tree.rows.get(up)?.parent ?? null) {
+    if (up === top) return true;
+  }
+  return false;
+}
+
 export function dropPlaces(
   ground: MoveGround,
   row: TreeRow,
   parent: string | null,
   above: string | null
 ): MovePlaces | undefined {
-  const { issueKey, tree } = ground;
+  const { issueKey, tree, zoom } = ground;
   const mover = moverOf(ground, row);
   if (typeof mover === "string") return undefined;
   const under = nodeAbove(tree, parent);
+  if (!isInZoom(tree, zoom, under)) return undefined;
   const holder = under === null ? undefined : tree.rows.get(under);
   if ((under !== null && holder === undefined) || !mover.takes(holder)) return undefined;
   if (above !== null && tree.rows.get(above)?.kind === "answer") return undefined;
