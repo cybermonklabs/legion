@@ -30,7 +30,7 @@ import { inputMethodKey } from "../hooks/inputMethodKey";
 import { appKeymap } from "../hooks/keymap";
 import { pageHairBorder } from "../theme/classes";
 import type { ControlName, ControlSize } from "./control-names";
-import { ChoiceRows, FieldChoice, FieldClear, useKeptFoot } from "./field-list";
+import { ChoiceRows, FieldClear, useKeptFoot } from "./field-list";
 import { armHeldControl, armPickFrom, focusLost, keepRepeatsAway } from "./focus-place";
 import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
@@ -646,14 +646,23 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
           </ListboxHead>
           <ChoiceRows
             active={activeRow}
-            created={createValue !== undefined}
+            created={
+              createValue === undefined
+                ? undefined
+                : {
+                    onPress: () => create(createValue),
+                    onPressCapture: focusSearchFirst,
+                    value: createValue,
+                    words: createLabel(createValue),
+                  }
+            }
             detailOf={optionDetail}
             disabled={disabled}
             held={
               visibleDisabledOption === undefined
                 ? undefined
                 : {
-                    selected: isPicked(visibleDisabledOption.value),
+                    value: visibleDisabledOption.value,
                     words: visibleDisabledOption.label,
                   }
             }
@@ -671,26 +680,10 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             optionId={optionId}
             picked={isPicked}
             shortcutOf={optionShortcut}
-            show={showOption}
             spokenDetailOf={optionDetailLabel}
             values={visibleOptions}
             whole={wholeWords}
-          >
-            {createValue === undefined ? null : (
-              <FieldChoice
-                active={activeRow === createValue}
-                disabled={disabled}
-                id={optionId(createValue)}
-                mark="plus"
-                onClick={() => create(createValue)}
-                onClickCapture={focusSearchFirst}
-                onMouseDown={(event) => event.preventDefault()}
-                selected={false}
-                whole={wholeWords}
-                words={createLabel(createValue)}
-              />
-            )}
-          </ChoiceRows>
+          />
           {props.afterOptions}
           {error === null ? null : (
             <ListboxNote failed id={errorId}>

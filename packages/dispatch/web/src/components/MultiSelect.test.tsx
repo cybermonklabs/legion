@@ -2,13 +2,14 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: the turn of a wheel and the press that moves no focus below are events user-event has no form for.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
 import { panelOf, pickNamed } from "../__tests__/list-picks";
 import { installResizeObserver } from "../__tests__/scroll-box";
 import { NoTooltips } from "../features/issue-page/NoTooltips";
 import { useKeymap } from "../hooks/keymap";
+import { ChoiceRows } from "./field-list";
 import { causedByReader } from "./focus-place";
 import { KeymapProvider } from "./KeymapProvider";
 import { type ListMarks, MultiSelect } from "./MultiSelect";
@@ -836,6 +837,71 @@ test("a list of 101 options draws fewer, says the place of each, and Up from the
   const last = screen.getByRole("option", { name: "label-100" });
   expect(last.getAttribute("aria-posinset")).toBe("101");
   expect(screen.getByRole("combobox").getAttribute("aria-activedescendant")).toBe(last.id);
+});
+
+test("in a list of 101 options the row no one can pick is the first and the Create row the last of 103", async () => {
+  const user = userEvent.setup();
+  render(
+    <SingleHost
+      disabledOption={{ label: "No label", value: "" }}
+      onCreate={() => true}
+      options={numbered(101)}
+    />
+  );
+  await user.click(screen.getByRole("button", { name: "Epic" }));
+  await user.keyboard("label");
+  const placeOf = (name: string) => {
+    const row = screen.getByRole("option", { name });
+    return [row.getAttribute("aria-posinset"), row.getAttribute("aria-setsize")];
+  };
+  expect(placeOf("No label")).toEqual(["1", "103"]);
+  expect(placeOf("label-000")).toEqual(["2", "103"]);
+  await user.keyboard("{ArrowUp}");
+  expect(placeOf('Use "label"')).toEqual(["103", "103"]);
+});
+
+function ScrolledChoices({ values }: { values: readonly string[] | undefined }) {
+  const list = useRef<HTMLDivElement>(null);
+  return (
+    <div data-testid="box" style={{ overflowY: "auto" }}>
+      {values === undefined ? null : (
+        <ChoiceRows
+          active={values[0]}
+          labelOf={(value) => value}
+          list={{ "aria-label": "Versions", ref: list }}
+          mark="check"
+          note={undefined}
+          onChoose={() => {}}
+          optionId={(value) => value}
+          picked={() => false}
+          values={values}
+        />
+      )}
+    </div>
+  );
+}
+
+test.each([
+  ["grows from 51 options", numbered(51)],
+  ["opens in a box that is scrolled", undefined],
+])("a list of 101 options that %s leaves the reader where they are", (_, before) => {
+  const view = render(<ScrolledChoices values={before} />);
+  const box = screen.getByTestId("box");
+  Object.defineProperty(box, "offsetHeight", { value: 288 });
+  const rect = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
+    this: Element
+  ) {
+    return new DOMRect(0, this.getAttribute("role") === "listbox" ? -box.scrollTop : 0, 294, 0);
+  });
+  try {
+    box.scrollTop = 1_200;
+    view.rerender(<ScrolledChoices values={numbered(101)} />);
+    expect(box.scrollTop).toBe(1_200);
+    expect(screen.getByRole("option", { name: "label-045" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "label-100" })).toBeNull();
+  } finally {
+    rect.mockRestore();
+  }
 });
 
 test("an outside pointer press closes the popover", async () => {

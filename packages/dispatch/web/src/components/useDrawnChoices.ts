@@ -1,26 +1,19 @@
 import { nearestClip } from "@legion/design/ui";
 import {
-  defaultRangeExtractor,
-  measureElement,
-  useVirtualizer,
-  type VirtualItem,
-} from "@tanstack/react-virtual";
-import {
   type CSSProperties,
   type FocusEvent,
   type RefObject,
-  useCallback,
   useLayoutEffect,
-  useRef,
   useState,
 } from "react";
 
 import { WINDOW_OVERSCAN } from "./list/overscan";
+import { useWindowedRows } from "./windowed-rows";
 
 export const MOST_CHOICES_DRAWN_WHOLE = 100;
 
 const FIRST_LOOK = { height: 288, width: 294 };
-const MOUSE_ROW = { gap: 0, height: 28, start: 0 };
+const MOUSE_ROWS = { gap: 0, height: 28, inset: 0 };
 
 export interface DrawnChoice {
   readonly place?: {
@@ -35,104 +28,66 @@ export interface DrawnChoice {
 
 export function useDrawnChoices({
   active,
-  after,
-  before,
+  choices,
   list,
-  show,
-  values,
 }: {
   readonly active: string | undefined;
-  readonly after: number;
-  readonly before: number;
+  readonly choices: readonly string[];
   readonly list: RefObject<HTMLElement | null>;
-  readonly show: (value: string) => void;
-  readonly values: readonly string[];
 }): {
-  readonly choices: readonly DrawnChoice[];
+  readonly drawn: readonly DrawnChoice[];
   readonly onBlur: () => void;
   readonly onFocus: (event: FocusEvent<HTMLElement>) => void;
 } {
-  const long = values.length > MOST_CHOICES_DRAWN_WHOLE;
-  const [row, setRow] = useState(MOUSE_ROW);
+  const long = choices.length > MOST_CHOICES_DRAWN_WHOLE;
+  const [look, setLook] = useState(MOUSE_ROWS);
   const [focused, setFocused] = useState<string | undefined>(undefined);
-  const kept = [active, focused].flatMap((value) => {
-    const at = value === undefined ? -1 : values.indexOf(value);
-    return at === -1 ? [] : [at];
-  });
-  const getItemKey = useCallback((index: number) => values[index] ?? index, [values]);
-  const view = useVirtualizer<HTMLElement, HTMLElement>({
-    count: long ? values.length : 0,
+  const { mounted, virtualizer } = useWindowedRows({
     enabled: long,
-    estimateSize: () => row.height,
-    gap: row.gap,
-    getItemKey,
-    getScrollElement: () => (list.current === null ? null : nearestClip(list.current)),
-    initialRect: FIRST_LOOK,
-    measureElement: (element, entry, virtualizer) =>
-      measureElement(element, entry, virtualizer) || row.height,
+    estimate: () => look.height,
+    firstLook: FIRST_LOOK,
+    gap: look.gap,
+    inset: look.inset,
+    kept: [active, focused].filter((value) => value !== undefined),
+    keys: choices,
+    list,
     overscan: WINDOW_OVERSCAN,
-    rangeExtractor: (range) =>
-      [...new Set([...defaultRangeExtractor(range), ...kept])].sort((left, right) => left - right),
-    scrollMargin: row.start,
+    scroller: () => (list.current === null ? null : nearestClip(list.current)),
+    spaceInRows: true,
   });
-  const items = long ? view.getVirtualItems() : [];
-  const [first] = items;
-  const last = items.at(-1);
 
   useLayoutEffect(() => {
-    if (first === undefined || list.current === null) return;
-    const drawn = list.current.querySelector(`[data-index="${first.index}"]`);
-    const box = nearestClip(list.current);
-    if (drawn === null || box === null) return;
-    const { height, top } = drawn.getBoundingClientRect();
+    const row = long ? list.current?.querySelector("[data-index]") : null;
+    if (row == null || list.current === null) return;
+    const { height } = row.getBoundingClientRect();
     if (height === 0) return;
-    const boxTop = box.getBoundingClientRect().top + box.clientTop;
-    const next = {
-      gap: Number.parseFloat(getComputedStyle(list.current).rowGap) || 0,
-      height: row === MOUSE_ROW ? height : row.height,
-      start: top - boxTop + box.scrollTop - (first.start - row.start),
-    };
-    if (
-      row === MOUSE_ROW ||
-      Math.abs(next.start - row.start) >= 1 ||
-      Math.abs(next.gap - row.gap) >= 1
-    )
-      setRow(next);
+    const { paddingTop, rowGap } = getComputedStyle(list.current);
+    const gap = Number.parseFloat(rowGap) || 0;
+    const inset = Number.parseFloat(paddingTop) || 0;
+    if (look !== MOUSE_ROWS && look.gap === gap && look.inset === inset) return;
+    setLook({ gap, height: look === MOUSE_ROWS ? height : look.height, inset });
   });
 
-  const seen = useRef<{ active: string | undefined; drawn: ReadonlySet<string> } | null>(null);
-  useLayoutEffect(() => {
-    const was = seen.current;
-    seen.current = { active, drawn: new Set(items.map(({ index }) => values[index] ?? "")) };
-    if (!long || was === null || active === undefined || was.active === active) return;
-    if (!was.drawn.has(active)) show(active);
-  });
-
-  const spaceBefore = (item: VirtualItem, at: number) => {
-    const prior = items[at - 1];
-    return prior === undefined ? item.start - row.start : item.start - prior.end - row.gap;
-  };
   return {
-    choices: long
-      ? items.map((item, at) => ({
+    drawn: long
+      ? mounted.map(({ index, key, spaceAfter, spaceBefore }) => ({
           place: {
-            "aria-posinset": before + item.index + 1,
-            "aria-setsize": before + values.length + after,
-            "data-index": item.index,
-            ref: view.measureElement,
+            "aria-posinset": index + 1,
+            "aria-setsize": choices.length,
+            "data-index": index,
+            ref: virtualizer.measureElement,
             style: {
-              marginBottom:
-                item === last ? view.getTotalSize() - (item.end - row.start) : undefined,
-              marginTop: spaceBefore(item, at) || undefined,
+              marginBottom: spaceAfter || undefined,
+              marginTop: spaceBefore || undefined,
             },
           },
-          value: values[item.index] ?? "",
+          value: key,
         }))
-      : values.map((value) => ({ value })),
+      : choices.map((value) => ({ value })),
     onBlur: () => setFocused(undefined),
     onFocus: ({ target }) => {
       const at = target.closest("[data-index]")?.getAttribute("data-index");
-      setFocused(at == null ? undefined : values[Number(at)]);
+      setFocused(at == null ? undefined : choices[Number(at)]);
     },
   };
 }

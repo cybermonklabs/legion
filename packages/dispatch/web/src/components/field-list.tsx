@@ -11,7 +11,7 @@ import { type MouseEvent, type ReactNode, type RefObject, useState } from "react
 import { heldPress } from "./held-press";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
-import { useDrawnChoices } from "./useDrawnChoices";
+import { type DrawnChoice, useDrawnChoices } from "./useDrawnChoices";
 
 function breakingAfterAt(words: string): ReactNode {
   const at = words.indexOf("@") + 1;
@@ -57,13 +57,20 @@ export function useKeptFoot(allowed: boolean, picked: number): boolean {
   return draws;
 }
 
+interface ExtraChoice {
+  readonly value: string;
+  readonly words: string;
+}
+
 export interface ChoiceRowsProps {
   readonly active: string | undefined;
-  readonly children?: ReactNode;
-  readonly created?: boolean;
+  readonly created?: ExtraChoice & {
+    readonly onPress: () => void;
+    readonly onPressCapture: (event: MouseEvent<HTMLButtonElement>) => void;
+  };
   readonly detailOf?: (value: string) => string | undefined;
   readonly disabled?: boolean;
-  readonly held?: { readonly selected: boolean; readonly words: string };
+  readonly held?: ExtraChoice;
   readonly labelOf: (value: string) => string;
   readonly list: ListboxProps & { readonly ref: RefObject<HTMLDivElement | null> };
   readonly mark: "box" | "check";
@@ -73,17 +80,17 @@ export interface ChoiceRowsProps {
   readonly optionId: (value: string) => string;
   readonly optionTabIndex?: number;
   readonly picked: (value: string) => boolean;
-  readonly show: (value: string) => void;
   readonly shortcutOf?: (value: string) => string | undefined;
   readonly spokenDetailOf?: (value: string) => string | undefined;
   readonly values: readonly string[];
   readonly whole?: boolean;
 }
 
+const keepFocus = (event: MouseEvent) => event.preventDefault();
+
 export function ChoiceRows({
   active,
-  children,
-  created = false,
+  created,
   detailOf,
   disabled,
   held,
@@ -97,70 +104,78 @@ export function ChoiceRows({
   optionTabIndex,
   picked,
   shortcutOf,
-  show,
   spokenDetailOf,
   values,
   whole,
 }: ChoiceRowsProps): ReactNode {
-  const drawn = useDrawnChoices({
+  const { drawn, onBlur, onFocus } = useDrawnChoices({
     active,
-    after: created ? 1 : 0,
-    before: held === undefined ? 0 : 1,
+    choices: [held, ...values, created].flatMap((choice) =>
+      choice === undefined ? [] : typeof choice === "string" ? [choice] : [choice.value]
+    ),
     list: list.ref,
-    show,
-    values,
   });
+  const draw = ({ place, value }: DrawnChoice) => {
+    const shared = { ...place, mark, onMouseDown: keepFocus, selected: picked(value) };
+    if (value === held?.value) {
+      return (
+        <FieldChoice
+          {...shared}
+          active={false}
+          aria-disabled="true"
+          key={value}
+          words={held.words}
+        />
+      );
+    }
+    const own = { ...shared, active: active === value, disabled, id: optionId(value), whole };
+    if (value === created?.value) {
+      return (
+        <FieldChoice
+          {...own}
+          key={value}
+          mark="plus"
+          onClick={created.onPress}
+          onClickCapture={created.onPressCapture}
+          selected={false}
+          words={created.words}
+        />
+      );
+    }
+    const words = labelOf(value);
+    const detail = detailOf?.(value);
+    const spoken = spokenDetailOf?.(value) ?? detail;
+    return (
+      <FieldChoice
+        {...own}
+        {...(spoken === undefined ? {} : { "aria-label": `${words}, ${spoken}` })}
+        detail={detail}
+        key={value}
+        onClick={(event) => onChoose(value, event)}
+        onClickCapture={
+          onChooseCapture === undefined ? undefined : (event) => onChooseCapture(value, event)
+        }
+        shortcut={shortcutOf?.(value)}
+        tabIndex={optionTabIndex}
+        words={words}
+      />
+    );
+  };
   return (
     <Listbox
       {...list}
       onBlur={(event) => {
-        drawn.onBlur();
+        onBlur();
         list.onBlur?.(event);
       }}
       onFocus={(event) => {
-        drawn.onFocus(event);
+        onFocus(event);
         list.onFocus?.(event);
       }}
     >
-      {held === undefined ? null : (
-        <FieldChoice
-          active={false}
-          aria-disabled="true"
-          mark={mark}
-          onMouseDown={(event) => event.preventDefault()}
-          selected={held.selected}
-          words={held.words}
-        />
-      )}
-      {drawn.choices.map(({ place, value }) => {
-        const words = labelOf(value);
-        const detail = detailOf?.(value);
-        const spoken = spokenDetailOf?.(value) ?? detail;
-        return (
-          <FieldChoice
-            {...place}
-            active={active === value}
-            {...(spoken === undefined ? {} : { "aria-label": `${words}, ${spoken}` })}
-            detail={detail}
-            disabled={disabled}
-            id={optionId(value)}
-            key={value}
-            mark={mark}
-            onClick={(event) => onChoose(value, event)}
-            onClickCapture={
-              onChooseCapture === undefined ? undefined : (event) => onChooseCapture(value, event)
-            }
-            onMouseDown={(event) => event.preventDefault()}
-            selected={picked(value)}
-            shortcut={shortcutOf?.(value)}
-            tabIndex={optionTabIndex}
-            whole={whole}
-            words={words}
-          />
-        );
-      })}
+      {drawn.filter(({ value }) => value !== created?.value).map(draw)}
       {note === undefined ? null : <ListboxNote>{note}</ListboxNote>}
-      {children}
+      {drawn.filter(({ value }) => value === created?.value).map(draw)}
     </Listbox>
   );
 }
