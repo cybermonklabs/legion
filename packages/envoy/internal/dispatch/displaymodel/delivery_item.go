@@ -18,7 +18,7 @@ type MentionItem struct {
 type DeliveryItem struct {
 	ID       string        `json:"id" description:"The id of the comment, a colon and the target: it stays the same when a role moves to another agent."`
 	Target   string        `json:"target"`
-	Attempts []AttemptItem `json:"attempts" description:"Each try to deliver the comment to the target, in the order of attempt."`
+	Attempts []AttemptItem `json:"attempts" nullable:"false" description:"Each try to deliver the comment to the target, in the order of attempt."`
 }
 
 // AttemptItem is one try of a delivery.
