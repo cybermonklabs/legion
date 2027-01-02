@@ -3,6 +3,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
+import { dispatchApiAnswer } from "../../owner-proxy/graph/commands.ts";
 import type { GhGet } from "../../owner-proxy/graph/coverage.ts";
 import type { RunCtx } from "../../owner-proxy/graph/ctx.ts";
 import type { GraphEntry, GraphVerdict } from "../../owner-proxy/graph/entry.ts";
@@ -187,6 +188,71 @@ test("a historical backtest packet excludes current asks returned with HTTP 200"
   );
   expect(existsSync(join(current.dir, "asks-open.json"))).toBe(false);
   expect(current.excluded).toContain("as_of");
+}, 5_000);
+
+test("a historical backtest excludes a packet when Dispatch withholds an ask recipient", async () => {
+  const packet = await buildPacket(
+    {
+      path: ITEM,
+      outcome: "close",
+      from: "open",
+      at: T2,
+      cut: ENTRY_AT,
+      commit: CLOSED_V2.commit,
+      evidence: ["slack:C1/2"],
+    },
+    [OPEN_V1],
+    packetDeps({
+      dispatchGet: async () =>
+        dispatchApiAnswer(
+          0,
+          JSON.stringify({
+            items: [
+              {
+                id: "ask-1",
+                ref: "dispatch://ACME-3/ask/ask-1",
+                question: "Review it?",
+                created_at: T0,
+              },
+            ],
+            limit: 200,
+            offset: 0,
+            total: 1,
+            as_of: ENTRY_AT,
+          }),
+          `Left out at ${ENTRY_AT}: the person an ask waits on by its project's default\n`
+        ),
+    }),
+    { root: directories("packet"), cut: true }
+  );
+  expect(packet.excluded).toMatch(/left out.*waiting_on_person/);
+  expect(existsSync(join(packet.dir, "asks-open.json"))).toBe(false);
+}, 5_000);
+
+test("a historical backtest excludes a packet when an issue read withholds ask wording", async () => {
+  const packet = await buildPacket(
+    {
+      path: ITEM,
+      outcome: "close",
+      from: "open",
+      at: T2,
+      cut: ENTRY_AT,
+      commit: CLOSED_V2.commit,
+      evidence: ["slack:C1/2"],
+    },
+    [OPEN_V1],
+    packetDeps({
+      dispatchRead: async () => ({
+        ok: true,
+        text: `Left out at ${ENTRY_AT}: the question of each ask whose wording a restore changed\nACME-3 · todo\n`,
+      }),
+    }),
+    { root: directories("packet"), cut: true }
+  );
+  expect(packet.excluded).toEqual(
+    "dispatch read --issue ACME-3 left out /open_asks/*/question at the cut"
+  );
+  expect(existsSync(join(packet.dir, "dispatch-ACME-3.md"))).toBe(false);
 }, 5_000);
 
 const HISTORY: Record<string, { sha: string; at: string; text: string }[]> = {

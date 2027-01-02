@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
+import { dispatchApiAnswer } from "../../owner-proxy/graph/commands.ts";
 import { sha256Hex } from "../../owner-proxy/graph/frontmatter.ts";
+import { asObject } from "../../owner-proxy/graph/json.ts";
 import {
   ASK,
   ASK2,
@@ -90,6 +92,62 @@ test("check-decide finds the entry's own ask on the second historical page", asy
       ["200", Date.parse(DECIDE_ASK.at)],
     ]
   );
+}, 5_000);
+
+test("check-decide accepts a historical ask whose absent recipient was not withheld", async () => {
+  const { waiting_on_person: _, ...nobody } = OWN_ASK;
+  const r = await run(decideArgs(allReads()), {
+    asks: [OWN_ASK],
+    records: DECIDE,
+    askPage: (page) =>
+      dispatchApiAnswer(
+        0,
+        JSON.stringify({ ...page, items: [nobody] }),
+        `Left out at ${page.as_of}: the revision of each ask's parts\n`
+      ),
+  });
+  expect(r.output).toContain("check-decide: PASS");
+  expect(r.code).toBe(0);
+}, 5_000);
+
+test("check-decide is unknown when the historical CLI notice names the recipient", async () => {
+  const { waiting_on_person: _, ...withheld } = OWN_ASK;
+  const r = await run(decideArgs(allReads()), {
+    asks: [OWN_ASK],
+    records: DECIDE,
+    askPage: (page) =>
+      dispatchApiAnswer(
+        0,
+        JSON.stringify({ ...page, items: [withheld] }),
+        `Left out at ${page.as_of}: the person an ask waits on by its project's default\n`
+      ),
+  });
+  expect(r.output).toContain("check-decide: UNKNOWN");
+  expect(r.output).toMatch(/UNKNOWN:.*left out.*waiting_on_person/);
+  expect(r.code).toBe(2);
+}, 5_000);
+
+test("check-decide discards the first page when one later row's recipient was withheld", async () => {
+  const r = await run(decideArgs(allReads()), {
+    asks: [EARLIER_ASK, ...OTHER_ASKS, OWN_ASK],
+    records: DECIDE,
+    askPage: (page) => {
+      if (page.offset === 0) return { status: 200, body: page };
+      const [raw, ...otherRows] = page.items;
+      const first = asObject(raw);
+      if (first === null) throw new Error("expected an ask on the second page");
+      const { waiting_on_person: _, ...withheld } = first;
+      return dispatchApiAnswer(
+        0,
+        JSON.stringify({ ...page, items: [withheld, ...otherRows] }),
+        `Left out at ${page.as_of}: /items/0/waiting_on_person\n`
+      );
+    },
+  });
+  expect(r.output).toContain("check-decide: UNKNOWN");
+  expect(r.output).toMatch(/UNKNOWN:.*left out.*waiting_on_person/);
+  expect(r.output).not.toContain(EARLIER_ASK.id);
+  expect(r.code).toBe(2);
 }, 5_000);
 
 test("check-decide is unknown when HTTP 200 gives the current asks for a past as_of", async () => {

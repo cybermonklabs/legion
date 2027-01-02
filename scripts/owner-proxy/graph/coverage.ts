@@ -45,6 +45,17 @@ function cutAtMicroseconds(value: string): string | null {
 
 const ASK_PAGE_SIZE = 200;
 const ASK_SCAN_ATTEMPTS = 3;
+const HISTORICAL_ASK_MEMBERS = [
+  "/items",
+  "/total",
+  "/limit",
+  "/offset",
+  "/as_of",
+  ...["id", "ref", "created_at", "question", "waiting_on_person"].flatMap((member) => [
+    `/items/*/${member}`,
+    `/asks/*/${member}`,
+  ]),
+];
 
 interface OpenAsks {
   items: unknown[];
@@ -88,7 +99,7 @@ async function scanOpenAsks(
     const offset = rows.size - overlap;
     query.set("offset", String(offset));
     const path = `/api/v2/asks?${query}`;
-    const body = await getOk(get, path);
+    const body = await getOk(get, path, cut === null ? undefined : HISTORICAL_ASK_MEMBERS);
     const items = field(body, "items");
     const total = field(body, "total");
     const limit = field(body, "limit");
