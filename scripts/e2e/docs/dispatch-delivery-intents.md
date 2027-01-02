@@ -80,7 +80,7 @@ It starts the real listener with that issuer's audience and principal.
 The NATS server stands behind the auth callout that the secrets broker (`cmd/cipherd`) answers: a listener takes a send that the role service passes on only there.
 The issuer writes a token of an account of its own for each of the two listeners, Dispatch and the role service, and the broker gives each the rights that a deployment has.
 `fixturebuckets` and the driver, which are none of those programs, share one static user that natsd admits by itself (`-callout-static-seed`).
-`fixturebuckets` also makes the role service's stores (`-role-stores`), with a record that leaves every role to the listeners, so the role service passes each send on to the listener.
+`fixturebuckets` also makes the role service's stores (`-role-stores`), with a record that leaves every role to the listeners, so the role service passes each send on to the listener, except in the two cases that give it the roles.
 It makes what the listener's endpoints for Dispatch read, too (`-dispatch-endpoints`).
 A second listener serves them in every case, under the machine id that it shares with Dispatch, and no session registers at it: the broker lets only the listener beside Dispatch serve them.
 The role service (`cmd/role-service`) is the driver's, as the server is, and only the cases at `DISPATCH_ROLE_DELIVERY=service` start it.
@@ -161,9 +161,9 @@ Each item below names a case and how it is driven, then what each session's cons
   The rows are read because the copies alone would not see a comment and an attempt that did commit without their intents: nothing of this build sends such an attempt until the relay's adoption takes it, a claim lease after the write
 
 Every case above runs with `DISPATCH_ROLE_DELIVERY=listener`, the default.
-The five below run with `DISPATCH_ROLE_DELIVERY=service`, where Dispatch sends to a role through the role service, and with `DISPATCH_SESSION_DELIVERY=listener`, the default.
+The seven below run with `DISPATCH_ROLE_DELIVERY=service`, where Dispatch sends to a role through the role service, and with `DISPATCH_SESSION_DELIVERY=listener`, the default.
 Dispatch's NATS user may itself publish to a session and to a role, so no copy says who sent it.
-So each of the five also reads the role service's own count, `envoy_role_service_sends_total` for `caller_kind="dispatch"`: it must equal the number of Dispatch's messages to a role that the stream stored since the case began, and a send that went around the service makes the two differ.
+So each of the first five also reads the role service's own count, `envoy_role_service_sends_total` for `caller_kind="dispatch"`: it must equal the number of Dispatch's messages to a role that the stream stored since the case began, and a send that went around the service makes the two differ.
 
 - `mention-role-service` and `mention-role-moved-service` — as `mention-role` and `mention-role-moved`
 
@@ -181,10 +181,18 @@ So each of the five also reads the role service's own count, `envoy_role_service
 
   nothing in the stream before the claim; after it, one copy for `dintents-a` within 30 seconds
 
-The four below run with `DISPATCH_SESSION_DELIVERY=envoy` as well, where Dispatch reaches sessions through NATS alone.
+- `claimed-role-kept` — `dintents-a` holds `dintents-claimed-role`, which a listener serves, claims an issue and stops; the person comments on that issue, mentioning the role
+
+  the mention reads `queued`, and the comment is stored once: no second copy for the session that claimed the issue
+
+- `claimed-role-moved` — the driver gives the roles to the role service, where `dintents-a` takes `dintents-claimed-role`, and claims an issue; the person comments on that issue, mentioning the role
+
+  the mention reads `sent`, and the comment is stored once, in the role service's `ENVOY_ROLE_MAILBOXES`; the session took the role through a listener, so the role service sends it no push for that message
+
+The five below run with `DISPATCH_SESSION_DELIVERY=envoy` as well, where Dispatch reaches sessions through NATS alone.
 Dispatch's `ENVOY_URL` is then a server of the driver's that refuses and records every request.
-Each of the four fails where it recorded one, and where a message of Dispatch's to a session lies on `notifications.agent.`, the subject of the listener's send route.
-Only the last sends to a role, so the role service runs for it alone.
+Each of the five fails where it recorded one, and where a message of Dispatch's to a session lies on `notifications.agent.`, the subject of the listener's send route.
+Only the last two send to a role, so the role service runs for them alone.
 
 - `native-running` — `dintents-running` follows an issue; the person sends it a direct message, mentions it on `DIN-1`, and comments on the issue that it follows
 
@@ -203,6 +211,10 @@ Only the last sends to a role, so the role service runs for it alone.
 - `native-role` — `dintents-aside`, which takes only the mode `aside`, holds `dintents-aside-role`; the person sends the role a message in the mode `aside`, and one in the mode `steer`
 
   one copy of the first for `dintents-aside`; the second reads `failed` with the name of the holder, which Dispatch read from the role service, and the stream holds none
+
+- `native-claimed-role` — as `claimed-role-moved`
+
+  the same
 
 A case that expects a copy waits up to 30 s for it and 4 s more, in which a second copy of the same write would show;
 one that expects none waits until the restarted server reports that it holds the outbox's publisher hold (`/healthz`'s `outbox_publisher`), whose first intent pass runs at once, and listens 4 s more.
