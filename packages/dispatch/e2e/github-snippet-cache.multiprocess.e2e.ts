@@ -67,6 +67,7 @@ import {
   type Source,
   seedSources,
   snippetAnswersHandled,
+  snippetRepository,
   snippetRequests,
   snippetUpstreams,
   tenToTwelve,
@@ -704,7 +705,7 @@ test("browser gets only remaining lifetime", async ({ page }) => {
   expect(asked.length, "reads of a kept answer inside its remaining hour").toBe(1);
   const gate = Promise.withResolvers<void>();
   let held = 0;
-  const sourceRoute = (url: URL) => url.pathname.endsWith(`/repositories/${source.repo}/snippet`);
+  const sourceRoute = (url: URL) => snippetRepository(url) === source.repo;
   const hold = async (route: Route) => {
     held += 1;
     await gate.promise;
@@ -757,7 +758,7 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
 
   await test.step("an answer with no validity", async () => {
     await page.route(
-      (url) => url.pathname.endsWith(`/repositories/${bare.repo}/snippet`),
+      (url) => snippetRepository(url) === bare.repo,
       async (route) => {
         const response = await route.fetch();
         const headers = Object.fromEntries(
@@ -769,8 +770,8 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       }
     );
     const asked = snippetRequests(page, bare.repo);
-    const answered = page.waitForResponse((response) =>
-      response.url().includes(`/repositories/${bare.repo}/snippet`)
+    const answered = page.waitForResponse(
+      (response) => snippetRepository(new URL(response.url())) === bare.repo
     );
     const drawn = await drawLinks(page, projects[0] ?? "", [linkOf(bare)], "unchecked");
     await answered;
@@ -786,7 +787,7 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
   await test.step("an answer whose remaining authority ran out on its way", async () => {
     await expectBoth(page.context(), late, "lines", "the late source's warm decision");
     let interval: number | null = null;
-    const lateRoute = (url: URL) => url.pathname.endsWith(`/repositories/${late.repo}/snippet`);
+    const lateRoute = (url: URL) => snippetRepository(url) === late.repo;
     await page.route(lateRoute, async (route) => {
       await ageGithubState({
         ageMs: hours(24) - seconds(2),
@@ -800,8 +801,8 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
       await route.fulfill({ response });
     });
     const asked = snippetRequests(page, late.repo);
-    const answered = page.waitForResponse((response) =>
-      response.url().includes(`/repositories/${late.repo}/snippet`)
+    const answered = page.waitForResponse(
+      (response) => snippetRepository(new URL(response.url())) === late.repo
     );
     const href = linkOf(late);
     const drawn = await drawLinks(page, projects[1] ?? "", [href], "unchecked");
@@ -826,8 +827,7 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
     await linkThroughSettings(page, alice);
     const fetched = Promise.withResolvers<unknown>();
     const gate = Promise.withResolvers<void>();
-    const inFlightRoute = (url: URL) =>
-      url.pathname.endsWith(`/repositories/${inFlight.repo}/snippet`);
+    const inFlightRoute = (url: URL) => snippetRepository(url) === inFlight.repo;
     await page.route(inFlightRoute, async (route) => {
       const response = await route.fetch();
       fetched.resolve(await response.json());
@@ -861,8 +861,8 @@ test("late or metadata-free answers give no reusable grant", async ({ page }) =>
     ).toBeGreaterThan(BigInt(before.connection_generation));
     await changeFakeGithubUser(alice.login, withReads(alice, []));
     await expect(drawn.scope.locator("figure[data-github-snippet]")).toHaveCount(0);
-    const delivered = page.waitForResponse((response) =>
-      response.url().includes(`/repositories/${inFlight.repo}/snippet`)
+    const delivered = page.waitForResponse(
+      (response) => snippetRepository(new URL(response.url())) === inFlight.repo
     );
     gate.resolve();
     await delivered;
@@ -1639,7 +1639,7 @@ test("a link mounted after a targeted invalidation reads again and keeps its fre
   const gate = Promise.withResolvers<void>();
   const heldServed = Promise.withResolvers<void>();
   let first = true;
-  const sourceRoute = (url: URL) => url.pathname.endsWith(`/repositories/${source.repo}/snippet`);
+  const sourceRoute = (url: URL) => snippetRepository(url) === source.repo;
   const hold = async (route: Route) => {
     const response = await route.fetch();
     if (!first || new URL(route.request().url()).searchParams.get("from") !== "13") {

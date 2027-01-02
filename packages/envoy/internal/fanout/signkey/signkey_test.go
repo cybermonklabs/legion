@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -91,6 +92,11 @@ func TestJudge(t *testing.T) {
 	onLog := func(name, value string, age time.Duration) *Message {
 		return &Message{Subject: subject, Header: map[string][]string{name: {value}}, Data: []byte(envelope), StoredAt: now.Add(-age)}
 	}
+	listOn := func(write string, age time.Duration) *Message {
+		entry := onLog(listentry.HeaderWrite, write, age)
+		entry.Subject = native.SessionListPrefix + "some-session"
+		return entry
+	}
 	copied := func(kind, id string, body []byte) *Message {
 		return &Message{Header: map[string][]string{native.HeaderKind: {kind}, native.HeaderMessageID: {id}}, Data: body, StoredAt: now.Add(-hour)}
 	}
@@ -130,8 +136,10 @@ func TestJudge(t *testing.T) {
 		{"another-message", Log, published, Shown{Standing: onLog(native.HeaderNatsMsgID, "m2", hour)}, Wrong},
 		{"right-message-at-another-time", Log, published, Shown{Standing: onLog(native.HeaderNatsMsgID, "m1", 2*hour)}, Wrong},
 		{"another-message-when-old", Log, old, Shown{Standing: onLog(native.HeaderNatsMsgID, "m2", hour)}, Wrong},
-		{"right-list-entry", Log, listed, Shown{Standing: onLog(listWriteHeader, writeID, hour)}, Right},
-		{"another-list-entry", Log, listed, Shown{Standing: onLog(listWriteHeader, strings.Repeat("b", 32), hour)}, Wrong},
+		{"right-list-entry", Log, listed, Shown{Standing: listOn(writeID, hour)}, Right},
+		{"right-list-entry-at-another-time", Log, listed, Shown{Standing: listOn(writeID, hour-time.Minute)}, Right},
+		{"another-list-entry", Log, listed, Shown{Standing: listOn(strings.Repeat("b", 32), hour)}, Wrong},
+		{"mail-whose-sender-set-the-list-entrys-header", Log, listed, Shown{Standing: onLog(listentry.HeaderWrite, writeID, hour)}, Wrong},
 		{"message-instead-of-a-list-entry", Log, listed, Shown{Standing: onLog(native.HeaderNatsMsgID, "m1", hour)}, Wrong},
 		{"copy-by-publication-digest", Mailboxes, published, Shown{Standing: copied(native.SessionMailCopyKindMessage, otherSum, copyBody)}, Right},
 		{"copy-by-message-id", Mailboxes, digestOf(copyID, hour), Shown{Standing: copied(native.SessionMailCopyKindMessage, copyID, copyBody)}, Right},

@@ -50,6 +50,7 @@ import {
   seedGithubLinking,
   settleCallback,
   settleRelay,
+  snippetPath,
   startLink,
   tablesHolding,
   tablesHoldingTokens,
@@ -502,7 +503,7 @@ test("email-only headers and owner-bearing machine tokens cannot link", async ({
       );
       expect(unlink.status(), `${who}: DELETE /api/v2/me/github-account`).toBeLessThan(500);
       const snippet = await anonymous.get(
-        `/api/v2/repositories/${repo}/snippet?${new URLSearchParams({ blob: `${commit}/${PATH}`, from: "10", to: "12" })}`,
+        snippetPath(repo, { blob: `${commit}/${PATH}`, from: "10", to: "12" }),
         { headers }
       );
       const body = (await snippet.json().catch(() => null)) as {

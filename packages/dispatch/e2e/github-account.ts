@@ -334,6 +334,10 @@ export async function linkThroughSettings(
   return result;
 }
 
+export function snippetPath(repo: string, lines: Readonly<Record<string, string>>): string {
+  return `/api/v2/snippets?${new URLSearchParams({ repo, ...lines })}`;
+}
+
 export async function readSnippet(
   context: BrowserContext,
   repo: string,
@@ -343,11 +347,13 @@ export async function readSnippet(
     readonly origin?: string;
   } = {}
 ): Promise<SnippetRead> {
-  const params = new URLSearchParams({ blob: query.blob, from: String(query.from) });
-  if (query.to !== undefined) params.set("to", String(query.to));
-  const url = `${options.origin ?? dispatchOrigin()}/api/v2/repositories/${repo}/snippet?${params}`;
+  const path = snippetPath(repo, {
+    blob: query.blob,
+    from: String(query.from),
+    ...(query.to === undefined ? {} : { to: String(query.to) }),
+  });
   const started = Date.now();
-  const response = await context.request.get(url, {
+  const response = await context.request.get(`${options.origin ?? dispatchOrigin()}${path}`, {
     headers: options.process === undefined ? {} : pinnedTo(options.process),
   });
   return snippetReadOf(response, started);

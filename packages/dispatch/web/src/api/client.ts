@@ -2692,20 +2692,14 @@ export class DispatchApiClient {
   getReferencedByCount(query: Query<"/api/v2/reference-row-count", "get">) {
     return this.read("/api/v2/reference-row-count", {}, query);
   }
-  getGitHubSnippet(
-    owner: string,
-    repo: string,
-    query: QueryParams<Op<"/api/v2/repositories/{owner}/{repo}/snippet", "get">>
-  ): Promise<GitHubSnippetRead> {
+  getGitHubSnippet(query: Query<"/api/v2/snippets", "get">): Promise<GitHubSnippetRead> {
     const startedAt = Date.now();
     return this.exchange(
-      routeUrl("/api/v2/repositories/{owner}/{repo}/snippet", { owner, repo }, query),
+      routeUrl("/api/v2/snippets", {}, query),
       {},
       undefined,
       async (response) => {
-        const answer = (await response.json()) as Json200<
-          Op<"/api/v2/repositories/{owner}/{repo}/snippet", "get">
-        >;
+        const answer = (await response.json()) as Json200<Op<"/api/v2/snippets", "get">>;
         return { ...answer, metadata: readGitHubSnippetMetadata(response.headers, startedAt) };
       }
     );
