@@ -57,8 +57,11 @@ A passed run of a group that staging cannot show whole ends with `in part`, and 
 
 The planner has a task of its own before the implementer, and it starts and reports it in the same way.
 So a fault that is meant for the implementer waits for the planner's launch and leaves out its session and its attempt.
+The implementer of the default plan can start for a few seconds before the plan of the issue text is in force, and no judge counts it.
 
 In `one-message`, two sends with one idempotency key are one message.
+
+In `told-by-others`, a branch that `legion working-copy` made at the head of `main` has no new commit.
 
 In `no-report`, only the launcher may ask the implementer for its open task.
 So a question of Legion's plugin in Oh My Pi is a fault there.
