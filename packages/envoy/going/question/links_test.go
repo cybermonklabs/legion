@@ -232,7 +232,7 @@ func TestTheStreamShowsAnAddressOnlyOnceItIsWhole(t *testing.T) {
 			t.Fatal(err)
 		}
 		states := pageStates(run)
-		for _, text := range states[:len(states)-1] {
+		for _, text := range states[:max(len(states)-1, 0)] {
 			if strings.Contains(text, "ferry.example") {
 				t.Errorf("%q in pieces of %d shows %q before its address is whole", c.written, c.pieces, text)
 			}

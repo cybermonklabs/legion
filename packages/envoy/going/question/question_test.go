@@ -377,8 +377,8 @@ func TestANumberNoItemHoldsIsRefusedAndTheAnswerWrittenAgain(t *testing.T) {
 	if len(run.inputs) != 2 || !strings.Contains(run.inputs[1], "the number 5") {
 		t.Fatalf("the model was asked %d times; the second input does not name the refused number", len(run.inputs))
 	}
-	if run.named(FrameReplace) != 1 || run.streamed() != outcome.Answer {
-		t.Fatalf("the stream sent %d replace frames and shows %q, want one replace and then the answer", run.named(FrameReplace), run.streamed())
+	if taken := run.takenBack(); len(taken) > 0 || run.streamed() != outcome.Answer {
+		t.Fatalf("the stream took back %q and shows %q, want the answer and no word of the refused draft", taken, run.streamed())
 	}
 }
 
@@ -496,6 +496,39 @@ func TestATimeTheAnswerTakesFromItsSourcesCarriesItsInstantAndSaysHowLongAgoUnle
 		if got := timeLinks(tc.written, sources, now, tc.exact); got != tc.want {
 			t.Errorf("%q (exact %t) is written as %q, want %q", tc.written, tc.exact, got, tc.want)
 		}
+	}
+}
+
+func (r *fakeRun) takenBack() []string {
+	var shown strings.Builder
+	var taken []string
+	for _, frame := range r.frames {
+		switch frame.name {
+		case FrameReplace:
+			if shown.Len() > 0 {
+				taken = append(taken, shown.String())
+			}
+			shown.Reset()
+		case FrameText:
+			var piece TextData
+			_ = json.Unmarshal([]byte(frame.data), &piece)
+			shown.WriteString(piece.Text)
+		}
+	}
+	return taken
+}
+
+func TestAnAnswerShowsATimeAsTheLinkItEndsAsAndTakesNoWordBack(t *testing.T) {
+	const written = "The timetable changed on 2 November, 09:00 UTC. It has 3 sailings a day, says [a comment](2)."
+	want := "The timetable changed [2 November, 09:00 UTC](dispatch-time:2026-11-02T09:00:00Z?ago). It has 3 sailings a day, says [a comment](dispatch://FERRY-7/comment/c1)."
+	run := ferryRun(written)
+	run.pieces = 7
+	outcome := ask(t, run, "what changed in the FERRY-7 timetable on 2 November, 09:00 UTC")
+	if outcome.Answer != want {
+		t.Fatalf("the answer is\n%s\nwant\n%s", outcome.Answer, want)
+	}
+	if taken := run.takenBack(); len(taken) > 0 || run.streamed() != want {
+		t.Fatalf("the stream took back %q and shows %q, want each word shown once as the answer ends", taken, run.streamed())
 	}
 }
 

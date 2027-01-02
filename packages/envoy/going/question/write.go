@@ -22,7 +22,7 @@ import (
 const (
 	flushChars       = 40
 	flushEvery       = 100 * time.Millisecond
-	flushShare       = 16
+	flushShare       = 32
 	timedShare       = 64
 	flushSpend       = 10
 	firstShown       = 400
@@ -197,7 +197,8 @@ func (a *answer) write(ctx context.Context) (Outcome, error) {
 			}
 			break
 		}
-		stream := &streamer{ctx: ctx, run: a.run, link: link, last: a.shown}
+		given := a.given()
+		stream := &streamer{ctx: ctx, run: a.run, link: link, last: a.shown, zone: func(text string) string { return zoneTimes(text, given) }}
 		written, err := a.run.Write(ctx, a.writerRules(), a.input(refusal, draft), stream.add)
 		if err != nil && (!errors.As(err, &cutOff) || cutOff.Fault != agentloop.FaultLength) {
 			return Outcome{}, err
@@ -628,6 +629,7 @@ type streamer struct {
 	run      Run
 	link     *linker
 	last     func(string) string
+	zone     func(string) string
 	written  strings.Builder
 	names    namedLines
 	shown    string
@@ -711,15 +713,31 @@ func (s *streamer) flush(done bool) error {
 }
 
 func (s *streamer) read(text string, done bool) (string, bool) {
-	if done {
-		linked, safe := s.link.all(strings.TrimSpace(text))
-		if safe && s.last != nil {
-			linked = s.last(linked)
-		}
-		return linked, safe
+	if s.zone != nil {
+		text = s.zone(text)
 	}
-	text = strings.TrimLeftFunc(text, unicode.IsSpace)
-	return s.link.clean(s.names.of(s.link, text[:s.link.holdFrom(text)]))
+	var linked string
+	var safe bool
+	if done {
+		linked, safe = s.link.all(strings.TrimSpace(text))
+	} else {
+		text = strings.TrimLeftFunc(text, unicode.IsSpace)
+		text = text[:blockEnd(text)]
+		linked, safe = s.link.clean(s.names.of(s.link, text[:s.link.holdFrom(text)]))
+		linked = strings.TrimRightFunc(linked, unicode.IsSpace)
+	}
+	if safe && s.last != nil {
+		linked = s.last(linked)
+	}
+	return linked, safe
+}
+
+func blockEnd(text string) int {
+	ends := sentenceEnd.FindAllStringIndex(text, -1)
+	if len(ends) == 0 {
+		return 0
+	}
+	return ends[len(ends)-1][1]
 }
 
 func mayOpenNoAnswer(text string) bool {

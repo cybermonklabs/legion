@@ -30,8 +30,8 @@ func TestANumberThatAnItemGivesForSomethingElseIsRefused(t *testing.T) {
 	if len(run.inputs) != 2 || !strings.Contains(run.inputs[1], `it says "FERRY-7 has 5 sailings a day."`) {
 		t.Fatalf("the writer was asked %d times, and its last input does not name the claim", len(run.inputs))
 	}
-	if run.streamed() != outcome.Answer || run.named(FrameReplace) != 1 {
-		t.Fatalf("the stream shows %q after %d replace frames", run.streamed(), run.named(FrameReplace))
+	if taken := run.takenBack(); run.streamed() != outcome.Answer || len(taken) > 0 {
+		t.Fatalf("the stream shows %q after it took back %q, want the answer and no word of the refused draft", run.streamed(), taken)
 	}
 }
 
