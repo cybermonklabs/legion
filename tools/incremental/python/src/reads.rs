@@ -235,6 +235,12 @@ pub fn looks_of<'py>(py: Python<'py>, folder: PathBuf, names: &str) -> Bound<'py
     PyBytes::new(py, &looks)
 }
 
+/// None for a path that is no text. Python writes the bytes of its name as halves of letters, and nothing at or below such a
+/// path is ever put down (`Reads::plain_name`).
+fn text_of<'a>(path: &'a Bound<PyString>) -> Option<&'a str> {
+    path.to_str().ok()
+}
+
 /// The directory and the name of a whole path; the directory is empty for what is at the top.
 fn folder_of(path: &str) -> (&str, &str) {
     path.rsplit_once('/').unwrap_or(("", path))
@@ -670,7 +676,8 @@ impl Reads {
     }
 
     /// Python hears of `path`: what is known of it here, which is for Python from now on.
-    fn take(&self, path: &str) -> Option<Taken> {
+    fn take(&self, path: &Bound<PyString>) -> Option<Taken> {
+        let path = text_of(path)?;
         let mut table = locked(&self.table);
         if !table.heard.contains(path) {
             table.heard.insert(path.into());
@@ -679,7 +686,10 @@ impl Reads {
     }
 
     /// The same before the stage changes `path`, with all that is below it.
-    fn take_below(&self, path: &str) -> Vec<Taken> {
+    fn take_below(&self, path: &Bound<PyString>) -> Vec<Taken> {
+        let Some(path) = text_of(path) else {
+            return Vec::new();
+        };
         let mut table = locked(&self.table);
         if !table.changed.contains(path) {
             table.heard.insert(path.into());
@@ -707,9 +717,10 @@ impl Reads {
     }
 
     /// Those of `paths` that are here.
-    fn take_each(&self, paths: Vec<String>) -> Vec<Taken> {
+    fn take_each(&self, paths: Vec<Bound<PyString>>) -> Vec<Taken> {
         let mut table = locked(&self.table);
-        paths.iter().filter_map(|path| table.take(path)).collect()
+        let paths = paths.iter().filter_map(text_of);
+        paths.filter_map(|path| table.take(path)).collect()
     }
 
     /// Those that one of these groups of places read, that looked as they did only since `since`, in nanoseconds, or that had
@@ -721,7 +732,10 @@ impl Reads {
     }
 
     /// All in this directory itself.
-    fn take_in(&self, folder: &str) -> Vec<Taken> {
+    fn take_in(&self, folder: &Bound<PyString>) -> Vec<Taken> {
+        let Some(folder) = text_of(folder) else {
+            return Vec::new();
+        };
         let mut table = locked(&self.table);
         let found = table.take_where(folder, |_| true);
         table.told_all(found)

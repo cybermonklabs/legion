@@ -343,6 +343,10 @@ STAGES = {
     "no file": ["reads('data')"],
     "without the right to read it": ["reads('locked.txt')", "reads('locked.txt')"],
     "with a name of other letters": ["reads('\u00e4.txt', 'a\\nb.txt')"],
+    "beside names that are no text": [
+        "reads('table.txt', os.fsdecode(b'data/\\xff.txt'), 'data/one.txt'); os.path.exists(os.fsdecode(b'\\xfe'))",
+        "reads('data/one.txt', 'table.txt'); os.listdir('data'); os.mkdir(os.fsdecode(b'data/\\xff.txt'))",
+    ],
     "by an opener": ["reads('table.txt', opens=lambda path: open(path, opener=os.open))"],
     "by an opener that takes another one": [
         "reads('table.txt', opens=lambda path: open(path, opener=lambda _, how: os.open('data/one.txt', how)))"
