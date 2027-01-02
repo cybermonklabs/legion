@@ -10,8 +10,11 @@ import (
 )
 
 func (s *Service) readUploadOver(ctx context.Context, was *pmdoc.RenderedDocument, live *pmdoc.Node, markdown string) (uploadReading, error) {
-	if _, edits := s.codec.Editor(); !edits || was == nil {
+	if _, edits := s.codec.Editor(); !edits {
 		return readUpload(pmdoc.ParseWritten, live, markdown)
+	}
+	if was == nil {
+		was = &pmdoc.RenderedDocument{Tree: &pmdoc.Node{Type: "doc"}, Schema: pmdoc.ServedSchema()}
 	}
 	reading, err := docupload.Read(ctx, s.codec, was, markdown)
 	if err != nil {

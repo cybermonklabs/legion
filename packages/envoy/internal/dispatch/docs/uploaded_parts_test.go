@@ -21,8 +21,6 @@ func editorsCode() doctext.Codec {
 
 func TestAnUploadIsReadAlikeByItsParts(t *testing.T) {
 	t.Parallel()
-	byParts := &Service{codec: editorsCode()}
-	byGo := &Service{codec: doctext.Go()}
 	for _, upload := range uploadtest.Uploads(t) {
 		t.Run(upload.Name, func(t *testing.T) {
 			t.Parallel()
@@ -35,42 +33,58 @@ func TestAnUploadIsReadAlikeByItsParts(t *testing.T) {
 				t.Fatal(err)
 			}
 			was := &pmdoc.RenderedDocument{Tree: live, Markdown: markdown, Offsets: offsets, Layout: layout, Schema: pmdoc.ServedSchema()}
-			read := func(service *Service) (uploadReading, string) {
-				read, err := service.readUploadOver(t.Context(), was, live, upload.Uploaded)
-				if err == nil {
-					err = refuseChangedAsks(live, read.stored.tree, readWrittenAskBlockStrictly, newAskMarkdown())
-				}
-				if err != nil {
-					return read, err.Error()
-				}
-				return read, ""
-			}
-			want, wantRefusal := read(byGo)
-			got, refusal := read(byParts)
-			if refusal != wantRefusal {
-				t.Fatalf("refuses with %q, want %q", refusal, wantRefusal)
-			}
-			if refusal != "" {
-				return
-			}
-			if got.stored.markdown != want.stored.markdown || !got.stored.tree.Equal(want.stored.tree) {
-				t.Errorf("stores %q, want %q", got.stored.markdown, want.stored.markdown)
-			}
-			held := map[string]bool{}
-			pmdoc.Walk(live, func(node *pmdoc.Node) bool {
-				held[node.ID()] = true
-				return true
+			t.Run("over the stored document", func(t *testing.T) {
+				t.Parallel()
+				sameUpload(t, was, live, upload.Uploaded)
 			})
-			if a, b := heldIDs(got.stored.tree, held), heldIDs(want.stored.tree, held); a != b {
-				t.Errorf("the blocks have the ids %s, want %s", a, b)
-			}
-			if _, err := got.stands.In(live, got.stored.tree); err != nil {
-				t.Error(err)
-			}
-			if got.read.Markdown != got.stored.markdown {
-				t.Errorf("the record of the reading holds %q", got.read.Markdown)
-			}
+			t.Run("over a document that is repaired", func(t *testing.T) {
+				t.Parallel()
+				sameUpload(t, nil, nil, upload.Uploaded)
+			})
 		})
+	}
+}
+
+func sameUpload(t *testing.T, was *pmdoc.RenderedDocument, live *pmdoc.Node, markdown string) {
+	t.Helper()
+	read := func(codec doctext.Codec) (uploadReading, string) {
+		read, err := (&Service{codec: codec}).readUploadOver(t.Context(), was, live, markdown)
+		if err == nil && live != nil {
+			err = refuseChangedAsks(live, read.stored.tree, readWrittenAskBlockStrictly, newAskMarkdown())
+		} else if err == nil {
+			err = validateWrittenAskBlocks(read.stored.tree)
+		}
+		if err != nil {
+			return read, err.Error()
+		}
+		return read, ""
+	}
+	want, wantRefusal := read(doctext.Go())
+	got, refusal := read(editorsCode())
+	if refusal != wantRefusal {
+		t.Fatalf("refuses with %q, want %q", refusal, wantRefusal)
+	}
+	if refusal != "" {
+		return
+	}
+	if got.stored.markdown != want.stored.markdown || !got.stored.tree.Equal(want.stored.tree) {
+		t.Errorf("stores %q, want %q", got.stored.markdown, want.stored.markdown)
+	}
+	held := map[string]bool{}
+	if live != nil {
+		pmdoc.Walk(live, func(node *pmdoc.Node) bool {
+			held[node.ID()] = true
+			return true
+		})
+		if _, err := got.stands.In(live, got.stored.tree); err != nil {
+			t.Error(err)
+		}
+	}
+	if a, b := heldIDs(got.stored.tree, held), heldIDs(want.stored.tree, held); a != b {
+		t.Errorf("the blocks have the ids %s, want %s", a, b)
+	}
+	if got.read.Markdown != got.stored.markdown {
+		t.Errorf("the record of the reading holds %q", got.read.Markdown)
 	}
 }
 
