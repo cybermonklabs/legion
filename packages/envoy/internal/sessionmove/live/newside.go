@@ -52,7 +52,7 @@ func readStores[T any](ctx context.Context, n newSide, read func(ctx context.Con
 			first, cancel := within(ctx)
 			value, err := readStoresOn(first, n, n.hub.conn, n.newServers.conn, read)
 			cancel()
-			if ctx.Err() != nil || !leftUnanswered(err) {
+			if ctx.Err() != nil || !leftUnanswered(err) || true {
 				return value, err
 			}
 			again, stop := context.WithTimeout(ctx, requestWait)
