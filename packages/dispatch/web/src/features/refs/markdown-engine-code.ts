@@ -1,13 +1,13 @@
 import type * as Headless from "@legion/proof-editor/headless";
 
 import type * as Serializer from "./markdown-serializer";
-import type * as TablePart from "./markdown-table-part";
+import type * as TablePart from "./markdown-table-post-host";
 
 let loadingTablePart: Promise<typeof TablePart | undefined> | undefined;
 let readyTablePart: typeof TablePart | undefined;
 
 export function loadTablePart(): Promise<typeof TablePart | undefined> {
-  loadingTablePart ??= import("./markdown-table-part").then(
+  loadingTablePart ??= import("./markdown-table-post-host").then(
     (part) => {
       readyTablePart = part;
       return part;
