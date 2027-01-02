@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"maps"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -49,6 +50,89 @@ func TestProofTablesAreLoggedAndNoTableIsUnlogged(t *testing.T) {
 		if !exists {
 			t.Errorf("no migration created replay table %s", name)
 		}
+	}
+}
+
+// An older image's process leaves nothing that proves its exit. The activation migration refuses
+// to run over a silent process, whose row would otherwise block every later activation.
+func TestPolicyActivationRefusesADatabaseWithASilentProcess(t *testing.T) {
+	ctx := context.Background()
+	s := emptySchemaStore(t)
+	migrations, err := pgmigrate.Load(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const activation = "0093_policy_activation.up.sql"
+	older, newer := fstest.MapFS{}, fstest.MapFS{}
+	for _, migration := range migrations {
+		name := "migrations/" + migration.Name
+		file := &fstest.MapFile{Data: []byte(migration.SQL)}
+		newer[name] = file
+		if migration.Name == activation {
+			break
+		}
+		older[name] = file
+	}
+	if len(newer) != len(older)+1 {
+		t.Fatalf("migration set is missing %s", activation)
+	}
+	if err := s.migrate(ctx, older); err != nil {
+		t.Fatalf("migrate to the schema of the older image: %v", err)
+	}
+	if _, err := s.Pool.Exec(ctx, `insert into policy_addresses (serves, registered_at) values ('https://a', clock_timestamp());
+		insert into policy_replicas (process, serves, profile_generation, profile_file_digest, configuration_digest, snapshot_digest, serving, seen_at, live_for)
+		values ('beats', 'https://a', 1, 'one', 'c', 's', true, clock_timestamp(), interval '1 hour'),
+			('fell-silent', 'https://a', 1, 'one', 'c', 's', true, clock_timestamp() - interval '20 seconds', interval '15 seconds')`); err != nil {
+		t.Fatalf("record two processes of the older image: %v", err)
+	}
+
+	err = s.migrate(ctx, newer)
+	if err == nil || !strings.Contains(err.Error(), "fell-silent at https://a") || strings.Contains(err.Error(), "beats at https://a") {
+		t.Fatalf("migrate over a silent process = %v; want it refused, naming fell-silent alone", err)
+	}
+	upgraded := func() (upgraded bool, processes int) {
+		t.Helper()
+		if err := s.Pool.QueryRow(ctx, `select exists (select from information_schema.columns
+			where table_schema = current_schema() and table_name = 'policy_replicas' and column_name = 'exit_lock'),
+			(select count(*) from policy_replicas)`).Scan(&upgraded, &processes); err != nil {
+			t.Fatal(err)
+		}
+		return upgraded, processes
+	}
+	if after, processes := upgraded(); after || processes != 2 {
+		t.Fatalf("after the refusal the table is upgraded: %t, with %d processes; want the older image's table and both", after, processes)
+	}
+
+	if _, err := s.Pool.Exec(ctx, `update policy_replicas set seen_at = clock_timestamp() where process = 'fell-silent'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.migrate(ctx, newer); err != nil {
+		t.Fatalf("migrate once both processes beat: %v", err)
+	}
+	if after, processes := upgraded(); !after || processes != 2 {
+		t.Fatalf("after the migration the table is upgraded: %t, with %d processes; want it upgraded with both", after, processes)
+	}
+
+	// Nobody recorded when these two registered. The older image's next process is recorded with its time.
+	if _, err := s.Pool.Exec(ctx, `insert into policy_replicas (process, serves, profile_generation, profile_file_digest, configuration_digest, snapshot_digest, serving, seen_at, live_for)
+		values ('later', 'https://a', 1, 'one', 'c', 's', true, clock_timestamp(), interval '1 hour')`); err != nil {
+		t.Fatalf("record one more process of the older image: %v", err)
+	}
+	inventory, err := s.PolicyInventory(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registered := map[string]bool{}
+	for _, address := range inventory.Addresses {
+		for _, process := range address.Processes {
+			registered[process.Process] = !process.RegisteredAt.IsZero() && process.RegisteredAt.After(inventory.CompleteFrom)
+		}
+	}
+	if want := map[string]bool{"beats": false, "fell-silent": false, "later": true}; !maps.Equal(registered, want) {
+		t.Errorf("the processes registered at a recorded time after the migration: %v; want %v", registered, want)
+	}
+	if inventory.CompleteFrom.IsZero() || inventory.CompleteTo.Before(inventory.CompleteFrom) || len(inventory.Ended) != 0 {
+		t.Errorf("after the migration the record covers %s to %s with the ends %v; want it to begin at the migration, with none", inventory.CompleteFrom, inventory.CompleteTo, inventory.Ended)
 	}
 }
 

@@ -25,6 +25,7 @@ type (
 	GitHubRepositoryTarget = internal.GitHubRepositoryTarget
 	PolicyRetry            = internal.PolicyRetry
 	ProjectedToken         = internal.ProjectedToken
+	AWSTokenFile           = internal.AWSTokenFile
 )
 
 const GrantRequiresLifetimeCode = internal.GrantRequiresLifetimeCode
@@ -52,6 +53,7 @@ const (
 	IdentityMetadata              = internal.IdentityMetadata
 	IdentityPool                  = internal.IdentityPool
 	IdentityGitHubActions         = internal.IdentityGitHubActions
+	IdentityAWS                   = internal.IdentityAWS
 )
 
 const (

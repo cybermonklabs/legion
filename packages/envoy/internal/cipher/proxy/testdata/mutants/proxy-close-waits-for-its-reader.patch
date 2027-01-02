@@ -1,0 +1,16 @@
+# proxy-close-waits-for-its-reader: the close of a joined connection waits for its own last write,
+# which a command that reads nothing holds, and nothing closes the socket under it.
+# must fail: TestAnOpenCallEndsWithinFifteenSecondsOfTheCommitWhateverIsSlow
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/conn.go
++++ b/packages/envoy/internal/cipher/proxy/conn.go
+@@ -263,8 +263,6 @@
+ // close_notify first and gives that write five seconds, which a command that reads nothing takes
+ // whole.
+ func (s *Server) endJoined(cut *cutConn, c net.Conn) {
+-	socket := s.clock.AfterFunc(closeWithin, func() { _ = cut.Conn.Close() })
+-	defer socket.Stop()
+ 	cutJoined(cut, c)
+ }
+ 

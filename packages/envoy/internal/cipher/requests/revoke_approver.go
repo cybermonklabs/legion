@@ -68,20 +68,39 @@ import (
 // record.AnyoneApprover without the rule. So the transaction decides only on the enrollment and
 // approver the rule judged, and starts again from the rule when either moved, at most
 // revokeJudgeAttempts times, and then answers ErrGrantMoving, having revoked nothing.
+//
+// It decides under the set at the committed head's profile generation, profile file and
+// configuration (airlockSet), and its transaction holds that head (beginHeld): which names share a
+// source is the profile file's to say, so a revoke under an older file would leave live the
+// automatic grant of a profile only the newer one knows. A revoke an activation overtakes writes
+// nothing and runs again under the new policy (fenced). It answers policy.ErrPolicyStale on a
+// process that cannot reach the committed policy.
 // The rule and the member kind of one attempt are one decision (settled), so a loss of access that
 // comes while the second is read takes from the person what the rule gave.
 func (m *Machine) RevokeByApprover(ctx context.Context, grantID, login, actor string) error {
+	_, err := fenced(ctx, m, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, m.revokeByApprover(ctx, grantID, login, actor)
+	})
+	return err
+}
+
+// revokeByApprover is one run of RevokeByApprover under the committed policy.
+func (m *Machine) revokeByApprover(ctx context.Context, grantID, login, actor string) error {
+	set, err := m.airlockSet(ctx)
+	if err != nil {
+		return err
+	}
 	type answered struct {
 		judged   grantJudged
 		standing approverStanding
 	}
 	for attempt := 1; ; attempt++ {
 		got, err := settled(ctx, func(ctx context.Context) (answered, error) {
-			judged, err := m.hideUnseenGrant(ctx, grantID, login)
+			judged, err := m.hideUnseenGrant(ctx, set, grantID, login)
 			if err != nil {
 				return answered{}, err
 			}
-			return answered{judged, m.revokeApproves(ctx, login, judged)}, nil
+			return answered{judged, m.revokeApproves(ctx, set, login, judged)}, nil
 		})
 		unread := got.standing.unread
 		switch {
@@ -95,7 +114,7 @@ func (m *Machine) RevokeByApprover(ctx context.Context, grantID, login, actor st
 		if m.testRevokeHook != nil {
 			m.testRevokeHook()
 		}
-		err = m.revokeJudged(ctx, grantID, login, actor, got.judged, got.standing)
+		err = m.revokeJudged(ctx, set, grantID, login, actor, got.judged, got.standing)
 		if !errors.Is(err, errGrantMovedSinceJudged) {
 			return err
 		}
@@ -144,8 +163,9 @@ const revokeJudgeAttempts = 3
 const revokeReadReserve = 2500 * time.Millisecond
 
 // revokeJudged is RevokeByApprover's transaction, for the grant as the person rule judged it, and
-// standing is whether login may end it as an approver (revokeApproves, mayRevoke). It
-// locks the enrollment the rule judged first, with every other live or dormant enrollment of its
+// standing is whether login may end it as an approver (revokeApproves, mayRevoke). It holds the
+// policy head to set first (beginHeld). It then
+// locks the enrollment the rule judged, with every other live or dormant enrollment of its
 // session (lockSessionEnrollments), in a statement of its own, and reads the grant in a later one.
 // Every writer that moves a grant off an enrollment locks that enrollment's row before it moves
 // the grant: an adoption takes its predecessors for update (enroll.Service.adopt), and the end that hands a
@@ -155,7 +175,7 @@ const revokeReadReserve = 2500 * time.Millisecond
 // where the move left it. One statement that read the grant and locked its enrollment together
 // would read the grant as it was when the statement began, before the move it waited on, and
 // decide on the old holder. Once the lock is held, nothing moves the grant off that enrollment
-// until this transaction ends. The transaction asks for READ COMMITTED by name, so a changed
+// until this transaction ends. beginHeld asks for READ COMMITTED by name, so a changed
 // default level cannot hand the later reads the first statement's snapshot. Under REPEATABLE READ
 // the later statements would share the first one's snapshot, taken before the session lock's
 // wait, and would miss what that wait committed.
@@ -171,8 +191,8 @@ const revokeReadReserve = 2500 * time.Millisecond
 // is among the locked ones, or is adopted after this commits, and takes the names off the boxes
 // this wrote them on, since a withheld name makes a box a predecessor whatever state it is in
 // (adopt's withheld clause).
-func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string, judged grantJudged, standing approverStanding) error {
-	tx, err := m.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+func (m *Machine) revokeJudged(ctx context.Context, set *policy.Set, grantID, login, actor string, judged grantJudged, standing approverStanding) error {
+	tx, err := m.beginHeld(ctx, set)
 	if err != nil {
 		return err
 	}
@@ -190,7 +210,7 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	if session != judged.holder || record.CanonicalLogin(deref(approver)) != judged.approver {
 		return errGrantMovedSinceJudged
 	}
-	allowed, asOperator := mayRevoke(login, approver, m.operatorOf(holder), m.Groups, standing.approves)
+	allowed, asOperator := mayRevoke(login, approver, m.operatorOf(set, holder), m.Groups, standing.approves)
 	switch {
 	case !allowed && standing.restricted:
 		return errRestrictedRevoker
@@ -205,7 +225,7 @@ func (m *Machine) revokeJudged(ctx context.Context, grantID, login, actor string
 	detail := auditDetail{}
 	var withheld sessionWithhold
 	if asOperator {
-		if withheld, err = withholdOnSession(ctx, tx, m.Policy.Get(), boxes, requestID, actor); err != nil {
+		if withheld, err = withholdOnSession(ctx, tx, set, boxes, requestID, actor); err != nil {
 			return err
 		}
 		if len(withheld.names) > 0 {
@@ -325,7 +345,7 @@ type endedOn struct {
 
 // withholdOnSession withholds the names request requestID got automatically on each of boxes,
 // the grant's holder first, as lockSessionEnrollments answers them locked: withhold on each, with
-// set, the live policy, deciding which names share a source.
+// set, the one the revoke is held to, deciding which names share a source.
 func withholdOnSession(ctx context.Context, tx pgx.Tx, set *policy.Set, boxes []enrollmentRow, requestID, actor string) (sessionWithhold, error) {
 	var w sessionWithhold
 	for i, enr := range boxes {
@@ -395,7 +415,7 @@ var withholdWriteQuery = `with withheld as (
 // ends the session's automatic grants of the profile's write sibling and of its source's own
 // name, as a revoke of the source's own name ends those of each of its profiles, and no grant the
 // session holds goes on releasing a name withheld from it without someone having approved it
-// there. Which names share a source is set's, the live policy's, the one reading every reader of
+// there. Which names share a source is set's, the committed policy's, the one reading every reader of
 // what is withheld decides by. A name set already withholds, by itself or by another name of its
 // source, is not written and ends nothing: the first withhold of that source ended every grant
 // that got one of its names without asking, and a grant whose request got one automatically
@@ -518,8 +538,8 @@ func mayRevoke(login string, approver, operator *string, groups record.Groups, a
 // *projectaccess.MemberKindUncheckable that unread holds, of a standing that approves nothing. The
 // read ends revokeReadReserve before the request's deadline, or at approvesSecrets' own bound,
 // whichever comes first, so the transaction has its time after a read Dispatch did not answer.
-func (m *Machine) revokeApproves(ctx context.Context, login string, judged grantJudged) approverStanding {
-	if m.Projects == nil {
+func (m *Machine) revokeApproves(ctx context.Context, set *policy.Set, login string, judged grantJudged) approverStanding {
+	if m.projects(set) == nil {
 		return approverStanding{approves: true}
 	}
 	var approver *string
@@ -530,7 +550,7 @@ func (m *Machine) revokeApproves(ctx context.Context, login string, judged grant
 		return approverStanding{}
 	}
 	read, cancel := projectaccess.ReadContext(projectaccess.AskedNow(ctx), 0, revokeReadReserve)
-	approves, err := m.approvesSecrets(read, login)
+	approves, err := m.approvesSecrets(read, set, login)
 	cancel()
 	if err == nil {
 		return approvesAsReadBy(approves)

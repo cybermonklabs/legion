@@ -3,12 +3,12 @@ package aws
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"strconv"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/infra/eventstore"
 )
@@ -38,6 +38,11 @@ const (
 	eventStoreServer        = "clickhouse"
 	eventStoreSync          = "event-store-access-sync"
 	eventStoreReader        = "event-store-reader"
+	eventStoreLiveness      = eventStoreHostDir + "/check-liveness"
+	eventStoreKeeperWait    = eventStoreScriptsDir + "/wait-for-keeper"
+	eventStoreBackupService = "event-store-backup.service"
+	eventStoreBackupTimer   = "event-store-backup.timer"
+	eventStoreBackupClient  = "backup-client.xml"
 )
 
 type eventStoreHost struct {
@@ -49,28 +54,27 @@ type eventStoreHost struct {
 	seedSecret, passwordSecret string
 	logGroup, region           string
 	usersXML                   string
+	address, backupURL         string
+	keeperHosts                []string
+	standby                    bool
 }
 
 type hostFile struct {
-	Path        string `yaml:"path"`
-	Permissions string `yaml:"permissions"`
-	Content     string `yaml:"content"`
+	Path        string
+	Permissions string
+	Content     string
 }
 
-type hostCloudConfig struct {
-	WriteFiles []hostFile `yaml:"write_files"`
-	Runcmd     []string   `yaml:"runcmd"`
-}
+const eventStoreBootstrap = `#cloud-config
+runcmd:
+  - systemctl enable --now amazon-ssm-agent.service
+`
 
 const maxUserData = 16384
 
 const unitDirectory = "/etc/systemd/system/"
 
-func (h eventStoreHost) userData() (string, error) {
-	config, err := h.cloudConfig()
-	if err != nil {
-		return "", err
-	}
+func eventStoreUserData(config string) (string, error) {
 	var b bytes.Buffer
 	w, err := gzip.NewWriterLevel(&b, gzip.BestCompression)
 	if err != nil {
@@ -88,45 +92,247 @@ func (h eventStoreHost) userData() (string, error) {
 	return base64.StdEncoding.EncodeToString(b.Bytes()), nil
 }
 
-func (h eventStoreHost) cloudConfig() (string, error) {
+func (h eventStoreHost) commandDocument() (string, error) {
+	config, accessSync := eventstore.ConfigXML(), eventstore.AccessSync()
+	if len(h.keeperHosts) != 0 {
+		config = eventstore.EnsembleConfigXML(h.keeperHosts)
+	}
+	if h.standby {
+		accessSync = eventstore.AccessSyncJoining()
+	}
 	files := []hostFile{
-		{Path: eventStoreConfigDir + "/" + eventstore.ConfigFile, Permissions: "0644", Content: eventstore.ConfigXML()},
+		{Path: eventStoreConfigDir + "/" + eventstore.ConfigFile, Permissions: "0644", Content: config},
 		{Path: eventStoreUsersDir + "/" + eventstore.UsersFile, Permissions: "0644", Content: h.usersXML},
-		{Path: eventStoreScriptsDir + "/" + eventstore.AccessSyncFile, Permissions: "0755", Content: eventstore.AccessSync()},
+		{Path: eventStoreScriptsDir + "/" + eventstore.AccessSyncFile, Permissions: "0755", Content: accessSync},
 		{Path: eventStoreReaderDir + "/" + eventstore.ReaderConfigFile, Permissions: "0644", Content: eventstore.ReaderConfig()},
 		{Path: eventStoreReaderEnv, Permissions: "0644", Content: envFile(h.readerEnv)},
 		{Path: eventStoreMountData, Permissions: "0755", Content: mountDataScript},
 		{Path: eventStoreFetch, Permissions: "0755", Content: fetchReaderSecretsScript},
+		{Path: eventStoreLiveness, Permissions: "0755", Content: eventStoreLivenessScript},
+		{Path: eventStoreConfigDir + "/" + eventstore.BackupFile, Permissions: "0644", Content: eventstore.BackupEndpointXML(h.backupURL,
+			"<use_environment_credentials>true</use_environment_credentials>\n            <use_insecure_imds_request>false</use_insecure_imds_request>")},
+		{Path: eventStoreHostDir + "/standalone-restore.xml", Permissions: "0644", Content: eventstore.ConfigXML()},
+		{Path: eventStoreUsersDir + "/" + eventstore.BackupFile, Permissions: "0644", Content: eventstore.LocalBackupUsersXML(h.backupURL)},
+		{Path: eventStoreScriptsDir + "/" + eventstore.BackupScriptFile, Permissions: "0755", Content: eventstore.LifecycleBackupScript()},
+		{Path: eventStoreScriptsDir + "/" + eventStoreBackupClient, Permissions: "0644", Content: eventstore.BackupClientXML("")},
+	}
+	if len(h.keeperHosts) != 0 {
+		files = append(files, hostFile{Path: eventStoreKeeperWait, Permissions: "0755", Content: eventstore.KeeperWaitScript()})
 	}
 	units := []unitFile{
 		{eventStoreDataService, h.dataUnit()},
 		{eventStoreServerService, h.serverUnit()},
 		{eventStoreSyncService, h.syncUnit()},
 		{eventStoreReaderService, h.readerUnit()},
+		{eventStoreBackupService, h.backupUnit()},
+		{eventStoreBackupTimer, eventStoreBackupTimerUnit()},
 	}
-	names := make([]string, len(units))
-	for i, u := range units {
+	enabled := []string{eventStoreSyncService}
+	stopped := []string{eventStoreBackupTimer, eventStoreBackupService, eventStoreReaderService, eventStoreSyncService, eventStoreServerService}
+	if !h.standby {
+		enabled = append(enabled, eventStoreReaderService, eventStoreBackupTimer)
+	}
+	for _, check := range []struct {
+		container, service string
+		port               int
+	}{
+		{eventStoreServer, eventStoreServerService, eventstore.HTTPPort},
+		{eventStoreReader, eventStoreReaderService, eventstore.ReaderHTTPPort},
+	} {
+		name := "event-store-liveness-" + check.container
+		units = append(units, livenessUnits(name, check.service, check.port)...)
+		enabled = append(enabled, name+".timer")
+		stopped = append([]string{name + ".timer", name + ".service"}, stopped...)
+	}
+	return renderEventStoreCommand(files, units, eventStoreServerService, enabled, stopped,
+		[]string{h.image, h.readerImage}, "curl --noproxy '*' --fail --silent --max-time 5 http://127.0.0.1:"+strconv.Itoa(eventstore.HTTPPort)+"/ping >/dev/null")
+}
+
+func renderEventStoreCommand(files []hostFile, units []unitFile, service string, enabled, stopped, images []string,
+	probe string,
+) (string, error) {
+	for _, u := range units {
 		files = append(files, hostFile{Path: unitDirectory + u.name, Permissions: "0644", Content: u.text})
-		names[i] = u.name
 	}
-	var b bytes.Buffer
-	b.WriteString("#cloud-config\n")
-	encoder := yaml.NewEncoder(&b)
-	encoder.SetIndent(2)
-	if err := encoder.Encode(hostCloudConfig{
-		WriteFiles: files,
-		Runcmd: []string{
-			"for try in 1 2 3 4 5; do dnf install -y docker diffutils e2fsprogs && break; sleep 60; done",
-			"systemctl daemon-reload",
-			"systemctl enable --now --no-block docker.service " + strings.Join(names, " "),
-		},
-	}); err != nil {
-		return "", err
+	var apply strings.Builder
+	fmt.Fprintln(&apply, `if ! command -v docker >/dev/null || ! command -v cmp >/dev/null || ! command -v resize2fs >/dev/null; then
+  for attempt in 1 2 3 4 5; do
+    dnf install -y docker diffutils e2fsprogs && break
+    status=$?
+    if [ "$attempt" -eq 5 ]; then exit "$status"; fi
+    sleep 60
+  done
+fi
+systemctl enable --now docker.service`)
+	for _, image := range images {
+		word := eventStoreShellWord(image)
+		fmt.Fprintf(&apply, "docker image inspect %s >/dev/null 2>&1 || docker pull %s\n", word, word)
 	}
-	if err := encoder.Close(); err != nil {
-		return "", err
+	stopped = append(stopped, eventStoreDataService)
+	enableUnits := append([]string{eventStoreDataService, service}, enabled...)
+	fmt.Fprintf(&apply, "units='%s'\nenable_units='%s'\n", strings.Join(stopped, " "), strings.Join(enableUnits, " "))
+	fmt.Fprintf(&apply, "backup_service='%s'\n", eventStoreBackupService)
+	apply.WriteString(eventStoreApplyTransaction)
+	for _, file := range files {
+		fmt.Fprintf(&apply, "put %s %s %s\n", file.Path, file.Permissions, base64.StdEncoding.EncodeToString([]byte(file.Content)))
 	}
-	return b.String(), nil
+	fmt.Fprintf(&apply, `previous=no
+if [ -f "$installed" ]; then previous=yes; fi
+pending_revision=$(mktemp "$stage/revision.XXXXXX")
+printf '%%s\n' "$revision" > "$pending_revision"
+for unit in $units; do
+  if [ "$(systemctl show --property=LoadState --value "$unit")" = loaded ]; then
+    loaded="$loaded $unit"
+    [ "$unit" != "$backup_service" ] || continue
+    case "$(systemctl show --property=ActiveState --value "$unit")" in
+      active|activating|reloading) running="$running $unit" ;;
+    esac
+  fi
+done
+updating=yes
+for unit in $loaded; do systemctl stop "$unit"; done
+while read -r path pending; do mv -fT "$pending/new" "$path"; done < "$stage/files"
+systemctl daemon-reload
+starting=yes
+systemctl start %s
+systemctl start %s
+`, eventStoreDataService, service)
+	fmt.Fprintf(&apply, `attempt=0
+until %s; do
+  attempt=$((attempt + 1))
+  if [ "$attempt" -eq 120 ]; then
+    echo "%s did not become ready after applying event-store configuration" >&2
+    exit 1
+  fi
+  sleep 2
+done
+`, probe, service)
+	if len(enabled) != 0 {
+		fmt.Fprintln(&apply, "systemctl start "+strings.Join(enabled, " "))
+	}
+	apply.WriteString(`for unit in $enable_units; do
+  case "$(systemctl is-enabled "$unit" 2>/dev/null || :)" in
+    enabled) ;;
+    enabled-runtime) enabled_runtime="$enabled_runtime $unit" ;;
+    *) disabled="$disabled $unit" ;;
+  esac
+done
+enabling=yes
+`)
+	fmt.Fprintln(&apply, "systemctl enable "+strings.Join(enableUnits, " "))
+	apply.WriteString(`mv -fT "$pending_revision" "$installed"
+updating=no
+`)
+	revision := fmt.Sprintf("%x", sha256.Sum256([]byte(apply.String())))
+	command := `#!/bin/sh
+set -eu
+umask 022
+exec 9>/run/lock/event-store-config.lock
+flock -w 600 9
+installed=/etc/event-store/applied-config
+for manifest in "${installed%/*}"/.apply.*/files; do
+  [ -e "$manifest" ] || continue
+  echo "Event-store apply refused: recover the interrupted transaction listed in $manifest first" >&2
+  exit 1
+done
+` + "revision=" + revision + "\n" + `
+if [ -f "$installed" ] && [ "$(cat "$installed")" = "$revision" ]; then exit 0; fi
+` + apply.String() + `
+printf 'Applied event-store configuration %s\n' "$revision"
+`
+	document, err := json.Marshal(map[string]any{
+		"schemaVersion": "2.2",
+		"mainSteps": []any{map[string]any{
+			"action": "aws:runShellScript",
+			"name":   "applyEventStoreConfig",
+			"inputs": map[string]any{"timeoutSeconds": "3300", "runCommand": []string{command}},
+		}},
+	})
+	if len(document) > 65536 {
+		return "", fmt.Errorf("event-store Systems Manager document is %d bytes and exceeds 64 KiB", len(document))
+	}
+	return string(document), err
+}
+
+const eventStoreApplyTransaction = `mkdir -p "${installed%/*}"
+stage=$(mktemp -d "${installed%/*}/.apply.XXXXXX")
+loaded=
+running=
+disabled=
+enabled_runtime=
+updating=no
+starting=no
+enabling=no
+restored=yes
+: > "$stage/files"
+
+put() {
+  mkdir -p "$(dirname "$1")"
+  pending=$(mktemp -d "$1.apply.XXXXXX")
+  printf '%s %s\n' "$1" "$pending" >> "$stage/files"
+  printf '%s' "$3" | base64 -d > "$pending/new"
+  chmod "$2" "$pending/new"
+  if [ -e "$1" ] || [ -L "$1" ]; then cp -a -- "$1" "$pending/old"; fi
+}
+
+restore_file() {
+  cp -a -- "$2/old" "$2/restore" && mv -fT "$2/restore" "$1"
+}
+
+undo() {
+  if ! "$@"; then
+    echo "event-store rollback failed: $*" >&2
+    restored=no
+  fi
+}
+
+finish() {
+  status=$?
+  trap - EXIT
+  trap '' HUP INT TERM
+  if [ "$updating" = yes ] && ! { [ -f "$installed" ] && [ "$(cat "$installed")" = "$revision" ]; }; then
+    echo "Restoring the prior event-store configuration" >&2
+    if [ "$starting" = yes ]; then
+      for unit in $units; do undo systemctl stop "$unit"; done
+    fi
+    if [ "$enabling" = yes ]; then
+      for unit in $disabled $enabled_runtime; do undo systemctl disable "$unit"; done
+      for unit in $enabled_runtime; do undo systemctl enable --runtime "$unit"; done
+    fi
+    while read -r path pending; do
+      [ ! -e "$pending/new" ] || continue
+      if [ -e "$pending/old" ] || [ -L "$pending/old" ]; then
+        undo restore_file "$path" "$pending"
+      else
+        undo rm -f -- "$path"
+      fi
+    done < "$stage/files"
+    undo systemctl daemon-reload
+    if [ -n "$running" ]; then undo systemctl start $running; fi
+    for unit in $loaded; do
+      case " $running $backup_service " in
+        *" $unit "*) ;;
+        *) undo systemctl stop "$unit" ;;
+      esac
+    done
+  fi
+  if [ "$restored" = yes ]; then
+    while read -r path pending; do rm -rf -- "$pending"; done < "$stage/files"
+    rm -rf -- "$stage"
+  else
+    echo "Event-store rollback files remain listed in $stage/files" >&2
+  fi
+  exit "$status"
+}
+
+trap finish EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+`
+
+func eventStoreShellWord(text string) string {
+	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"
 }
 
 func envFile(env []eventstore.EnvVar) string {
@@ -163,28 +369,29 @@ func (h eventStoreHost) dataUnit() string {
 }
 
 func (h eventStoreHost) serverUnit() string {
-	return h.containerUnit("The event store's ClickHouse", eventStoreServer, eventStoreDataService,
-		[]string{"--network", eventStoreDockerNetwork,
-			"-p", strconv.Itoa(eventstore.HTTPPort) + ":" + strconv.Itoa(eventstore.HTTPPort),
-			"-p", strconv.Itoa(eventstore.NativePort) + ":" + strconv.Itoa(eventstore.NativePort),
-			"--ulimit", "nofile=262144:262144",
-			"-e", eventstore.ReplicaEnv + "=" + h.name,
-			"-e", eventstore.SkipUserSetupEnv + "=1",
-			"-v", eventStoreDataDir + ":" + eventstore.DataDir,
-			"-v", eventStoreConfigDir + ":" + eventstore.ConfigDir + ":ro",
-			"-v", eventStoreUsersDir + ":" + eventstore.UsersDir + ":ro",
-			h.image},
-		"ExecStartPre=/usr/bin/mountpoint -q "+eventStoreDataMount,
-		"ExecStartPre=/bin/sh -c '/usr/bin/docker network inspect "+eventStoreDockerNetwork+" >/dev/null 2>&1 || /usr/bin/docker network create "+eventStoreDockerNetwork+"'",
+	run := []string{"--network", "host",
+		"--ulimit", "nofile=262144:262144",
+		"-e", eventstore.ReplicaEnv + "=" + h.name,
+		"-e", eventstore.SkipUserSetupEnv + "=1",
+		"-v", eventStoreDataDir + ":" + eventstore.DataDir,
+		"-v", eventStoreConfigDir + ":" + eventstore.ConfigDir + ":ro",
+		"-v", eventStoreUsersDir + ":" + eventstore.UsersDir + ":ro",
+		"-v", eventStoreScriptsDir + ":" + eventstore.ScriptsDir + ":ro"}
+	start := []string{"ExecStartPre=/usr/bin/mountpoint -q " + eventStoreDataMount}
+	if len(h.keeperHosts) != 0 {
+		run = append(run, "--hostname", h.address, "-e", eventstore.InterserverHostEnv+"="+h.address)
+		start = append(start, "ExecStartPre="+unitCommand(append([]string{eventStoreKeeperWait}, h.keeperHosts...)...), "TimeoutStartSec=90")
+	}
+	return h.containerUnit("The event store's ClickHouse", eventStoreServer, eventStoreDataService, append(run, h.image), append(start,
 		"ExecStartPost=/bin/systemctl restart --no-block "+eventStoreSyncService,
 		"ExecStop=/usr/bin/docker stop -t 120 "+eventStoreServer,
-		"TimeoutStopSec=150")
+		"TimeoutStopSec=150")...)
 }
 
 func (h eventStoreHost) syncUnit() string {
 	return h.containerUnit("The event store's access sync, which makes the events database and reloads its users", eventStoreSync,
 		eventStoreServerService,
-		[]string{"--network", "container:" + eventStoreServer,
+		[]string{"--network", "host",
 			"-v", eventStoreScriptsDir + ":" + eventstore.ScriptsDir + ":ro",
 			"--entrypoint", "/bin/sh",
 			h.image, eventstore.ScriptsDir + "/" + eventstore.AccessSyncFile},
@@ -195,30 +402,45 @@ func (h eventStoreHost) readerUnit() string {
 	uid := strconv.Itoa(eventstore.ReaderUID)
 	return h.containerUnit("The event store's bus reader", eventStoreReader, eventStoreServerService,
 		append([]string{"--network", eventStoreDockerNetwork,
+			"--add-host", eventStoreServer + ":host-gateway",
+			"-p", "127.0.0.1:" + strconv.Itoa(eventstore.ReaderHTTPPort) + ":" + strconv.Itoa(eventstore.ReaderHTTPPort),
 			"--user", uid + ":" + uid,
 			"--env-file", eventStoreReaderEnv,
 			"--env-file", eventStoreSecretEnv,
 			"-v", eventStoreSeedFile + ":" + eventStoreSeedMount + ":ro",
 			"-v", eventStoreReaderDir + ":" + eventstore.ReaderConfigDir + ":ro",
 			h.readerImage}, eventstore.ReaderArgs()...),
-		"ExecStartPre="+unitCommand(eventStoreFetch, h.seedSecret, h.passwordSecret, h.region),
-		"TimeoutStartSec=600",
-		"ExecStop=/usr/bin/docker stop -t 40 "+eventStoreReader)
+		append(h.recoveryGate(),
+			"ExecStartPre=/bin/sh -c '/usr/bin/docker network inspect "+eventStoreDockerNetwork+" >/dev/null 2>&1 || /usr/bin/docker network create "+eventStoreDockerNetwork+"'",
+			"ExecStartPre="+unitCommand(eventStoreFetch, h.seedSecret, h.passwordSecret, h.region),
+			"TimeoutStartSec=600",
+			"ExecStop=/usr/bin/docker stop -t 40 "+eventStoreReader,
+			"TimeoutStopSec=55")...)
 }
 
 func (h eventStoreHost) containerUnit(description, name, after string, run []string, service ...string) string {
+	stream := name
+	if h.standby {
+		stream += "-replica"
+	}
 	exec := append([]string{
 		"/usr/bin/docker", "run", "--rm", "--name", name,
 		"--log-driver", "awslogs",
 		"--log-opt", "awslogs-region=" + h.region,
 		"--log-opt", "awslogs-group=" + h.logGroup,
-		"--log-opt", "awslogs-stream=" + name,
+		"--log-opt", "awslogs-stream=" + stream,
 	}, run...)
+	requires, wants := "docker.service", "network-online.target"
+	if after == eventStoreDataService {
+		requires += " " + after
+	} else {
+		wants += " " + after
+	}
 	lines := []string{
 		"[Unit]",
 		"Description=" + description,
-		"Requires=docker.service",
-		"Wants=network-online.target " + after,
+		"Requires=" + requires,
+		"Wants=" + wants,
 		"After=docker.service network-online.target " + after,
 		"",
 		"[Service]",
@@ -255,7 +477,6 @@ set -u
 d=$1
 m=$2
 want=$(($3 * 1073741824))
-if mountpoint -q "$m"; then exit 0; fi
 tries=0
 until [ -b "$d" ] && [ "$(blockdev --getsize64 "$d" 2>/dev/null || echo 0)" -ge "$want" ]; do
   tries=$((tries + 1))
@@ -281,11 +502,16 @@ data_volume() {
   mkdir -p "$m" || { why="mkdir exited $?"; return 1; }
   mount -o noatime "$d" "$m" || { why="mount exited $?"; return 1; }
 }
-if ! data_volume; then
+if mountpoint -q "$m"; then
+  if [ "$(findmnt -n -o MAJ:MIN --mountpoint "$m")" != "$(lsblk -dn -o MAJ:MIN "$d")" ]; then
+    echo "mount-data: $m is mounted from a different device than $d" >&2
+    exit 1
+  fi
+elif ! data_volume; then
   echo "mount-data: data volume $d left unmounted: $why" >&2
   exit 1
 fi
-resize2fs "$d" || echo "mount-data: resize2fs exited $? growing $d to $3 GiB" >&2
+resize2fs "$d" || exit 1
 mkdir -p "$m/clickhouse"
 `
 

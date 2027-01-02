@@ -30,7 +30,7 @@ const secondKMSKeyVersion = "projects/acme/locations/us-central1/keyRings/github
 // parkReloadEvery is the serving reload interval these tests give Current, the broker's own.
 const parkReloadEvery = 5 * time.Minute
 
-// parkStart is the moment each of these tests' fake clocks starts at, newRevisionRig's among them.
+// parkStart is the fixed start time for the checks that do not commit an activation.
 var parkStart = time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
 
 // kmsValue is a github-app-kms value naming App 123456 and the Cloud KMS key version version.
@@ -480,7 +480,7 @@ func TestAnUnboundCopyDoesNotDelayAParkedKMSAppCheck(t *testing.T) {
 // stagedPark is a staged broker of profile generation 2, replacing a process of generation 1 at the
 // one address https://a, whose loader checks github-app-kms values against a fake GitHub that fails
 // until the test says otherwise. Its Activate offers its candidate and waits (offer), loading again
-// each policy.PrepareEvery, until the test sends offer.release.
+// each policy.PrepareEvery until the test commits the activation and signals the wait.
 type stagedPark struct {
 	t      *testing.T
 	r      *revisionRig
@@ -492,14 +492,15 @@ type stagedPark struct {
 }
 
 // newStagedPark starts the staged broker, with APP_KEY in the store, and waits for its first offer.
-func newStagedPark(t *testing.T) *stagedPark {
+func newStagedPark(t *testing.T, start time.Time) *stagedPark {
 	t.Helper()
 	r := newRevisionRig(t)
+	r.clock = clocktest.New(start)
 	r.secrets.Put(kmsSecret("APP_KEY", policytest.FixtureKMSKeyVersion))
 	entries := policytest.AppProfile("APP_KEY")
 	at := func(process string) *storeActivation {
 		return &storeActivation{st: r.st, entered: make(chan struct{}, 1), release: make(chan error, 1),
-			row: store.PolicyReplica{Process: process, Serves: "https://a", LiveFor: time.Hour}}
+			row: store.PolicyReplica{Process: process, Serves: "https://a", Serving: true, LiveFor: time.Hour}}
 	}
 	old := r.loader
 	old.Profiles, old.Activation = generation(t, 1, entries), at("a-old")
@@ -514,11 +515,12 @@ func newStagedPark(t *testing.T) *stagedPark {
 	}
 
 	p := &stagedPark{t: t, r: r, github: newAppGitHub(t), offer: at("a-new"), done: make(chan error, 1), reads: r.secrets.Calls("read")}
+	p.offer.waits = true
 	loader := r.loader
 	loader.Profiles, loader.Activation, loader.CheckValue = generation(t, 2, entries), p.offer, p.github.app().CheckValue
 	cur, err := policy.NewCurrentOn(t.Context(), loader, parkReloadEvery, r.clock)
 	if err != nil || !cur.Staged() {
-		t.Fatalf("the generation 2 process's NewCurrentOn = %v, staged %t; want it staged, its commit waiting at https://a", err, cur != nil && cur.Staged())
+		t.Fatalf("the generation 2 process's NewCurrentOn = %v, staged %t; want it staged, waiting for activation at https://a", err, cur != nil && cur.Staged())
 	}
 	p.cur = cur
 	until, signal := context.WithCancel(t.Context())
@@ -579,7 +581,7 @@ func (p *stagedPark) cycleUntil(at time.Time) {
 // asserts. Named revert: check a parked value at every load, and the first hour asks GitHub 31 times.
 func TestAFailingKMSAppCheckIsCappedInTheStagedLoop(t *testing.T) {
 	t.Parallel()
-	p := newStagedPark(t)
+	p := newStagedPark(t, parkStart)
 	p.cycleUntil(parkStart.Add(time.Hour))
 	hour := logEvidence(t, "E7", "kms-check-failing-1h", p.github, p.r.secrets.Calls("read")-p.reads)
 	p.cycleUntil(parkStart.Add(25 * time.Hour))
@@ -602,15 +604,28 @@ func TestAFailingKMSAppCheckIsCappedInTheStagedLoop(t *testing.T) {
 // drop Activate's re-check, and Activate answers with GitHub asked 3 times.
 func TestAStagedBrokerActivatesWithItsParkedKMSAppChecked(t *testing.T) {
 	t.Parallel()
-	p := newStagedPark(t)
-	p.cycleUntil(parkStart.Add(4 * time.Minute))
+	// The database measures the age of the candidate against its own clock.
+	start := time.Now().UTC().Truncate(time.Microsecond).Add(-8 * time.Minute)
+	p := newStagedPark(t, start)
+	p.cycleUntil(start.Add(4 * time.Minute))
 	if got := p.github.total(); got != 3 {
 		t.Fatalf("with GitHub failing the staged broker's first 3 loads sent %d GET /app; want 3", got)
 	}
 	p.github.fail(false)
-	p.cycleUntil(parkStart.Add(8 * time.Minute))
+	p.cycleUntil(start.Add(8 * time.Minute))
 	if got := p.github.total(); got != 3 {
 		t.Fatalf("the staged loads at 6 and 8 minutes, inside the hour after the park, sent %d GET /app in all; want none more, 3", got)
+	}
+	if err := p.r.st.EndPolicyReplica(t.Context(), "a-old"); err != nil {
+		t.Fatal(err)
+	}
+	candidate, _, held := p.cur.PreparedCandidate()
+	if !held {
+		t.Fatal("the process holds no candidate to activate")
+	}
+	request := policytest.ActivationRequest(candidate, "https://a")
+	if _, _, err := p.r.st.ActivatePolicy(t.Context(), request, candidate); err != nil {
+		t.Fatalf("commit activation: %v", err)
 	}
 	p.offer.release <- nil
 	if err := testwait.Receive(t, "Activate's answer", p.done); err != nil {

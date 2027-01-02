@@ -316,6 +316,10 @@ func TestLoginSizeMeasuresADaemonHeldToItsProjects(t *testing.T) {
 	entry.Issuers = []string{"first", "second"}
 	require.NotContains(t, r.measured(t, settings), daemon, "a daemon that the service admits from no issuer")
 	listed["second"] = true
+	r.deps.DaemonProjectsAtHead = func(context.Context, string, string) ([]string, bool, error) {
+		t.Error("startup sizing asked the committed policy")
+		return nil, false, fmt.Errorf("the committed policy is unavailable")
+	}
 	require.Equal(t, measured, atAnyStep(r.measured(t, settings)), "a daemon that the exchange lists under its second issuer")
 }
 

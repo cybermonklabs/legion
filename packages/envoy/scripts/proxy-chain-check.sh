@@ -9,9 +9,13 @@ ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 . "$SCRIPT_DIR/lib/rig-banner.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/await.sh
 . "$SCRIPT_DIR/lib/await.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
+. "$SCRIPT_DIR/lib/pg-url.sh"
 CHECK_NAME=proxy-chain-check
 # shellcheck source-path=SCRIPTDIR source=lib/check-stack.sh
 . "$SCRIPT_DIR/lib/check-stack.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/policy-activation.sh
+. "$SCRIPT_DIR/lib/policy-activation.sh"
 
 usage() {
 	cat <<'EOF'
@@ -80,6 +84,7 @@ WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/proxy-chain-check-$PART.XXXXXX")"
 STACK_LOG="$WORK_DIR/stack.log"
 STACK_PID=""
 EXTRA_BROKER_PIDS=()
+OWN_DATABASE=""
 
 kill_extra_brokers() {
 	local pid
@@ -93,6 +98,7 @@ kill_extra_brokers() {
 
 cleanup() {
 	kill_extra_brokers
+	own_database_drop
 	if [ "$KEEP_STACK" = true ] && [ -n "$STACK_PID" ]; then
 		echo "proxy-chain-check: the stack is still up (dev-airlock.sh pid $STACK_PID, log $STACK_LOG);" >&2
 		echo "proxy-chain-check: stop it with kill $STACK_PID, which drops its databases" >&2
@@ -172,6 +178,36 @@ stop_broker() {
 	wait "$1" 2>/dev/null || true
 }
 
+admin_psql() {
+	if [ -n "${DEV_BROKER_POSTGRES_URL:-}" ]; then
+		pg_url_run "$DEV_BROKER_POSTGRES_URL" psql -v ON_ERROR_STOP=1 -q "$@"
+	else
+		docker exec dispatch-pg psql -U postgres -v ON_ERROR_STOP=1 -q "$@"
+	fi
+}
+
+# own_database_create makes an empty database beside the stack's, for a broker whose file must be
+# the first policy of its database. OWN_DATABASE_URL is then the stack broker's own URL to it.
+own_database_create() {
+	local name entry url=""
+	name="proxy_chain_$(printf '%s' "${WORK_DIR##*.}" | tr '[:upper:]' '[:lower:]')"
+	broker_env
+	for entry in "${BROKER_ENV[@]}"; do
+		[[ "$entry" == BROKER_DATABASE_URL=* ]] && url="${entry#*=}"
+	done
+	[[ "$url" =~ ^(postgres(ql)?://[^/?]+)/[^/?]*(\?.*)?$ ]] || return 1
+	OWN_DATABASE_URL="${BASH_REMATCH[1]}/$name${BASH_REMATCH[3]:-}"
+	admin_psql -c "create database $name;" || return 1
+	OWN_DATABASE="$name"
+}
+
+own_database_drop() {
+	[ -n "$OWN_DATABASE" ] || return 0
+	admin_psql -c "drop database if exists $OWN_DATABASE;" >/dev/null 2>&1 ||
+		echo "proxy-chain-check: could not drop the database $OWN_DATABASE; drop it by hand" >&2
+	OWN_DATABASE=""
+}
+
 front_backends() {
 	printf '%s\n' "$1" >"$AIRLOCK_DIR/api-backends"
 	printf '%s\n' "$2" >"$AIRLOCK_DIR/proxy-backends"
@@ -179,7 +215,7 @@ front_backends() {
 
 front_backends_stack() { front_backends "${BROKER_API_ADDRS[0]}" "${BROKER_PROXY_ADDRS[0]}"; }
 
-healthz() { curl -sS -o "$WORK_DIR/healthz.body" -w '%{http_code}' "http://$1/healthz" 2>/dev/null || true; }
+healthz() { curl -sS --max-time 10 -o "$WORK_DIR/healthz.body" -w '%{http_code}' "http://$1/healthz" 2>/dev/null || true; }
 
 records() { curl -sS "$1"; }
 records_count() { records "$1" | jq 'length'; }
@@ -228,6 +264,16 @@ last_failure() { log_records 'proxy intermediate request failed' "$1" | jq -r '.
 
 await_failed_requests() {
 	await_count failed_requests "$@"
+}
+
+generations_of() { log_records "$1" "$2" | jq -c 'map(.generation) | unique'; }
+
+# names_unprepared GENERATION succeeds where what policy_prepared read holds one process, which
+# serves GENERATION and offers no candidate, and names it as what the request waits for.
+names_unprepared() {
+	jq -e --arg served "$1" '[.addresses[].processes[]] as $all | .prepared == false and ($all | length) == 1 and
+		$all[0].active_generation == $served and $all[0].prepared_snapshot_digest == "" and
+		any(.waiting[]; contains($all[0].process) and contains("prepares no candidate"))' "$POLICY_DIR/prepared.json" >/dev/null 2>&1
 }
 
 serial_norm() {
@@ -304,7 +350,10 @@ check_k27() {
 	expect "while the stand-in fails (from 4 days on), the broker gets no new intermediate, and the leaf at 6 days and 12 hours ends no later than the old intermediate's end at 7 days"
 	expect "when the stand-in answers again, the broker logs a new intermediate"
 	expect "a second broker process started while the stand-in fails is not ready"
-	expect "after adding a host and applying the stand-in's policy first, the call to the new host succeeds after the roll"
+	expect "a broker whose own generation binds a host its pool's policy does not name is not ready, refused for that host"
+	expect "a broker whose candidate binds that host keeps serving, ready, and is not prepared while the candidate's pool does not name it"
+	expect "once the candidate's pool names the host, the same process is prepared, the activation commits, and the broker serves the wider file's generation with no restart"
+	expect "after that activation, the call to the new host succeeds"
 	expect "negative control: with the renewal margin at 0, the call at 5 days and 1 minute still uses the first intermediate, and no second 'proxy intermediate' line is logged"
 
 	start_stack
@@ -410,31 +459,69 @@ check_k27() {
 
 	local wider="$WORK_DIR/profiles-with-t.json"
 	wider_profiles "$AIRLOCK_PROFILES_FILE" >"$wider"
-	start_extra_broker early BROKER_PROFILES_FILE="$wider"
-	local early_pid="$EXTRA_PID" early_log="$EXTRA_LOG" early_api="$EXTRA_API_ADDR"
-	await_failed_requests "$early_log" 1 60 || true
-	local early_health early_code early_failure
-	early_health="$(healthz "$early_api")"
-	early_code="$(jq -r '.code // ""' "$WORK_DIR/healthz.body" 2>/dev/null || true)"
-	early_failure="$(last_failure "$early_log")"
-	observe "step 6: a broker rolled onto the wider file, at profile generation $(jq -c '.generation' "$wider") after the stack's $(jq -c '.generation // 0' "$AIRLOCK_PROFILES_FILE"), before the policy was applied: GET /healthz $early_health $early_code, its refusal: $(cut -c1-220 <<<"$early_failure")"
-	stop_broker "$early_pid"
-	ca_post /policy "$(policy_of "$wider")" || true
-	start_extra_broker rolled BROKER_PROFILES_FILE="$wider"
-	local rolled_pid="$EXTRA_PID" rolled_log="$EXTRA_LOG"
-	await_intermediates "$rolled_log" 1 60 || true
-	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
+	local early="a broker rolled before the policy names the new host is not ready, refused for that host"
+	if own_database_create; then
+		start_extra_broker early BROKER_DATABASE_URL="$OWN_DATABASE_URL" BROKER_PROFILES_FILE="$wider"
+		local early_pid="$EXTRA_PID" early_log="$EXTRA_LOG" early_api="$EXTRA_API_ADDR"
+		await_failed_requests "$early_log" 1 60 || true
+		local early_health early_code early_failure
+		early_health="$(healthz "$early_api")"
+		early_code="$(jq -r '.code // ""' "$WORK_DIR/healthz.body" 2>/dev/null || true)"
+		early_failure="$(last_failure "$early_log")"
+		observe "step 6: a broker on a database of its own, where the wider file is the first policy (profile generation $(jq -c '.generation' "$wider")), from the stack's pool, whose policy does not name the new host: GET /healthz $early_health $early_code, its refusal: $(cut -c1-220 <<<"$early_failure")"
+		stop_broker "$early_pid"
+		assert "$([ "$early_health" = 503 ] && [ "$early_code" = NO_INTERMEDIATE ] && grep -qF 't.airlock.test' <<<"$early_failure" && echo 0 || echo 1)" \
+			"$early" "GET /healthz $early_health $early_code"
+		own_database_drop
+	else
+		assert 1 "$early" "the stack's Postgres server gave it no database of its own"
+	fi
+
+	local kept="a broker whose candidate's pool does not name the new host stays ready, keeps serving its own generation, and is not prepared for the candidate"
+	local switched="once the candidate's pool names the new host, that same process is prepared, the activation commits, and it serves the wider file's generation with no restart"
+	if policy_candidate_pool "$AIRLOCK_PROFILES_FILE" && policy_roll "$wider" && policy_request "$wider" "$AGENT_SECRETS_URL"; then
+		local served next kept_log="${BROKER_LOGS[0]}" kept_pid="${BROKER_PIDS[0]}" kept_health kept_failure kept_auth kept_status=0 kept_said kept_process kept_of
+		served="$(jq -c '.generation // 0' "$AIRLOCK_PROFILES_FILE")"
+		next="$(jq -c '.generation' "$wider")"
+		await_failed_requests "$kept_log" 1 60 || true
+		# Two beats of its row, at which the broker would offer a candidate it counts as ready.
+		sleep 11
+		kept_failure="$(last_failure "$kept_log")"
+		kept_of="intermediates of generations $(generations_of 'proxy intermediate' "$kept_log"), refusals of $(generations_of 'proxy intermediate request failed' "$kept_log")"
+		kept_health="$(healthz "${BROKER_API_ADDRS[0]}")"
+		call kept s.airlock.test /ok "$(clock_now)" "$root"
+		kept_auth="$(last_authorization "$AIRLOCK_S_RECORDS")"
+		policy_prepared || kept_status=$?
+		kept_said="$POLICY_SAID"
+		kept_process="$(jq -r '[.addresses[].processes[].process] | join(" ")' "$POLICY_DIR/prepared.json" 2>/dev/null)"
+		observe "step 6: the stack's broker rolled to hold the wider file as its candidate (pid $kept_pid, process $kept_process), with the candidate's pool still naming the old hosts: $kept_of, the last refusal: $(cut -c1-220 <<<"$kept_failure"); GET /healthz $kept_health; the call to s.airlock.test: $CALL_SUMMARY; $kept_said"
+		assert "$([ "$kept_health" = 200 ] && [ "$CALL_STATUS" = 0 ] && [ "$CALL_HTTP" = 200 ] && [ "$kept_auth" = "Bearer $DEMO_VALUE" ] &&
+			[ "$kept_of" = "intermediates of generations [$served], refusals of [$next]" ] && grep -qF 't.airlock.test' <<<"$kept_failure" &&
+			[ "$kept_status" = 1 ] && names_unprepared "$served" && echo 0 || echo 1)" \
+			"$kept" "GET /healthz $kept_health, the call HTTP ${CALL_HTTP:-none}; $kept_of; policy-addresses --prepared-for exited $kept_status"
+
+		if policy_candidate_pool "$wider" && policy_activate; then
+			local switched_health switched_processes
+			switched_health="$(healthz "${BROKER_API_ADDRS[0]}")"
+			switched_processes="$(jq -r '[.processes[].process] | join(" ")' <<<"$POLICY_RECEIPT")"
+			observe "step 6: the candidate's pool given the new host ($(policy_of "$wider")), the broker logged intermediates $(intermediates "$kept_log" | tr '\n' ';'); the activation's receipt: $POLICY_RECEIPT"
+			assert "$([ "$switched_health" = 200 ] && kill -0 "$kept_pid" 2>/dev/null && [ -n "$kept_process" ] && [ "$switched_processes" = "$kept_process" ] && echo 0 || echo 1)" \
+				"$switched" "the receipt counts process $switched_processes, the one that was not prepared was $kept_process; $POLICY_SERVING; GET /healthz $switched_health"
+		else
+			assert 1 "$switched" "$POLICY_WHY"
+		fi
+	else
+		assert 1 "$kept" "$POLICY_WHY"
+		assert 1 "$switched" "$POLICY_WHY"
+	fi
+
 	local t_mark t_auth
 	t_mark="$(records_count "$AIRLOCK_T_RECORDS")"
 	call new-host t.airlock.test /ok "$(clock_now)" "$root"
 	t_auth="$(last_authorization "$AIRLOCK_T_RECORDS")"
-	observe "step 6: the policy applied ($(policy_of "$wider")), then a broker rolled onto the wider file (pid $rolled_pid) logged $(intermediates "$rolled_log" | head -n1); the call to t.airlock.test: $CALL_SUMMARY; T recorded $(($(records_count "$AIRLOCK_T_RECORDS") - t_mark)) request(s), its Authorization $(shape "$t_auth") against the stored value's $(shape "Bearer $DEMO_VALUE")"
-	assert "$([ "$early_health" = 503 ] && [ "$early_code" = NO_INTERMEDIATE ] && grep -qF 't.airlock.test' <<<"$early_failure" && echo 0 || echo 1)" \
-		"a broker rolled before the policy names the new host is not ready, refused for that host" "GET /healthz $early_health $early_code"
+	observe "step 6: the call to t.airlock.test: $CALL_SUMMARY; T recorded $(($(records_count "$AIRLOCK_T_RECORDS") - t_mark)) request(s), its Authorization $(shape "$t_auth") against the stored value's $(shape "Bearer $DEMO_VALUE")"
 	assert "$([ "$CALL_STATUS" = 0 ] && [ "$CALL_HTTP" = 200 ] && [ "$t_auth" = "Bearer $DEMO_VALUE" ] && echo 0 || echo 1)" \
-		"after adding a host and applying the stand-in's policy first, the call to the new host succeeds after the roll" "$CALL_SUMMARY"
-	front_backends_stack
-	stop_broker "$rolled_pid"
+		"after the candidate's pool names the added host and the activation commits, the call to the new host succeeds" "$CALL_SUMMARY"
 }
 
 mounted_intermediate() {

@@ -11,8 +11,9 @@ func init() {
 		outOfModeMissingRefusal: "DISPATCH_TEST_MODELS_ANTHROPIC_KEY_FILE set, but DISPATCH_TEST_MODELS names no anthropic model",
 	}
 	taggedFileSettingCases["DISPATCH_TEST_GOING_FROZEN_SEARCH_FILE"] = fileSettingCase{
-		inMode:     signInEnvironment,
-		outOfMode:  signInEnvironment,
-		alwaysRead: true,
+		inMode:         signInEnvironment,
+		outOfMode:      signInEnvironment,
+		alwaysRead:     true,
+		validFileValue: `{"words":"fixture search","reads":[{"answer":{}}]}`,
 	}
 }

@@ -65,7 +65,9 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	}
 
 	boot, issuersJudged := collectBootIdentityServiceTokens(env, boot, problems)
+	collectAWSServiceIssuer(env, &boot, problems)
 	boot = collectBootProjectsFeatures(env, boot, issuersJudged, problems)
+	collectAWSServiceRoles(&boot, problems)
 
 	boot = collectBootIdentityAgentSecrets(env, boot, problems)
 	collectDeliveries(env, &boot, problems)

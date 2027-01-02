@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -126,6 +127,73 @@ func TestTheStartRefusesTheHoldReadWithoutItsOperator(t *testing.T) {
 			t.Fatalf("the broker refused with %q, want a refusal naming BROKER_NATS_HOLD_READ and BROKER_NATS_SERVICES", refusal)
 		}
 	})
+}
+
+// The hub asks any process that is subscribed. One whose generation waits for its activation serves
+// nobody, and may still be refused, so it must not be asked. The control is the process beside it,
+// which serves, and is asked about the same connection.
+func TestTheHubAsksNoProcessThatWaitsForItsActivation(t *testing.T) {
+	t.Parallel()
+	const (
+		service         = "example-service"
+		listenerAccount = "system:serviceaccount:example-ns:example-listener"
+	)
+	issuer := oidctest.New(t)
+	issuer.PublishKey(t, "signing-key")
+	memorySecretsFile := filepath.Join(t.TempDir(), "memory-secrets.json")
+	if err := os.WriteFile(memorySecretsFile, []byte(`{"secrets": [
+		{"name": "`+testSecretsPrefix+`service-key", "tags": {"owner": "`+service+`", "tier": "agent"}, "value": "service-value"}
+	]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	keys := testnats.NewCalloutKeys(t)
+	hub := testnats.StartWithCallout(t, keys)
+	env := []string{
+		"BROKER_DATABASE_URL=" + storetest.URL(t),
+		"BROKER_LISTEN_ADDR=127.0.0.1:0",
+		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
+		"BROKER_SECRETS_STORE=memory",
+		"BROKER_MEMORY_SECRETS_FILE=" + memorySecretsFile,
+		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
+		"BROKER_K8S_OIDC_AUDIENCE=example-broker-pod",
+		"BROKER_SERVICE_LOGINS=" + service + "=system:serviceaccount:example-system:example-service-login",
+		"BROKER_SERVICES=" + service + "=system:serviceaccount:example:example-worker",
+	}
+	atHub := slices.Concat(env, calloutSeedEnv(t, keys), []string{
+		"BROKER_NATS_URLS=" + hub,
+		"BROKER_NATS_SERVICES=listener/example-hub/*=" + listenerAccount,
+		"BROKER_NATS_K8S_AUDIENCE=envoy-nats",
+	})
+	first := emptyProfilesAt(t, 1)
+	connect := func() {
+		t.Helper()
+		if err := connectService(t, hub, natscred.ServiceUser, "no-token"); err == nil {
+			t.Fatal("the hub admitted a connection that presents no token")
+		}
+	}
+	decided := func(p *brokerProcess) (n float64) {
+		t.Helper()
+		for _, value := range scrapeMetric(t, p.MetricsAddr(t), "broker_nats_callout_decisions_total") {
+			n += value
+		}
+		return n
+	}
+
+	startBroker(t, brokerOptions{Env: append(slices.Clone(env), first)})
+	waiting := startBroker(t, brokerOptions{NoWaitForListening: true, Env: append(slices.Clone(atHub), emptyProfilesAt(t, 2))})
+	waiting.AwaitRecord(t, activationWaitMessage, nil)
+	connect()
+
+	serving := startBroker(t, brokerOptions{Env: append(slices.Clone(atHub), first)})
+	serving.AwaitRecord(t, "broker: the NATS auth service is answering", nil)
+	connect()
+	testwait.Until(t, "the process that serves to decide about the connection", func() (float64, bool) {
+		n := decided(serving)
+		return n, n >= 1
+	})
+	if n := decided(waiting); n != 0 {
+		t.Errorf("the process that waits for its activation decided about %v connections; want none:\n%s", n, waiting.Log())
+	}
 }
 
 func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {

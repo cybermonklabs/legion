@@ -316,10 +316,52 @@ func TestGoogleSessionRuntimeIsTheVMThatItsCredentialProves(t *testing.T) {
 			t.Parallel()
 			m := &Machine{Subjects: row.subjects, Exchange: registry.Policy()}
 			e := enrollmentRow{Kind: "session", Subject: &row.subject, Service: &row.service, Host: &row.host, RuntimeID: row.runtime}
-			if service, account := m.googleSessionRuntime(e); service != row.wantService || account != row.wantAccount {
+			if service, account := m.googleSessionRuntime(nil, e); service != row.wantService || account != row.wantAccount {
 				t.Fatalf("googleSessionRuntime = %q, %q; want %q, %q", service, account, row.wantService, row.wantAccount)
 			}
 		})
+	}
+}
+
+func TestGoogleSessionVersionConfirmationUsesTheCapturedMachineBinding(t *testing.T) {
+	t.Parallel()
+	const name = "GOOGLE_VM_SESSION"
+	const account = "fleet@acme-dev.iam.gserviceaccount.com"
+	m, _, _, _ := newFixture(t)
+	registry := registryOf(t, nil, []google.GoogleEntry{{Account: account, Service: fixtureService}})
+	m.Subjects, m.Exchange = registry, registry.Policy()
+	enrollmentID, _ := insertEnrollment(t, m.Store, "session", "verified-vm", new(fixtureOperator), new(fixtureService), nil)
+	if _, err := m.Store.Pool.Exec(t.Context(), `update launcher_credentials set subject=$2, host='acme-dev/us-central1-a/example-box'
+		where id = (select launcher_credential_id from enrollments where id=$1)`, enrollmentID, google.PersonSubject(fixtureOperator, account, "key")); err != nil {
+		t.Fatal(err)
+	}
+
+	local := fixtureStore(m)
+	value := strings.Replace(policytest.TypeValue(policy.TypeGoogleSession), `"fleet"`, `"`+fixtureService+`"`, 1)
+	secret := policytest.TypeSecret(name, policy.OwnerShared, policy.TierAgent, policy.TypeGoogleSession, value)
+	secret.Tags[policy.TagRequesters] = fixtureService
+	local.Put(secret)
+	file := policytest.ProfilesFile()
+	loader := fenceLoader(t, local, policytest.NextGeneration(t, m.Policy, file))
+	loader.Attribution.Machines = map[string]string{account: fixtureService}
+	rebind(t, m, loader)
+	captured := m.live()
+	if allowed, err := m.MayConfirmSecretVersion(t.Context(), enrollmentID, captured, []string{name}); err != nil || !allowed {
+		t.Fatalf("confirm under the original binding = %t, %v; want allowed", allowed, err)
+	}
+
+	loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, m.Policy, file), fixtureService)
+	loader.Attribution.Machines = map[string]string{}
+	rebind(t, m, loader)
+	active := m.live()
+	if got, want := active.Head.ProfileGeneration, captured.Head.ProfileGeneration+1; got != want {
+		t.Fatalf("the new policy serves generation %d; want %d", got, want)
+	}
+	if allowed, err := m.MayConfirmSecretVersion(t.Context(), enrollmentID, active, []string{name}); err != nil || allowed {
+		t.Fatalf("confirm after the binding was removed = %t, %v; want denied", allowed, err)
+	}
+	if allowed, err := m.MayConfirmSecretVersion(t.Context(), enrollmentID, captured, []string{name}); err != nil || !allowed {
+		t.Fatalf("confirm under the policy captured before the switch = %t, %v; want allowed", allowed, err)
 	}
 }
 
@@ -333,7 +375,7 @@ func TestAPodNamedLikeAVMProvesNoGoogleSessionRuntime(t *testing.T) {
 	} {
 		subject, service := "system:serviceaccount:legion:"+row.name, fixtureService
 		m := &Machine{ServicesByAccount: map[string]string{subject: fixtureService}}
-		if service, account := m.googleSessionRuntime(enrollmentRow{Kind: "pod", Subject: &subject, Service: &service}); service != row.wantService || account != row.wantAccount {
+		if service, account := m.googleSessionRuntime(nil, enrollmentRow{Kind: "pod", Subject: &subject, Service: &service}); service != row.wantService || account != row.wantAccount {
 			t.Errorf("%s: googleSessionRuntime = %q, %q; want %q, %q", row.name, service, account, row.wantService, row.wantAccount)
 		}
 	}

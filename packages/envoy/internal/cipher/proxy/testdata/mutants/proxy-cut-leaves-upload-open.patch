@@ -9,12 +9,12 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -577,7 +577,7 @@
+@@ -1385,7 +1385,7 @@
  		return
  	}
  	controller := http.NewResponseController(c.w)
 -	_ = controller.SetReadDeadline(pastDeadline)
 +	// MUTANT: no read deadline, so the command's upload is not ended at the command.
- 	if c.started {
+ 	if c.started || c.writingInformational {
  		_ = controller.SetWriteDeadline(pastDeadline)
  	}

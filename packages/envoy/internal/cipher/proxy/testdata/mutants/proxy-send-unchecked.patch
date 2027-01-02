@@ -1,0 +1,17 @@
+# proxy-send-unchecked: a request leaves on its connection whatever the committed head says by then.
+# must fail: TestARequestThePolicyOvertakesIsDecidedAgainBeforeItIsSent
+# must fail: TestAHeadThatCannotBeReadSendsNothing
+# must fail: TestATokenExchangeThePolicyOvertakesIsMadeOnceUnderTheNewOne
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/send.go
++++ b/packages/envoy/internal/cipher/proxy/send.go
+@@ -116,7 +116,7 @@
+ func (s *Server) beforeSend(w http.ResponseWriter, r *http.Request, decided requests.AirlockPolicy) (*http.Request, *lastcheck.Check) {
+ 	rec := answerOf(w)
+ 	armed, check := lastcheck.Arm(r, func(ctx context.Context) error {
+-		if err := s.stillHolds(ctx, decided); err != nil {
++		if err := s.stillHolds(ctx, decided); false && err != nil {
+ 			return err
+ 		}
+ 		rec.leaves()

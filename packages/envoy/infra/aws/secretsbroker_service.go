@@ -1,7 +1,6 @@
 package aws
 
 import (
-	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -20,20 +19,35 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/core/brokersettings"
 )
 
 const (
 	brokerPort                 = 13380
 	brokerSignInSecretFile     = "/home/envoy/signin-client-secret"
 	brokerSignInSecretVariable = "AGENT_SECRETS_SIGNIN_CLIENT_SECRET"
-	brokerStartWithSignIn      = "set -eu; umask 077; printf '%s' \"$" + brokerSignInSecretVariable + "\" > " + brokerSignInSecretFile +
-		"; unset " + brokerSignInSecretVariable + "; exec /usr/local/bin/envoy-broker"
+	brokerSignInSetup          = "set -eu; umask 077; printf '%s' \"$" + brokerSignInSecretVariable + "\" > " + brokerSignInSecretFile +
+		"; unset " + brokerSignInSecretVariable + "; "
 	brokerStart                = "exec /usr/local/bin/envoy-broker"
+	brokerProcessHostname      = "hostname=$(envoy-infra ecs-task-arn)\nexport HOSTNAME=\"$hostname\"\n"
 	brokerRDSCABundle          = "/etc/ssl/rds/global-bundle.pem"
 	googleIssuer               = "https://accounts.google.com"
 	brokerPolicyRefusedPattern = `{ ($.severity = "ERROR") && (($.message = "agent secret policy refused") || ($.message = "agent secret policy load failed; previous policy kept")) }`
 	brokerBackupKeyPrefix      = "agent-secrets"
 )
+
+const brokerDeregistrationDelaySeconds = 90
+
+const brokerUnpinnedProcessHostname = `if envoy-infra ecs-task-arn --help >/dev/null 2>&1; then
+` + brokerProcessHostname + `else
+    case $? in
+        2|127) ;;
+        *)
+            printf '%s\n' 'envoy-infra could not check support for ecs-task-arn' >&2
+            exit 1 ;;
+    esac
+fi
+`
 
 const (
 	brokerTokenScript = "set -eu\numask 077\naws rds generate-db-auth-token --hostname \"$PGHOST\" --port \"$PGPORT\" --region \"$AWS_REGION\" --username \"$PGUSER\" > \"$AGENT_SECRETS_BACKUP_DUMP_DIR/pgpassword\"\n"
@@ -96,6 +110,7 @@ type brokerBuild struct {
 	roles                                                  struct{ execution, task *iam.Role }
 	logs                                                   *cloudwatch.LogGroup
 	lb                                                     *brokerLoadBalancer
+	airlockURL, airlockGroup                               pulumi.StringOutput
 	service                                                *ecs.Service
 	cloudmap                                               *servicediscovery.Service
 }
@@ -282,18 +297,6 @@ func (b *brokerBuild) newLoadBalancer() error {
 	return b.groupRule(s.logical("alb-egress-task"), "egress", group, b.taskGroup, brokerPort)
 }
 
-func joinPairs(m map[string]string, subjectKeys bool) string {
-	var out []string
-	for _, k := range slices.Sorted(maps.Keys(m)) {
-		if subjectKeys {
-			out = append(out, m[k]+"="+k)
-		} else {
-			out = append(out, k+"="+m[k])
-		}
-	}
-	return strings.Join(out, " ")
-}
-
 func (b *brokerBuild) newService() error {
 	s, args := b.s, b.args
 	var err error
@@ -309,7 +312,7 @@ func (b *brokerBuild) newService() error {
 	}
 	waits := []pulumi.Resource{attach}
 	reads := []any{}
-	if args.SignInClientSecretArn != nil {
+	if args.injectsSignInSecret() {
 		reads = append(reads, args.SignInClientSecretArn)
 	}
 	if args.Tailnet != nil {
@@ -338,19 +341,24 @@ func (b *brokerBuild) newService() error {
 		return err
 	}
 	waits = append(waits, access)
-	if _, err := b.inlinePolicy("broker-task-database-connect", b.roles.task, b.policy(func(id brokerIDs, v []string) string {
+	connect, err := b.inlinePolicy("broker-task-database-connect", b.roles.task, b.policy(func(id brokerIDs, v []string) string {
 		return connectPolicy(id, v[0], brokerDatabaseUser)
-	}, b.db.resourceID)); err != nil {
+	}, b.db.resourceID))
+	if err != nil {
 		return err
 	}
+	runtimePolicies, err := b.runtimePolicies()
+	if err != nil {
+		return err
+	}
+	waits = append(append(waits, connect), runtimePolicies...)
 
 	serviceWaits := append([]pulumi.Resource{}, b.network.egress()...)
-	serviceWaits = append(serviceWaits, b.groupRules...)
 	var loadBalancers ecs.ServiceLoadBalancerArray
 	if l := b.lb; l != nil {
 		if l.targetGroup, err = lb.NewTargetGroup(b.ctx, s.logical("broker-target-group"), &lb.TargetGroupArgs{
 			Name: pulumi.String(s.physical("tg")), TargetType: pulumi.String("ip"), Port: pulumi.Int(brokerPort),
-			Protocol: pulumi.String("HTTP"), VpcId: b.vpcId, DeregistrationDelay: pulumi.Int(30),
+			Protocol: pulumi.String("HTTP"), VpcId: b.vpcId, DeregistrationDelay: pulumi.Int(brokerDeregistrationDelaySeconds),
 			HealthCheck: lb.TargetGroupHealthCheckArgs{
 				Enabled: pulumi.Bool(true), HealthyThreshold: pulumi.Int(2), UnhealthyThreshold: pulumi.Int(3),
 				Interval: pulumi.Int(30), Matcher: pulumi.String("200"), Path: pulumi.String("/healthz"),
@@ -375,7 +383,16 @@ func (b *brokerBuild) newService() error {
 		}}
 		serviceWaits = append(serviceWaits, l.rule)
 	}
-	var volumes ecs.TaskDefinitionVolumeArray
+	if args.Airlock != nil {
+		attachment, listener, err := b.newAirlock()
+		if err != nil {
+			return err
+		}
+		loadBalancers = append(loadBalancers, attachment)
+		serviceWaits = append(serviceWaits, listener)
+	}
+	serviceWaits = append(serviceWaits, b.groupRules...)
+	volumes := b.runtimeVolumes()
 	var tailnetState *tailnetNodeState
 	if args.Tailnet != nil {
 		if tailnetState, err = newTailnetNodeState(b.ctx, s.name, b.tags, filesystemPlace{
@@ -386,8 +403,12 @@ func (b *brokerBuild) newService() error {
 		waits = append(waits, tailnetState.write)
 		volumes = append(volumes, tailnetState.volume())
 	}
+	cpu, memory := "256", "512"
+	if args.Nats != nil || args.Airlock != nil {
+		cpu, memory = "1024", "2048"
+	}
 	taskArgs := fargateTask{
-		family: s.physical("broker"), cpu: "256", memory: "512",
+		family: s.physical("broker"), cpu: cpu, memory: memory,
 		executionRoleArn: b.roles.execution.Arn, taskRoleArn: b.roles.task.Arn,
 		containerDefinitions: b.containerDefinitions(), tags: b.tags(""),
 	}.args()
@@ -401,7 +422,7 @@ func (b *brokerBuild) newService() error {
 	}
 	serviceWaits = append(serviceWaits, b.bootstrap)
 	serviceArgs := &ecs.ServiceArgs{
-		Cluster: b.cluster, TaskDefinition: task.Arn, DesiredCount: pulumi.Int(1), LaunchType: pulumi.String("FARGATE"),
+		Cluster: b.cluster, TaskDefinition: task.Arn, DesiredCount: pulumi.Int(s.replicas), LaunchType: pulumi.String("FARGATE"),
 		DeploymentMinimumHealthyPercent: pulumi.Int(0), DeploymentMaximumPercent: pulumi.Int(100),
 		WaitForSteadyState: pulumi.Bool(true),
 		NetworkConfiguration: ecs.ServiceNetworkConfigurationArgs{
@@ -411,7 +432,13 @@ func (b *brokerBuild) newService() error {
 	}
 	if loadBalancers != nil {
 		serviceArgs.LoadBalancers = loadBalancers
-		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(60)
+		serviceArgs.HealthCheckGracePeriodSeconds = pulumi.Int(300)
+		serviceArgs.DeploymentMinimumHealthyPercent = pulumi.Int(100)
+		serviceArgs.DeploymentMaximumPercent = pulumi.Int(150)
+		if s.replicas == 1 {
+			serviceArgs.DeploymentMaximumPercent = pulumi.Int(200)
+		}
+		serviceArgs.DeploymentCircuitBreaker = ecs.ServiceDeploymentCircuitBreakerArgs{Enable: pulumi.Bool(true), Rollback: pulumi.Bool(true)}
 	}
 	if tailnetState != nil {
 		serviceWaits = append(serviceWaits, tailnetState.oneTaskAtATime(serviceArgs)...)
@@ -426,15 +453,14 @@ func (b *brokerBuild) newService() error {
 func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 	s, args := b.s, b.args
 	inputs := pulumi.StringMap{"logGroup": b.logs.Name, "database": b.db.endpoint, "key": b.key.Arn, "region": b.region}
-	if args.SignInClientSecretArn != nil {
+	if args.injectsSignInSecret() {
 		inputs["signin"] = args.SignInClientSecretArn
-	}
-	if args.EksOidcIssuerUrl != nil {
-		inputs["oidc"] = args.EksOidcIssuerUrl
 	}
 	if args.Tailnet != nil {
 		inputs["tailnet"] = args.Tailnet.ClientSecretArn
 	}
+	files := args.checkedRuntimeFiles()
+	b.runtimeInputs(inputs, files)
 	return inputs.ToStringMapOutput().ApplyT(func(v map[string]string) (string, error) {
 		var missing []string
 		str := func(name string) string {
@@ -445,61 +471,81 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 			return value
 		}
 		group, region := str("logGroup"), str("region")
+		settings, err := b.runtimeEnvironment(v, files)
+		if err != nil {
+			return "", err
+		}
+		setting := func(name string) core.Object {
+			value := settings[name]
+			delete(settings, name)
+			return environment(name, value)
+		}
 		env := []core.Object{
 			environment("AWS_REGION", region),
-			environment("BROKER_LISTEN_ADDR", "0.0.0.0:"+strconv.Itoa(brokerPort)),
-			environment("BROKER_PUBLIC_URL", s.publicURL),
+			setting("BROKER_LISTEN_ADDR"),
+			setting("BROKER_PUBLIC_URL"),
 			environment("BROKER_SECRETS_PREFIX", s.secretsPrefix),
 			environment("BROKER_SECRETS_KMS_KEY_ARN", str("key")),
+			setting("BROKER_METRICS_LISTEN_ADDR"),
+			setting("BROKER_DRAIN_SECONDS"),
 		}
-		if args.EksOidcIssuerUrl != nil {
-			env = append(env,
-				environment("BROKER_K8S_OIDC_ISSUER", "https://"+strings.TrimPrefix(str("oidc"), "https://")),
-				environment("BROKER_K8S_OIDC_AUDIENCE", cmp.Or(args.PodTokenAudience, "agent-secrets")))
-		}
-		command, secrets := brokerStart, []core.Object{}
+		var signIn []core.Object
 		if args.SignInClientSecretArn != nil {
-			env = append(env,
-				environment("BROKER_SIGNIN_ISSUER", cmp.Or(args.SignInIssuer, googleIssuer)),
-				environment("BROKER_SIGNIN_CLIENT_ID", args.SignInClientId),
-				environment("BROKER_SIGNIN_CLIENT_SECRET_FILE", brokerSignInSecretFile),
-				environment("BROKER_SIGNIN_DOMAIN", args.SignInDomain))
-			command = brokerStartWithSignIn
-			secrets = append(secrets, secretFrom(brokerSignInSecretVariable, str("signin")))
+			signIn = []core.Object{
+				setting("BROKER_SIGNIN_ISSUER"), setting("BROKER_SIGNIN_CLIENT_ID"),
+				setting("BROKER_SIGNIN_CLIENT_SECRET_FILE"), setting("BROKER_SIGNIN_DOMAIN"),
+			}
 		} else {
-			env = append(env, environment("BROKER_SIGNIN", "off"))
+			signIn = []core.Object{setting("BROKER_SIGNIN")}
 		}
-		if len(args.ApiAccounts) > 0 {
-			env = append(env, environment("BROKER_API_ACCOUNTS", joinPairs(args.ApiAccounts, false)))
+		for _, name := range slices.Sorted(maps.Keys(settings)) {
+			env = append(env, environment(name, settings[name]))
 		}
-		if args.MachineLoginUrl != "" {
-			env = append(env, environment("BROKER_MACHINE_LOGIN_URL", args.MachineLoginUrl))
+		launcher := brokerUnpinnedProcessHostname
+		if args.ProfilesSecretVersionId != nil {
+			launcher = brokerProcessHostname
 		}
+		command, secrets := launcher+brokerStart, []core.Object{}
+		if args.injectsSignInSecret() {
+			command = brokerSignInSetup + command
+			secrets = append(secrets, secretFrom(brokerSignInSecretVariable, str("signin")))
+		}
+		env = append(env, signIn...)
 		env = append(env, environment("BROKER_TRUSTED_PROXY_HEADER", "X-Forwarded-For"))
-		if len(args.Services) > 0 {
-			env = append(env, environment("BROKER_SERVICES", joinPairs(args.Services, false)))
-		}
-		if len(args.ServiceLogins) > 0 {
-			env = append(env, environment("BROKER_SERVICE_LOGINS", joinPairs(args.ServiceLogins, true)))
-		}
 		env = append(env, environment("BROKER_DATABASE_URL", "postgres://"+brokerDatabaseUser+"@"+str("database")+":5432/"+brokerDatabaseName+
 			"?sslmode=verify-full&sslrootcert="+brokerRDSCABundle))
+		helpers, mounts, dependencies := b.runtimeContainers(group, region, v, files)
+		ports := []core.Object{{{Key: "containerPort", Value: brokerPort}, {Key: "protocol", Value: "tcp"}}}
+		if args.Airlock != nil {
+			ports = append(ports, core.Object{{Key: "containerPort", Value: brokerProxyPort}, {Key: "protocol", Value: "tcp"}})
+		}
 		container := core.Object{
 			{Key: "name", Value: s.logical("broker")},
 			{Key: "image", Value: args.Image},
 			{Key: "essential", Value: true},
 			{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
 			{Key: "command", Value: []string{command}},
-			{Key: "portMappings", Value: []core.Object{{{Key: "containerPort", Value: brokerPort}, {Key: "protocol", Value: "tcp"}}}},
+			{Key: "portMappings", Value: ports},
+			{Key: "stopTimeout", Value: brokersettings.DeploymentStopSeconds(args.Nats != nil)},
 			{Key: "environment", Value: env},
 			{Key: "secrets", Value: secrets},
 			{Key: "healthCheck", Value: core.Object{
-				{Key: "command", Value: []string{"CMD-SHELL", "curl -sf http://127.0.0.1:" + strconv.Itoa(brokerPort) + "/healthz || exit 1"}},
-				{Key: "interval", Value: 30}, {Key: "timeout", Value: 5}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 30},
+				{Key: "command", Value: []string{"CMD-SHELL", "curl -sf http://127.0.0.1:" + strconv.Itoa(brokerMetricsPort) + "/livez"}},
+				{Key: "interval", Value: 5}, {Key: "timeout", Value: 3}, {Key: "retries", Value: 3}, {Key: "startPeriod", Value: 300},
 			}},
 			{Key: "logConfiguration", Value: awslogs(group, region, s.logical("broker"))},
 		}
-		containers := []core.Object{container}
+		container = append(container,
+			core.Field{Key: "user", Value: "envoy:" + brokerFilesGroup},
+			core.Field{Key: "restartPolicy", Value: core.Object{
+				{Key: "enabled", Value: true},
+				{Key: "restartAttemptPeriod", Value: 60},
+			}},
+			core.Field{Key: "mountPoints", Value: mounts},
+			core.Field{Key: "dependsOn", Value: dependencies},
+		)
+		containers := append([]core.Object{container}, helpers...)
+		containers = append(containers, b.metricsContainer(group, region))
 		if t := args.Tailnet; t != nil {
 			containers = append(containers, tailnetSidecar(t.Image, t.Tags, t.Hostname, str("tailnet"), group, region, brokerPort))
 		}
@@ -511,6 +557,9 @@ func (b *brokerBuild) containerDefinitions() pulumi.StringOutput {
 }
 
 func (b *brokerBuild) newAlarms() error {
+	if err := b.newMetricsAlarms(); err != nil {
+		return err
+	}
 	s := b.s
 	logGroup := "/ecs/" + s.physical("broker")
 	if _, err := cloudwatch.NewLogMetricFilter(b.ctx, s.logical("policy-refused-filter"), &cloudwatch.LogMetricFilterArgs{
@@ -598,9 +647,10 @@ func (b *brokerBuild) newBackup() error {
 	if err != nil {
 		return err
 	}
-	if _, err := b.inlinePolicy("backup-task-database-connect", task, b.policy(func(id brokerIDs, v []string) string {
+	connect, err := b.inlinePolicy("backup-task-database-connect", task, b.policy(func(id brokerIDs, v []string) string {
 		return connectPolicy(id, v[0], brokerBackupDatabaseUser)
-	}, b.db.resourceID)); err != nil {
+	}, b.db.resourceID))
+	if err != nil {
 		return err
 	}
 	logs, err := b.logGroup("backup-log-group", s.physical("backup"), 30, "-backup")
@@ -631,7 +681,7 @@ func (b *brokerBuild) newBackup() error {
 		signIn := []core.Object{environment("PGHOST", host), environment("PGPORT", "5432"), environment("PGUSER", brokerBackupDatabaseUser)}
 		return core.PyJSON([]core.Object{
 			container(token, awsCliImage, brokerTokenScript, append([]core.Object{environment("AWS_REGION", region)}, signIn...), false, "", false),
-			container(dump, brokerPostgresImage, brokerDumpHead+bundle+brokerDumpTail, append(slices.Clone(signIn),
+			container(dump, s.backupClientImage, brokerDumpHead+bundle+brokerDumpTail, append(slices.Clone(signIn),
 				environment("PGDATABASE", brokerDatabaseName), environment("PGSSLMODE", "verify-full"), environment("PGSSLROOTCERT", rdsCABundleFile)),
 				false, token, false),
 			container(upload, awsCliImage, brokerUploadScript, []core.Object{
@@ -647,7 +697,7 @@ func (b *brokerBuild) newBackup() error {
 	}.args()
 	backupArgs.Volumes = ecs.TaskDefinitionVolumeArray{ecs.TaskDefinitionVolumeArgs{Name: pulumi.String(volume)}}
 	backupTask, err := ecs.NewTaskDefinition(b.ctx, s.logical("backup-task"), backupArgs,
-		withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{attach, write}))...)
+		withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{attach, write, connect}))...)
 	if err != nil {
 		return err
 	}

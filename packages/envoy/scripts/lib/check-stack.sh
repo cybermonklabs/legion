@@ -16,7 +16,6 @@ await_within() {
 	exit 1
 }
 
-# shellcheck disable=SC2034 # each array it sets is the caller's to read
 stack_start() {
 	echo "${CHECK_NAME:-${0##*/}}: starting the stack (dev-airlock.sh $*)..." >&2
 	: >"$STACK_LOG"
@@ -25,10 +24,7 @@ stack_start() {
 	await_within "the stack" 900 "$STACK_LOG" "$STACK_PID" grep -qsE "^${DEV_AIRLOCK_BANNER[1]//./\\.}\$" "$STACK_LOG"
 	rig_banner_export "$STACK_LOG" "${DEV_BROKER_BANNER[@]}"
 	rig_banner_export "$STACK_LOG" "${DEV_AIRLOCK_BANNER[@]}"
-	mapfile -t BROKER_API_ADDRS < <(sed -n 's/^  broker [0-9]*: *api \([^,]*\),.*/\1/p' "$STACK_LOG")
-	mapfile -t BROKER_PROXY_ADDRS < <(sed -n 's/^  broker [0-9]*:.*proxy \([^,]*\),.*/\1/p' "$STACK_LOG")
-	mapfile -t BROKER_PIDS < <(sed -n 's/^  broker [0-9]*:.*pid \([0-9]*\),.*/\1/p' "$STACK_LOG")
-	mapfile -t BROKER_LOGS < <(sed -n 's/^  broker [0-9]*:.*, pid [0-9]*, log \(.*\)$/\1/p' "$STACK_LOG")
+	rig_banner_brokers "$STACK_LOG"
 	BROKER_BIN="$DEV_BROKER_DIR/bin/broker"
 }
 

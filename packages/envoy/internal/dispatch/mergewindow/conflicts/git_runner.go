@@ -61,6 +61,7 @@ func (g *gitRunner) executeTo(ctx context.Context, stdin []byte, stdout io.Write
 		if err != nil {
 			return nil, err
 		}
+		config = append(config, "-c", "http.proxySSLCAInfo="+authority)
 		env = append(env, "HTTPS_PROXY="+g.via.proxy.URL, "GIT_SSL_CAINFO="+authority, "GIT_HTTP_PROXY_AUTHMETHOD=basic")
 		proxyPassword = g.via.proxy.password()
 	} else if withRemote && g.repo.relay != "" {

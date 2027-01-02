@@ -5,6 +5,7 @@ package proxy
 
 import (
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -23,7 +24,7 @@ import (
 // proved grant with and admitted when it did: the watch holds the forward to that grant until its
 // service has answered whole, as it holds a call to a bound host, for an answer can stream and an
 // upgrade joins the two connections.
-func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, user proxyCaller, grant requests.AirlockConnection, admitted admission) {
+func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *http.Request, placeholder string, user proxyCaller, grant requests.AirlockConnection, admitted admission) (again bool) {
 	host := netaddr.Host(fold.ASCII(r.URL.Hostname()))
 	port := r.URL.Port()
 	if port == "" {
@@ -49,32 +50,41 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 	forwarded := *r.URL
 	forwarded.Host = net.JoinHostPort(host, port)
 	r.URL = &forwarded
-	bound, err := s.sessionBinds(reads, s.grants.AirlockRules(), grant, host, 443)
+	bound, err := s.sessionBinds(reads, grant.Policy.Rules, grant, host, 443)
 	if err != nil {
 		s.refuseRead(reads, w, r, call{grant: grant, host: host, caller: user}, "enrollment", err)
 		return
 	}
 	if bound {
-		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codePlainHTTP, "refusing plain http to "+host+", a host behind the airlock: a secret of this grant may reach it only inside TLS, so ask for it over https")
+		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codePlainHTTP, plainHTTPRefused(host))
 		return
 	}
 	if _, err := s.checkedAddresses(r.Context(), host, port); err != nil {
 		s.refuse(w, r, call{grant: grant, host: host, caller: user}, http.StatusForbidden, codeAddressRefused, err.Error())
 		return
 	}
-	info := connInfo{host: host, password: placeholder, caller: user, grant: grant, unbound: true}
+	info := connInfo{host: host, password: placeholder, caller: user, grant: grant, unbound: true, answer: answerOf(w)}
 	carried, cut := context.WithCancelCause(r.Context())
 	defer cut(nil)
 	r = r.WithContext(carried)
 	toCommand := &commandSide{w: w}
 	defer toCommand.finish()
-	joined := s.watchCarried(grant, admitted, info, r, pair{}, answerOf(w).ID(), plainCutMessage,
-		func(why *cutCall) { cut(why); toCommand.stop(why) })
+	end := func(why *cutCall) { cut(why); toCommand.stop(why) }
+	joined := s.watchCarried(grant, admitted, info, r, pair{}, answerOf(w).ID(), plainCutMessage, end)
 	defer s.leaveCarried(joined)
 	if !s.mayLeave(w, r, joined, info, pair{}, "") {
 		return
 	}
-	failed := s.badGateway(host, r.URL.Path)
+	leave := s.watchUnread(s.clock.Now(), joined, &unreadCall{
+		grant: grant, placeholder: placeholder, rec: answerOf(w), host: host, port: 443,
+		bound: &cutCall{http.StatusForbidden, codePlainHTTP, plainHTTPRefused(host)}, end: end,
+	})
+	defer leave()
+	s.track(toCommand, func() {
+		end(&cutCall{http.StatusServiceUnavailable, codeUpstream, "the broker is shutting down"})
+	})
+	defer s.forget(toCommand)
+	out, check := s.beforeSend(w, r, grant.Policy)
 	proxy := &httputil.ReverseProxy{
 		Transport:     s.forward,
 		FlushInterval: -1,
@@ -86,22 +96,51 @@ func (s *Server) servePlain(reads context.Context, w http.ResponseWriter, r *htt
 			}
 		},
 		ErrorHandler: func(w http.ResponseWriter, sent *http.Request, err error) {
-			if why := cutOf(sent.Context()); why != nil {
-				s.refuseCut(w, r, info, pair{}, why)
-				return
+			why := cutOf(sent.Context())
+			if why == nil && !errors.As(err, &why) {
+				moved, status, code, words := s.refusedSend(r.Context(), check)
+				switch {
+				case moved:
+					why = s.releaseCarried(joined, toCommand)
+					if why == nil {
+						cause := context.Cause(r.Context())
+						if cause == nil {
+							again = true
+							return
+						}
+						if !errors.As(cause, &why) {
+							s.badGateway(host, r.URL.Path)(w, sent, err)
+							return
+						}
+					}
+				case status != 0:
+					fail(w, http.StatusServiceUnavailable, code, words)
+					return
+				default:
+					s.badGateway(host, r.URL.Path)(w, sent, err)
+					return
+				}
 			}
-			failed(w, sent, err)
+			s.refuseCut(w, r, info, pair{}, why)
 		},
 		ModifyResponse: func(answer *http.Response) error {
-			if why := toCommand.start(); why != nil {
-				return why
+			if ended := s.startCarriedAnswer(joined, toCommand); ended != nil {
+				return ended
 			}
 			answer.Header.Del(valuesRemovedHeader)
 			return nil
 		},
 	}
 	answerOf(w).carry()
-	proxy.ServeHTTP(plainWriter{w}, leaving(w, r))
+	proxy.ServeHTTP(plainWriter{
+		ResponseWriter: w,
+		hints:          informationalWrite{ctx: carried, server: s, call: joined, command: toCommand},
+	}, out)
+	return again
+}
+
+func plainHTTPRefused(host string) string {
+	return "refusing plain http to " + host + ", a host behind the airlock: a secret of this grant may reach it only inside TLS, so ask for it over https"
 }
 
 // plainCutMessage is the message of the line the end of a plain forward whose grant stopped carrying
@@ -113,13 +152,37 @@ const plainCutMessage = "airlock proxy: a plain forward its grant no longer carr
 // ReverseProxy copies a 1xx answer's headers to the command as the service sent them, and
 // ModifyResponse sees only the final answer. It unwraps, so record's answerWriter and every
 // http.ResponseController call reach the writer under it.
-type plainWriter struct{ http.ResponseWriter }
+type plainWriter struct {
+	http.ResponseWriter
+	hints informationalWrite
+}
 
 func (w plainWriter) WriteHeader(status int) {
 	if informational(status) {
+		if !w.hints.start() {
+			return
+		}
+		defer w.hints.finish()
 		w.Header().Del(valuesRemovedHeader)
 	}
 	w.ResponseWriter.WriteHeader(status)
 }
 
 func (w plainWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+type informationalWrite struct {
+	ctx     context.Context
+	server  *Server
+	call    *carriedCall
+	command *commandSide
+}
+
+func (w informationalWrite) start() bool {
+	w.server.carried.mu.Lock()
+	defer w.server.carried.mu.Unlock()
+	return w.ctx.Err() == nil && w.call.cutReason() == nil && w.command.startInformational()
+}
+
+func (w informationalWrite) finish() {
+	w.command.finishInformational()
+}

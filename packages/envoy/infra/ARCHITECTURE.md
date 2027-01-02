@@ -25,6 +25,8 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   `core` imports Envoy's `natslayout` and its verifier so the layout ships at the infrastructure version that applies it.
   The verifier brings in NATS server subject validation for the plugin and command.
   `core` takes the names of the login levels from Envoy's `natslevel`, `census` the level tags of a client, and `barrierread` the records.
+  The provider uses `core/brokersettings` to parse Broker policy and identity settings at the infrastructure version that applies them.
+  The operator commands do not import that package.
 
 - `hubfile` is the one place in Go that knows which `auth.conf` and `nats.conf` a clustered hub's servers are told to run.
   It starts from the StatefulSet and reads what the pod template, or a pod, mounts as its volume `config` or `hub-file`, as the kubelet writes it.

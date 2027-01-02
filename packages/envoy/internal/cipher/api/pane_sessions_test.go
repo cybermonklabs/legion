@@ -3,7 +3,11 @@ package api_test
 import (
 	"crypto/ecdsa"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"slices"
@@ -11,12 +15,21 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/policyrev"
 	"github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 type wirePaneSession struct {
@@ -176,6 +189,112 @@ func TestAPaneOfARegisteredSessionTradesAsThatSession(t *testing.T) {
 	}
 	if read := ts.introspectToken(t, ownAccess); read.Session != ciphertest.DaemonExchangeSession || !slices.Contains(strings.Fields(read.Scope), oauthwire.ScopeLegionStatus) {
 		t.Fatalf("the daemon's own token reads back %+v, want session %s and %s", read, ciphertest.DaemonExchangeSession, oauthwire.ScopeLegionStatus)
+	}
+}
+
+//nolint:paralleltest // logtest.SetDefault captures the process-wide policy completion log.
+func TestAStalePaneRegistrationKeepsItsPublicErrorAndLogsThePolicyRefusal(t *testing.T) {
+	ts := newTestServer(t)
+	const path = "/v1/oauth/exchange/pane-sessions"
+	const staleSession = "pane-at-unreachable-generation"
+	account := ciphertest.DaemonExchangeAccount
+	issuers := []oidc.NamedIssuer{{URL: ts.podIssuer.URL()}}
+	pods, err := kubernetes.New(kubernetes.Config{
+		Issuers:          issuers,
+		ExchangeIssuers:  issuers,
+		ExchangeAudience: ciphertest.ExchangeAudience,
+		WaitArm:          testwait.BoundArm(t),
+		Accounts: []kubernetes.AccountEntry{{
+			Account: account,
+			Person:  ciphertest.ExchangePerson,
+			Project: ciphertest.ExchangeProject,
+			Session: ciphertest.DaemonExchangeSession,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("configure the pane registrar's token issuer: %v", err)
+	}
+	registry, err := identity.NewRegistry([]identity.Provider{pods}, nil)
+	if err != nil {
+		t.Fatalf("register the pane registrar's provider: %v", err)
+	}
+	deps := ts.deps
+	current := deps.Policy
+	deps.OAuth, err = oauth.New(oauth.Config{
+		DeviceLifetime: time.Minute, RefreshLifetime: time.Hour, AccessLifetime: time.Minute, ProofSkew: time.Minute,
+		Policy: current,
+		Exchange: oauth.ExchangeConfig{
+			Registry:       registry,
+			PaneRegistrars: []identity.Account{{Kind: pods.Kind(), Address: account}},
+		},
+	}, ts.sessions)
+	if err != nil {
+		t.Fatalf("configure the OAuth provider with the serving policy: %v", err)
+	}
+	deps.PolicyCompletions = answer.PolicyCompletions{Head: func() policyrev.Head { return current.Get().Head }}
+	mux := http.NewServeMux()
+	api.Register(mux, deps)
+	handler := answer.Middleware(mux, answer.NewAnswers(metrics.New()))
+	token := ts.machineToken(t, account, "daemon-pod-uid")
+	key := thumbprintOf(t, newSigningKey(t))
+	register := func(session string) *httptest.ResponseRecorder {
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodPost, path, strings.NewReader(fmt.Sprintf(
+			`{"session":%q,"thumbprint":%q,"generation":1}`, session, key)))
+		req.Header.Set("Authorization", "Bearer "+token)
+		req.Header.Set("X-Subject-Token-Type", oauthwire.SubjectTokenTypeKubernetes)
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+	if w := register("pane-at-serving-generation"); w.Code != http.StatusOK {
+		t.Fatalf("register the pane under the serving policy = %d %s; want 200", w.Code, w.Body)
+	}
+
+	const startingRevision = "1"
+	if got := current.Get().Head.RevisionString(); got != startingRevision {
+		t.Fatalf("the serving revision before activation = %s; want %s", got, startingRevision)
+	}
+	next := policytest.Loader(ts.Secrets)
+	next.Configuration = *current.Get().Configuration()
+	next.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, current, policytest.ProfilesFile()))
+	if err := policytest.ActivateGeneration(t.Context(), next, ts.Store, nil); err != nil {
+		t.Fatalf("activate the policy this provider has no candidate for: %v", err)
+	}
+	if _, err := current.AtHeadGeneration(t.Context()); !errors.Is(err, policy.ErrPolicyStale) {
+		t.Fatalf("read the committed policy from the old provider = %v; want ErrPolicyStale", err)
+	}
+
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	w := register(staleSession)
+	if got := decode[wireError](t, w.Body.Bytes()); w.Code != http.StatusInternalServerError ||
+		got.Code != "INTERNAL" || got.Error != "register the pane's session name failed" {
+		t.Errorf("register the pane on the stale provider = %d %s; want 500 INTERNAL with the registration error", w.Code, w.Body)
+	}
+	var bound, leased bool
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select
+		exists (select 1 from pane_session_registrars where session_name = $1),
+		exists (select 1 from oauth_pane_sessions where session = $1)`, staleSession).Scan(&bound, &leased); err != nil {
+		t.Fatalf("read the stale registration's rows: %v", err)
+	}
+	if bound || leased {
+		t.Errorf("stale registration left the pane name bound=%t and leased=%t; want both false", bound, leased)
+	}
+	var lines []map[string]any
+	for _, record := range capture.Records() {
+		if record.Message != "broker: policy request completed" {
+			continue
+		}
+		line := map[string]any{}
+		record.Attrs(func(attr slog.Attr) bool { line[attr.Key] = attr.Value.Any(); return true })
+		if line["route"] == http.MethodPost+" "+path {
+			lines = append(lines, line)
+		}
+	}
+	if len(lines) != 1 || lines[0]["outcome"] != "refused" || lines[0]["code"] != "POLICY_STALE" ||
+		lines[0]["started_policy_revision"] != startingRevision || lines[0]["policy_revision"] != "" || lines[0]["generation"] != "" {
+		t.Errorf("pane registration policy completion lines = %v; want one POLICY_STALE refusal started at revision %s with no deciding revision or generation", lines, startingRevision)
 	}
 }
 

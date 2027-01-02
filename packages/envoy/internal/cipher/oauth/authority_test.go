@@ -279,7 +279,7 @@ func TestEachKindOfSessionHasTheOwnerThatItsTokensTradeFixed(t *testing.T) {
 			{"registered by a listed account that is no daemon", otherAccount, "worker-2", ""},
 		} {
 			key, uid := newKey(t), "pod-uid-of-"+row.session
-			if _, err := f.provider.RegisterPodSession(t.Context(), row.registrar, serviceends.Origin{}, oauthstore.PodEvidence{Account: account, Issuer: f.cluster.URL()}, uid, row.session, "", 0); err != nil {
+			if _, err := f.provider.RegisterPodSession(t.Context(), nil, row.registrar, serviceends.Origin{}, oauthstore.PodEvidence{Account: account, Issuer: f.cluster.URL()}, uid, row.session, "", 0); err != nil {
 				t.Fatalf("%s: %v", row.name, err)
 			}
 			trade := narrowingTrade{form: exchangeForm(f.podTokenOf(t, account, uid), oauthwire.SubjectTokenTypeKubernetes, row.session), key: key}
@@ -327,7 +327,7 @@ func TestATokenKeepsTheAuthorityOfItsTrade(t *testing.T) {
 	t.Parallel()
 	f, key := newExchangeFixture(t, func(*oauth.Config) {}), newKey(t)
 	const session, uid = "legion-acme-acme-1-planner", "pod-uid-planner"
-	if _, err := f.provider.RegisterPodSession(t.Context(), daemonAccount, serviceends.Origin{}, oauthstore.PodEvidence{Account: account}, uid, session, "", 0); err != nil {
+	if _, err := f.provider.RegisterPodSession(t.Context(), nil, daemonAccount, serviceends.Origin{}, oauthstore.PodEvidence{Account: account}, uid, session, "", 0); err != nil {
 		t.Fatal(err)
 	}
 	trade := narrowingTrade{form: exchangeForm(f.podTokenOf(t, account, uid), oauthwire.SubjectTokenTypeKubernetes, session), key: key}

@@ -28,7 +28,7 @@ var registeredWriters = map[string][]writerKey{
 }
 
 var forwardingWrites = map[string][]writerKey{
-	apiDir:     {{"", "writeCarried"}},
+	apiDir:     {{"", "writeCarried"}, {"", "writeUnrouted"}},
 	airlockDir: {{"statusWriter", "WriteHeader"}, {"plainWriter", "WriteHeader"}, {"answerWriter", "WriteHeader"}},
 }
 

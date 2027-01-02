@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -749,10 +750,42 @@ func TestTheWaitsForTheSecretsBrokerKeepTheirSchedule(t *testing.T) {
 
 func TestAServerThatWaitsForTheBrokerIsNotReady(t *testing.T) {
 	t.Parallel()
+	t.Run("Google broker outage", func(t *testing.T) {
+		rig := accountsession.NewProcessRig(t, accountsession.WriterAccount)
+		resume := rig.StopAnswering(brokerOutages["HTTP 503"])
+		wantBrokerStartupWait(t, rig, map[string]string{
+			"DISPATCH_BROKER_SERVICE_ACCOUNT": rig.Account,
+			"DISPATCH_TEST_BROKER_IAM_URL":    rig.IAMURL,
+			"GCE_METADATA_HOST":               rig.MetadataHost,
+		}, brokerWaitLine, resume)
+	})
+	t.Run("AWS token file is late", func(t *testing.T) {
+		const role = "arn:aws:iam::123456789012:role/workloads/dispatch"
+		rig := accountsession.NewAWSRoleRig(t, role)
+		token := rig.AWSRoleToken(role)
+		dir := t.TempDir()
+		path := filepath.Join(dir, "sts.jwt")
+		wantBrokerStartupWait(t, rig, map[string]string{
+			"DISPATCH_BROKER_AWS_TOKEN_FILE": path,
+		}, "DISPATCH_BROKER_AWS_TOKEN_FILE", func() {
+			staged := filepath.Join(dir, "next.jwt")
+			if err := os.WriteFile(staged, []byte(token+"\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(staged, path); err != nil {
+				t.Fatal(err)
+			}
+		})
+		if rig.Trades() == 0 || len(rig.Reads()) == 0 {
+			t.Fatal("Dispatch became ready without trading the AWS token and reading through the Airlock")
+		}
+	})
+}
+
+func wantBrokerStartupWait(t *testing.T, rig *accountsession.Rig, identity map[string]string, waitLog string, resume func()) {
+	t.Helper()
 	db := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
-	rig := accountsession.NewProcessRig(t, accountsession.WriterAccount)
-	resume := rig.StopAnswering(brokerOutages["HTTP 503"])
 	github := httptest.NewServer(http.NotFoundHandler())
 	t.Cleanup(github.Close)
 	rig.GitHub(github.Listener.Addr().String())
@@ -767,11 +800,10 @@ func TestAServerThatWaitsForTheBrokerIsNotReady(t *testing.T) {
 		"DISPATCH_MERGE_BOT_MODES":         brokerBotRepo + "=" + mergebot.ModeStage,
 		"DISPATCH_MERGE_BOT_GROUP_SIZES":   brokerBotRepo + "=4",
 		"DISPATCH_BROKER_URL":              rig.BrokerURL, "DISPATCH_BROKER_PROXY_URL": rig.ProxyURL, "DISPATCH_BROKER_CA_FILE": rig.CAFile,
-		"DISPATCH_BROKER_SERVICE_ACCOUNT": rig.Account,
-		"DISPATCH_TEST_BROKER_IAM_URL":    rig.IAMURL, "GCE_METADATA_HOST": rig.MetadataHost,
 	})
+	maps.Copy(env, identity)
 	process := startDispatchProcessWith(t, db.Pool.Config().ConnString(), dispatchOptions{NATSURL: natsURL, WebDist: env["DISPATCH_WEB_DIST"], Env: env})
-	process.WaitForOutput(t, brokerWaitLine)
+	process.WaitForOutput(t, brokerWaitLine, waitLog)
 	waiting := readReadyz(t, process.url(""), readyzTimeout)
 	if waiting.Status != http.StatusServiceUnavailable {
 		t.Fatalf("/readyz while the start waits for the broker = %+v; want 503", waiting)

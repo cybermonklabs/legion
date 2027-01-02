@@ -6,9 +6,9 @@
 # must fail: TestEveryAdmittedUserExpiresWithin900Seconds/service_operator
 --- a/packages/envoy/internal/cipher/natscallout/callout.go
 +++ b/packages/envoy/internal/cipher/natscallout/callout.go
-@@ -422,6 +422,7 @@
- 	default:
- 		decision, refused = settle(req)
+@@ -479,6 +479,7 @@
+ 			decision, refused = settle(req)
+ 		}
  	}
 +	req.Received = a.deps.now()
  	user, refused := admit(a.account, a.protected, a.level, req, decision, refused, a.deps.now(), a.deps.loginDraw())

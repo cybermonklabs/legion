@@ -98,13 +98,17 @@ const ReplacesLimit = 16
 // says nothing, and the sessions that it replaces, the newest first. AwayFromHub is one whose token the
 // hub will not take, since its entry in BROKER_EXCHANGE_INTROSPECTORS names other readers alone. A
 // session without a path then starts on Legacy, as if its program could not run Native, or nobody would
-// give it mail. It changes nothing for an actor.
+// give it mail. It changes nothing for an actor. NativeAlone is a session that has no way to Legacy: where
+// it has no path, it starts on Native on each stack that offers it at all, whichever sessions and programs
+// the stack names. StoresNothing is a request whose token can still be refused: Tell notes nothing of it.
 type TokenRequest struct {
 	Session, Holder string
 	Programs        []Path
 	Replaces        []string
 	Actor           bool
 	AwayFromHub     bool
+	NativeAlone     bool
+	StoresNothing   bool
 }
 
 // Login is one sign-in of a session at the hub, by what its token says. Refused is one that the hub turns

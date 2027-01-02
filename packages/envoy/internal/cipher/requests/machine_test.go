@@ -60,7 +60,7 @@ func fixturePrincipal(t testing.TB, m *Machine, enrollmentID string) SessionPrin
 		Scan(&e.ID, &e.Kind, &e.Operator, &e.Service, &e.Subject, &e.SessionID, &e.Projects, &e.Issuer); err != nil {
 		t.Fatalf("read fixture principal: %v", err)
 	}
-	return m.principalOf(e)
+	return m.principalOf(m.live(), e)
 }
 
 // fixtureSecrets are the fixture's namespace secrets: DEEL_API_KEY, the operator's and human-tier,
@@ -94,6 +94,26 @@ func retag(t *testing.T, m *Machine, changed ...memory.Secret) {
 	if err := m.Policy.Refresh(context.Background()); err != nil {
 		t.Fatalf("policy refresh: %v", err)
 	}
+}
+
+// configure moves m to the next profile generation: file over the secrets m's store holds, under
+// the configuration m's policy has with change made to it. A setting a broker reads off the
+// captured set changes with a generation and in no other way. It answers the generation's loader,
+// for a test that puts another replica on it (behind).
+func configure(t *testing.T, m *Machine, file string, change func(*policy.Configuration)) policy.Loader {
+	t.Helper()
+	loader := policytest.Loader(fixtureStore(m))
+	loader.Configuration = *m.Policy.Get().Configuration()
+	loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, m.Policy, file), loader.Configuration.RegisteredServices...)
+	change(&loader.Configuration)
+	rebind(t, m, loader)
+	return loader
+}
+
+// allowField is configure of file with names as BROKER_GITHUB_APP_FIELD_SECRETS.
+func allowField(t *testing.T, m *Machine, file string, names ...string) policy.Loader {
+	t.Helper()
+	return configure(t, m, file, func(c *policy.Configuration) { c.GitHubAppFieldSecrets = names })
 }
 
 // replayer builds a Machine.Replay backed directly by the proof_jtis table, mirroring
@@ -1599,9 +1619,9 @@ func TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding(t *testing.T)
 	source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	source.Tags[policy.TagScopes] = "bigquery cloud-platform"
 	fixtureStore(machine).Put(source)
-	machine.Policy = policytest.Roll(t, machine.Policy, fixtureStore(machine), machine.Store,
-		policytest.ProfilesFile(`{"name": "GCP_FLEET_BIGQUERY", "source": "GCP_FLEET", "google": {"scopes": ["bigquery"]}}`), fixtureService)
 	const account = "robot-1@acme-deployment.iam.gserviceaccount.com"
+	configure(t, machine, policytest.ProfilesFile(`{"name": "GCP_FLEET_BIGQUERY", "source": "GCP_FLEET", "google": {"scopes": ["bigquery"]}}`),
+		func(c *policy.Configuration) { c.ServiceAccounts = map[string]string{"GCP_FLEET": account} })
 	iam := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/projects/-/serviceAccounts/"+account+":generateAccessToken" {
 			t.Errorf("the minter asked IAM for %s, want the bound account's token", r.URL.Path)
@@ -1613,7 +1633,6 @@ func TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding(t *testing.T)
 	t.Cleanup(iam.Close)
 	minter := &secrets.GoogleServiceAccount{
 		BaseURL: iam.URL, HTTP: iam.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "broker-own-not-a-secret"}),
-		Accounts: map[string]string{"GCP_FLEET": account},
 	}
 	machine.Minters = map[string]TypeMinter{policy.TypeGoogleServiceAccount: {Mint: minter.Mint, Metadata: minter.Metadata}}
 	hour := 3600
@@ -1628,6 +1647,59 @@ func TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding(t *testing.T)
 	release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{})
 	if err != nil || release.Values["GCP_FLEET_BIGQUERY"] != "impersonated-not-a-secret" {
 		t.Fatalf("Values = %v, %v; want GCP_FLEET_BIGQUERY's token, minted under GCP_FLEET's binding", release.Values, err)
+	}
+}
+
+// TestAReleaseHandsItsMinterTheAccountOfEachOfItsTwoNames: BROKER_SERVICE_ACCOUNT_SECRETS can bind a
+// profile's own name and its stored secret to different accounts, and the google-service-account
+// minter holds a release to both, so mintRequest puts each on the request from the policy the
+// release was decided under. A next generation that binds the profile's name to another account is
+// what the grant's next release hands over.
+//
+// Control: leave NameAccount, or BoundAccount, out of mintRequest.
+func TestAReleaseHandsItsMinterTheAccountOfEachOfItsTwoNames(t *testing.T) {
+	t.Parallel()
+	const (
+		stored = "robot-1@acme-deployment.iam.gserviceaccount.com"
+		named  = "robot-2@acme-deployment.iam.gserviceaccount.com"
+		moved  = "robot-3@acme-deployment.iam.gserviceaccount.com"
+	)
+	machine, enrollmentID, key, _ := newFixture(t)
+	source := policytest.TypeSecret("GCP_FLEET", fixtureOperator, policy.TierAgent, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	source.Tags[policy.TagScopes] = "bigquery cloud-platform"
+	fixtureStore(machine).Put(source)
+	file := policytest.ProfilesFile(`{"name": "GCP_FLEET_BIGQUERY", "source": "GCP_FLEET", "google": {"scopes": ["bigquery"]}}`)
+	bind := func(name string) {
+		configure(t, machine, file, func(c *policy.Configuration) {
+			c.ServiceAccounts = map[string]string{"GCP_FLEET": stored, "GCP_FLEET_BIGQUERY": name}
+		})
+	}
+	bind(named)
+	var asked []secrets.MintRequest
+	machine.Minters = map[string]TypeMinter{policy.TypeGoogleServiceAccount: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+		asked = append(asked, req)
+		return secrets.Minted{Value: "minted"}, nil
+	}}}
+	hour := 3600
+	compact, err := record.Sign(key, machine.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "GCP_FLEET_BIGQUERY", Actions: []string{"inject"}}}, "query", "", &hour, time.Now())
+	if err != nil {
+		t.Fatalf("record.Sign: %v", err)
+	}
+	request, err := machine.Create(t.Context(), fixturePrincipal(t, machine, enrollmentID), compact, "")
+	if err != nil || request.GrantID == nil {
+		t.Fatalf("Create(GCP_FLEET_BIGQUERY) = %+v, %v; want a grant", request, err)
+	}
+	for _, want := range []string{named, moved} {
+		if want == moved {
+			bind(moved)
+		}
+		asked = nil
+		if release, err := machine.Values(t.Context(), *request.GrantID, enrollmentID, ReleaseCall{}); err != nil || release.Values["GCP_FLEET_BIGQUERY"] != "minted" {
+			t.Fatalf("Values = %v, %v; want the minter's value", release.Values, err)
+		}
+		if len(asked) != 1 || asked[0].BoundAccount != stored || asked[0].NameAccount != want {
+			t.Fatalf("the minter was asked %+v; want one request, bound to %s by its stored secret and to %s by its own name", asked, stored, want)
+		}
 	}
 }
 

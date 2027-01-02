@@ -312,7 +312,7 @@ func TestALossHidesTheProjectThatAKeptAnswerShows(t *testing.T) {
 				t.Helper()
 				m := &Machine{Projects: newKeptProcess(dispatch, st).client}
 				for _, l := range looks {
-					shown, _, err := m.maySee(t.Context(), l.person, []string{l.project}, "")
+					shown, _, err := m.maySee(t.Context(), nil, l.person, []string{l.project}, "")
 					if shown != want || errors.Is(err, ErrProjectAccessUnavailable) == want {
 						t.Errorf("maySee(%q, %s) %s = %v, %v; want %v", l.person, l.project, when, shown, err, want)
 					}
@@ -354,7 +354,7 @@ func TestAYesThatALossOvertakesIsNotKept(t *testing.T) {
 			expect := func(when string, want bool) {
 				t.Helper()
 				m := &Machine{Projects: newKeptProcess(dispatch, st).client}
-				shown, _, err := m.maySee(t.Context(), insider, []string{c.project}, "")
+				shown, _, err := m.maySee(t.Context(), nil, insider, []string{c.project}, "")
 				if shown != want || errors.Is(err, ErrProjectAccessUnavailable) == want {
 					t.Errorf("maySee(%s) %s = %v, %v; want %v", c.project, when, shown, err, want)
 				}

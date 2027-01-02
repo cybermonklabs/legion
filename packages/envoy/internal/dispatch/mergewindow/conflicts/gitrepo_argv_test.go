@@ -3,6 +3,7 @@ package conflicts
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"maps"
 	"net/http"
@@ -422,6 +423,35 @@ func argvClone(t *testing.T) *repository {
 		t.Fatal(err)
 	}
 	return r
+}
+
+func TestGitUsesAirlockAuthorityForHTTPSProxy(t *testing.T) {
+	t.Parallel()
+	connect := make(chan string, 1)
+	proxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case connect <- r.Method + " " + r.Host:
+		default:
+		}
+		w.WriteHeader(http.StatusForbidden)
+	}))
+	t.Cleanup(proxy.Close)
+	authority := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: proxy.Certificate().Raw})
+
+	repo := argvClone(t)
+	repo.url = "https://git.example/o/r.git"
+	git := &gitRunner{repo: repo, dir: repo.dir, via: remote{proxy: &Proxy{URL: proxy.URL, CA: string(authority)}}}
+	if _, err := git.run(t.Context(), nil, "ls-remote", "origin"); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Errorf("git ls-remote returned %v, want HTTP 403 from the TLS proxy", err)
+	}
+	select {
+	case request := <-connect:
+		if request != "CONNECT git.example:443" {
+			t.Errorf("proxy received %q, want CONNECT for the repository host", request)
+		}
+	default:
+		t.Error("the Git read did not reach the HTTPS proxy")
+	}
 }
 
 func postJSON(t *testing.T, h http.Handler, path string, body any) *httptest.ResponseRecorder {

@@ -54,6 +54,7 @@ const (
 	SubjectTokenTypeKubernetes     = "urn:envoy:params:oauth:token-type:kubernetes-service-account"
 	SubjectTokenTypeGitHub         = "urn:envoy:params:oauth:token-type:github-workflow-run"
 	SubjectTokenTypeGoogle         = "urn:envoy:params:oauth:token-type:google-identity"
+	SubjectTokenTypeAWS            = "urn:envoy:params:oauth:token-type:aws-identity"
 	SubjectTokenTypePerson         = "urn:envoy:params:oauth:token-type:person-google-identity"
 	// SubjectTokenTypePaneSession is the subject_token_type of a tmux pane's trade: its
 	// subject_token is no token but the machine identity of the box's daemon, exactly as POST

@@ -21,7 +21,7 @@ import (
 const (
 	defaultEventStoreBackupKeep      = 7
 	maxEventStoreBackupKeep          = 1000
-	defaultEventStoreBackupPrefix    = "events/"
+	defaultEventStoreBackupPrefix    = eventstore.DefaultBackupPrefix
 	eventStoreBackupCPU              = "250m"
 	eventStoreBackupMemory           = "512Mi"
 	eventStoreBackupDeadlineSeconds  = 3 * 60 * 60

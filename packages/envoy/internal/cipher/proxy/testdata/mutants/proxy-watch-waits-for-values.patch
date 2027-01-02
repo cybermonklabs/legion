@@ -1,0 +1,36 @@
+# proxy-watch-waits-for-values: the watch of a grant reads it next only once the read of its values has
+# answered, so an open call outlives its revoked grant for as long as a secret's provider takes.
+# must fail: TestAGrantIsReadWhileItsWatchWaitsForAValue
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/carried.go
++++ b/packages/envoy/internal/cipher/proxy/carried.go
+@@ -385,10 +385,8 @@
+ 			endReads()
+ 			return
+ 		}
+-		go func() {
+-			defer endReads()
+-			s.readWatched(ctx, watch, g, read, subject)
+-		}()
++		s.readWatched(ctx, watch, g, read, subject)
++		endReads()
+ 	}
+ }
+ 
+@@ -539,12 +537,13 @@
+ func (s *Server) readValues(watch context.Context, g *grantWatch, read reading, grant requests.AirlockConnection) {
+ 	w := s.carried
+ 	w.mu.Lock()
+-	defer w.mu.Unlock()
+ 	if g.closed || g.readingValues || g.carrying == 0 {
++		w.mu.Unlock()
+ 		return
+ 	}
+ 	g.readingValues = true
+-	go func() {
++	w.mu.Unlock()
++	func() {
+ 		defer func() {
+ 			w.mu.Lock()
+ 			defer w.mu.Unlock()

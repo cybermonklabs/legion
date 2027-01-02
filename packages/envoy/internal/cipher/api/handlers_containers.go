@@ -18,7 +18,7 @@ import (
 
 // PersonContainers is Deps.PersonContainers: the domain whose people own containers, the kinds
 // the deployment declares, and the broker's own writer of its store, nil on a store the broker
-// does not write.
+// does not write and on a broker that names each policy's own (Deps.StoreOf).
 type PersonContainers struct {
 	Domain string
 	Kinds  []policy.ContainerKind
@@ -84,6 +84,10 @@ type containerResponse struct {
 //   - 409 CONTAINER_HELD: a secret of the name is there, or scheduled for deletion, and is not a
 //     container of the operator's of the kind's type, so the broker takes nothing over.
 //
+// The body may arrive after an activation, so the handler captures the committed policy again
+// before checking the operator's hold and namespace and selecting the store. It checks that the
+// generation still holds after the Dispatch read, since that read can also wait.
+//
 // It then writes with the broker's own store credential: a new container with the kind's tags
 // (policy.ContainerKind.Tags) and the value, or, for the operator's own, the tags where they
 // differ and the value as a new one. A failed store call is 502 STORE_WRITE_FAILED, saying
@@ -96,9 +100,10 @@ func (s *server) writePersonContainer(w http.ResponseWriter, r *http.Request, cr
 	}
 	name := r.PathValue("name")
 	answer.FromContext(r.Context()).NoteSecrets(name)
-	containers := s.deps.PersonContainers
-	if len(containers.Kinds) == 0 || containers.Writer == nil {
-		writeError(w, http.StatusForbidden, "PERSON_CONTAINERS_OFF", "this broker writes no person's container: its deployment declares no container kind (BROKER_PERSON_CONTAINERS)")
+	containers, set := s.deps.PersonContainers, s.shownPolicy(r.Context())
+	const off = "this broker writes no person's container: its deployment declares no container kind (BROKER_PERSON_CONTAINERS)"
+	if len(containers.Kinds) == 0 || s.deps.storeOf(set).Writer == nil {
+		writeError(w, http.StatusForbidden, "PERSON_CONTAINERS_OFF", off)
 		return
 	}
 	dotted, err := policy.ParseDotted(name)
@@ -115,7 +120,7 @@ func (s *server) writePersonContainer(w http.ResponseWriter, r *http.Request, cr
 		writeError(w, http.StatusBadRequest, "CONTAINER_KIND_UNDECLARED", fmt.Sprintf("%s is no kind of container this broker declares; its kinds are %s", dotted.Kind, strings.Join(kinds, ", ")))
 		return
 	}
-	if refusal := s.notYourContainer(operator, dotted); refusal != "" {
+	if refusal := s.notYourContainer(set, operator, dotted); refusal != "" {
 		writeError(w, http.StatusForbidden, "NOT_YOUR_CONTAINER", refusal)
 		return
 	}
@@ -141,8 +146,42 @@ func (s *server) writePersonContainer(w http.ResponseWriter, r *http.Request, cr
 		writeInternal(w, "name a person's container", err)
 		return
 	}
-	id := s.deps.SecretsPrefix + slug
-	created, ok := s.storeContainer(w, r, containers.Writer, id, name, operator, kind, tier, body.Value)
+	const writeOp = "write a person's container"
+	current := s.deps.policy()
+	under := r.Context()
+	if current != nil {
+		if under, set, err = current.PinHeadGeneration(under); err != nil {
+			if !writePolicyUnusable(w, writeOp, err) {
+				writeInternal(w, writeOp, err)
+			}
+			return
+		}
+	}
+	store := s.deps.storeOf(set)
+	if store.Writer == nil {
+		writeError(w, http.StatusForbidden, "PERSON_CONTAINERS_OFF", off)
+		return
+	}
+	if s.deps.Hold != nil && s.refuseHeld(w, r.WithContext(under), operator) {
+		return
+	}
+	if refusal := s.notYourContainer(set, operator, dotted); refusal != "" {
+		writeError(w, http.StatusForbidden, "NOT_YOUR_CONTAINER", refusal)
+		return
+	}
+	if current != nil && s.deps.Hold != nil {
+		holds, err := current.HoldsGeneration(under, set.Head)
+		if err == nil && !holds {
+			err = policy.ErrPolicyStale
+		}
+		if err != nil {
+			if !writePolicyUnusable(w, writeOp, err) {
+				writeInternal(w, writeOp, err)
+			}
+			return
+		}
+	}
+	created, ok := s.storeContainer(w, r, store.Writer, store.Prefix+slug, name, operator, kind, tier, body.Value)
 	if !ok {
 		return
 	}
@@ -162,10 +201,10 @@ func (s *server) writePersonContainer(w http.ResponseWriter, r *http.Request, cr
 }
 
 // notYourContainer is why operator may not store in the container dotted names, "" when it is
-// theirs: an operator of another domain owns no container, a namespace the profiles file declares
+// theirs: an operator of another domain owns no container, a namespace set's profiles file declares
 // is the deployment's and no person's, and any other namespace is the person's whose email's local
 // part it is (policy.ReasonNamespaceOwnerMismatch).
-func (s *server) notYourContainer(operator string, dotted policy.Dotted) string {
+func (s *server) notYourContainer(set *policy.Set, operator string, dotted policy.Dotted) string {
 	local, domain, _ := strings.Cut(operator, "@")
 	own := dotted.Kind + "." + local
 	if _, err := policy.ParseDotted(own); err != nil {
@@ -174,7 +213,7 @@ func (s *server) notYourContainer(operator string, dotted policy.Dotted) string 
 	switch {
 	case domain != s.deps.PersonContainers.Domain:
 		return fmt.Sprintf("this broker writes the containers of the people of %s, and %s is not one", s.deps.PersonContainers.Domain, operator)
-	case s.deps.Policy != nil && slices.Contains(s.deps.Policy.Namespaces(), dotted.Namespace):
+	case slices.Contains(set.FileProfiles().Namespaces(), dotted.Namespace):
 		return fmt.Sprintf("the namespace %s is one the deployment's profiles file declares as its own, so no person's container is in it", dotted.Namespace)
 	case dotted.Namespace == local:
 		return ""

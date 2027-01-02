@@ -6,10 +6,10 @@
 # must fail: TestAKindThatNobodyKnowsRefusesWhomItIsKeptFor/a_full_members_own_sign-in
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
-@@ -604,9 +604,6 @@
+@@ -661,9 +661,6 @@
  	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
  	defer cancel()
- 	err := projectaccess.ListAllowed(read, p.exchange.Projects, decided.Person, nil)
+ 	err = projectaccess.ListAllowed(read, access, decided.Person, nil)
 -	if errors.Is(err, projectaccess.ErrKeptUnread) {
 -		return false, kindRefusal(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked what kind of member the person who signs in is, so this broker cannot tell whether the token must name its projects; try again."), err)
 -	}

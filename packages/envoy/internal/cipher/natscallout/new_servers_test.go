@@ -144,6 +144,23 @@ func TestASessionsCallIsItsServicesAlone(t *testing.T) {
 	require.Equal(t, map[string]bool{"role-service": true, "catchup-answer": true, "fanout-answer": true, "dispatch": true, "operator": true, "audit-read": true}, stood)
 }
 
+func TestTheNativeOperatorGrantLeavesLeaderMovesToStepDown(t *testing.T) {
+	t.Parallel()
+	r := newPlacementRig(t, config.NATSOperator, config.NATSStepDown)
+	r.deps.Hold, r.deps.NeedsLayout = nil, true
+	_, operator, refused := r.placed(t, operatorService, nativeTag)
+	require.Nil(t, refused)
+	require.Equal(t, "CLIENTS", operator.Audience)
+	const moves = "$JS.API.STREAM.LEADER.STEPDOWN.>"
+	require.Empty(t, rightsOn(operator.Pub.Allow, operator.Pub.Deny, moves))
+	require.NotEmpty(t, rightsOn(operator.Pub.Allow, operator.Pub.Deny, "$JS.API.STREAM.MSG.GET.ENVOY_MAILBOXES"))
+	stepDown := natslayout.Occupant{Kind: natsgrant.KindStepDown, User: "stepdown"}
+	_, mover, refused := r.placed(t, stepDown, nativeTag)
+	require.Nil(t, refused)
+	require.Equal(t, "STEPDOWN", mover.Audience)
+	require.NotEmpty(t, rightsOn(mover.Pub.Allow, mover.Pub.Deny, moves))
+}
+
 // TestTheOperatorInAStoresAccount holds the login of each store account on the new servers to a right that is
 // written by hand: the state of its account's stores, and the delete of those that are the role service's.
 func TestTheOperatorInAStoresAccount(t *testing.T) {

@@ -1,0 +1,17 @@
+# requests-reason-capped-by-the-served-policy: a create holds its reason to the policy the process publishes, so a policy that checks no
+# project refuses by the cap of the one before it until something else switches the process.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestACreateOnlyTheOldPolicyRefusesIsGranted
+
+--- a/packages/envoy/internal/cipher/requests/machine_state.go
++++ b/packages/envoy/internal/cipher/requests/machine_state.go
+@@ -1078,7 +1078,8 @@
+ 	// createDeciding holds the reason to this again, under the set it decides by. Here it refuses
+ 	// before the request object's jti is spent, by the committed policy. Only a reason over the cap
+ 	// asks which one that is, since the answer is a read of the database.
+-	if err := record.CheckReasonProjects(obj.Reason); err != nil && m.projects(m.shownSet(ctx)) != nil {
++	// MUTANT: the served policy is asked and not the committed one.
++	if err := record.CheckReasonProjects(obj.Reason); err != nil && m.projects(m.live()) != nil {
+ 		return Request{}, err
+ 	}
+ 	if narrowing != nil {

@@ -1,0 +1,17 @@
+# proxy-switch-reads-values-first: a call open at a switch is decided only once its grant's values have
+# been read again, so a provider that does not answer ends a call the new policy allows.
+# must fail: TestAStalledValueReadHoldsUpNoDecisionOfAnOpenCall
+# must fail: TestASwitchReadsEachOpenGrantOnce
+# Applied with patch -p1 from a copy.
+
+--- a/packages/envoy/internal/cipher/proxy/follow.go
++++ b/packages/envoy/internal/cipher/proxy/follow.go
+@@ -346,7 +346,7 @@
+ 		return
+ 	}
+ 	if releases {
+-		version, err := s.grants.AirlockCheck(ctx, grant.GrantID)
++		_, version, err := s.grants.AirlockValues(ctx, grant.GrantID) // MUTANT
+ 		if err != nil {
+ 			status, code, why := s.grantRefusal(ctx, "release", err)
+ 			refused := &readRefusal{reading: read, err: err, cut: cutCall{status, code, why}}

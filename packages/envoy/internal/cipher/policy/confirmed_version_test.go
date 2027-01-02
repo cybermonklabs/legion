@@ -22,18 +22,26 @@ func TestConfirmedVersionUsesOnlyTheLiveSource(t *testing.T) {
 	currentSource := TypeSource(TypeGoogleLogin, confirmationSource)
 	key := valueKey{version: "1", secretType: TypeGoogleLogin}
 	c := Current{
-		loader: Loader{Store: confirmationStore{}, StoreReads: NewStoreReads(metrics.New())},
+		loader: Loader{StoreReads: NewStoreReads(metrics.New())},
 		mu:     make(chan struct{}, 1), values: map[string]*valueState{name: {listed: key, decoded: key}},
 	}
 	set := NewSet(map[string]Secret{name: {Name: name, Source: currentSource}})
+	set.in = inputsOf(Loader{Store: confirmationStore{}})
+	c.inputs.Store(set.in)
 	set.versions = map[string]string{name: "1"}
 	c.set.Store(set)
-	for _, row := range []struct{ name, source, want string }{
-		{"current source", currentSource, confirmationSource + "/versions/1"},
-		{"old source at the same version", TypeSource(TypeGoogleLogin, "projects/123/secrets/example-old"), ""},
+	for _, row := range []struct {
+		name, source, version, want string
+		from                        *inputs
+	}{
+		{name: "current source", source: currentSource, want: confirmationSource + "/versions/1"},
+		{name: "old source at the same version", source: TypeSource(TypeGoogleLogin, "projects/123/secrets/example-old")},
+		{name: "read by earlier inputs", source: currentSource, version: "earlier readback",
+			want: confirmationSource + "/versions/1", from: inputsOf(Loader{Store: confirmationStore{}})},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			lk := Lookup{Secret: Secret{Name: name, Source: row.source}, Served: true, version: "1"}
+			lk := Lookup{Secret: Secret{Name: name, Source: row.source}, Served: true, version: "1",
+				readVersion: row.version, readInputs: row.from}
 			version, err := c.ConfirmedVersion(t.Context(), name, lk, func(*Set, []string) (bool, error) { return true, nil })
 			if err != nil || version != row.want {
 				t.Errorf("confirmation = %q, %v; want %q", version, err, row.want)
@@ -51,13 +59,15 @@ func TestRereadReusesOnlyTheMatchingValidationRead(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			const name = "VERSION_KEY"
-			read := valueRead{name: name, source: row.source, key: valueKey{version: row.version, secretType: TypeGoogleLogin}}
+			in := inputsOf(Loader{Store: confirmationStore{}})
+			read := valueRead{name: name, in: in, source: row.source, key: valueKey{version: row.version, secretType: TypeGoogleLogin}}
 			c := Current{
-				loader: Loader{Store: confirmationStore{}, StoreReads: NewStoreReads(metrics.New())},
+				loader: Loader{StoreReads: NewStoreReads(metrics.New())},
 				mu:     make(chan struct{}, 1), values: map[string]*valueState{name: {listed: read.key}},
 			}
+			c.inputs.Store(in)
 			lk := Lookup{Secret: Secret{Name: name, Source: TypeSource(TypeGoogleLogin, confirmationSource)}, Served: true, version: "1"}
-			if err := c.readValues(t.Context(), t.Context(), []valueRead{read}, false, &lk, readCause{reread: name}); err != nil {
+			if err := c.readValues(t.Context(), func() error { return c.lock(t.Context()) }, []valueRead{read}, false, &lk, readCause{reread: name}); err != nil {
 				t.Fatal(err)
 			}
 			if c.values[name].decoded != read.key || c.values[name].refused {

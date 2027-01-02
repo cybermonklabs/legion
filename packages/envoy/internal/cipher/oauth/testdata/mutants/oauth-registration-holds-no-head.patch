@@ -1,0 +1,19 @@
+# oauth-registration-holds-no-head: a registration neither compares nor shares the policy's head, so an activation that takes its registrar
+# out commits between the registrar's check and the registration.
+# Applied with patch -p1 from a copy; its tests need the Postgres BROKER_TEST_DATABASE_URL names.
+# must fail: TestARegistrationHoldsTheHeadItsCallerWasCheckedUnder
+
+--- a/packages/envoy/internal/cipher/oauth/provider.go
++++ b/packages/envoy/internal/cipher/oauth/provider.go
+@@ -554,9 +554,8 @@
+ 		return oauthstore.PodSessionRegistration{}, err
+ 	}
+ 	defer func() { _ = p.store.Rollback(tx) }()
+-	stored, err := p.store.RegisterPodSessionWithFence(tx, registrar, from, verified, podUID, session, jkt, generation, func(joined context.Context) error {
+-		return holdRegistrationPolicy(joined, under)
+-	})
++	// MUTANT: the registration does not compare or share the head.
++	stored, err := p.store.RegisterPodSessionWithFence(tx, registrar, from, verified, podUID, session, jkt, generation, nil)
+ 	if err != nil {
+ 		return oauthstore.PodSessionRegistration{}, err
+ 	}

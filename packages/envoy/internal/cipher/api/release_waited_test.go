@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"net/http"
+	"sync"
 	"testing"
 	"time"
 
@@ -44,8 +45,8 @@ func (m *slowMinter) mint(ctx context.Context, _ secrets.MintRequest) (secrets.M
 
 func (m *slowMinter) giveBack(_ context.Context, _, value, _ string) { m.gaveBack <- value }
 
-// waitingRelease is a broker with one client of Dispatch on a clock that stands still, and a grant of
-// the minted PRIV_TOKEN of the private project PRIV, which session holds.
+// waitingRelease is a broker with one client of Dispatch on a clock that stands still, and a grant
+// of the minted PRIV_TOKEN.
 type waitingRelease struct {
 	*testServer
 	clock    *clocktest.Fake
@@ -55,7 +56,7 @@ type waitingRelease struct {
 	grant    string
 }
 
-func newWaitingRelease(t *testing.T) *waitingRelease {
+func newWaitingRelease(t *testing.T, projectChecks bool) *waitingRelease {
 	t.Helper()
 	r := &waitingRelease{
 		clock: clocktest.New(time.Now()),
@@ -68,13 +69,16 @@ func newWaitingRelease(t *testing.T) *waitingRelease {
 		client.UseClock(r.clock.Now)
 		client.Keep(d.Machine.Store, nil, nil)
 		token := policytest.TypeSecret("PRIV_TOKEN", policy.OwnerShared, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp))
-		token.Tags[policy.TagProject] = "PRIV"
+		if projectChecks {
+			token.Tags[policy.TagProject] = "PRIV"
+		}
 		local := memory.New(token)
 		loader := policytest.Loader(local)
-		loader.Configuration.ProjectChecks = true
+		loader.Configuration.ProjectChecks = projectChecks
 		loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, d.Machine.Policy, policytest.ProfilesFile(policytest.AppProfile("PRIV_TOKEN"))))
 		current := policytest.Bound(t, loader, d.Machine.Store, nil)
 		d.Policy, d.Machine.Policy, d.Machine.Secrets, d.Machine.Projects = current, current, local, client
+		d.Machine.ProjectsUnder = requests.ProjectsByPolicy
 		d.Machine.Clock = r.clock
 		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: r.minter.mint}}
 		d.Machine.GiveBacks = map[string]requests.GiveBack{policy.TypeGitHubApp: r.minter.giveBack}
@@ -130,7 +134,7 @@ func TestAReleaseThatWaitedIsCheckedAgain(t *testing.T) {
 		for _, wait := range waits {
 			t.Run(happens.name+" during a wait "+wait.name, func(t *testing.T) {
 				t.Parallel()
-				r := newWaitingRelease(t)
+				r := newWaitingRelease(t, true)
 				answered := make(chan answerRead, 1)
 				go func() {
 					answered <- r.as(t, r.session, http.MethodPost, "/v1/grants/"+r.grant+"/values")
@@ -177,5 +181,60 @@ func TestAReleaseThatWaitedIsCheckedAgain(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestAReleaseChecksTheHoldWhenProjectChecksActivate(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		held bool
+	}{
+		{"held", true},
+		{"unheld", false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWaitingRelease(t, false)
+			current := r.deps.Policy
+			first := current.Get()
+			if first.Configuration().ProjectChecks {
+				t.Fatal("the initial policy checks projects")
+			}
+			file := policytest.ProfilesFile(policytest.AppProfile("PRIV_TOKEN"))
+			activate := r.holdNext(t, file, r.machine.Secrets.(*memory.Store), func(c *policy.Configuration) {
+				c.ProjectChecks = true
+			})
+			r.dispatch.SetHeld(testApprover, row.held)
+
+			goOn := sync.OnceFunc(func() { close(r.minter.goOn) })
+			t.Cleanup(goOn)
+			answered := make(chan answerRead, 1)
+			go func() {
+				answered <- r.as(t, r.session, http.MethodPost, "/v1/grants/"+r.grant+"/values")
+			}()
+			testwait.Receive(t, "the release to reach its mint under the initial policy", r.minter.minting)
+			activate()
+			goOn()
+			got := testwait.Receive(t, "the release to answer under the new policy", answered)
+
+			if set := current.Get(); set.Head.ProfileGeneration != first.Head.ProfileGeneration+1 || !set.Configuration().ProjectChecks {
+				t.Fatalf("the release did not reach the activated policy that checks projects: generation %d, checks %t", set.Head.ProfileGeneration, set.Configuration().ProjectChecks)
+			}
+			used := len(r.column(t, `select id::text from audit where kind = 'grant.used' and grant_id = $1`, r.grant))
+			values := decode[struct {
+				Values map[string]string `json:"values"`
+			}](t, []byte(got.body)).Values
+			if row.held {
+				if len(values) != 0 || used != 0 {
+					t.Errorf("the held release returned %d values and wrote %d grant.used rows; want none", len(values), used)
+				}
+				requireAnswered(t, "the held release after activation", got, http.StatusForbidden, "MEMBERSHIP_HELD")
+				return
+			}
+			if got.status != http.StatusOK || values["PRIV_TOKEN"] != mintedValue || used != 1 {
+				t.Errorf("the unheld release = %d %s, with %d grant.used rows; want 200 with the minted value and one row", got.status, got.body, used)
+			}
+		})
 	}
 }

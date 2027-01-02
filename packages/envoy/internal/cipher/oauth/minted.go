@@ -28,25 +28,11 @@ func (p *Provider) MintGrantToken(ctx context.Context, grant oauthstore.MintedGr
 	if err != nil {
 		return "", err
 	}
-	client, err := p.store.GetClient(ctx, oauthwire.ExchangeClientID)
-	if err != nil {
-		return "", err
-	}
 	session := oauthstore.NewExchangeSession()
 	session.Subject, session.Username = grant.Subject, grant.Principal
 	session.Origin = oauthstore.Origin{Own: oauthstore.OwnGrant}
 	session.SetClaims(grant.Claims)
-	session.SetDPoPJWKThumbprint(jkt)
-	session.SetExpiresAt(oauth2.AccessToken, grant.ExpiresAt)
-	request := oauth2.NewRequest()
-	request.Client = client
-	request.Session = session
-	request.RequestedAt = time.Now().UTC().Truncate(time.Second)
-	request.SetRequestedScopes(grant.Scopes)
-	for _, scope := range grant.Scopes {
-		request.GrantScope(scope)
-	}
-	token, signature, err := p.strategy.GenerateAccessToken(ctx, request)
+	token, signature, request, err := p.boundToken(ctx, session, jkt, grant.ExpiresAt, grant.Scopes)
 	if err != nil {
 		return "", err
 	}
@@ -68,4 +54,24 @@ func (p *Provider) MintGrantToken(ctx context.Context, grant oauthstore.MintedGr
 	slog.Info("broker: minted a grant's token", "grant", grant.ID, "session", grant.Session,
 		"token_sha256", hex.EncodeToString(sum[:]), "jkt", jkt, "expires_at", grant.ExpiresAt.UTC().Format(time.RFC3339))
 	return token, nil
+}
+
+// boundToken makes a token that session describes, bound to the key jkt and good until expires, and the
+// request to store it with. It stores neither.
+func (p *Provider) boundToken(ctx context.Context, session *oauthstore.ExchangeSession, jkt string, expires time.Time, scopes []string) (token, signature string, request *oauth2.Request, err error) {
+	client, err := p.store.GetClient(ctx, oauthwire.ExchangeClientID)
+	if err != nil {
+		return "", "", nil, err
+	}
+	session.SetDPoPJWKThumbprint(jkt)
+	session.SetExpiresAt(oauth2.AccessToken, expires)
+	request = oauth2.NewRequest()
+	request.Client, request.Session = client, session
+	request.RequestedAt = time.Now().UTC().Truncate(time.Second)
+	request.SetRequestedScopes(scopes)
+	for _, scope := range scopes {
+		request.GrantScope(scope)
+	}
+	token, signature, err = p.strategy.GenerateAccessToken(ctx, request)
+	return token, signature, request, err
 }
