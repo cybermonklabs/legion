@@ -21,7 +21,8 @@
 -- - A row that waits for an attempt that is gone. The release before ends it as refused and sends nothing, and this one never
 --   reads it.
 -- - A row whose addressee, mode or connected_only is not that of its attempt. The release before sends by the attempt's target,
---   mode and connected_only, as this one does. A Retry leaves connected_only out of its row.
+--   mode and connected_only, as this one does, and it only orders the sends by the row's addressee. A Retry leaves
+--   connected_only out of its row.
 -- - An end of a kept copy whose post has no attempt. It stands for good, and nothing asks for it.
 --
 -- An empty database passes: its copy counts as done from the start, and the indexes come in the same run.
