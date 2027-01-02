@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  The database role that serves requests has no right any more on the 31 tables that the merge bot, the merge window and the intake of GitHub's deliveries keep for the whole deployment. What an issue's page, its timeline, its tasks and its close need of them comes from functions that answer for one repository or one pull request.
+  The database role that serves requests has no right any more on the 30 tables that the merge bot, the merge window and the intake of GitHub's deliveries keep for the whole deployment. What an issue's page, its timeline, its tasks and its close need of them comes from functions that answer for one repository or one pull request.
 time: 2027-01-02T03:45:00Z
 custom:
   Issue: INFRA-10020

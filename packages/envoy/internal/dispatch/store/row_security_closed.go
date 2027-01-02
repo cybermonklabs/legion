@@ -8,7 +8,6 @@ const (
 // rowSecurityClosed names each relation that holds rows of projects and on which the role of a request has no right, with
 // what reads and writes it as the tables' owner. No policy judges such a read, so it asks itself what its reader sees.
 var rowSecurityClosed = map[string]string{
-	"ci_merged_head_runs":                   "the intake of CI deliveries",
 	"merge_bot_build_journal":               mergeBotWork,
 	"merge_bot_first_readiness":             mergeBotWork,
 	"merge_bot_groups":                      mergeBotWork,
