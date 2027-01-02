@@ -1,0 +1,22 @@
+{
+  "properties": {
+    "checks": {
+      "items": {
+        "$ref": "#/components/schemas/TestReportCheck"
+      },
+      "type": "array"
+    },
+    "file": {
+      "type": "string"
+    },
+    "test_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "test_id",
+    "file",
+    "checks"
+  ],
+  "type": "object"
+}
