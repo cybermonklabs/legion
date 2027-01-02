@@ -43,7 +43,7 @@ func storedRecord(t *testing.T, value string, seq uint64) string {
 func recordStore(t *testing.T, replies ...string) *Store {
 	t.Helper()
 	api := bus.JetStreamAPI{Requests: &recordAnswers{t: t, answers: replies}}
-	return &Store{places: NewPlaces(), api: api, infoAPI: api}
+	return &Store{places: NewPlaces(), api: api, infoAPI: api, passAPI: api}
 }
 
 func TestARecordWriteWithNoAnswerIsReadAgain(t *testing.T) {

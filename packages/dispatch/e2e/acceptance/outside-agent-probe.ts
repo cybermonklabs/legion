@@ -492,7 +492,7 @@ async function main(): Promise<void> {
   const [command, ...args] = Bun.argv.slice(2);
   switch (command) {
     case "whoami": {
-      const answer = await call("GET", dispatch("/api/v1/whoami"));
+      const answer = await call("GET", dispatch("/api/v2/me"));
       const read = (name: string): unknown =>
         typeof answer.body === "object" && answer.body !== null
           ? Reflect.get(answer.body, name)
@@ -500,7 +500,7 @@ async function main(): Promise<void> {
       print({
         ...flat(answer),
         kind: read("kind") ?? null,
-        owner: read("owner") ?? null,
+        person: read("person") ?? null,
         project: read("project") ?? null,
         scopes: read("scopes") ?? null,
       });

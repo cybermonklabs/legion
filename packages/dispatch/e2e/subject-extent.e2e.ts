@@ -37,7 +37,7 @@ function summaryReads(traffic: ApiRequests, key: string) {
     if (method !== "GET") return [];
     if (path === summary) return [path];
     const sent = new URL(path, "http://subject-extent.test");
-    if (sent.pathname !== "/api/v1/reference-reads") return [];
+    if (sent.pathname !== "/api/v2/reference-reads") return [];
     return sent.searchParams.getAll("read").flatMap((read) => (read === summary ? [path] : []));
   });
 }

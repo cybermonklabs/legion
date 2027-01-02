@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  A listener can tell from the log who follows a CI event or a pull request (`store.ListFollowers`).
+  A session on the new message path states its topics in its list there, and no row of the interest
+  bucket names them. The index reads the newest list of each session, answers whether a session
+  follows a topic, and names the sessions that do. Before it says that nobody does, it has read the
+  newest list that the log held when the question came. Where it cannot show that, each topic counts
+  as followed, and the sessions are not named. The same holds while it cannot read or decode the
+  newest list of a session.
+  Nothing uses the index yet: the webhook for CI events and the news of merge conflicts come next. A
+  listener needs no new right for it.
+time: 2027-01-02T04:30:00Z
+custom:
+  Issue: INFRA-8632

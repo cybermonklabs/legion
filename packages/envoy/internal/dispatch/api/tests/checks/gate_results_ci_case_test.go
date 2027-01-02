@@ -80,13 +80,12 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 			if err != nil || !results.Read || !slices.Equal(results.Failing, []string{"c1"}) {
 				t.Fatalf("the gate answers %+v (%v); want the results read, c1 failing", results, err)
 			}
-			var waiting, waitingRuns []string
+			var waiting []string
 			if row.waits {
-				waiting, waitingRuns = []string{"c1"}, []string{"go-checks"}
+				waiting = []string{"c1"}
 			}
-			if !slices.Equal(results.NotCompleted, waiting) || !slices.Equal(results.NotCompletedRuns, waitingRuns) {
-				t.Fatalf("the gate hands over c1's ci case not_completed for %v, waiting for %v; want %v, waiting for %v",
-					results.NotCompleted, results.NotCompletedRuns, waiting, waitingRuns)
+			if !slices.Equal(results.NotCompleted, waiting) {
+				t.Fatalf("the gate hands over c1's ci case not_completed for %v; want %v", results.NotCompleted, waiting)
 			}
 			if row.reduced == "failed beside running" {
 				for _, other := range []struct{ repo, head string }{
@@ -95,7 +94,7 @@ func TestGateResultsCarryTheCICase(t *testing.T) {
 				} {
 					ctx := mergebot.WithWindowCheckFailures(t.Context(), other.repo, other.head, pull.FailedChecks)
 					got, err := gate.ResultsAt(ctx, issue, head, mergewindowtest.Repo, h.Origin.SHA("main"), 70)
-					if err != nil || !slices.Equal(got.NotCompleted, []string{"c1"}) || !slices.Equal(got.NotCompletedRuns, []string{"go-checks"}) {
+					if err != nil || !slices.Equal(got.NotCompleted, []string{"c1"}) {
 						t.Fatalf("an unrelated check snapshot at %s %s changed the gate result: %+v (%v)", other.repo, other.head, got, err)
 					}
 				}

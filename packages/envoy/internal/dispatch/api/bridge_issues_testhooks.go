@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"net/http"
+	"reflect"
 
 	"time"
 
@@ -22,6 +23,8 @@ import (
 
 // What the tests of issues alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
+
+func ItemUnionArmsForTest(row reflect.Type) map[string]reflect.Type { return itemUnions[row].Arms }
 
 type IssueStreamFieldsForTest struct {
 	Reader *lists.IssueBlock
@@ -78,12 +81,21 @@ var ServerLoadIssueWithProgressForTest = func(s *server, ctx context.Context, q 
 
 func ServerPriorityPageOffForTest(v *server) *bool { return &v.Hooks.PriorityPageOff }
 
-func ServerPublishPendingRankOrdersForTest(v *server, ctx context.Context) {
-	apiissues.ServerPublishPendingRankOrdersForTest(&apiissues.Server{Server: v.Server}, ctx)
+func ServerReadPendingRankOrderForTest(v *server, ctx context.Context, project string) (apiissues.PendingRankOrderForTest, error) {
+	return apiissues.ServerReadPendingRankOrderForTest(&apiissues.Server{Server: v.Server}, ctx, project)
 }
 
-func ServerPublishPendingRankOrderForTest(v *server, ctx context.Context) (bool, error) {
-	return apiissues.ServerPublishPendingRankOrderForTest(&apiissues.Server{Server: v.Server}, ctx)
+func ServerPublishRankOrderForTest(v *server, ctx context.Context, pending apiissues.PendingRankOrderForTest) error {
+	return apiissues.ServerPublishRankOrderForTest(&apiissues.Server{Server: v.Server}, ctx, pending)
+}
+
+func ServerPublishOwedRereadForTest(v *server, ctx context.Context, project string) error {
+	return apiissues.ServerPublishOwedRereadForTest(&apiissues.Server{Server: v.Server}, ctx, project)
+}
+
+// ServerPublishRankOrdersForTest publishes until no project's order waits.
+func ServerPublishRankOrdersForTest(v *server, ctx context.Context) error {
+	return apiissues.ServerPublishRankOrdersForTest(&apiissues.Server{Server: v.Server}, ctx)
 }
 
 func ServerPutNewIssueSettingsFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {

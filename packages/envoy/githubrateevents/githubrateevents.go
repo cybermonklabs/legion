@@ -130,6 +130,7 @@ func JetStreamPublish(js jetstream.JetStream) Publish {
 		if err != nil {
 			return err
 		}
+		// arch: sends id=daemon-copier-github-rates in="Legion daemon" to="Event copier (Redpanda Connect)" via="NATS JetStream" crosses="Daemon observations of GitHub rate limits" when="dispatch_url"
 		_, err = js.Publish(ctx, envelope.Topic, data, jetstream.WithMsgID(envelope.SourceEventID), jetstream.WithExpectStream(Stream))
 		return err
 	}
