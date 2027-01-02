@@ -164,6 +164,7 @@ import {
   railFocusOverlayBg,
   railFocusOverlayText,
   railText,
+  shellIconRailInset,
   shellLeftRailInset,
   shellMainInset,
   shellRightRailInset,
@@ -721,8 +722,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       >
         <ShellReads />
         <a
-          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-          className={`sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-lg focus:px-4 focus:py-2 ${railFocusOverlayBg} ${railFocusOverlayText}`}
+          className={`sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-(--layer-over-page) focus:rounded-lg focus:px-4 focus:py-2 ${railFocusOverlayBg} ${railFocusOverlayText}`}
           href="#main-content"
         >
           Skip to content
@@ -730,8 +730,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         {}
         <div
           aria-live="off"
-          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-          className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
+          className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-(--layer-over-page) flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
           <PendingWritesIndicator />
@@ -849,8 +848,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           <PaletteScope name="rail">
             <aside
               aria-label="Collapsed sidebar"
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`fixed inset-y-0 left-0 z-10 hidden w-14 border-r p-1 xl:block ${railBorder} ${railBg} ${railText}`}
+              className={`fixed inset-y-0 left-0 z-(--layer-page-bar) hidden w-14 border-r p-1 xl:block ${railBorder} ${railBg} ${railText}`}
               data-testid="sidebar-rail"
             >
               <IconButton
@@ -867,7 +865,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             className={`relative hidden order-1 ${NAV_WIDTH} max-w-none border-r [overflow-anchor:none] xl:block ${workspace.shown ? "box-content" : ""} ${railBorder} ${railBg} ${railText}`}
           >
             {}
-            {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
             <div
               className={`sticky top-0 flex h-dvh flex-col overflow-y-auto ${NAV_INSET}`}
               tabIndex={-1}
@@ -881,8 +878,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           <main
             className={
               issueFrame
-                ? // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-                  `min-h-dvh min-w-0 flex-1 outline-none md:pl-14 ${pagePaperBg}`
+                ? `min-h-dvh min-w-0 flex-1 outline-none ${shellIconRailInset} ${pagePaperBg}`
                 : `min-w-0 flex-1 outline-none xl:order-2 ${mainInset} ${fillsViewport ? "flex min-h-0 flex-col" : ""} ${mainLayoutClass}`
             }
             data-shell-layout={issueFrame || fullWidth ? "full-width" : "standard"}
