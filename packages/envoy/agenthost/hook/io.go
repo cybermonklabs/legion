@@ -30,6 +30,12 @@ func (r *Run) OutRaw(text string) {
 	_, _ = io.WriteString(r.Stdout, text)
 }
 
+// ErrRaw writes text to stderr as it is, for a hook whose Bun process did not scrub its streams
+// (codex-hook); such a hook scrubs error texts with Held.MessageFor.
+func (r *Run) ErrRaw(text string) {
+	_, _ = io.WriteString(r.Stderr, text)
+}
+
 // Err writes text to stderr with held secrets withheld.
 func (r *Run) Err(text string) {
 	_, _ = io.WriteString(r.Held.Writer(r.Stderr), text)
