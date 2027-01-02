@@ -49,6 +49,7 @@ test.each([
   ["italic around a link that ends in it", "*x[w ](u)*&#110;ext"],
   ["strikethrough around a link that ends in it", "~~x[w ](u)~~&#110;ext"],
   ["bold around a link that ends in it, beside an emoji", "**x[w ](u)**&#128512;"],
+  ["bold around strikethrough, beside an emoji", "**~~a&#32;~~**&#128512;"],
   ["bold around a link that ends in it, before italic", "**x[w ](u)***&#233;&#32;*"],
   ["after a backslash and a letter", "a\\\\&#98;**&#32;z**"],
   ["after a backslash inside the mark", "**a\\\\&#32;**&#98;"],
@@ -56,6 +57,7 @@ test.each([
 
 test.each([
   ["a full stop in strikethrough", "~~x.~~&#116;wo"],
+  ["a full stop in bold before italic", "**x.***&#98;*"],
   ["code in bold", "**`a`**&#98;"],
 ])("a letter beside a mark that holds %s at its edge is read back beside it", (_, text) =>
   expectWritten(text, text)
@@ -64,6 +66,10 @@ test.each([
 test.each([
   ["spaces beside marks", "a **b** c *d* ~~e~~ [f](u) g"],
   ["letters beside marks", "a**b**c*d*e~~f~~g[h](u)i"],
+  ["a letter after bold around strikethrough", "**~~x.~~**a"],
+  ["a letter before italic around strikethrough", "b*~~\\*~~*"],
+  ["a letter after bold that ends in a sign", "***\\_***x."],
+  ["marks of two signs side by side", "~~(y)~~***b*** [*ab cd*~~(y)~~](u) **x.***~~1~~*"],
 ])("%s are written as they stand", (_, text) =>
   onThePage(text, ({ handle }) => expect(handle.getMarkdown()).toBe(`${text}\n`))
 );
