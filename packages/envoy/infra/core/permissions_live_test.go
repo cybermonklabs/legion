@@ -53,23 +53,21 @@ var serverViolation = regexp.MustCompile(`(Publish|Subscription) Violation - .*?
 func TestAListenerNeverReachesHealthyWithoutItsDurablesConsumerCreate(t *testing.T) {
 	t.Parallel()
 	listener := buildTestListener(t)
-	const removed = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-host-a"
+	const create = "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-host-a"
 	grant := core.ListenerHostPermissions(liveMachineID)
-	held := len(grant.Publish.Allow)
-	grant.Publish.Allow = slices.DeleteFunc(grant.Publish.Allow, func(entry string) bool { return entry == removed })
-	require.Len(t, grant.Publish.Allow, held-1, "the grant does not hold %s", removed)
+	grant.Publish.Deny = append(grant.Publish.Deny, create)
 
 	seed, server, uri := startGrantServer(t, grant)
 	process, port := startListener(t, listener, uri, seed)
 	requireRetryingNeverHealthy(t, process, port)
 	output := process.Output.String()
 	require.NotContains(t, output, "subscribe refused, shutting down")
-	logged := violationsOnceLogged(t, server, removed)
+	logged := violationsOnceLogged(t, server, create)
 	for _, v := range logged {
-		require.Equal(t, []string{"Publish", removed}, v[1:], "the server refused something else too: %s", v[0])
+		require.Equal(t, []string{"Publish", create}, v[1:], "the server refused something else too: %s", v[0])
 	}
 	t.Logf("server violation (%d alike): %s", len(logged), logged[0][0])
-	require.Contains(t, output, `bus: NATS denied the publish to \"`+removed)
+	require.Contains(t, output, `bus: NATS denied the publish to \"`+create)
 }
 
 func TestListenerAndCredentialFreeSessionsOnRealServers(t *testing.T) {
