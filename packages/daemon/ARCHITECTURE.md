@@ -915,7 +915,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where the keeper keeps the session in the session database, such a launch whose `CLAUDE_CONFIG_DIR` is `/` is refused, and so is a file that is not below the root; a directory that the restore cannot open or sync fails the start.
   Where the root or a directory above it was already there, the directory that holds it is not synced, even where an earlier start made it and failed before its syncs.
   The launcher takes no lock on the path: the rename and the last sync reach the file's directory through one walk of the path, and every other sync looks its directory up by path again.
-  A restore that writes the saved transcript first removes the transcript's local source list, so such a restore that fails leaves the list removed.
+  A restore that writes the saved transcript first removes the transcript's local source list, so such a restore that fails after the removal leaves the list removed.
   It syncs a kept file's directories, not its bytes: its own restores sync the bytes that they write, and the host-record writer syncs the records that it reads, and each append, before it confirms them.
 
 - The keeper saves only whole lines of a transcript and of the handled-message record; it saves the phase reminder as it stands, with or without a newline at its end.
