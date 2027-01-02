@@ -14,6 +14,7 @@ go_library(
         "//packages/envoy/legionacp",
         "//packages/envoy/natscred",
         "@com_github_google_uuid//:uuid",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 

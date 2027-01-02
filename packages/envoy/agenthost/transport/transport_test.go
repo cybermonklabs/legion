@@ -76,6 +76,9 @@ func TestNativeRequiresAnAdmittedBuildAndBrokerPath(t *testing.T) {
 		t.Fatalf("configured eligible build requests %v", got)
 	}
 	allowed := nativeAnswer(t)
+	blockedByList := *allowed
+	blockedByList.PathProblem = "another_list"
+	blockedByList.ListDiffers = "projects"
 	for _, tc := range []struct {
 		name   string
 		answer *cipherclient.Token
@@ -84,9 +87,12 @@ func TestNativeRequiresAnAdmittedBuildAndBrokerPath(t *testing.T) {
 	}{
 		{"no token answer", nil, nil, Today},
 		{"legacy answer", &cipherclient.Token{Path: "legacy"}, nil, Today},
+		{"explicit legacy remains legacy despite a reason", &cipherclient.Token{Path: "legacy", PathProblem: "try_again"}, nil, Today},
 		{"broker answer omits path", &cipherclient.Token{}, nil, Today},
 		{"broker cannot name path", &cipherclient.Token{PathProblem: "try_again"}, nil, ""},
 		{"named native", allowed, nil, Native},
+		{"native list conflict stays on the native path", &blockedByList, nil, Native},
+		{"native removal capability missing", allowed, func(c *Config) { c.Native.RemovalRequestsAndReports = false }, ""},
 		{"native without authority", &cipherclient.Token{Path: "native"}, nil, ""},
 		{"no native servers", allowed, func(c *Config) { c.Settings.NativeNatsURLs = nil }, ""},
 		{"load generation build", allowed, func(c *Config) { c.Native.LibraryAdmitsAgents = false }, ""},
@@ -117,8 +123,13 @@ func TestNativeRequiresAnAdmittedBuildAndBrokerPath(t *testing.T) {
 func TestSwitchMovesRunningSessionWithoutOverlappingDelivery(t *testing.T) {
 	t.Parallel()
 	var r Registry
-	old, next := makeFake(), makeFake()
-	r.Register(Today, func(Config) (abi.Inbound, error) { return old, nil })
+	old, next, returned := makeFake(), makeFake(), makeFake()
+	legacy := abi.Inbound(old)
+	r.Register(Today, func(Config) (abi.Inbound, error) {
+		open := legacy
+		legacy = returned
+		return open, nil
+	})
 	r.Register(Native, func(Config) (abi.Inbound, error) { return next, nil })
 	cfg := Config{Build: "build-fixture", Settings: envoysettings.Settings{NativeNatsURLs: []string{"wss://native.example"}}, Native: NativeCapabilities{
 		DurableRecords: true, ConfirmsDurableWrites: true, RemovalRequestsAndReports: true,
@@ -161,6 +172,10 @@ func TestSwitchMovesRunningSessionWithoutOverlappingDelivery(t *testing.T) {
 	if status := inbound.Status(); status.Transport != Native || status.Build != "build-fixture" || !status.Connected {
 		t.Fatalf("switch status = %+v", status)
 	}
+	requireOK(t, inbound.Switch(ctx, &cipherclient.Token{}))
+	if status := inbound.Status(); status.Transport != Native || !status.Connected {
+		t.Fatalf("an unlabelled renewal cut a live native receiver: %+v", status)
+	}
 	next.frames <- abi.Frame{Subject: subject, Data: []byte("after")}
 	next.frames <- abi.Frame{Subject: subject, Data: []byte("barrier")}
 	for _, want := range []string{"after", "barrier"} {
@@ -171,6 +186,12 @@ func TestSwitchMovesRunningSessionWithoutOverlappingDelivery(t *testing.T) {
 	requireOK(t, inbound.Publish("receipt", []byte("received")))
 	if got := await(t, ctx, next.published); got.Subject != "receipt" || string(got.Data) != "received" {
 		t.Fatalf("publication after switch = %+v", got)
+	}
+	requireOK(t, inbound.Switch(ctx, &cipherclient.Token{Path: "legacy"}))
+	waitSignal(t, ctx, next.stopped)
+	waitSignal(t, ctx, returned.started)
+	if status := inbound.Status(); status.Transport != Today || !status.Connected {
+		t.Fatalf("explicit rollback status = %+v", status)
 	}
 	cancel()
 	if err := await(t, t.Context(), finished); !errors.Is(err, context.Canceled) {

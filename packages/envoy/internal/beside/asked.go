@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -29,6 +30,9 @@ type asked struct {
 	CutOff        string         `json:"cut_off,omitempty"`
 	News          []news         `json:"news,omitempty"`
 	Instance      string         `json:"instance,omitempty"`
+
+	Mail   map[string]ownMail `json:"mail,omitempty"`
+	Unread bool               `json:"unread,omitempty"`
 }
 
 type TopicRefusal struct {
@@ -75,7 +79,9 @@ func (l *link) begin() {
 	var err error
 	if l.asked, err = readAsked(l.askedFile()); err != nil {
 		l.Log.Error("what the agent asked of Envoy earlier cannot be read", "error", err)
+		l.asked.Unread = l.NativeLogin != nil
 	}
+	l.isNew = err == nil && !slices.Contains(l.asked.Conversations, l.session)
 	if l.asked.Instance == "" {
 		l.asked.Instance = id.New()
 	}
@@ -83,9 +89,28 @@ func (l *link) begin() {
 		l.asked.forgetPath()
 	}
 	l.asked.Conversations = append(without(l.asked.Conversations, []string{l.session}), l.session)
-	if err := l.asked.save(l.askedFile()); err != nil {
+	if err := l.store(l.asked); err != nil {
 		l.Log.Error("the next start of this program does not know this one, which can cost the agent its role and messages", "error", err)
 	}
+}
+
+func (l *link) store(a asked) error {
+	if l.terminal != nil {
+		raw, err := json.Marshal(a)
+		if err != nil {
+			return err
+		}
+		return l.terminal.cfg.SaveState(raw)
+	}
+	file := l.askedFile()
+	if l.NativeLogin == nil || file == "" {
+		return a.save(file)
+	}
+	raw, err := json.Marshal(a)
+	if err != nil {
+		return err
+	}
+	return writeDurably(file, raw)
 }
 
 func (s Settings) askedFile() string {
@@ -111,9 +136,9 @@ func (l *link) change(edit func(*asked)) error {
 	defer l.mu.Unlock()
 	next := l.asked
 	next.Topics, next.Leaving, next.Refused, next.News = slices.Clone(next.Topics), slices.Clone(next.Leaving), slices.Clone(next.Refused), slices.Clone(next.News)
-	next.Conversations = slices.Clone(next.Conversations)
+	next.Conversations, next.Mail = slices.Clone(next.Conversations), maps.Clone(next.Mail)
 	edit(&next)
-	if err := next.save(l.askedFile()); err != nil {
+	if err := l.store(next); err != nil {
 		return err
 	}
 	l.asked = next
@@ -230,6 +255,10 @@ func (l *link) leave(ctx context.Context) error {
 }
 
 func (l *link) unfollowed(topics []string) {
+	if n := l.native.Load(); n != nil {
+		n.unfollowed(topics)
+		return
+	}
 	err := l.change(func(a *asked) {
 		a.Topics = slices.DeleteFunc(a.Topics, func(topic string) bool { return listedAs(topic, topics) })
 		a.Leaving = append(a.Leaving, topics...)
@@ -245,16 +274,20 @@ const (
 	pathNews       = "envoy-path:"
 )
 
-func (l *link) cutOff(why error) bool {
+func pathRefusal(why error) (said listenerwire.DeliveryRefusal, is bool) {
 	var refused *refusal
-	var said listenerwire.DeliveryRefusal
 	if !errors.As(why, &refused) || json.Unmarshal([]byte(refused.body), &said) != nil {
+		return said, false
+	}
+	return said, said.Reason == causes.PathTooOld.String() || said.Reason == causes.PathElsewhere.String()
+}
+
+func (l *link) cutOff(why error) bool {
+	said, is := pathRefusal(why)
+	if !is {
 		return false
 	}
 	final := said.Reason == causes.PathTooOld.String()
-	if !final && said.Reason != causes.PathElsewhere.String() {
-		return false
-	}
 	if l.elsewhere.IsZero() {
 		l.elsewhere = time.Now()
 	}
@@ -278,6 +311,10 @@ func (l *link) cutOff(why error) bool {
 
 func (l *link) served() {
 	l.elsewhere = time.Time{}
+	l.reached()
+}
+
+func (l *link) reached() {
 	if cutOff := l.wants().CutOff; cutOff != "" && l.forget(cutOff) {
 		l.said(cutOff)
 		l.tellPath("Messages from Envoy come into this conversation again. For a time none came, because Envoy refused this session.", false)
@@ -349,13 +386,18 @@ func (l *link) keepRole(ctx context.Context, own asked) error {
 	case !errors.As(err, &lost) || lost.Code != "role_held" && lost.Code != "refused":
 		return err
 	}
-	news := "This session does not have the role " + role + " now, and the role's mail does not come here: " + lost.Text + "."
+	early := (own.Session != l.session || had) && time.Since(l.wanting) < replacedHolds
+	return l.withoutRole(role, own, lost.Text, early, err)
+}
+
+func (l *link) withoutRole(role string, own asked, why string, early bool, err error) error {
+	news := "This session does not have the role " + role + " now, and the role's mail does not come here: " + why + "."
 	switch {
 	case l.Role == "":
 		return l.lose(func(a *asked) { a.Role = "" }, news)
 	case own.Lost != "":
 		return nil
-	case (own.Session != l.session || had) && time.Since(l.wanting) < replacedHolds:
+	case early:
 		return err
 	}
 	return l.lose(func(a *asked) { a.Lost = a.News[len(a.News)-1].ID }, news+" It comes back when nobody else has it.")
@@ -412,10 +454,16 @@ func (l *link) holder(ctx context.Context, role string) (listenerwire.RoleHolder
 }
 
 func (l *link) giveBack(ctx context.Context) error {
+	if n := l.native.Load(); n != nil {
+		n.goes()
+	}
 	l.changing.Lock()
+	if n := l.native.Load(); n != nil {
+		return n.giveBack()
+	}
 	flushed, stop := context.WithTimeout(ctx, callTimeout)
 	defer stop()
-	if err := l.hub.FlushWithContext(flushed); err != nil {
+	if err := l.conn().FlushWithContext(flushed); err != nil {
 		return err
 	}
 	var answer listenerwire.DeleteSessionResponse

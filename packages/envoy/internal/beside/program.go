@@ -48,23 +48,29 @@ var abilities = []string{"steer"}
 // Harness names a conversation of Legion's harness instead of a launcher's socket: the program then submits the
 // messages of that conversation's Envoy session at the harness's gateway (Submitter), and serves no viewer and no
 // envoy command: the socket of an agent that starts it belongs to that agent.
+//
+// NativeNATSURLs are the servers of Envoy's native path. With NativeLogin, which is the session's login then in place
+// of Login, the agent's mail comes from there while the broker says that the session is on that path, and from the
+// listener else. replaces are the agent's earlier sessions, the newest first.
 type Settings struct {
-	Socket      string
-	AgentSocket string
-	Harness     *HarnessSettings
-	ListenerURL string
-	NATSURLs    []string
-	DispatchURL string
-	Title       string
-	Dir         string
-	Role        string
-	StateDir    string
-	Version     string
-	Login       func(session string) (http.RoundTripper, []bus.DialOption, error)
-	Resumed     bool
-	Viewed      bool
-	EveryEvent  bool
-	Log         *slog.Logger
+	Socket         string
+	AgentSocket    string
+	Harness        *HarnessSettings
+	ListenerURL    string
+	NATSURLs       []string
+	NativeNATSURLs []string
+	DispatchURL    string
+	Title          string
+	Dir            string
+	Role           string
+	StateDir       string
+	Version        string
+	Login          func(session string) (http.RoundTripper, []bus.DialOption, error)
+	NativeLogin    func(session string, replaces []string) (NativeLogin, error)
+	Resumed        bool
+	Viewed         bool
+	EveryEvent     bool
+	Log            *slog.Logger
 }
 
 // HarnessSettings names a conversation of Legion's harness: the loopback address of the gateway, the token of the
@@ -82,6 +88,7 @@ type sink interface {
 	Put(m Message, settled func(refused string))
 	TakeBack(id string) bool
 	Forget(id string) bool
+	Withdraw(id string) bool
 }
 
 var firstTurnWait = 30 * time.Second
@@ -149,46 +156,41 @@ func Run(ctx context.Context, s Settings) error {
 	if s.Title == "" {
 		s.Title = fmt.Sprintf("%s %.8s", filepath.Base(s.Dir), session)
 	}
-	transport, options, err := s.Login(session)
+	l := &link{
+		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, takeBack: conversation.TakeBack, forget: conversation.Forget, changed: make(chan struct{}, 1),
+		dial: dial, forks: forks, withdraw: conversation.Withdraw,
+	}
+	transport, options, err := l.signIn()
 	if err != nil {
 		return err
 	}
-	l := &link{
-		Settings: s, session: session, sources: conversation.Sources, put: conversation.Put, takeBack: conversation.TakeBack, forget: conversation.Forget, changed: make(chan struct{}, 1),
-		dial: dial, forks: forks,
-		http: &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
-	}
-	l.begin()
+	l.http = &http.Client{Transport: transport, Timeout: callTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	var run func(Errand) bool
 	if s.DispatchURL != "" {
 		run = func(errand Errand) bool { return l.run(ctx, errand) }
 	}
-	l.mail = NewMail(MailConfig{
+	mail := MailConfig{
 		Session: session, Names: s.namesFile(session), Put: conversation.Put, Unfollowed: l.unfollowed, EveryEvent: s.EveryEvent, Log: s.Log,
 		Run: run, Shell: shell,
 		Pictures: func(text string) []acp.ContentBlock { return l.pictures(ctx, text) },
 		Refused:  func(e listenerwire.Envelope, reason string) bool { return l.refused(ctx, e, reason) },
 		Reply: func(subject, word string) {
-			if err := l.hub.Publish(subject, []byte(word)); err != nil {
+			if err := l.conn().Publish(subject, []byte(word)); err != nil {
 				s.Log.Warn("an answer to the listener was not sent", "error", err)
 			}
 		},
-	})
-	l.hub, err = bus.Dial(programName, s.NATSURLs, environment, append(options,
-		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithLogger(s.Log), bus.WithConnectionChanges(l.connection))...)
-	if err != nil {
-		return err
 	}
-	defer l.hub.Close()
-	if _, err := l.hub.Subscribe(bus.DeliverSubject(session), l.mail.Receive); err != nil {
-		return err
+	if l.paths != nil {
+		if mail.handled, err = openHandled(s.handledFile(), s.Log); err != nil {
+			return fmt.Errorf("the record of the messages that the conversation has: %w", err)
+		}
 	}
+	l.mail = NewMail(mail)
 	for _, one := range l.asked.News {
 		if one.ID != l.asked.CutOff {
 			l.say(one)
 		}
 	}
-	go l.mail.Run(ctx)
 	if launcher != nil && s.Role != "" && !s.Resumed {
 		l.early.Store(true)
 		go func() {
@@ -199,29 +201,97 @@ func Run(ctx context.Context, s Settings) error {
 			l.again()
 		}()
 	}
-	var views sync.WaitGroup
-	if s.Viewed {
-		views.Go(func() {
-			if err := acprelay.Serve(ctx, l.hub, session, dial, s.Log); ctx.Err() == nil {
-				s.Log.Error("Dispatch cannot view the agent", "error", err)
-			}
-		})
+	defer func() {
+		if hub := l.conn(); hub != nil {
+			hub.Close()
+		}
+	}()
+	side := &hubSide{}
+	if l.paths != nil {
+		l.paths.start(ctx)
+	} else if side, err = l.joinHub(ctx, options); err != nil {
+		return err
 	}
-	go l.keepRegistered(ctx)
 	agent.link = l
 	close(agent.joined)
 	leave := make(chan os.Signal, 1)
 	signal.Notify(leave, syscall.SIGTERM)
 	select {
 	case err := <-ended:
-		views.Wait()
+		if l.paths != nil {
+			l.paths.end()
+		} else {
+			side.end()
+		}
 		return err
 	case <-leave:
 		return l.giveBack(ctx)
 	}
 }
 
+func (l *link) signIn() (http.RoundTripper, []bus.DialOption, error) {
+	if l.NativeLogin == nil {
+		transport, options, err := l.Login(l.session)
+		if err == nil {
+			l.begin()
+		}
+		return transport, options, err
+	}
+	l.begin()
+	login, err := l.NativeLogin(l.session, l.replaced())
+	if err != nil {
+		return nil, nil, err
+	}
+	l.paths = newPaths(l, login)
+	return login.Transport, nil, nil
+}
+
+type hubSide struct {
+	hub   *nats.Conn
+	stop  context.CancelFunc
+	views sync.WaitGroup
+}
+
+func (l *link) joinHub(ctx context.Context, options []bus.DialOption) (*hubSide, error) {
+	ctx, stop := context.WithCancel(ctx)
+	hub, err := bus.Dial(programName, l.NATSURLs, environment, append(options,
+		bus.WithConnectInBackground(), bus.WithSilentCutDetection(), bus.WithLogger(l.Log), bus.WithConnectionChanges(l.connection))...)
+	if err != nil {
+		stop()
+		return nil, err
+	}
+	l.mu.Lock()
+	l.hub = hub
+	l.mu.Unlock()
+	side := &hubSide{hub: hub, stop: stop}
+	if _, err := hub.Subscribe(bus.DeliverSubject(l.session), l.mail.Receive); err != nil {
+		side.end()
+		return nil, err
+	}
+	go l.mail.Run(ctx)
+	if l.Viewed {
+		side.views.Go(func() { l.view(ctx, hub) })
+	}
+	go l.keepRegistered(ctx)
+	return side, nil
+}
+
+func (l *link) view(ctx context.Context, conn *nats.Conn) {
+	if err := acprelay.Serve(ctx, conn, l.session, l.dial, l.Log); ctx.Err() == nil {
+		l.Log.Error("Dispatch cannot view the agent", "error", err)
+	}
+}
+
+func (s *hubSide) end() {
+	s.stop()
+	s.views.Wait()
+	s.hub.Close()
+}
+
 func (l *link) capabilities() []string {
+	if l.terminal != nil {
+		return l.terminal.presence().Capabilities
+	}
 	offered := slices.Clone(abilities)
 	if l.Viewed {
 		offered = append(offered, "acp")
@@ -256,11 +326,16 @@ type link struct {
 	put      func(Message, func(refused string))
 	takeBack func(message string) bool
 	forget   func(message string) bool
+	withdraw func(message string) bool
 	dial     func(context.Context) (io.ReadWriteCloser, error)
 	forks    func() bool
 	changed  chan struct{}
+	isNew    bool
 
-	early atomic.Bool
+	paths    *paths
+	terminal *NativeTerminal
+	native   atomic.Pointer[nativeSide]
+	early    atomic.Bool
 
 	changing  sync.Mutex
 	wanting   time.Time
@@ -280,6 +355,12 @@ func (l *link) connection(up bool, err error) {
 	l.again()
 }
 
+func (l *link) conn() *nats.Conn {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.hub
+}
+
 func (l *link) again() {
 	select {
 	case l.changed <- struct{}{}:
@@ -296,8 +377,12 @@ func (l *link) keepRegistered(ctx context.Context) {
 		case <-l.changed:
 		case <-next:
 		}
+		if ctx.Err() != nil {
+			l.again()
+			return
+		}
 		wait := contracts.SessionHeartbeat
-		if err := l.register(ctx); err != nil {
+		if err := l.register(ctx); err != nil && ctx.Err() == nil {
 			wait = 20*time.Second + rand.N(20*time.Second)
 			l.Log.Warn("the session or its role is not registered", "error", err, "again_after", wait)
 		}
@@ -313,8 +398,14 @@ type registration struct {
 func (l *link) register(ctx context.Context) error {
 	l.changing.Lock()
 	defer l.changing.Unlock()
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	own := l.wants()
 	if _, err := l.registerNow(ctx, nil); err != nil {
+		if l.paths != nil && l.paths.moved(ctx, err) {
+			return err
+		}
 		if l.cutOff(err) {
 			return nil
 		}
@@ -332,6 +423,9 @@ func (l *link) registerAsked(ctx context.Context, asking []string) (listenerwire
 }
 
 func (l *link) fault() string {
+	if n := l.native.Load(); n != nil {
+		return n.fault()
+	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.trouble == nil {
@@ -346,12 +440,13 @@ func (l *link) registerNow(ctx context.Context, asking []string) (answer listene
 		defer l.mu.Unlock()
 		l.trouble = err
 	}()
-	if !l.hub.IsConnected() {
+	hub := l.conn()
+	if hub == nil || !hub.IsConnected() {
 		return answer, errNotConnected
 	}
 	flushed, stop := context.WithTimeout(ctx, callTimeout)
 	defer stop()
-	if err := l.hub.FlushWithContext(flushed); err != nil {
+	if err := hub.FlushWithContext(flushed); err != nil {
 		return answer, err
 	}
 	err = l.call(ctx, http.MethodPost, l.ListenerURL+"/v1/interests/subscribe", registration{TranscriptSources: l.sources(), SubscribeRequest: listenerwire.SubscribeRequest{

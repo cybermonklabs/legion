@@ -38,6 +38,35 @@ func (r observedRegistrar) Describe(ctx context.Context) (abi.SessionView, error
 	return view, nil
 }
 
+type selectedRegistrar struct {
+	controller *transport.Controller
+	listener   abi.Registrar
+}
+
+func (r selectedRegistrar) Register(ctx context.Context, registration abi.Registration) (abi.Answer, error) {
+	return r.controller.Registrar(r.listener).Register(ctx, registration)
+}
+
+func (r selectedRegistrar) Follow(ctx context.Context, topics []string) (abi.FollowAnswer, error) {
+	return r.controller.Registrar(r.listener).Follow(ctx, topics)
+}
+
+func (r selectedRegistrar) Unfollow(ctx context.Context, topics []string) (abi.FollowAnswer, error) {
+	return r.controller.Registrar(r.listener).Unfollow(ctx, topics)
+}
+
+func (r selectedRegistrar) Role(ctx context.Context, want string) (abi.RoleAnswer, error) {
+	return r.controller.Registrar(r.listener).Role(ctx, want)
+}
+
+func (r selectedRegistrar) Describe(ctx context.Context) (abi.SessionView, error) {
+	return r.controller.Registrar(r.listener).Describe(ctx)
+}
+
+func (r selectedRegistrar) End(ctx context.Context) error {
+	return r.controller.Registrar(r.listener).End(ctx)
+}
+
 type sessionComponents struct {
 	inbound   func(context.Context, transport.Config) (selectedInbound, error)
 	registrar func(context.Context, abi.Inbound, abi.Sink) (abi.Registrar, error)
@@ -54,6 +83,8 @@ func runSession(ctx context.Context, config sessionConfig, components sessionCom
 		openInbound = openSessionInbound
 	}
 	config.transport.Session = config.registration.SessionID
+	config.transport.Registration = config.registration
+	config.transport.Sink, config.transport.Store = config.sink, config.store
 	inbound, err := openInbound(ctx, config.transport)
 	if err != nil {
 		return fmt.Errorf("open inbound: %w", err)
@@ -61,6 +92,9 @@ func runSession(ctx context.Context, config sessionConfig, components sessionCom
 	registrar, err := components.registrar(ctx, inbound.Inbound, config.sink)
 	if err != nil {
 		return fmt.Errorf("open registrar: %w", err)
+	}
+	if controller, ok := inbound.Inbound.(*transport.Controller); ok {
+		registrar = selectedRegistrar{controller: controller, listener: registrar}
 	}
 	delivery, err := components.delivery(ctx, inbound.Inbound, registrar, config.sink, config.store)
 	if err != nil {
@@ -94,7 +128,11 @@ func runSession(ctx context.Context, config sessionConfig, components sessionCom
 	}
 	deliveryDone = startWorker(sessionCtx, cancelSession, "delivery", delivery.Run)
 	observed := observedRegistrar{Registrar: registrar, status: inbound.status}
-	if err := components.socket(sessionCtx, config.socketPath, config.registration.SessionID, observed, delivery.Recent); err != nil {
+	recent := delivery.Recent
+	if controller, ok := inbound.Inbound.(*transport.Controller); ok {
+		recent = func(limit int) []abi.Message { return controller.Recent(limit, delivery.Recent) }
+	}
+	if err := components.socket(sessionCtx, config.socketPath, config.registration.SessionID, observed, recent); err != nil {
 		return fmt.Errorf("start local socket: %w", err)
 	}
 	if err := components.serve(sessionCtx, config.socketPath); err != nil && !errors.Is(err, context.Canceled) {

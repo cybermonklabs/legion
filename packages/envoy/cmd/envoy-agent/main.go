@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/beside"
 	"github.com/sjawhar/envoy/internal/buildversion"
@@ -61,6 +62,11 @@ func settings(log *slog.Logger, role, title string) (beside.Settings, error) {
 		}
 	}
 	s.NATSURLs = strings.Split(hub, ",")
+	for url := range strings.SplitSeq(os.Getenv("ENVOY_NATIVE_NATS_URL"), ",") {
+		if url = strings.TrimSpace(url); url != "" {
+			s.NativeNATSURLs, s.NativeLogin = append(s.NativeNATSURLs, url), nativeLogin
+		}
+	}
 	var err error
 	if s.Dir, err = os.Getwd(); err != nil {
 		return s, err
@@ -127,4 +133,15 @@ func login(session string) (http.RoundTripper, []bus.DialOption, error) {
 	}
 	option, keeper := natscred.Session(client)
 	return cipherclient.NewTokenTransport(client, nil), []bus.DialOption{bus.WithCredential(option, keeper)}, nil
+}
+
+func nativeLogin(session string, replaces []string) (beside.NativeLogin, error) {
+	client, err := cipherclient.NewSessionClient(os.Getenv, session, beside.MailPaths, replaces)
+	if err != nil {
+		return beside.NativeLogin{}, err
+	}
+	return beside.NativeLogin{
+		Client: client, Transport: cipherclient.NewTokenTransport(client, nil),
+		Credential: func() (nats.Option, natscred.Keeper) { return natscred.Session(client) },
+	}, nil
 }

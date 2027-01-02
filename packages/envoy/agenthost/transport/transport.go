@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/cipherclient"
 	"github.com/sjawhar/envoy/envoysettings"
 	"github.com/sjawhar/envoy/internal/buildversion"
+	brokerwire "github.com/sjawhar/envoy/internal/cipherclient"
 )
 
 // Kind is the selected inbound transport.
@@ -39,12 +40,18 @@ type NativeCapabilities struct {
 
 // Config supplies resolved settings and the broker client for one terminal session.
 type Config struct {
-	Settings envoysettings.Settings
-	Session  string
-	Broker   *cipherclient.Client
-	Lookup   func(string) (string, bool)
-	Build    string
-	Native   NativeCapabilities
+	Settings     envoysettings.Settings
+	Session      string
+	Broker       *cipherclient.Client
+	Credential   *cipherclient.Config
+	Lookup       func(string) (string, bool)
+	Build        string
+	Native       NativeCapabilities
+	Registration abi.Registration
+	Sink         abi.Sink
+	Store        abi.Store
+	Replaces     []string
+	FixedRole    string
 }
 
 // TodayServers resolves the environment override for today's hub servers.
@@ -80,6 +87,21 @@ func Register(kind Kind, makeInbound Factory) { linked.Register(kind, makeInboun
 
 // Paths reports the paths the broker can offer this host and build.
 func Paths(cfg Config) []string { return linked.Paths(cfg) }
+
+// SessionBroker constructs the session's client with the path offer of the linked build.
+func SessionBroker(cfg Config) (*cipherclient.Client, error) { return linked.SessionBroker(cfg) }
+
+// SessionBroker constructs a broker client where the host supplies its credential configuration.
+func (r *Registry) SessionBroker(cfg Config) (*cipherclient.Client, error) {
+	if cfg.Broker != nil || cfg.Credential == nil {
+		return cfg.Broker, nil
+	}
+	credential := *cfg.Credential
+	credential.Session = cfg.Session
+	credential.Paths = r.Paths(cfg)
+	credential.Replaces = cfg.Replaces
+	return cipherclient.New(credential)
+}
 
 // Select checks the settings and a broker answer against the linked transports.
 func Select(cfg Config, answer *cipherclient.Token) (Kind, error) { return linked.Select(cfg, answer) }
@@ -179,7 +201,7 @@ func (r *Registry) Select(cfg Config, answer *cipherclient.Token) (Kind, error) 
 	if why := r.nativeUnavailable(cfg); why != "" {
 		return "", fmt.Errorf("the broker selected native: %s", why)
 	}
-	if answer.PathProblem != "" {
+	if answer.PathProblem != "" && answer.PathProblem != brokerwire.PathAnotherList {
 		return "", errors.New("the broker's token answer does not admit this session to native delivery")
 	}
 	if _, err := answer.Authority(); err != nil {

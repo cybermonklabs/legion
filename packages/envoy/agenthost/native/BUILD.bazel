@@ -1,0 +1,51 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "native",
+    srcs = ["native.go"],
+    importpath = "github.com/sjawhar/envoy/agenthost/native",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agenthost/transport",
+        "//packages/envoy/agentsocket",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/internal/beside",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "native_test",
+    srcs = [
+        "native_test.go",
+        "registrar_test.go",
+        "switch_test.go",
+    ],
+    embed = [":native"],
+    deps = [
+        "//packages/envoy/agenthost/abi",
+        "//packages/envoy/agenthost/transport",
+        "//packages/envoy/agentsocket",
+        "//packages/envoy/cipheraddr",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/cmd/envoy-probe/probe/mailtest",
+        "//packages/envoy/envoysettings",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/rolemailbox",
+        "//packages/envoy/internal/roleservice",
+        "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/internal/roleservice/storetest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
+        "//packages/envoy/rolelease",
+        "@com_github_nats_io_jwt_v2//:jwt",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//micro",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)

@@ -133,7 +133,15 @@ func (c *Controller) Switch(ctx context.Context, answer *cipherclient.Token) err
 	if c.ended || (c.life != nil && c.life.Err() != nil) {
 		return errInboundEnded
 	}
+	if (answer == nil || answer.Path == "") && c.active.inbound.Connected() {
+		return nil
+	}
 	if kind == c.active.kind {
+		if refresher, ok := c.active.inbound.(interface {
+			UpdateToken(*cipherclient.Token) error
+		}); ok {
+			return refresher.UpdateToken(answer)
+		}
 		return nil
 	}
 	inbound, err := c.registry.open(c.cfg, kind)
@@ -217,6 +225,26 @@ func (c *Controller) Flush(ctx context.Context) error {
 		return err
 	}
 	return inbound.Flush(ctx)
+}
+
+// Registrar selects the current receiver's registrar, or the listener registrar where the receiver has none.
+func (c *Controller) Registrar(listener abi.Registrar) abi.Registrar {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if registrar, ok := c.active.inbound.(abi.Registrar); ok {
+		return registrar
+	}
+	return listener
+}
+
+// Recent reads the inbox of the selected receiver if it delivers directly to the terminal.
+func (c *Controller) Recent(limit int, listener func(int) []abi.Message) []abi.Message {
+	if inbound, err := c.current(); err == nil {
+		if recent, ok := inbound.(interface{ Recent(int) []abi.Message }); ok {
+			return recent.Recent(limit)
+		}
+	}
+	return listener(limit)
 }
 
 func (c *Controller) current() (abi.Inbound, error) {
