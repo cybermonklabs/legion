@@ -30,18 +30,14 @@ export function markReader(indexDir, kept) {
 
 // The stored base that the shared-page index at dbPath (a pointer) names by the store's path, from its container's
 // header (cowInfo's base_path; podstore's baseOfPath): { root, repo, repositoryId, repoDir, generation, container },
-// container being the container's path; null for an index that is no pointer, one whose container names its base by
-// a link (link mode keeps its base by that link), or one the layer cannot read. The container and its base come from
-// one layer call, which resolves the pointer once: a prepare that replaces the pointer between two reads cannot pair
-// one container with another's base (PRCReview).
+// container being the container's path; null for an index that is no pointer, or one whose container names its base
+// by a link (link mode keeps its base by that link). Throws when the layer cannot read the container, so a caller can
+// tell a failed read from an index with no base to keep. The container and its base come from one layer call, which
+// resolves the pointer once: a prepare that replaces the pointer between two reads cannot pair one container with
+// another's base (PRCReview).
 export function readBase(dbPath, env = process.env) {
   if (!pointedContainer(dbPath)) return null;
-  let info;
-  try {
-    info = cowInfo(dbPath, env);
-  } catch {
-    return null;
-  }
+  const info = cowInfo(dbPath, env);
   if (info?.mode !== "cow" || info.base_ref !== "path" || typeof info.container !== "string")
     return null;
   const base = baseOfPath(info.base_path);
@@ -58,7 +54,9 @@ export function readBase(dbPath, env = process.env) {
 // now, the record goes and the refresh runs again (a commit after that read comes before the prepare's forget, which
 // then removes the record). And the refresh never removes the base-reader file, only writes the directory's path in
 // it: a refresh that found no path-mode container must not remove the file that a prepare committing beside it has just
-// written. A file beside an index with no path-mode container costs one refresh after each move.
+// written. A file beside an index with no path-mode container costs one refresh after each move. A read of the
+// container that fails while the pointer stays leaves the file as it was, so the next read tries again (PRCReview at
+// 5ac387ad); the record at the old path keeps the base for the grace period meanwhile.
 //
 // Exits 0 whatever happens, since the read that runs it must go on.
 export async function main(args, env = process.env) {
@@ -67,7 +65,13 @@ export async function main(args, env = process.env) {
   try {
     for (let round = 1; round <= 3; round++) {
       const before = pointedContainer(db);
-      const base = readBase(db, env);
+      let base;
+      try {
+        base = readBase(db, env);
+      } catch (error) {
+        if (pointedContainer(db) === before) throw error;
+        continue;
+      }
       await pausePoint("reader-read", env);
       if (base) await refreshReader(base.container, base);
       const now = pointedContainer(db);

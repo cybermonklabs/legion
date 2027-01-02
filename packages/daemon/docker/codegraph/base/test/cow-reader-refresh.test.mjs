@@ -2,11 +2,13 @@
 // beside it. That it registers the container against the base its header names, not the receipt's, at every kill
 // point of prepare, is kill-points.mjs. And a prepare that commits in the same checkout while the refresh runs
 // (PRCReview): the refresh leaves no record of the container the prepare replaced, and does not remove the base-reader
-// file the prepare wrote.
+// file the prepare wrote. A refresh whose read of the container fails leaves the file, so the next read tries again
+// (PRCReview at 5ac387ad).
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { test } from "node:test";
+import { cowInfo } from "../lib/cow.mjs";
 import { pointedContainer } from "../lib/pointer.mjs";
 import { pathEnv, query, readerRecords } from "./cow.mjs";
 import { ENGINE, HISTORY, ID, publish } from "./flow-helpers.mjs";
@@ -142,5 +144,38 @@ test("a refresh that found no path-mode index keeps the base-reader file that a 
     fs.readFileSync(path.join(movedIndex, "base-reader"), "utf8"),
     `${movedIndex}\n`,
     "the base-reader file stays"
+  );
+});
+
+test("a refresh whose read of the container fails keeps the old path in base-reader, so the next read retries", () => {
+  const env = pathEnv();
+  const { dir, commits } = repo(HISTORY);
+  assert.equal(publish(env, dir, commits[0]).code, 0);
+  const checkout = checkoutAt(dir, commits[3]);
+  const first = run(["prepare", checkout], env);
+  assert.equal(first.code, 0, first.stdout + first.stderr);
+  assert.equal(first.json.baseRef, "path");
+  const moved = path.join(tmpdir(), "moved");
+  fs.renameSync(checkout, moved);
+  const index = path.join(moved, ".codegraph");
+  const file = path.join(index, "base-reader");
+  const old = `${path.join(checkout, ".codegraph")}\n`;
+  assert.equal(fs.readFileSync(file, "utf8"), old, "control: base-reader names the old path");
+  // A layer directory whose files exist but do not load: cgcow_info fails, and the pointer stays.
+  const broken = tmpdir("cgb-broken-layer.");
+  for (const name of ["cgcow.so", "preload.cjs"]) fs.writeFileSync(path.join(broken, name), "");
+  assert.throws(
+    () => cowInfo(path.join(index, "codegraph.db"), { ...env, CODEGRAPH_BASE_CGCOW_DIR: broken }),
+    "control: the layer cannot read the container"
+  );
+  const failed = run(["reader", index], { ...env, CODEGRAPH_BASE_CGCOW_DIR: broken });
+  assert.equal(failed.code, 0, failed.stdout + failed.stderr);
+  assert.equal(fs.readFileSync(file, "utf8"), old, "base-reader still names the old path");
+  const retried = run(["reader", index], env);
+  assert.equal(retried.code, 0, retried.stdout + retried.stderr);
+  assert.equal(fs.readFileSync(file, "utf8"), `${index}\n`);
+  assert.ok(
+    readerRecords(env, ENGINE, ID).some((record) => record.container.startsWith(`${index}/`)),
+    "the retry wrote the record at the new path"
   );
 });

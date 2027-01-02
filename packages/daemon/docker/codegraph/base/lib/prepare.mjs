@@ -32,6 +32,7 @@ import {
   forgetReader,
   forgetReadersIn,
   recordReader,
+  refreshReader,
   removeTree,
   removeUnreadBase,
   repositoryDir,
@@ -672,9 +673,16 @@ async function publishIndex(staging, indexDir, receipt, env) {
   // The pointer's rename is the commit and the last step that can fail: until it, the replaced index's pointer stays in
   // place and names its container, so that container's reader record stays live for gc, and no rollback puts a pointer
   // back. The replaced container's base is read from its header now (reader.mjs readBase), since reapContainers may
-  // remove the container after the commit.
+  // remove the container after the commit. Its record is rewritten at this path first: in a checkout that moved with
+  // no read since, the record still names the old path and keeps the base only for the grace period, and gc may run
+  // before the commit (PRCReview at 5ac387ad). A container the layer cannot read, or a store lock that stays taken,
+  // leaves the record as it is.
   const previous = pointedContainer(target);
-  const replaced = previous ? readBase(target, env) : null;
+  let replaced = null;
+  try {
+    replaced = previous ? readBase(target, env) : null;
+    if (replaced) await refreshReader(replaced.container, replaced);
+  } catch {}
   // A container moved in before a failed rename stays unnamed; the next publish removes it (reapContainers).
   for (const name of fs.readdirSync(staging))
     if (name.startsWith("codegraph.db.cgcow-"))
