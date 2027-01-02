@@ -18,7 +18,12 @@ import (
 
 func ReadChecksAtTheCut(t *testing.T, handler http.Handler, results string, cut asof.Cut) (map[string]apitest.CheckReadAtTheCut, string) {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, WithAsOf(t, results, cut), nil, "alice")
+	return ReadChecksAtTheCutAs(t, handler, results, cut, "alice")
+}
+
+func ReadChecksAtTheCutAs(t *testing.T, handler http.Handler, results string, cut asof.Cut, login string) (map[string]apitest.CheckReadAtTheCut, string) {
+	t.Helper()
+	response := apitest.DispatchRequest(t, handler, http.MethodGet, WithAsOf(t, results, cut), nil, login)
 	if response.Code != http.StatusOK || response.Header().Get(contracts.DispatchAsOfHeader) != cut.String() {
 		t.Fatalf("the read at the cut %s: status=%d %s=%q body=%s", cut, response.Code, contracts.DispatchAsOfHeader,
 			response.Header().Get(contracts.DispatchAsOfHeader), response.Body.String())

@@ -23,6 +23,9 @@ func TestCheckBlockIgnoresOnlyTheBranchesAttribute(t *testing.T) {
 		{"branches only", `:::check{#k1 run="env branches='before' go test ./..."}` + "\nRun with branches=before.\n:::", true},
 		{"attribute value", `:::check{#k1 run="env branches='after' go test ./..."}` + "\nRun with branches=before.\n:::", false},
 		{"body text", `:::check{#k1 run="env branches='before' go test ./..."}` + "\nRun with branches=after.\n:::", false},
+		{"respelled body", `:::check{#k1 run="env branches='before' go test ./..." branches="work"}` + "\nRun with branches=before\\.\n:::", true},
+		{"respelled body and branches", `:::check{#k1 run="env branches='before' go test ./..."}` + "\nRun with branches=before\\.\n:::", true},
+		{"body marks", `:::check{#k1 run="env branches='before' go test ./..."}` + "\nRun with *branches*=before.\n:::", false},
 		{"malformed block", `:::check{#k1 run="env branches='before' go test ./..."` + "\nRun with branches=before.\n:::", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
