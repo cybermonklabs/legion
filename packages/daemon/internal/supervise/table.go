@@ -2599,10 +2599,10 @@ func endPodUpdate(m *Machine, ctx context.Context, ev Event) error {
 	return m.startAfterPodRound(ctx)
 }
 
-const roundEndUnjoinedStartLine = "supervise: the update round over the pod this claim's start waited for is over, though the claim was not in it; the start goes again"
+const roundEndUnjoinedStartLine = "supervise: this claim is in no update round of the pod that its start waited for, and that round or that pod is gone; the start goes again"
 
 func (m *Machine) waitsOnRoundPod(round string) bool {
-	if m.awaitsPod == nil || m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
+	if m.awaitsPod == nil {
 		return false
 	}
 	pod := locatorPod(&m.awaitsPod.pod)

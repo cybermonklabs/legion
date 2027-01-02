@@ -698,7 +698,7 @@ func TestANativeTaskStartHeldForAPodWhoseRoundItNeverJoinedIsReadWhenThatRoundEn
 	h := startHeldForItsPod(t)
 	h.pods.held = false
 	s := supervision{supervisor: h.r.sup, runtime: h.r.sup.deps.Runtime}
-	s.endPodUpdates(custodyTestIssue, nil, h.round)
+	s.endPodUpdates(custodyTestIssue, h.round)
 	if err := testwait.Receive(t, "the end of the round over its pod to read the held task's issue again", h.offered); err != nil {
 		t.Fatal(err)
 	}
@@ -719,7 +719,7 @@ func TestANativeTaskStartHeldForItsPodTakesNoEndOfARoundOverAnotherPod(t *testin
 	before := h.m.View().Claim
 	const round = "pod:another-pod"
 	s := supervision{supervisor: h.r.sup, runtime: h.r.sup.deps.Runtime}
-	s.endPodUpdates(custodyTestIssue, nil, round)
+	s.endPodUpdates(custodyTestIssue, round)
 	decided := make(chan struct{})
 	h.r.sup.drained(h.held.Claim, decided)
 	testwait.Receive(t, "the held claim to decide what the end of the other round posted to it", decided)

@@ -102,6 +102,8 @@ func TestAClaimLaunchRefusedBecauseItsIssueLeftTheTreeWaitsAtTheProbeChargingNot
 
 // TestALaunchRefusedAgainAndAgainBecauseItsIssueLeftTheTreeWarnsOnce wants one warning for the tree and a debug line at
 // each later try.
+// TestALaunchRefusedAgainAndAgainBecauseItsIssueLeftTheTreeWarnsOnce: a launch that starts ends the wait, so the next
+// refusal warns again.
 func TestALaunchRefusedAgainAndAgainBecauseItsIssueLeftTheTreeWarnsOnce(t *testing.T) {
 	t.Parallel()
 	const wait = "supervise: launch waits: its issue left the tree the launch names"
@@ -122,5 +124,14 @@ func TestALaunchRefusedAgainAndAgainBecauseItsIssueLeftTheTreeWarnsOnce(t *testi
 	levels := h.records.levels(wait)
 	if spawns := len(h.calls("Spawn")); spawns != 3 || !slices.Equal(levels, []slog.Level{slog.LevelWarn, slog.LevelDebug, slog.LevelDebug}) {
 		t.Fatalf("after %d refused launches the wait logged at %v, want 3 launches and one Warn line, then Debug", spawns, levels)
+	}
+	h.advance(testProbe)
+	h.wantState(StateLaunching)
+	h.rt.ScriptSpawn(fake.SpawnResult{Err: refusal})
+	h.observe(runtime.Gone)
+	h.advance(testProbe)
+	levels = h.records.levels(wait)
+	if spawns := len(h.calls("Spawn")); spawns < 5 || len(levels) < 4 || levels[3] != slog.LevelWarn {
+		t.Fatalf("after a start and %d launches in all the wait logged at %v, want a Warn line for the first refusal after the start", spawns, levels)
 	}
 }

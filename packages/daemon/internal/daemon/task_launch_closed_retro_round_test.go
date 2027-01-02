@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
 const (
@@ -557,23 +558,86 @@ func TestTwoRetrosThatWaitForAPodReplacedFromOutsideStartOnceOneOfThemIsLost(t *
 	}
 }
 
+func (p *pacedLaunchRig) startIsHeldByItsPod() *supervise.Machine {
+	p.t.Helper()
+	p.sup.deps.TaskStartDue, p.w.life = p.w.taskStartDue, p.ctx
+	read := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Event: 1, Kind: "task.readiness_changed"}
+	p.w.taskIssues.offer(p.ctx, read, p.w.taskIssues.retryAfter(p.ctx, read))
+	testwait.Receive(p.t, "the read to reach the launch", p.applied)
+	m, held := p.sup.Machine(p.launch().Claim)
+	if !held {
+		p.t.Fatal("premise: the supervisor let the held start's machine go")
+	}
+	if pod, _ := m.AwaitsPod(); podOf(pod) != podWithoutTheRole {
+		p.t.Fatalf("premise: the held start waits on %+v, want the issue's pod %s", pod, podWithoutTheRole)
+	}
+	return m
+}
+
+// TestAStartInTheRoundOfAPodThatIsGoneWaitsForTheNewPod replaces the pod from outside while the task's start is in the
+// update round of that pod, and the new pod has no slot for the task either. The start meets the new pod at its next
+// read, so the round of the new pod gives both workers of the issue their places.
+func TestAStartInTheRoundOfAPodThatIsGoneWaitsForTheNewPod(t *testing.T) {
+	t.Parallel()
+	const outside = "pod-from-outside"
+	p := newProducingLaunchRig(t)
+	replace := p.podsAreReplacedFromOutside()
+	s := p.supervisionOf(p.sup)
+	m := p.startIsHeldByItsPod()
+	round := supervise.PodRound(podWithoutTheRole)
+	if err := m.Handle(p.ctx, supervise.PodUpdateOpen{Claim: m.View().Token, Round: round, Reasons: "the pod was built without this role"}); err != nil {
+		t.Fatal(err)
+	}
+	replace(outside, false)
+	architect := mustClaimToken(t, p.issue, claim.RoleArchitect)
+	if _, err := p.st.OpenTreeLifecycle(p.ctx, p.project, p.issue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	other, _, err := createPinnedForTest(t, p.sup, p.ctx, supervise.Claim{Token: architect, Project: p.project, Issue: p.issue, Tree: p.issue,
+		Role: claim.RoleArchitect, State: supervise.StateQueued})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := other.Handle(p.ctx, supervise.RequestSpawn{Claim: architect}); err != nil {
+		t.Fatal(err)
+	}
+	if pod, _ := other.AwaitsPod(); podOf(pod) != outside {
+		t.Fatalf("premise: the architect's start waits on %+v, want the new pod %s", pod, outside)
+	}
+	p.sweep(s)
+	if pod, _ := m.AwaitsPod(); m.View().Claim.UpdateRound != round || podOf(pod) != podWithoutTheRole {
+		t.Fatalf("the sweep left the task's start in round %q, waiting on %+v; want it in its round %q until that round ends or its start is read again",
+			m.View().Claim.UpdateRound, pod, round)
+	}
+	p.nextPacedRead(p.dispatch.asked())
+	if pod, _ := m.AwaitsPod(); podOf(pod) != outside {
+		t.Fatalf("after its next read the task's start waits on %+v, want the issue's live pod %s", pod, outside)
+	}
+	const after = "pod-after-round-1"
+	testwait.Eventually(t, "both workers of the issue to start in the pod of one round", func() bool {
+		p.sweep(s)
+		s.plan.clock.(*heldClock).advance(podUpdateGrace)
+		select {
+		case <-p.applied:
+		default:
+		}
+		return podOf(m.Claim().Locator) == after && podOf(other.Claim().Locator) == after
+	})
+	for range 3 {
+		p.sweep(s)
+		s.plan.clock.(*heldClock).advance(podUpdateGrace)
+	}
+	if n := p.replacements(); n != 1 {
+		t.Fatalf("the sweeps replaced the pod %d times, want one round for both workers", n)
+	}
+}
+
 func TestATaskStartHeldForAPodThatIsReplacedFromOutsideWithNoRoundStartsInTheNewPod(t *testing.T) {
 	t.Parallel()
 	p := newProducingLaunchRig(t)
 	replace := p.podsAreReplacedFromOutside()
 	s := p.supervisionOf(p.sup)
-	p.sup.deps.TaskStartDue, p.w.life = p.w.taskStartDue, p.ctx
-	read := intake.IssueHint{Issue: p.issue, Revision: pacedLaunchRevision, Event: 1, Kind: "task.readiness_changed"}
-	p.w.taskIssues.offer(p.ctx, read, p.w.taskIssues.retryAfter(p.ctx, read))
-	testwait.Receive(t, "the read to reach the launch", p.applied)
-	worker := p.launch().Claim
-	m, held := p.sup.Machine(worker)
-	if !held {
-		t.Fatal("premise: the supervisor let the held start's machine go")
-	}
-	if pod, _ := m.AwaitsPod(); podOf(pod) != podWithoutTheRole {
-		t.Fatalf("premise: the held start waits on %+v, want the issue's pod %s", pod, podWithoutTheRole)
-	}
+	worker := p.startIsHeldByItsPod().View().Token
 	replace("pod-from-outside", true)
 	p.rt.ScriptPodGone(worker, true)
 	p.sweep(s)
