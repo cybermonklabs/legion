@@ -69,22 +69,26 @@ function nativeServers(
   return native ?? { unavailable: NO_NATIVE_SERVER };
 }
 
+export const REPLACES_MAX = 16;
+
+export const canGoNative = (capabilities: NativePathCapabilities, servers: PathServers): boolean =>
+  !("unavailable" in nativeServers(capabilities, servers));
+
 export function tokenPathRequest(input: {
   readonly capabilities: NativePathCapabilities;
   readonly servers: PathServers;
   readonly firstConnectionStands: boolean;
   readonly replaced: readonly TokenReplacement[];
 }): TokenPathRequest {
-  const paths: TokenPathRequest["paths"] =
-    "unavailable" in nativeServers(input.capabilities, input.servers)
-      ? ["legacy"]
-      : ["legacy", "native"];
+  const paths: TokenPathRequest["paths"] = canGoNative(input.capabilities, input.servers)
+    ? ["legacy", "native"]
+    : ["legacy"];
   if (input.firstConnectionStands) return { paths };
   const replaces: string[] = [];
   for (const replacement of input.replaced) {
     if (replacement.answer !== undefined) continue;
     replaces.push(replacement.session);
-    if (replaces.length === 16) break;
+    if (replaces.length === REPLACES_MAX) break;
   }
   return replaces.length === 0 ? { paths } : { paths, replaces };
 }
