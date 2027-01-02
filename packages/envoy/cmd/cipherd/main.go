@@ -311,7 +311,7 @@ func main() {
 	if persons != nil {
 		cfg.Identity = cfg.Identity.WithPersonPods(persons)
 	}
-	identities, err := identityboot.Open(ctx, cfg.Identity.WithWaitArm(giveUp), issuerKeys(giveUp))
+	identities, err := identityboot.Open(ctx, cfg.Identity.WithWaitArm(giveUp), identityboot.KeysOf(giveUp))
 	fatal(err)
 	fatal(recordFirstIssuer(ctx, st, identities.Issuers))
 	pod := identities.Pods
@@ -1847,14 +1847,6 @@ func recordFirstIssuer(ctx context.Context, st *store.Store, issuers []oidc.Name
 // read one registry and cannot disagree.
 func serviceNames(cfg config.Config) []string {
 	return cfg.PolicyConfiguration.RegisteredServices
-}
-
-func issuerKeys(arm oidc.WaitArm) identityboot.KeysFunc {
-	return func(ctx context.Context, issuer string) (*oidc.Keys, error) {
-		discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
-		defer cancel()
-		return oidc.NewKeys(discovery, issuer, oidc.WithWaitArm(arm))
-	}
 }
 
 // typeMinters registers each type's mint and metadata read together. The metadata answers from

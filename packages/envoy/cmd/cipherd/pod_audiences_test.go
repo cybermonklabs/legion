@@ -454,7 +454,7 @@ func TestTheBrokerBuildsOnePodVerifierForTheListAndKeepsTheNATSAudienceApart(t *
 	var asked []string
 	readKeys := func(ctx context.Context, issuer string) (*oidc.Keys, error) {
 		asked = append(asked, issuer)
-		return issuerKeys(nil)(ctx, issuer)
+		return identityboot.KeysOf(nil)(ctx, issuer)
 	}
 
 	t.Run("two listed audiences beside the NATS auth service", func(t *testing.T) {
