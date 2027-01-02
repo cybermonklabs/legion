@@ -68,6 +68,7 @@ func (l *lossTokens) token(t *testing.T, name, scope string, claims oauthwire.Cl
 		t.Fatal(err)
 	}
 	session := oauthstore.NewExchangeSession()
+	session.Origin = oauthstore.Origin{Own: oauthstore.OwnPane}
 	session.SetClaims(claims)
 	session.SetDPoPJWKThumbprint("thumbprint-of-" + name)
 	session.SetExpiresAt(oauth2.AccessToken, time.Now().Add(time.Hour))
