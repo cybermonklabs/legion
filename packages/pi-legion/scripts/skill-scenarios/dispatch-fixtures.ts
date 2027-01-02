@@ -20,6 +20,7 @@ import {
 import { goModuleFile } from "./dispatch-blocks-environment";
 import { type ParserBuildForms, SOURCE_FILES, selectParserBuild } from "./dispatch-blocks-glue";
 import { artifactSlug } from "./dispatch-model";
+import { artifactV2, rows } from "./dispatch-v2";
 import type { CapturedRead } from "./owner-cases-contracts";
 import type { ParserBuildCheck } from "./parser-build";
 import { type PlanTask, planTasks, type StoredText } from "./plan-tasks";
@@ -232,6 +233,60 @@ export const plansCountPath = (project: string) => `/api/v2/projects/${project}/
 
 export function capturedAnswer(path: string, body: unknown): CapturedRead {
   return { path, status: 200, contentType: "application/json", body: JSON.stringify(body) };
+}
+
+/**
+ * Answers a read of documents at /api/v2 as Dispatch does, from `held`, which holds each document
+ * under its /api/v1 address and in that form.
+ */
+export function documentsAtV2(route: string, held: Readonly<Record<string, unknown>>): unknown {
+  const { pathname, searchParams } = new URL(route, "http://localhost");
+  const own = pathname.replace("/api/v2/", "/api/v1/");
+  const page = (items: readonly unknown[]) => ({
+    items,
+    total: items.length,
+    limit: Number(searchParams.get("limit")),
+    offset: Number(searchParams.get("offset")),
+  });
+  const [, id, versions] = /^\/api\/v1\/artifacts\/([^/]+)(\/versions)?$/.exec(own) ?? [];
+  if (id === undefined) {
+    const listed = held[own];
+    return Array.isArray(listed) ? page(listed.map((artifact) => artifactV2(artifact))) : listed;
+  }
+  if (versions !== undefined) {
+    const artifact = Object.values(held)
+      .flat()
+      .filter(isJson)
+      .find((each) => each.id === id && Array.isArray(each.versions));
+    return artifact === undefined ? undefined : page(rows(artifact.versions));
+  }
+  const include = searchParams.get("include");
+  if (include !== null)
+    return held[`${own}/text${include.includes("blocks") ? "?blocks=true" : ""}`];
+  const artifact = held[own];
+  return isJson(artifact) ? artifactV2(artifact) : undefined;
+}
+
+/** The requests that a capture makes for `route`, a read at /api/v1 whose answer is in `held`. */
+export function sentForDocument(
+  route: string,
+  held: Readonly<Record<string, unknown>>
+): readonly string[] {
+  const versions = (id: unknown) => `/api/v2/artifacts/${id}/versions?limit=200&offset=0`;
+  const [, text, blocks] =
+    /^\/api\/v1\/(artifacts\/[^/]+)\/text(\?blocks=true)?$/.exec(route) ?? [];
+  if (text !== undefined)
+    return [`/api/v2/${text}?include=${blocks === undefined ? "text" : "text%2Cblocks"}`];
+  const [, list] = /^\/api\/v1\/(issues\/[^/]+\/artifacts)$/.exec(route) ?? [];
+  if (list !== undefined)
+    return [
+      `/api/v2/${list}?limit=200&offset=0`,
+      ...rows(held[route]).map((artifact) => versions(artifact.id)),
+    ];
+  const [, id, version] = /^\/api\/v1\/artifacts\/([^/]+)(\/versions\/.+)?$/.exec(route) ?? [];
+  if (id === undefined) return [route];
+  const own = `/api/v2/artifacts/${id}${version ?? ""}`;
+  return version === undefined ? [own, versions(id)] : [own];
 }
 
 export function dispatchIssue(

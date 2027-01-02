@@ -7,6 +7,7 @@ import {
 import { outage } from "@legion/contracts/http-status";
 import { z } from "zod";
 import { withoutQueryMember } from "./dispatch-replay";
+import { picked, rows, without } from "./dispatch-v2";
 import { parsedJson } from "./json-text";
 import { CapturedRead } from "./owner-cases-contracts";
 import { DispatchRefusal, PLANS_ROUTE } from "./planning-capture";
@@ -17,6 +18,7 @@ import {
   resolveDispatch,
 } from "./production-dispatch";
 import type { Environment } from "./rebuild";
+import { isJson, type Json } from "./replay-values";
 
 export type FollowReads = (answers: readonly CapturedRead[]) => readonly string[];
 
@@ -36,7 +38,126 @@ function recordedBody(bytes: Uint8Array): { body: string } | { bodyBase64: strin
   }
 }
 
-const LIVE_TEXT_ROUTE = /^\/api\/v1\/artifacts\/[^/?]+\/text(?:\?|$)/;
+const LIVE_TEXT_ROUTE = /^\/api\/v2\/artifacts\/[^/?]+\?(?:.*&)?include=/;
+
+// A case holds each document read under its /api/v1 address and in that form, which the replay reads
+// and answers from. Dispatch is asked at /api/v2, which alone stays.
+const V1_DOCUMENT =
+  /^\/api\/v1\/(?:artifacts\/([^/?]+)|(issues|projects|agents)\/([^/?]+)\/artifacts(?:\/([^/?]+))?)(?:\/(text|blocks|versions\/[^/?]+))?(?:\?(.*))?$/;
+const V1_TEXT = [
+  "asks",
+  "blocks",
+  "delete_count",
+  "markdown",
+  "markdown_tree",
+  "token",
+  "unsettled",
+  "version",
+];
+const V2_ROW = [
+  "latest_version",
+  "latest_version_at",
+  "latest_version_size",
+  "retired",
+  "unsettled",
+  "version_count",
+];
+const PAGE = 200;
+
+type Ask = (route: string) => Promise<CapturedRead | UncapturedRead>;
+
+class NoAnswer extends Error {
+  constructor(readonly read: CapturedRead | UncapturedRead) {
+    super("Dispatch gave no body to keep");
+  }
+}
+
+function jsonRead(path: string, status: number, body: unknown): CapturedRead {
+  return { path, status, contentType: "application/json", body: JSON.stringify(body) };
+}
+
+function missing(path: string, body: unknown): CapturedRead {
+  return jsonRead(path, 404, isJson(body) ? picked(body, ["error", "code"]) : {});
+}
+
+async function documentRead(route: string, ask: Ask): ReturnType<Ask> {
+  const document = V1_DOCUMENT.exec(route);
+  if (document === null) return ask(route);
+  const [, named, owners, owner, slug, part, search] = document;
+  const asked = async (path: string, query: URLSearchParams): Promise<CapturedRead> => {
+    const read = await ask(`/api/v2/${path}${query.size === 0 ? "" : `?${query}`}`);
+    if ("code" in read) throw new NoAnswer({ path: route, code: read.code });
+    if (read.status === 404) throw new NoAnswer(missing(route, capturedJson(read)));
+    if (read.status !== 200) throw new NoAnswer({ ...read, path: route });
+    return read;
+  };
+  const object = async (path: string, query: URLSearchParams): Promise<Json> => {
+    const body = capturedJson(await asked(path, query));
+    if (isJson(body)) return body;
+    throw new DispatchRefusal(`Dispatch GET /api/v2/${path} answered no JSON object`);
+  };
+  const whole = async (path: string, query = new URLSearchParams()): Promise<Json[]> => {
+    const items: Json[] = [];
+    for (;;) {
+      query.set("limit", String(PAGE));
+      query.set("offset", String(items.length));
+      const page = await object(path, query);
+      const given = rows(page.items);
+      items.push(...given);
+      if (given.length === 0 || items.length >= Number(page.total)) return items;
+    }
+  };
+  const row = async (artifact: Json): Promise<Json> => ({
+    ...without(artifact, V2_ROW),
+    versions: await whole(`artifacts/${artifact.id}/versions`),
+  });
+  const query = new URLSearchParams(search);
+  const blocks = query.get("blocks") === "true";
+  query.delete("blocks");
+  const list = `${owners}/${owner}/artifacts`;
+  try {
+    if (named === undefined && slug === undefined) {
+      if (query.get("unlinked") === "true") query.set("issue", "none");
+      for (const name of ["unlinked", "versions"]) query.delete(name);
+      const listed: Json[] = [];
+      for (const artifact of await whole(list, query)) listed.push(await row(artifact));
+      return jsonRead(route, 200, listed);
+    }
+    let id = named;
+    if (id === undefined) {
+      const of = new URLSearchParams({ slug: decodeURIComponent(slug ?? "") });
+      if (owners === "projects") of.set("issue", "none");
+      const found = await whole(list, of);
+      const artifact =
+        found.find((each) => each.slug === of.get("slug")) ??
+        (found.length === 1 ? found[0] : undefined);
+      if (artifact === undefined) return missing(route, { error: "not found", code: "NOT_FOUND" });
+      id = String(artifact.id);
+    }
+    const path = `artifacts/${id}`;
+    if (part === undefined) return jsonRead(route, 200, await row(await object(path, query)));
+    if (part.startsWith("versions/")) {
+      if (blocks) query.set("include", "blocks");
+      return { ...(await asked(`${path}/${part}`, query)), path: route };
+    }
+    query.set("include", part === "blocks" ? "blocks" : blocks ? "text,blocks" : "text");
+    const body = await object(path, query);
+    if (body[part === "blocks" ? "blocks" : "markdown"] === undefined)
+      throw new DispatchRefusal(`Dispatch GET /api/v2/${path} answered no ${part}`);
+    return jsonRead(
+      route,
+      200,
+      part === "blocks" ? body.blocks : { version: null, ...picked(body, V1_TEXT) }
+    );
+  } catch (error) {
+    if (error instanceof NoAnswer) return error.read;
+    throw error;
+  }
+}
+
+function capturedJson(read: CapturedRead): unknown {
+  return "body" in read ? parsedJson(read.body) : undefined;
+}
 
 function fetchWithAsks(url: string, init: RequestInit): Promise<Response> {
   const headers = new Headers(init.headers);
@@ -99,9 +220,16 @@ export type PresentAnswer = { status: number; body: string };
 
 export async function presentRead(env: Environment, route: string): Promise<PresentAnswer> {
   const { url, credential } = await stageCredentials(env, undefined);
-  const response = await dispatchGet(credential, fetch, `${url}${route}`);
-  if (outage(response.status)) throw new Error(`Dispatch GET ${route} answered ${response.status}`);
-  return { status: response.status, body: await response.text() };
+  const ask = async (path: string): Promise<CapturedRead> => {
+    const response = await dispatchGet(credential, fetch, `${url}${path}`);
+    const { status } = response;
+    if (outage(status)) throw new Error(`Dispatch GET ${path} answered ${status}`);
+    const contentType = response.headers.get("content-type") ?? "text/plain";
+    return { path, status, contentType, body: await response.text() };
+  };
+  const read = await documentRead(route, ask);
+  if (!("body" in read)) throw new Error(`Dispatch GET ${route} answered no text`);
+  return { status: read.status, body: read.body };
 }
 
 export async function captureDispatch(
@@ -160,7 +288,7 @@ export async function captureDispatch(
   const answers: CapturedRead[] = [];
   const uncaptured: UncapturedRead[] = [];
   const take = async (route: string) => {
-    const read = await capture(route);
+    const read = await documentRead(route, capture);
     if ("code" in read) uncaptured.push(read);
     else answers.push(read);
   };

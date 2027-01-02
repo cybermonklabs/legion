@@ -7,11 +7,17 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import type { Server } from "bun";
 import { z } from "zod";
 import type { DispatchBlocks } from "./dispatch-blocks";
-import { captureDispatch } from "./dispatch-capture";
-import { builtParserCheck, dispatchIssue, repositoryParser } from "./dispatch-fixtures";
+import { captureDispatch, presentRead } from "./dispatch-capture";
+import {
+  builtParserCheck,
+  dispatchIssue,
+  documentsAtV2,
+  repositoryParser,
+  sentForDocument,
+} from "./dispatch-fixtures";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import type { CapturedRead } from "./owner-cases-contracts";
-import { caseWorldReads } from "./planning-capture";
+import { capturedBody, caseWorldReads } from "./planning-capture";
 import { rebuild } from "./rebuild";
 import { RebuildCase, StagedCase } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
@@ -116,7 +122,9 @@ async function stage(dispatchReads: string[] = []) {
       if (url.pathname === "/api/v2/projects/DEMO/plans") {
         return Response.json({ items: [], total: 0, limit: 20, offset: 0 });
       }
-      return Response.json(answers.get(route) ?? [], {
+      const held = Object.fromEntries(answers);
+      const answer = url.pathname.startsWith("/api/v2/") ? documentsAtV2(route, held) : held[route];
+      return Response.json(answer ?? [], {
         headers: cut === null ? {} : { [DISPATCH_AS_OF_HEADER]: cut },
       });
     },
@@ -180,27 +188,30 @@ async function stage(dispatchReads: string[] = []) {
 // If this test fails because it is brittle, delete it.
 test("the stage captures each followed document's blocks and each followed issue's asks at the turn start", async () => {
   const { bundle, requested } = await stage();
+  const kept = [
+    ...["art-21", "art-20", "art-24", "ancestor-document"].map(
+      (id) => `/api/v1/artifacts/${id}/text?blocks=true`
+    ),
+    ...["DEMO-21", "DEMO-20", "DEMO-24", "DEMO-1", "DEMO-2"].map(
+      (key) => `/api/v1/issues/${key}/asks`
+    ),
+  ];
   const added = requested.filter(
-    ({ route }) => route.endsWith("?blocks=true") || route.endsWith("/asks")
+    ({ route }) => route.endsWith("?include=text%2Cblocks") || route.endsWith("/asks")
   );
   expect(added.map(({ route }) => route).sort()).toEqual(
-    [
-      ...["art-21", "art-20", "art-24", "ancestor-document"].map(
-        (id) => `/api/v1/artifacts/${id}/text?blocks=true`
-      ),
-      ...["DEMO-21", "DEMO-20", "DEMO-24", "DEMO-1", "DEMO-2"].map(
-        (key) => `/api/v1/issues/${key}/asks`
-      ),
-    ].sort()
+    kept.flatMap((route) => sentForDocument(route, {})).sort()
   );
   for (const read of added) {
     expect(read.at).toBe(at);
-    if (read.route.includes("/text?")) expect(read.asks).toBe("1");
-    const captured = bundle.dispatch.find(({ path }) => path === read.route);
-    expect(captured).toMatchObject({ status: 200, body: JSON.stringify(world().get(read.route)) });
+    if (read.route.includes("?include=")) expect(read.asks).toBe("1");
   }
-  expect(requested.some(({ route }) => route.includes("file-21/text"))).toBe(false);
-  expect(requested.some(({ route }) => route.startsWith("/api/v1/issues/DEMO-22"))).toBe(false);
+  for (const route of kept) {
+    const captured = bundle.dispatch.find(({ path }) => path === route);
+    expect({ route, body: capturedBody(captured) }).toEqual({ route, body: world().get(route) });
+  }
+  expect(requested.some(({ route }) => route.includes("file-21?include="))).toBe(false);
+  expect(requested.some(({ route }) => /^\/api\/v[12]\/issues\/DEMO-22/.test(route))).toBe(false);
 });
 
 test("the stage captures each read issue's documents list and bare events, and each walked ancestor's documents' texts", async () => {
@@ -211,10 +222,8 @@ test("the stage captures each read issue's documents list and bare events, and e
     "/api/v1/artifacts/ancestor-document/text",
     "/api/v1/artifacts/ancestor-document/text?blocks=true",
   ]) {
-    expect({ route, read: bundle.dispatch.find(({ path }) => path === route) }).toMatchObject({
-      route,
-      read: { status: 200, body: JSON.stringify(world().get(route)) },
-    });
+    const captured = bundle.dispatch.find(({ path }) => path === route);
+    expect({ route, body: capturedBody(captured) }).toEqual({ route, body: world().get(route) });
   }
 });
 
@@ -229,19 +238,143 @@ test("the stage closes turn-specific reads over outside-fixed-set document block
     "/api/v1/artifacts/outside/text?blocks=true",
     "/api/v1/issues/DEMO-99/asks",
   ]) {
-    expect(requested.filter((read) => read.route === route)).toEqual([
-      { route, at, asks: route.includes("/text?") ? "1" : null },
+    const [sent] = sentForDocument(route, {});
+    expect(requested.filter((read) => read.route === sent)).toEqual([
+      { route: sent ?? "", at, asks: route.includes("/text?") ? "1" : null },
     ]);
-    expect(bundle.dispatch.find((read) => read.path === route)).toMatchObject({
-      status: 200,
-      body: JSON.stringify(world().get(route)),
-    });
+    const captured = bundle.dispatch.find(({ path }) => path === route);
+    expect({ route, body: capturedBody(captured) }).toEqual({ route, body: world().get(route) });
   }
   expect(
-    requested.filter(({ route }) => route === "/api/v1/artifacts/art-21/text?blocks=true")
+    requested.filter(({ route }) => route === "/api/v2/artifacts/art-21?include=text%2Cblocks")
   ).toHaveLength(1);
   expect(requested.some(({ route }) => route === "/api/v1/issues/DEMO-99")).toBe(false);
-  expect(requested.some(({ route }) => route === "/api/v1/artifacts/outside")).toBe(false);
+  expect(requested.some(({ route }) => route === "/api/v2/artifacts/outside")).toBe(false);
+});
+
+function production(answers: Readonly<Record<string, unknown>>) {
+  const sent: string[] = [];
+  const server = Bun.serve({
+    hostname: loopbackHost(),
+    port: 0,
+    fetch(request) {
+      const url = new URL(request.url);
+      const cut = url.searchParams.get("as_of");
+      url.searchParams.delete("as_of");
+      const route = `${url.pathname}${url.search}`;
+      sent.push(route);
+      const answer = answers[route];
+      const headers = cut === null ? {} : { [DISPATCH_AS_OF_HEADER]: cut };
+      if (answer !== undefined) return Response.json(answer, { headers });
+      const error = `no answer for ${url.pathname}`;
+      return Response.json(
+        { type: "about:blank", title: "Not Found", status: 404, error, code: "ARTIFACT_NOT_FOUND" },
+        { status: 404, headers }
+      );
+    },
+  });
+  servers.push(server);
+  const env = {
+    SKILL_REBUILD_AS_OF: "query",
+    DISPATCH_URL: server.url.origin,
+    DISPATCH_TOKEN: fixtureSecret("dispatch"),
+    HOME: fresh(),
+  };
+  return { sent, env };
+}
+
+const rowV2 = (id: string, slug: string, name: string, kind = "doc") => ({
+  id,
+  slug,
+  name,
+  kind,
+  latest_version: 2,
+  latest_version_at: at,
+  latest_version_size: 7,
+  version_count: 2,
+  unsettled: null,
+});
+const versionsV2 = (id: string) => `/api/v2/artifacts/${id}/versions?limit=200&offset=0`;
+const pageOf = (items: readonly unknown[], total = items.length) => ({ items, total });
+
+test("a capture stores a list of documents whole, in the form of /api/v1, each with its versions", async () => {
+  const versions = [{ number: 1 }, { number: 2 }];
+  const list = "/api/v2/issues/DEMO-1/artifacts?limit=200";
+  const { sent, env } = production({
+    [`${list}&offset=0`]: pageOf([rowV2("art-1", "spec", "spec.md")], 2),
+    [`${list}&offset=1`]: pageOf([rowV2("art-2", "dot-png", "dot.png", "image")], 2),
+    [versionsV2("art-1")]: pageOf(versions),
+    [versionsV2("art-2")]: pageOf(versions),
+  });
+  const { answers } = await captureDispatch(env, ["/api/v1/issues/DEMO-1/artifacts"], at);
+  expect(answers.map(({ path, contentType }) => [path, contentType])).toEqual([
+    ["/api/v1/issues/DEMO-1/artifacts", "application/json"],
+  ]);
+  expect(capturedBody(answers[0])).toEqual([
+    { id: "art-1", slug: "spec", name: "spec.md", kind: "doc", versions },
+    { id: "art-2", slug: "dot-png", name: "dot.png", kind: "image", versions },
+  ]);
+  expect(sent.every((route) => route.startsWith("/api/v2/"))).toBe(true);
+});
+
+test("a capture finds a document by its slug before one with that file name, and keeps a missing one as 404", async () => {
+  const list = (slug: string) =>
+    `/api/v2/projects/DEMO/artifacts?slug=${slug}&issue=none&limit=200&offset=0`;
+  const { env } = production({
+    [list("notes")]: pageOf([rowV2("art-3", "notes-2", "notes"), rowV2("art-4", "notes", "n.md")]),
+    [list("n.md")]: pageOf([rowV2("art-4", "notes", "n.md")]),
+    [list("none")]: pageOf([]),
+    "/api/v2/artifacts/art-4?include=text": { ...rowV2("art-4", "notes", "n.md"), markdown: "N" },
+  });
+  const routes = ["notes", "n.md", "none"].map(
+    (slug) => `/api/v1/projects/DEMO/artifacts/${slug}/text`
+  );
+  const { answers } = await captureDispatch(env, [...routes, "/api/v1/artifacts/gone"], at);
+  expect(answers.slice(0, 2).map(capturedBody)).toEqual([
+    { markdown: "N", unsettled: null, version: null },
+    { markdown: "N", unsettled: null, version: null },
+  ]);
+  expect(answers.slice(2)).toEqual([
+    {
+      path: routes[2] ?? "",
+      status: 404,
+      contentType: "application/json",
+      body: JSON.stringify({ error: "not found", code: "NOT_FOUND" }),
+    },
+    {
+      path: "/api/v1/artifacts/gone",
+      status: 404,
+      contentType: "application/json",
+      body: JSON.stringify({
+        error: "no answer for /api/v2/artifacts/gone",
+        code: "ARTIFACT_NOT_FOUND",
+      }),
+    },
+  ]);
+});
+
+test("a capture refuses the text of a picture, which has none", async () => {
+  const { env } = production({
+    "/api/v2/artifacts/art-5?include=text": rowV2("art-5", "dot-png", "dot.png", "image"),
+  });
+  await expect(captureDispatch(env, ["/api/v1/artifacts/art-5/text"], at)).rejects.toThrow(
+    "Dispatch GET /api/v2/artifacts/art-5 answered no text"
+  );
+});
+
+test("a read of Dispatch's present finds a version by its document's slug at /api/v2", async () => {
+  const version = { number: 2, created_at: at, markdown: "# Plan\n" };
+  const { sent, env } = production({
+    "/api/v2/issues/DEMO-1/artifacts?slug=plan-md&limit=200&offset=0": pageOf([
+      rowV2("art-6", "plan-md", "plan.md"),
+    ]),
+    "/api/v2/artifacts/art-6/versions/2": version,
+  });
+  const read = (number: number) =>
+    presentRead(env, `/api/v1/issues/DEMO-1/artifacts/plan-md/versions/${number}`);
+  expect(await read(2)).toEqual({ status: 200, body: JSON.stringify(version) });
+  expect((await read(3)).status).toBe(404);
+  expect(sent.every((route) => route.startsWith("/api/v2/"))).toBe(true);
 });
 
 test("the stage follows a document's text only from an artifact read Dispatch answered 200", () => {
