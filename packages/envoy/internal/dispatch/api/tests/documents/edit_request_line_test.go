@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roomowner"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -140,6 +141,7 @@ func requireEditedLine(t *testing.T, line string, handler http.Handler, artifact
 	want["edit_operations"] = strconv.Itoa(operations)
 	if operations != 0 && status == http.StatusOK {
 		want["edit_document_bytes"] = strconv.Itoa(len(testserver.DocumentMarkdown(t, handler, artifactID)))
+		want["edit_whole_reads"] = "1"
 	}
 	requireEditLineFields(t, line, want)
 }
@@ -726,4 +728,55 @@ func TestAnEditGoesOnWithoutAHistorySizeThatTakesTooLong(t *testing.T) {
 	requireEditedLine(t, apitest.OneAccessLogLine(t, logged, before), handler, artifactID, 1, http.StatusOK, map[string]string{
 		"edit_queue_wait_ms": "0", "edit_lock_wait_ms": "0", "edit_lock_held_ms": "0", "edit_document_open": "true",
 	})
+}
+
+//nolint:paralleltest // it counts the read-backs of the whole process (pmdoc.CountReadBacksForTest).
+func TestAnEditsRequestLineCountsTheWholeTextsThatItReadBack(t *testing.T) {
+	logged, logger := apitest.ServerLog()
+	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Clock: clocktest.New(time.Now()), DocumentClock: clocktest.New(time.Now()), Logger: logger,
+		DocsTestOptions: apitest.DocsTestOptions{NoCompactionQueue: true, BrowserPeers: true},
+	})
+	var long strings.Builder
+	for line := range 40 {
+		fmt.Fprintf(&long, "Line %02d of a document in which a change is a small part.\n\n", line)
+	}
+	var read atomic.Int64
+	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(int) { read.Add(1) }))
+	for _, test := range []struct {
+		name, project, markdown string
+		open, typed             bool
+		want                    int64
+	}{
+		{name: "a closed document", project: "SHUT", markdown: long.String()},
+		{name: "a document that a page opened", project: "OPEN", markdown: long.String(), open: true},
+		{name: "a document that a person typed in", project: "TYPED", markdown: long.String(), open: true, typed: true, want: 1},
+		{name: "changes that are most of their document", project: "SMALL", markdown: "Line 03 and\n\nLine 20.\n", want: 2},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			artifactID := apitest.CreateInteractionIssue(t, handler, test.project, "Counted edit", test.markdown).PrimaryArtifactID
+			if test.open {
+				page := apitest.ConnectBrowserPeer(t, deps.Docs.(*docs.Service), artifactID)
+				testcleanup.Add(t, page.Close)
+				if test.typed {
+					page.Edit(t, func(tree *pmdoc.Node) error {
+						tree.Children[30].Children[0].Text += "q"
+						return nil
+					})
+					page.Barrier(t)
+				}
+			}
+			before, from := len(apitest.AccessLines(t, logged)), read.Load()
+			if response := apitest.EditDocument(t, handler, artifactID, map[string]any{"ops": []map[string]any{
+				{"op": "replace", "find": "Line 03", "with": "Row 03"},
+				{"op": "insert", "after": "Line 20", "markdown": "Put in."},
+			}}); response.Code != http.StatusOK {
+				t.Fatalf("edit = %d: %s", response.Code, response.Body.String())
+			}
+			counted, line := read.Load()-from, apitest.OneAccessLogLine(t, logged, before)
+			if got := accesslogtest.Field(line, "edit_whole_reads"); counted != test.want || got != strconv.FormatInt(counted, 10) {
+				t.Errorf("the edit read %d whole texts back and its line says %q, want %d:\n%s", counted, got, test.want, line)
+			}
+		})
+	}
 }

@@ -308,6 +308,13 @@ func splicedRendering(before *pmdoc.RenderedDocument, runs []pmdoc.BlockRun, aft
 }
 
 func (w *batchWrite) answer(ctx context.Context, err error) (EditOutcome, error) {
+	line := accesslog.EditOf(ctx)
+	if first := w.prevalidated; first != nil && first.batch.kept != nil && first.batch.kept != w.batch.kept {
+		line.ReadWhole(first.batch.kept.WholeReads())
+	}
+	if w.batch.kept != nil {
+		line.ReadWhole(w.batch.kept.WholeReads())
+	}
 	if errors.Is(err, websocket.ErrNoChanges) {
 		if w.asRead != nil {
 			if w.outcome.Token, err = nodeToken(w.asRead); err != nil {
@@ -324,7 +331,7 @@ func (w *batchWrite) answer(ctx context.Context, err error) (EditOutcome, error)
 		return EditOutcome{}, fmt.Errorf("apply live document operations: %w", err)
 	}
 	if w.outcome.Changed {
-		accesslog.EditOf(ctx).WroteDocument(len(w.written.markdown))
+		line.WroteDocument(len(w.written.markdown))
 	}
 	return w.outcome, nil
 }

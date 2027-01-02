@@ -192,6 +192,7 @@ func (s *Service) copyOpen(ctx context.Context, edit *preloadedEdit, live *crdt.
 	}
 	if rendered := edit.rendered; rendered != nil && !rendered.Layout.Reading().Known() {
 		rendered.Layout = rendered.Layout.WithReading(pmdoc.ReadWhole(rendered.Tree, rendered.Markdown))
+		accesslog.EditOf(ctx).ReadWhole(1)
 	}
 	return true
 }

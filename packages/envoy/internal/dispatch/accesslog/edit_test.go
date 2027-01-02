@@ -76,3 +76,27 @@ func TestTheEditLineNamesTheFirstCaseOfWorkMadeAgain(t *testing.T) {
 		})
 	}
 }
+
+func TestTheEditLineAddsUpTheWholeTextsThatTheEditReadBack(t *testing.T) {
+	for name, test := range map[string]struct {
+		reads []int
+		want  any
+	}{
+		"an edit that did not come to read": {nil, nil},
+		"an edit that read only its change": {[]int{0}, 0.0},
+		"a read before the lock and two":    {[]int{1, 2}, 3.0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			logged := capture(t)
+			HandlerOn("/edit", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				edit := StartEdit(r.Context())
+				for _, count := range test.reads {
+					edit.ReadWhole(count)
+				}
+			}), clocktest.New(time.Time{}), nil, nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/edit", nil))
+			if got := members(t, line(t, logged))["edit_whole_reads"]; got != test.want {
+				t.Errorf("the line counts %v whole reads, want %v", got, test.want)
+			}
+		})
+	}
+}

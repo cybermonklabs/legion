@@ -138,6 +138,11 @@ The line of a `POST` to a document's `edits` route also has these fields:
   An edit that fails after it changed the document, at its version or at its commit, keeps the size.
   If a block schema is installed after the size is taken and before the version is stored, the version can differ in size by a default of that schema.
 
+- `edit_whole_reads`: how many times the edit read the whole text of the document back, to check that the text says what the edit wrote.
+  A `0` means that the edit read only the blocks that it changed, and the blocks beside them.
+  An edit reads the whole text where those blocks hold half of the text or more, and once after a person typed in the open document.
+  An edit that was refused at one of its operations counts only a read before the lock.
+
 - `edit_again_under_lock`: why the edit loaded or copied its document again under the lock, or rendered the whole of it there.
   An edit does this work before the lock, so almost no edit has this field, and each one that has it held the lock for longer.
   Its value is the first of these cases that the edit's last run met:
@@ -158,7 +163,7 @@ The line of a `POST` to a document's `edits` route also has these fields:
   This happens where a second case or a second install follows the first, and after `replaced_history` or `compacted_history` where the new history itself holds an update that waits for a missing one, or too many items.
 
 - `edit_runs`: how many times the edit ran, where PostgreSQL ended its transaction for another write and the edit ran again.
-  `edit_document_bytes`, `edit_again_under_lock` and `edit_loaded_twice` are then those of the last run, and each time is the sum over all runs.
+  `edit_document_bytes`, `edit_again_under_lock` and `edit_loaded_twice` are then those of the last run, and `edit_whole_reads` and each time are the sum over all runs.
 
 A missing field is a step that the edit did not need or did not reach, so a `0` is a measured 0.
 An edit that ends before its transaction is open, such as one refused because its issue is closed, has no `edit_lock_held_ms`.

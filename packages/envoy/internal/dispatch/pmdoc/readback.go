@@ -32,6 +32,16 @@ type WrittenReadBack struct {
 	schema   Schema
 	proven   *provenBlocks
 	written  *RenderedDocument
+	wholes   int
+}
+
+// WholeReads is how many whole texts of its document the edit that r belongs to has read back.
+func (r *WrittenReadBack) WholeReads() int { return r.wholes }
+
+func (r *WrittenReadBack) readsWhole() {
+	if r != nil {
+		r.wholes++
+	}
 }
 
 // AsStored is r without the document that it read back, and what the text of stored reads back as,
@@ -131,8 +141,9 @@ func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBac
 	back, refused := parseStampedAt(markdown, fromStart, dropLeadingMark, budget, MintBlockID)
 	read := WrittenReadBack{Markdown: markdown, Tree: back, refused: refused, schema: schema, reading: readingOf(schema, markdown, countsOf(budget))}
 	if kept != nil {
-		read.proven = kept.proven
+		read.proven, read.wholes = kept.proven, kept.wholes
 		*kept = read
+		kept.readsWhole()
 	}
 	return read, renderedNesting(doc, refused)
 }
@@ -155,6 +166,7 @@ func newMisread(before, after *Node, spanCells int, kept *WrittenReadBack) (misr
 	if same {
 		return misread{}, nil
 	}
+	kept.readsWhole()
 	backBefore, beforeErr := readBack(before, spanCells, nil)
 	if beforeErr != nil && !errors.Is(beforeErr, ErrSchema) {
 		return misread{}, beforeErr
@@ -398,7 +410,10 @@ func AgreeWithReadBack(before, doc *Node, first, last int, halves bool, kept *Wr
 	if err != nil {
 		return out
 	}
-	staleBefore := sync.OnceValues(func() (map[string]bool, bool) { return staleSpreads(before) })
+	staleBefore := sync.OnceValues(func() (map[string]bool, bool) {
+		kept.readsWhole()
+		return staleSpreads(before)
+	})
 	spreads := map[*Node]Attr[bool]{}
 	spreadDifferences(out, back, first, last, func(node, read *Node) {
 		if stood(node) {

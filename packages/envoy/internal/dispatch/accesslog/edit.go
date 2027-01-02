@@ -24,7 +24,7 @@ type editFacts struct {
 	locked                                          *time.Time
 	documentOpen                                    *bool
 	historyBytes                                    *int64
-	operations, documentBytes                       *int
+	operations, documentBytes, wholeReads           *int
 	again                                           EditCase
 	loadsUnderLock                                  int
 }
@@ -208,6 +208,20 @@ func (e Edit) WroteDocument(bytes int) {
 	e.rec.edit.documentBytes = &bytes
 }
 
+// ReadWhole records that the edit read the whole text of its document back count times, as
+// edit_whole_reads. A second call adds to the first, and a 0 says that it read only what it changed.
+func (e Edit) ReadWhole(count int) {
+	if e.rec == nil {
+		return
+	}
+	e.rec.mu.Lock()
+	defer e.rec.mu.Unlock()
+	if before := e.rec.edit.wholeReads; before != nil {
+		count += *before
+	}
+	e.rec.edit.wholeReads = &count
+}
+
 // WorkedAgain records that the edit loads or copies its document, or renders the whole of it, under its lock, as
 // edit_again_under_lock. The first case of a run counts, because each later one follows from it or
 // adds nothing to the time of the lock that the first does not explain.
@@ -259,6 +273,9 @@ func (facts editFacts) attrs(attrs []slog.Attr) []slog.Attr {
 	}
 	if facts.documentBytes != nil {
 		attrs = append(attrs, slog.Int(fieldEditDocumentBytes, *facts.documentBytes))
+	}
+	if facts.wholeReads != nil {
+		attrs = append(attrs, slog.Int(fieldEditWholeReads, *facts.wholeReads))
 	}
 	if facts.again != "" {
 		attrs = append(attrs, slog.String(fieldEditAgain, string(facts.again)))

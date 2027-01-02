@@ -74,6 +74,9 @@ func RefuseMisreadStored(before *Node, previous string, after *Node, markdown st
 	case reading.difference == nil:
 		return StoredVerdict{Reading: reading.read.reading}, nil
 	}
+	if before != nil {
+		kept.readsWhole()
+	}
 	known, err := storedMisreadsOf(before, previous)
 	if err != nil {
 		return StoredVerdict{}, err

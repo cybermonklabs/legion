@@ -4,6 +4,9 @@ body: |-
   back once for each of its changes. After a person typed it reads the document back once, and right
   after the document was opened only what it changes. Before, one edit of 96 changes in a large table
   took seconds there.
+
+  The request line of an edit says in `edit_whole_reads` how many times the edit read the whole
+  document back.
 time: 2027-01-02T06:30:00Z
 custom:
   Issue: INFRA-7430
