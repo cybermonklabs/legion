@@ -21,10 +21,10 @@ function Quotable({
   onQuote = () => {},
 }: {
   children: ReactNode;
-  onQuote?: () => void;
+  onQuote?: (() => void) | null;
 }): ReactNode {
   const ref = useRef<HTMLDivElement>(null);
-  const target: QuoteTarget = { quote: onQuote };
+  const target: QuoteTarget | null = onQuote === null ? null : { quote: onQuote };
   useQuoteTarget(ref, target);
   return (
     <div data-testid="words" ref={ref}>
@@ -78,14 +78,34 @@ test("the bar over words in a package dialog stands above it, and keeps the page
   expect(await barLayer()).toContain("z-(--layer-popup-in-modal)");
 });
 
+const shownBar = () => screen.queryByRole("toolbar", { name: "Selected words" });
+
+async function barSettles(): Promise<void> {
+  await tick(0);
+  await act(turn);
+}
+
+test("words selected while their text takes no quote get the bar once the text takes one", () =>
+  onFakeClock(async () => {
+    const page = (onQuote: (() => void) | null) => (
+      <>
+        <Quotable onQuote={onQuote}>
+          <p>Ship it.</p>
+        </Quotable>
+        <SelectedWordsBar />
+      </>
+    );
+    const { rerender } = render(page(null));
+    select();
+    await barSettles();
+    expect(shownBar()).toBeNull();
+    rerender(page(() => {}));
+    await barSettles();
+    expect(shownBar()).not.toBeNull();
+  }));
+
 describe("a bar that stepped aside from words", () => {
   const WORDS = "Ship it.";
-  const shownBar = () => screen.queryByRole("toolbar", { name: "Selected words" });
-
-  async function barSettles(): Promise<void> {
-    await tick(0);
-    await act(turn);
-  }
 
   async function dragOverWords(user: UserEvent): Promise<void> {
     const target = screen.getByText(WORDS);

@@ -120,7 +120,22 @@ func laneDatabaseAfter(t *testing.T, build previousBuild, current twoBuildExecut
 	return laneDatabaseFromSolo(t, key, earlier, current)
 }
 
-func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Built {
+type builtByProcesses struct {
+	built storetest.Built
+}
+
+func (b builtByProcesses) open(t *testing.T) *store.Store {
+	t.Helper()
+	if holding := dispatchSlots.holding(t.Name()); holding > 0 {
+		t.Fatalf("%s opens a database that Dispatch processes build while it, or a test above it, holds %d process "+
+			"slots. The test that builds it waits for a slot, so tests that hold every slot and wait for the database "+
+			"never end: open it before dispatchSlots.reserve, and open such databases one after the other, because "+
+			"the processes that build one hold slots too", t.Name(), holding)
+	}
+	return storetest.OpenBuilt(t, b.built)
+}
+
+func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) builtByProcesses {
 	t.Helper()
 	file, err := twoBuildDigests.open(binary.path)
 	if err != nil {
@@ -128,21 +143,21 @@ func soloMigrationTemplate(t *testing.T, binary twoBuildExecutable) storetest.Bu
 	}
 	key := "solo " + file.sha256
 	t.Logf("solo template for %s is keyed %s", binary.path, key)
-	return storetest.Built{
+	return builtByProcesses{storetest.Built{
 		Key: key, From: storetest.Template1,
 		Build: func(_ context.Context, url string) error {
 			file.requirePath(t, binary.path)
 			migrateInOrder(t, url, laneStep{binary, "boot"})
 			return nil
 		},
-	}
+	}}
 }
 
 func laneDatabaseFromSolo(t *testing.T, key string, earlier, later twoBuildExecutable) *store.Store {
 	t.Helper()
 	solo := soloMigrationTemplate(t, earlier)
-	return storetest.OpenBuilt(t, storetest.Built{
-		Key: key, From: &solo,
+	return builtByProcesses{storetest.Built{
+		Key: key, From: &solo.built,
 		Build: func(ctx context.Context, url string) error {
 			if err := clearCopiedLaneSteps(ctx, url, earlier.stamp); err != nil {
 				return err
@@ -150,7 +165,7 @@ func laneDatabaseFromSolo(t *testing.T, key string, earlier, later twoBuildExecu
 			migrateLaneDatabase(t, url, earlier, later)
 			return nil
 		},
-	})
+	}}.open(t)
 }
 
 func clearCopiedLaneSteps(ctx context.Context, url, commit string) error { //nolint:unused,nolintlint // used by the twobuild rows, through laneDatabaseAfter and in the edited-migration row

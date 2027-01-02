@@ -16,11 +16,9 @@ func TestTheAsOfReadOfAMessageGivesItsSendRequestKey(t *testing.T) {
 	)
 	made := when(t, "2026-11-10T09:00:00Z")
 	w := newWorld(t)
-	w.exec(`
-		insert into messages (id, issue_key, author, body, target, in_reply_to, replies_to_block, replies_to_quote, replies_to_occurrence, created_at)
-		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
-	`, id, nil, w.encode(alice), "Where is the dashboard?", "session:s1", nil, nil, nil, nil, made)
-	w.exec(`insert into message_send_request_keys (message_id, send_request_key) values ($1, $2)`, id, key)
+	w.exec(`insert into comments (id, direct_session_id, author, body, created_at, moved) values ($1, 's1', $2, 'Where is the dashboard?', $3, true)`,
+		id, w.encode(alice), made)
+	w.exec(`insert into comment_send_request_keys (comment_id, send_request_key) values ($1, $2)`, id, key)
 	for _, cut := range []struct {
 		name string
 		at   time.Time

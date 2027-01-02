@@ -447,9 +447,9 @@ func operatorAuth(h func(*server, http.ResponseWriter, *http.Request, string)) r
 // the address, the query or the body of the request is judged, so its caller learns nothing of them.
 // A token whose check reached no verdict because its issuer could not be read is no refusal: 503
 // issuer_unavailable with Retry-After. A token of a pod or an account that the operator has ended is
-// 403 service_ended, and 503 try_again with Retry-After while that cannot be read. Every route of the class spends its source address's
-// DefaultAccountLimit bucket first (authenticate). The handler is given the caller's account, which
-// the change it makes is recorded under, and whether it is the operator.
+// 403 service_ended, and 503 try_again with Retry-After while that cannot be read. Every route of the
+// class spends its source address's DefaultSessionPathLimit bucket first (authenticate). The handler is
+// given the caller's account, which the change it makes is recorded under, and whether it is the operator.
 func sessionMoveAuth(h func(*server, http.ResponseWriter, *http.Request, pathCaller)) routeHandler {
 	return routeHandler{auth: authSessionMove, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
 		h(s, w, r, who.path)
@@ -609,42 +609,6 @@ func routes() []apiRoute {
 		// see (one its own credential does not name, or whose list no longer holds its person),
 		// whoever owns it, and 503 PROJECT_ACCESS_UNAVAILABLE while Dispatch cannot say.
 		{http.MethodGet, "/v1/requests/{id}", sessionAuth((*server).readRequest)},
-		// Verify and record a Linux grading installation from its experiment identity, resolved
-		// workflow pins and exact push. Only a session that acts for a configured installer may
-		// admit, for a repository of the configured owner; any other session, the writer among
-		// them, is 403 install_unverified before any GitHub read and stores nothing. The broker
-		// reads the push and the caller file from GitHub through its own App. A new operation must
-		// push after every admission of its run.
-		{http.MethodPost, ordinaryInstallRoute, sessionAuth((*server).admitOrdinaryGrade)},
-		// List verified installations and their scheduled observation tickets, cutoffs and read
-		// budgets. With exactly one admission, observation and previous query parameter, resume
-		// that installation from the previous closed observation. Requires the configured writer.
-		{http.MethodGet, ordinaryInstallRoute, sessionAuth((*server).ordinaryGradeInstalls)},
-		// Store a configured installer's request that the writer retire the stored admission of a
-		// run whose install push it names: a JSON body of run_uuid (32 lower-case hex digits) and
-		// push (the push's after revision, 40 lower-case hex digits), and no query. 200 answers the
-		// admission and the stored request, also for a repeat, which changes nothing, even after a
-		// later push superseded the admission. Any other session, the writer among them, is 403
-		// install_unverified and stores nothing. No such admission is 404 install_unknown, more
-		// than one is 409 install_ambiguous, and one with no request that a later push of its run
-		// superseded is 409 install_superseded; none of these stores anything.
-		{http.MethodPost, ordinaryInstallRoute + "/retire-request", sessionAuth((*server).requestOrdinaryGradeRetirement)},
-		// Retire a stored admission once its run has ended: 204, also when it is already retired.
-		// No query and no body. A retired admission gets no ticket, resume, import or read. An
-		// unknown admission is 403 install_unverified. Requires the configured writer.
-		{http.MethodPost, ordinaryInstallRoute + "/{admission}/retire", sessionAuth((*server).retireOrdinaryGradeInstall)},
-		// Read candidate workflow runs for the named admission and observation. The start and end
-		// query parameters are RFC 3339 timestamps. Requires the configured writer.
-		{http.MethodGet, ordinaryObservationRoute + "/runs", sessionAuth((*server).ordinaryGradeRuns)},
-		// Record the configured writer's durable import receipt for this observation: 204, also for
-		// the same receipt again. A receipt with another journal reference for a producer that
-		// already has one is 409 import_conflict and changes nothing.
-		{http.MethodPost, ordinaryObservationRoute + "/import", sessionAuth((*server).acknowledgeOrdinaryGradeImport)},
-		// Read the GitHub resource permitted by the named admission and observation. Requires the
-		// configured writer. A validated response is 200 with JSON, plain text or a ZIP archive
-		// according to the resource. A verified deleted ref or missing artifact can return an
-		// empty 404, and an expired artifact can return an empty 410.
-		{http.MethodGet, ordinaryObservationRoute + "/github/{path...}", sessionAuth((*server).ordinaryGradeGitHub)},
 		// Cancel a pending request of the same owner. A body also checks the caller's session
 		// when known. The read's private-project refusals apply.
 		{http.MethodPost, "/v1/requests/{id}/cancel", sessionEndAuth((*server).cancelRequest)},

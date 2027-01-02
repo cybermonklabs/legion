@@ -22,7 +22,7 @@ func TestTheRetiredDocumentRefusalNamesAReadableAddressOfItsVersions(t *testing.
 	notes := testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "Notes on the census.\n")
 	apitest.RetireTestDocument(t, database, notes.ID)
 
-	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+notes.ID+"/versions",
+	refused := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+notes.ID+"/versions",
 		map[string]any{"summary": "Named once the document was retired."}, "alice")
 	if refused.Code != http.StatusConflict || apitest.ResponseCode(t, refused) != "DOCUMENT_RETIRED" {
 		t.Fatalf("a named version of the retired notes.md: status=%d body=%s, want 409 DOCUMENT_RETIRED", refused.Code, refused.Body.String())

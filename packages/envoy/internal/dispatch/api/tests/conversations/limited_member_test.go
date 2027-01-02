@@ -919,7 +919,7 @@ func TestALimitedMemberSetsOnlyAnAgentThatTheirWordsReach(t *testing.T) {
 				if err := rig.Database.Pool.QueryRow(t.Context(), `select concat_ws(' | ',
 					(select concat(coalesce(route, 'no route'), ' at ', last_seq) from issues where key = $1),
 					(select string_agg(session_id, ',' order by session_id) from ask_followers where ask_id = $2::uuid),
-					(select string_agg(session_id || ':' || follows, ',' order by session_id) from comment_thread_follows where comment_id = $3::uuid))`,
+					(select string_agg(to_id || ':' || asserted, ',' order by to_id, seq) from graph_tuples where from_kind = 'comment' and from_id = $3 and kind = 'followed_by'))`,
 					issue, ask, thread).Scan(&state); err != nil {
 					t.Fatalf("read what is set: %v", err)
 				}
@@ -1031,7 +1031,7 @@ func requireFollows(t *testing.T, rig *testserver.BrokerTokenRig, follower, path
 	t.Helper()
 	var follows bool
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select exists (select from ask_followers where session_id = $1)
-		or exists (select from comment_thread_follows where session_id = $1 and follows)`, follower).Scan(&follows); err != nil {
+		or exists (select from graph_tuples where from_kind = 'comment' and kind = 'followed_by' and to_id = $1 and asserted)`, follower).Scan(&follows); err != nil {
 		t.Fatalf("read whether %s follows: %v", follower, err)
 	}
 	if taken != (response.Code < http.StatusMultipleChoices) || follows != taken ||
