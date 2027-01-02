@@ -10,7 +10,7 @@ import tempfile
 import unittest
 from xml.etree import ElementTree
 
-from check_proofs import expect_line, expected_cases, read_attempts
+from check_proofs import expect_match, expected_cases, read_attempts
 
 RUNNER = Path(__file__).with_name("check_proofs.py")
 HEADER = "check_sha256 runner target test subtests role fault_id patch".split()
@@ -144,6 +144,7 @@ class ProofFixture(unittest.TestCase):
     def verify(self, reason=None, outcome="failed"):
         out = self.root / "out"
         completed = self.invoke("run", "example", "--out", str(out))
+        self.stderr = completed.stderr
         self.assertEqual(completed.returncode, int(reason is not None), completed.stdout + completed.stderr)
         if reason:
             self.assertTrue(completed.stderr.startswith(reason), completed.stderr)
@@ -295,23 +296,19 @@ class DriverTest(ProofFixture):
         self.assertIn("TestProof/selected", receipt["detail"])
         self.assertNotIn("proof_test.go:7", receipt["detail"])
 
-    def test_failed_command_receipt_redacts_the_diagnostic_without_publishing_the_log(self):
+    def test_public_receipt_redacts_quoted_values_before_json_encoding(self):
         self.proof()
+        self.expect(r'expected fixture "[^"]+"')
         build_service = self.root / "build-service"
         build_service.mkdir()
         self.env["RUNNER_TEMP"] = str(self.root)
-        private_host, private_token = 'runner."example".internal', 'fixture-"token"'
-        (build_service / "redact").write_text(private_host + "\n")
-        (build_service / "token").write_text(private_token + "\n")
-        log_only = "unregistered text from the test log"
-        diagnostics = f"host={private_host} token={private_token}\n"
-        self.output("fault", "FAILED", log_only + "\n" + FAIL + diagnostics, 3)
+        private = 'fixture "quoted"'
+        (build_service / "redact").write_text(private + "\n")
+        log = FAIL.replace("both reviewers", f"{private} and adjacent output")
+        self.output("fault", "FAILED", log, 3)
         receipt = self.verify()
-        self.assertEqual(receipt["commands"][1]["diagnostic"], "host=[redacted] token=[redacted]")
-        published = (self.root / "out" / "example.json").read_text()
-        self.assertNotIn(log_only, published)
-        for value in (private_host, private_token):
-            self.assertNotIn(json.dumps(value)[1:-1], published)
+        self.assertEqual(receipt["faults"][0]["first_failing_line"], "expected [redacted]")
+        self.assertNotIn("adjacent output", json.dumps(receipt))
 
     def test_control_on_parent_bounds_the_failed_subtest_name(self):
         self.proof()
@@ -327,13 +324,19 @@ class DriverTest(ProofFixture):
         self.output("fault", "FAILED", FAIL.replace("graph_test.go:23", "other_test.go:19"), 3)
         receipt = self.verify("CONTROL_WRONG_FAILURE")
         self.assertTrue(receipt["faults"][0]["applied"])
-        self.assertIn("other_test.go:19", receipt["faults"][0]["first_failing_line"])
+        self.assertIsNone(receipt["faults"][0]["first_failing_line"])
 
     def test_target_main_failure_overrules_a_passing_case(self):
         self.proof()
-        self.output("base", "FAILED", PASS + "TestMain: SQL change was rejected\n", 3)
+        raw = "TestMain: arbitrary output after case results"
+        summary = self.root / "github-summary"
+        self.env["GITHUB_STEP_SUMMARY"] = str(summary)
+        self.output("base", "FAILED", PASS + raw + "\n", 3)
         receipt = self.verify("TARGET_RED")
-        self.assertIn("TestMain: SQL change was rejected", receipt["detail"])
+        self.assertIn("Bazel exited 3", receipt["detail"])
+        for path in (self.root / "out" / "example.json", self.root / "out" / "example.md", summary):
+            self.assertNotIn(raw, path.read_text())
+        self.assertNotIn(raw, self.stderr)
 
     def test_not_runnable_here(self):
         self.proof(runner="none")
@@ -392,6 +395,18 @@ class DriverTest(ProofFixture):
         self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
         self.assertEqual(run.stdout, "")
         self.assertIn("example has both .complete and .rows markers", run.stderr)
+
+    def test_plan_refuses_orphan_and_mistyped_markers(self):
+        self.proof()
+        for name in ("orphan.rows", "orphan.complete", "example.row"):
+            with self.subTest(name=name):
+                path = self.maps / name
+                path.touch()
+                run = self.invoke("plan", "--event", "push")
+                path.unlink()
+                self.assertEqual(run.returncode, 1, run.stdout + run.stderr)
+                self.assertEqual(run.stdout, "")
+                self.assertIn(name, run.stderr)
 
     def test_rows_job_receipt_marks_passing_cases_as_uncounted(self):
         self.map(self.row(), self.row("control"))
@@ -462,7 +477,7 @@ class DriverTest(ProofFixture):
 
 
 class ParserTest(ProofFixture):
-    def observe(self, log="", *, xml="", finished=3, go=True):
+    def observe(self, log="", *, xml="", finished=3, go=True, run=1, attempt=1):
         files = []
         for name, contents in (("test.log", log), ("test.xml", xml)):
             path = self.root / name
@@ -471,11 +486,82 @@ class ParserTest(ProofFixture):
         target = "//graph:graph_test"
         events = self.root / "events.json"
         events.write_text("\n".join(map(json.dumps, [
-            {"id": {"testResult": {"label": target}},
+            {"id": {"testResult": {"label": target, "run": run, "attempt": attempt}},
              "testResult": {"status": "FAILED", "testActionOutput": files}},
             {"id": {"buildFinished": {}}, "finished": {"exitCode": {"code": finished}}},
         ])))
         return read_attempts(events, target, go, 3)
+
+    def test_go_assertion_preserves_whitespace_before_the_first_word(self):
+        observed = self.observe(FAIL.replace("expected both", "\vexpected both"))
+        self.assertIsNone(expected_cases(observed, ["TestProof"], control=True, expect=re.compile("expected both")))
+
+    def test_go_expect_cannot_anchor_to_the_end_of_just_the_first_line(self):
+        observed = self.observe(GO_MESSAGES["real"])
+        expect = re.compile(r"fixture rejected the planted fault\Z")
+        self.assertEqual(expected_cases(observed, ["TestProof/selected"], control=True, expect=expect), "CONTROL_WRONG_FAILURE")
+
+    def test_proof_rejects_a_named_case_from_an_extra_run_or_attempt(self):
+        for run, attempt in ((1, 2), (2, 1)):
+            with self.subTest(run=run, attempt=attempt):
+                observed = self.observe(FAIL, run=run, attempt=attempt)
+                self.assertEqual(expected_cases(observed, ["TestProof"], control=True), "UNEXPECTED_ATTEMPT")
+
+    def test_bun_bare_name_in_two_suites_requires_qualification(self):
+        xml = ('<testsuites><testsuite name="first"><testcase name="completes"/></testsuite>'
+               '<testsuite name="second"><testcase name="completes">'
+               '<failure type="AssertionError">AssertionError: example</failure></testcase></testsuite></testsuites>')
+        observed = self.observe(xml=xml, go=False)
+        self.assertEqual(expected_cases(observed, ["completes"], control=True), "ABSENT")
+        self.assertIsNone(expected_cases(observed, ["second > completes"], control=True))
+
+    def test_bun_bare_name_cannot_match_a_case_in_a_suite(self):
+        self.proof(test="named")
+        self.output("base", "PASSED", "", xml='<testsuite name="intended"><testcase name="named"/></testsuite>')
+        xml = ('<testsuite name="unrelated"><testcase name="named">'
+               '<failure type="AssertionError" message="AssertionError: expected both"/></testcase></testsuite>')
+        self.output("fault", "FAILED", "", 3, xml=xml)
+        receipt = self.verify("ABSENT", "absent")
+        self.assertIn("intended > named", receipt["detail"])
+        self.assertTrue(any("unrelated > named" in issue["detail"] for issue in receipt["issues"]))
+        self.output("base", "PASSED", "", xml='<testsuite><testcase name="named"/></testsuite>')
+        self.output("fault", "FAILED", "", 3, xml='<testsuite><testcase name="named">'
+                    '<failure type="AssertionError" message="AssertionError: expected both"/></testcase></testsuite>')
+        self.verify()
+
+    def test_bun_expect_uses_only_the_assertion_text(self):
+        xml = ('<testsuite name="review"><testcase name="completes" assertions="1">'
+               '<failure type="{kind}" message="{message}">{body}</failure></testcase></testsuite>')
+        fixtures = (
+            ("AssertionError", "AssertionError: only attribute", "AssertionError: real text", "only attribute"),
+            ("AssertionError", "AssertionError: join start", "join end", r"join start\njoin end"),
+            ("AssertionError", "AssertionError: real text", "AssertionError: real text\n    at only_stack.ts:1:1", "only_stack"),
+            ("Error", "expect(received).toBe(expected)",
+             "expect(received).toBe(expected)\nExpected: 2\nReceived: 1\n    at only_stack.ts:1:1", "only_stack"),
+        )
+        for kind, message, body, pattern in fixtures:
+            with self.subTest(kind=kind, pattern=pattern):
+                observed = self.observe(xml=xml.format(kind=kind, message=message, body=body), go=False)
+                reason = expected_cases(observed, ["review > completes"], control=True, expect=re.compile(pattern))
+                self.assertIn(reason, {"CONTROL_NO_OWN_FAILURE", "CONTROL_WRONG_FAILURE"})
+
+    def test_bun_plain_error_with_zero_assertions_is_not_an_assertion(self):
+        xml = ('<testsuite name="review"><testcase name="completes" assertions="0">'
+               '<failure type="Error" message="plain error">Error: plain error\n'
+               'mentions AssertionError\ninnocuous body marker</failure></testcase></testsuite>')
+        observed = self.observe(xml=xml, go=False)
+        expect = re.compile("innocuous body marker")
+        self.assertEqual(expected_cases(observed, ["review > completes"], control=True, expect=expect),
+                         "CONTROL_NO_OWN_FAILURE")
+
+    def test_bun_plain_error_after_a_passing_assertion_is_not_an_assertion(self):
+        xml = ('<testsuite name="review"><testcase name="completes" assertions="1">'
+               '<failure type="Error">Error: The worker crashed while reporting an AssertionError\n'
+               'expected worker result marker</failure></testcase></testsuite>')
+        observed = self.observe(xml=xml, go=False)
+        expect = re.compile("expected worker result marker")
+        self.assertEqual(expected_cases(observed, ["review > completes"], control=True, expect=expect),
+                         "CONTROL_NO_OWN_FAILURE")
 
     def test_a_wrapper_line_in_the_log_never_passes_a_red_target(self):
         named = "=== RUN   TestProof\n--- PASS: TestProof (0.00s)\n"
@@ -522,8 +608,7 @@ class ParserTest(ProofFixture):
         self.selected_proof()
         self.output("fault", "FAILED", GO_MESSAGES["real"], 3)
         receipt = self.verify()
-        self.assertEqual(receipt["faults"][0]["first_failing_line"], "proof_test.go:6: fixture rejected the planted fault")
-        self.assertEqual(receipt["faults"][0]["expect_line"], "expected assertion on the second line")
+        self.assertEqual(receipt["faults"][0]["first_failing_line"], "expected assertion on the second line")
         summary = (self.root / "out" / "example.md").read_text()
         self.assertIn("      expected assertion on the second line\n", summary)
 
@@ -533,8 +618,7 @@ class ParserTest(ProofFixture):
                "        \tMessages:\t expected assertion on the second line\x0e\n" + GO_TAIL)
         self.output("fault", "FAILED", log, 3)
         receipt = self.verify()
-        self.assertEqual(receipt["faults"][0]["first_failing_line"], "proof_test.go:6:")
-        self.assertEqual(receipt["faults"][0]["expect_line"], "Messages:\t expected assertion on the second line")
+        self.assertEqual(receipt["faults"][0]["first_failing_line"], "expected assertion on the second line")
         observed = self.observe(log + "panic: unexpected crash\n")
         expect = re.compile("expected assertion on the second line")
         self.assertEqual(expected_cases(observed, ["TestProof/selected"], control=True, expect=expect), "CONTROL_CRASH")
@@ -572,12 +656,13 @@ class ParserTest(ProofFixture):
             with self.subTest(fixture):
                 observed = self.observe(GO_MESSAGES[fixture])
                 self.assertEqual(expected_cases(observed, [case], control=True, expect=expect), reason)
-                self.assertIsNone(expect_line(observed.cases[case][1], expect))
+                self.assertIsNone(expect_match(observed.cases[case][1], expect))
 
     def test_bun_uses_junit_and_matches_full_case_name(self):
         self.proof(test="review > completes")
         base = '<testsuite name="review"><testcase classname="src/review.test.ts" name="completes"/></testsuite>'
-        fault = '<testsuite name="review"><testcase classname="src/review.test.ts" name="completes"><failure message="AssertionError: expected both"/></testcase></testsuite>'
+        fault = ('<testsuite name="review"><testcase classname="src/review.test.ts" name="completes">'
+                 '<failure type="AssertionError" message="AssertionError: expected both"/></testcase></testsuite>')
         self.output("base", "PASSED", "", xml=base)
         self.output("fault", "FAILED", "", 3, xml=fault)
         self.verify()
@@ -587,9 +672,10 @@ class ParserTest(ProofFixture):
         title = "the command asks the launcher only who the agent is, and asks it for no permission"
         sibling = "reports a refused request"
         subtests = f"{title},{sibling}"
-        self.map(self.row(test=suite, subtests=subtests),
-                 self.row("control_case", test=suite, subtests=subtests), complete=True)
         file = "launcher.test.ts"
+        qualified = f"{file} > {suite}"
+        self.map(self.row(test=qualified, subtests=subtests),
+                 self.row("control_case", test=qualified, subtests=subtests), complete=True)
         xml = (f'<testsuites><testsuite name="{file}" file="{file}">'
                f'<testsuite name="{suite}" file="{file}">'
                f'<testcase name="{title}" file="{file}"/>'
@@ -598,7 +684,7 @@ class ParserTest(ProofFixture):
         self.output("base", "PASSED", "", xml=xml)
         receipt = self.verify()
         self.assertEqual([case["case"] for case in receipt["cases"]],
-                         [f"{suite} > {title}", f"{suite} > {sibling}"] * 2)
+                         [f"{qualified} > {title}", f"{qualified} > {sibling}"] * 2)
 
     def test_red_bun_target_names_its_first_failed_case(self):
         self.proof(test="review > completes")
@@ -606,7 +692,7 @@ class ParserTest(ProofFixture):
                '<testcase name="fails first"><failure message="unregistered log text"/></testcase>'
                '<testcase name="fails next"><failure/></testcase></testsuite>')
         fault = ('<testsuite name="review"><testcase name="completes">'
-                 '<failure message="AssertionError: expected both"/></testcase></testsuite>')
+                 '<failure type="AssertionError" message="AssertionError: expected both"/></testcase></testsuite>')
         self.output("base", "FAILED", 'exec ${PAGER:-/usr/bin/less} "$0" || exit 1\n', 3, xml=xml)
         self.output("fault", "FAILED", "", 3, xml=fault)
         receipt = self.verify("TARGET_RED")
@@ -620,22 +706,20 @@ class ParserTest(ProofFixture):
                 observed = self.observe(xml=xml.format(finding), go=False)
                 self.assertEqual(expected_cases(observed, ["review > completes"], control=True), "CONTROL_CRASH")
 
-    def test_bun_control_accepts_a_native_named_matcher_failure(self):
-        self.proof(test="completes")
-        self.expect("^named task return not counted$")
+    def test_bun_untyped_failure_needs_a_matcher_header_on_its_first_nonblank_line(self):
+        name = "review.test.ts > completes"
         report = ('<testsuites name="bun test"><testsuite name="review.test.ts" file="review.test.ts">'
-                  '<testcase name="completes" file="review.test.ts" assertions="1">{}</testcase>'
-                  '</testsuite></testsuites>')
-        label = "named task return not counted"
-        diff = "&#10;&#10;-   &quot;own&quot;,&#10;&#10;- Expected  - 1&#10;+ Received  + 0&#10;"
-        failure = f'<failure type="Error" message="{label}{diff}">Error: {label}{diff}</failure>'
-        self.output("base", "PASSED", "", xml=report.format(""))
-        self.output("fault", "FAILED", "", 3, xml=report.format(failure))
-        self.assertEqual(self.verify()["faults"][0]["first_failing_line"], label)
-        ordinary_error = f'<failure type="Error" message="{label}">Error: {label}</failure>'
-        for unproved in (report.format(ordinary_error), report.format(failure).replace('assertions="1"', 'assertions="0"')):
-            observed = self.observe(xml=unproved, go=False)
-            self.assertEqual(expected_cases(observed, ["completes"], control=True), "CONTROL_NO_OWN_FAILURE")
+                  '<testcase name="completes" file="review.test.ts" assertions="1">'
+                  '<failure type="Error">{}</failure></testcase></testsuite></testsuites>')
+        expect = re.compile("Expected: 2")
+        for header in ("expect(received).toBe(expected)", "error: expect(received).toBe(expected)"):
+            observed = self.observe(xml=report.format(f"\n\n{header}\nExpected: 2\nReceived: 1"), go=False)
+            self.assertIsNone(expected_cases(observed, [name], control=True, expect=expect))
+            observed = self.observe(xml=report.format(f"ordinary error\n{header}\nExpected: 2\nReceived: 1"), go=False)
+            self.assertEqual(expected_cases(observed, [name], control=True, expect=expect), "CONTROL_NO_OWN_FAILURE")
+        diff = "Error: custom label\n\n- Expected - 1\n+ Received + 0"
+        observed = self.observe(xml=report.format(diff), go=False)
+        self.assertEqual(expected_cases(observed, [name], control=True), "CONTROL_NO_OWN_FAILURE")
 
     def test_bun_control_matches_body_only_expectations(self):
         self.proof(test="review > completes")
@@ -657,8 +741,7 @@ class ParserTest(ProofFixture):
                 failure.text = f"AssertionError: {message}\n    at review.test.ts:11:5\n"
                 self.output("fault", "FAILED", "", 3, xml=ElementTree.tostring(root, encoding="unicode"))
                 receipt = self.verify()
-                self.assertEqual(receipt["faults"][0]["first_failing_line"], f"AssertionError: {header}")
-                self.assertEqual(receipt["faults"][0]["expect_line"], expected)
+                self.assertEqual(receipt["faults"][0]["first_failing_line"], "both reviewers")
                 for suffix in ("json", "md"):
                     published = (self.root / "out" / f"example.{suffix}").read_text()
                     self.assertNotIn("only one reviewer", published)
@@ -668,16 +751,15 @@ class ParserTest(ProofFixture):
         self.proof(test="review > completes")
         self.expect("both reviewers")
         self.output("base", "PASSED", "", xml='<testsuite name="review"><testcase name="completes"/></testsuite>')
-        wrong = "<failure>AssertionError: wrong assertion\n\nDetails: something else</failure>"
-        matching = "<failure>AssertionError: fixture assertion\n\nExpected: both reviewers</failure>"
+        wrong = '<failure type="AssertionError">AssertionError: wrong assertion\n\nDetails: something else</failure>'
+        matching = '<failure type="AssertionError">AssertionError: fixture assertion\n\nExpected: both reviewers</failure>'
         for subsequent, sibling in ((matching, ""), ("", matching)):
             with self.subTest(subsequent=bool(subsequent)):
                 xml = (f'<testsuite name="review"><testcase name="completes">{wrong}{subsequent}</testcase>'
                        f'<testcase name="completes later">{sibling}</testcase></testsuite>')
                 self.output("fault", "FAILED", "", 3, xml=xml)
                 receipt = self.verify("CONTROL_WRONG_FAILURE")
-                self.assertEqual(receipt["faults"][0]["first_failing_line"], "AssertionError: wrong assertion")
-                self.assertIsNone(receipt["faults"][0]["expect_line"])
+                self.assertIsNone(receipt["faults"][0]["first_failing_line"])
 
     def test_bun_control_crash_in_an_assertion_body_does_not_qualify(self):
         self.proof(test="review > completes")
