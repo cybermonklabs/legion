@@ -256,7 +256,7 @@ func (r *rig) dies() {
 	if err := os.CopyFS(died, os.DirFS(r.settings.Journal)); err != nil {
 		r.t.Fatal(err)
 	}
-	files := map[string][]byte{"shell.jsonl": nil}
+	files := map[string][]byte{"shell.jsonl": nil, "writers.jsonl": nil}
 	for name := range files {
 		data, err := os.ReadFile(filepath.Join(r.dir, name))
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
