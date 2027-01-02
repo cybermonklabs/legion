@@ -359,6 +359,48 @@ func TestAStagingStepKeepsItsClaimFromAProcessWithoutTheLease(t *testing.T) {
 	}
 }
 
+// TestAReplicaWhoseBuildPassFailedWaitsLongerForTheLeasedStagingStep: under the staging lease too,
+// a replica whose last build pass of the repository failed waits two step intervals longer for the
+// staging claim, so a replica that can read the build takes the step first. The claim was taken two
+// hours ago: due at the staging interval of an hour, and not yet at that hour and two steps of an
+// hour. The control, a replica without the failed pass, takes the same claim.
+func TestAReplicaWhoseBuildPassFailedWaitsLongerForTheLeasedStagingStep(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	steps := newStagingSteps(true)
+	failed := newStagingProcess(t, r, "failed", steps, time.Hour, true)
+	healthy := newStagingProcess(t, r, "healthy", steps, time.Hour, true)
+	failed.bot.Intervals.Step, healthy.bot.Intervals.Step = time.Hour, time.Hour
+	mergebot.FailBuildPassForTest(failed.bot, stagingRepo)
+	makeStagingClaimDue(t, r)
+	due := stagingClaimAt(t, r)
+	ctx := t.Context()
+
+	failed.bot.OnPass(ctx, stagingRepo)
+	failed.bot.Step(ctx)
+	if !failed.logged(t, "dispatch duty: leased pass ran") {
+		t.Fatalf("the failed replica's step did not run under %s; it logged:\n%s", stagingLease, failed.logs.String())
+	}
+	select {
+	case who := <-steps.entered:
+		t.Fatalf("process %s stepped %s at a claim taken two hours ago, want the failed replica to wait for three hours", who, stagingRepo)
+	default:
+	}
+	if at := stagingClaimAt(t, r); !at.Equal(due) {
+		t.Fatalf("the failed replica moved the claim from %s to %s, want it left due", due, at)
+	}
+	healthy.bot.OnPass(ctx, stagingRepo)
+	healthy.bot.Step(ctx)
+	select {
+	case who := <-steps.entered:
+		if who != "healthy" {
+			t.Fatalf("process %s entered the staging step, want the healthy replica", who)
+		}
+	default:
+		t.Fatalf("control: the healthy replica did not step %s at a claim taken two hours ago; it logged:\n%s", stagingRepo, healthy.logs.String())
+	}
+}
+
 // TestAProcessThatSkipsItsStagingStepLeavesTheClaimDue: a process takes the staging lease before
 // the claim, so its step skips on a lease held elsewhere without taking the due claim, and steps
 // at that claim once the lease is free.

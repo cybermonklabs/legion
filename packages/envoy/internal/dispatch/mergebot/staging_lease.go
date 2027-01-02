@@ -101,8 +101,17 @@ func (b *Bot) leasedStageStep(ctx context.Context, repo string) {
 	})
 }
 
+// claimStagingStep takes repo's staging claim where it is due. A replica whose last build pass of
+// repo failed waits two step intervals longer for the claim, so a replica that can read the build
+// takes it first. The keeps of the claim use the claim interval alone, the shortest that any
+// replica waits.
 func (b *Bot) claimStagingStep(ctx context.Context, repo string) (time.Time, bool) {
-	claimedAt, claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, b.intervals().Staging)
+	intervals := b.intervals()
+	interval := intervals.Staging
+	if failed, _ := b.buildPassFailed.Load(repo); failed == true {
+		interval += 2 * intervals.Step
+	}
+	claimedAt, claimed, err := b.Stagings.ClaimStagingStep(ctx, repo, interval)
 	if err != nil {
 		b.log().Warn("dispatch: merge bot: claim the staging step", "repo", repo, "error", err)
 		return time.Time{}, false
