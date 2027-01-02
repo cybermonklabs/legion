@@ -1304,6 +1304,7 @@ export function ProofDocument({
                   ? { onHostsChange: setRequirementHosts }
                   : undefined,
                 documentRef,
+                outlineRows: true,
                 beforeBuild: (view) => {
                   if (mounted && document === connection) {
                     handedOver = true;

@@ -877,7 +877,12 @@ html[data-issue-page-drawn]
   min-height: 0;
 }
 
-.dispatch-doc .milkdown .editor :is(ul, ol) > li:not(:where(.not-prose, .not-prose *)) {
+.dispatch-doc
+  .milkdown
+  .editor
+  :is(ul, ol)
+  > li:not(:where([data-outline-row], .not-prose, .not-prose *)),
+.dispatch-doc .milkdown .editor [data-outline-child]:is(ul, ol) > li[data-outline-row] {
   /* biome-ignore lint/plugin: the step back is the indent of the list, and both are measured from the text. */
   margin-left: clamp(-1.5em, calc((100% - 0.375em - var(--proof-nesting-room, 20ch)) * 1000), 0px);
   /* biome-ignore lint/plugin: the step back is the indent of the list, and both are measured from the text. */
@@ -888,13 +893,19 @@ html[data-issue-page-drawn]
   );
 }
 
-.dispatch-doc .milkdown .editor .proof-typed-block-ask:not(:where(.not-prose, .not-prose *)) {
+.dispatch-doc
+  .milkdown
+  .editor
+  .proof-typed-block-ask:not(:where([data-outline-row], .not-prose, .not-prose *)) {
   /* biome-ignore lint/plugin: the step back is the bar, the border and the padding of the question, and the room is measured from the text. */
   margin-left: clamp(
     calc(-4px - 1rem),
     calc((100% - 5px - 2rem - var(--proof-nesting-room, 20ch)) * 1000),
     0px
   );
+}
+
+.dispatch-doc .milkdown .editor .proof-typed-block-ask:not(:where(.not-prose, .not-prose *)) {
   /* biome-ignore lint/plugin: the step back is the bar, the border and the padding of the question, and the room is measured from the text. */
   margin-right: clamp(
     -1px,
@@ -913,19 +924,19 @@ html[data-issue-page-drawn]
   display: none;
 }
 
-.dispatch-doc .milkdown h1 {
+.dispatch-doc .milkdown h1:not([data-outline-row]) {
   font-size: var(--text-xl);
   line-height: var(--text-xl--line-height);
 }
 
-.dispatch-doc .milkdown h2 {
+.dispatch-doc .milkdown h2:not([data-outline-row]) {
   /* biome-ignore lint/plugin: a document's text is 16 px, and its headings are measured from it. */
   font-size: 1.125rem;
   /* biome-ignore lint/plugin: a document's text is 16 px, and its headings are measured from it. */
   line-height: 1.4;
 }
 
-.dispatch-doc .milkdown h3 {
+.dispatch-doc .milkdown h3:not([data-outline-row]) {
   /* biome-ignore lint/plugin: a document's text is 16 px, and its headings are measured from it. */
   font-size: 1rem;
   /* biome-ignore lint/plugin: a document's text is 16 px, and its headings are measured from it. */

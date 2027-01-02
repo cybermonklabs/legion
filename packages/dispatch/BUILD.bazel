@@ -2065,6 +2065,7 @@ _MULTIPROCESS_DASHBOARD_SPECS = glob(
         "e2e/github-account-link.multiprocess.e2e.ts",
         "e2e/github-bodies.multiprocess.e2e.ts",
         "e2e/github-snippet-cache.multiprocess.e2e.ts",
+        "e2e/outliner-timing.multiprocess.e2e.ts",
         "e2e/read-marker-disk-stall.multiprocess.e2e.ts",
         "e2e/signin.multiprocess.e2e.ts",
         "e2e/two-builds.multiprocess.e2e.ts",
@@ -2743,6 +2744,7 @@ e2e_population(
     discovery = ["e2e_cross_build_roster"],
     on_demand = {
         "e2e/doc-links.e2e.ts": "it is one side of the c-doc-links comparison of two builds, which scripts/e2e/dispatch-doc-links.sh runs with DOC_LINKS_MODE, DOC_LINKS_OUT and, in head mode, DOC_LINKS_BASE; chromium lists its row only where DOC_LINKS_MODE is set (e2e/README.md, The c-doc-links driver)",
+        "e2e/outliner-timing.multiprocess.e2e.ts": "compares the live editor with a separately built main frontend supplied as DISPATCH_E2E_WEB_DIST_B (e2e/README.md, Outline timing)",
     },
     specs = glob(["e2e/**/*.e2e.ts"]),
 )
