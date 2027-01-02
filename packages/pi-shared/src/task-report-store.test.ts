@@ -99,6 +99,7 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
     await held.promise;
   };
   let inbox = true;
+  let checkoutMoved = false;
   const tellAgent = (message: string) => {
     if (!inbox) throw new Error("the inbox is closed");
     told.push(message);
@@ -121,7 +122,10 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
     },
     build: { name: "@sjawhar/pi-legion", version: "1.0.0", pluginContract: 60 },
     env,
-    handoffReport: async (_issue, _role, report) => ({ commit, report: report ?? "" }),
+    handoffReport: async (_issue, _role, report) => {
+      if (checkoutMoved) throw new Error("the checkout moved past the reported head");
+      return { commit, report: report ?? "" };
+    },
     branchHead: async () => "",
     dispatch,
     tellAgent,
@@ -139,6 +143,9 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
     },
     inboxOpen(open: boolean) {
       inbox = open;
+    },
+    moveCheckout() {
+      checkoutMoved = true;
     },
     holding: () => settled("the sender to wait", holding.promise),
     wake(at = clock) {
@@ -430,6 +437,70 @@ test("a report replaced while its answer is lost keeps its key, so a call with i
 
   expect(await session.report()).toEqual(session.receipt);
   expect(session.sent.slice(2).map((request) => request.key)).toEqual([firstKey]);
+  expect(session.rows("settled_reports")).toBe(1);
+  expect(session.rows("pending_reports")).toBe(0);
+});
+
+test("a report replaced while its answer is lost is sent again from a checkout that moved on", async () => {
+  const session = reporting("ses_replaced_checkout_moved");
+  session.answers(otherUnavailable);
+  await expect(session.report()).rejects.toThrow("Dispatch did not confirm the task report");
+  const firstKey = session.sent[0]?.key;
+  session.answers(() =>
+    session.sent.at(-1)?.key === firstKey ? Response.json(session.receipt) : conflict()
+  );
+  await expect(session.report("Implemented.", { ...pull, pull_id: 724 })).rejects.toThrow(
+    DIFFERENT_REPORT
+  );
+
+  session.moveCheckout();
+  expect(await session.report()).toEqual(session.receipt);
+  expect(session.sent.at(-1)?.key).toBe(firstKey);
+  expect(session.rows("pending_reports")).toBe(0);
+});
+
+test("a replaced report keeps its key against a later pending report that names its pull request", () => {
+  const env = { DISPATCH_STATE_DIR: stateDirectory() };
+  const store = new TaskReportStore(env, "ses_replaced_twice");
+  const identity: TaskReportIdentity = ["ses_replaced_twice", "LEGION-208", run, 1, binding, null];
+  const save = (summary: string, pullRequest: typeof pull) =>
+    store.save(identity, "reports", summary, {
+      launch: 1,
+      binding_id: binding,
+      summary,
+      pull_request: pullRequest,
+    });
+  const first = save("First.", pull);
+  save("Second.", correction);
+  const third = save("Third.", pull);
+
+  expect(store.find(identity, "First.", pull)?.submission).toBe(first.submission);
+  expect(save("First.", pull).submission).toBe(first.submission);
+  expect(store.find(identity, "Third.", pull)?.submission).toBe(third.submission);
+});
+
+test("a replaced report that Dispatch refuses for good answers a call with it again and leaves its replacement pending", async () => {
+  const session = reporting("ses_replaced_then_refused");
+  const firstAnswer = Promise.withResolvers<Response>();
+  const secondAnswer = Promise.withResolvers<Response>();
+  session.answers(() => (session.sent.length === 1 ? firstAnswer.promise : secondAnswer.promise));
+  const original = session.report();
+  await until("the original report to reach Dispatch", () => session.sent.length === 1);
+  const firstKey = session.sent[0]?.key;
+  const otherIDs = { ...pull, pull_id: 724 };
+  const replacement = session.report("Implemented.", otherIDs);
+  await until("the replacement to reach Dispatch", () => session.sent.length === 2);
+  firstAnswer.resolve(conflict());
+  await expect(original).rejects.toThrow(DIFFERENT_REPORT);
+
+  session.answers(conflict);
+  await expect(session.report()).rejects.toThrow(DIFFERENT_REPORT);
+  expect(session.sent.at(-1)?.key).toBe(firstKey);
+  expect(session.rows("pending_reports")).toBe(1);
+
+  const accepted = { ...session.receipt, pull_request: otherIDs };
+  secondAnswer.resolve(Response.json(accepted));
+  await expect(replacement).resolves.toEqual(accepted);
   expect(session.rows("settled_reports")).toBe(1);
   expect(session.rows("pending_reports")).toBe(0);
 });

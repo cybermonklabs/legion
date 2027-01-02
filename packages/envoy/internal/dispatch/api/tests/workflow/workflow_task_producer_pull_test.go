@@ -140,45 +140,67 @@ func TestAReviewerOfAReportThatNamesNoPullRequestReviewsThePullRequestOfItsTaskB
 
 // Where the task's branch holds two pull requests at the reported commit, neither binds: the work's
 // tester waits and its merger names no pull request. The notice that tells the architect about the
-// wait names both pull requests, so the architect can choose one.
+// wait names both pull requests, so the architect can choose one. A tester whose launch was assigned
+// one of them checks that one alone, so its notice names no choice.
 func TestTheNoticeOfATesterWaitNamesBothPullRequestsWhereTheTaskBranchHoldsTwoAtTheReportedCommit(t *testing.T) {
 	t.Parallel()
-	const other = apitest.SettlementPull + 1
-	f := branchPullFixture(t, "work", "open")
-	apitest.WriteHead(t, f.Database, apitest.SettlementRepo, other, apitest.TaskWorkflowHead, "open", f.Issue.Key)
-	apitest.SeedExec(t, f.Database, "put a second pull request on the branch of work",
-		`update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`, apitest.SettlementRepo, other, "legion/"+f.Issue.Key+".work")
-	architect := f.Worker(t, "session-branch-pull-architect")
-	apitest.WantStatus(t, "record the issue's architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
-		map[string]any{"holders": []map[string]any{{"role": "architect", "session": architect.Token}}}), http.StatusOK)
-	work := reportWithoutPull(t, f)
-	test := testAtHead(t, f, 1)
-	if got := storedDecision(t, f, test); got != string(report.TaskWaiting) {
-		t.Fatalf("with two pull requests on the work's branch at the reported commit, the tester's decision is %q, want %q", got, report.TaskWaiting)
-	}
-	if repository, number := mergerPull(t, f, work); repository != "" || number != 0 {
-		t.Fatalf("with two pull requests on the work's branch at the reported commit, the work's merger names pull request %s#%d, want none", repository, number)
-	}
-	var received time.Time
-	if err := f.Database.Pool.QueryRow(t.Context(), `select received_at from workflow_run_reports where issue_key = $1 and id = $2`,
-		f.Issue.Key, test).Scan(&received); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := api.NoticeTesterWaitsForTest(testwait.Context(t), *api.ServerDepsForTest(f.Served), received.Add(testerWaitTenMinutes), time.Minute); err != nil {
-		t.Fatalf("the notice pass: %v", err)
-	}
-	rows, err := f.Database.Pool.Query(t.Context(), `select body from messages where issue_key = $1 and target = $2 order by created_at, id`,
-		f.Issue.Key, "session:"+architect.Token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	bodies, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatal(err)
-	}
-	first, second := fmt.Sprintf("%s#%d", apitest.SettlementRepo, apitest.SettlementPull), fmt.Sprintf("%s#%d", apitest.SettlementRepo, other)
-	if len(bodies) != 1 || !strings.Contains(bodies[0], first) || !strings.Contains(bodies[0], second) {
-		t.Fatalf("the architect got the notices %q, want one that names %s and %s", bodies, first, second)
+	for _, assigned := range []bool{false, true} {
+		name := "the tester's launch names no pull request"
+		if assigned {
+			name = "the tester's launch names the first pull request"
+		}
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			const other = apitest.SettlementPull + 1
+			f := branchPullFixture(t, "work", "open")
+			apitest.WriteHead(t, f.Database, apitest.SettlementRepo, other, apitest.TaskWorkflowHead, "open", f.Issue.Key)
+			apitest.SeedExec(t, f.Database, "put a second pull request on the branch of work",
+				`update pull_request_heads set head_ref = $3 where repo = $1 and number = $2`, apitest.SettlementRepo, other, "legion/"+f.Issue.Key+".work")
+			architect := f.Worker(t, "session-branch-pull-architect")
+			apitest.WantStatus(t, "record the issue's architect", f.Call(t, http.MethodPut, "/role-holder-session-set", f.Daemon,
+				map[string]any{"holders": []map[string]any{{"role": "architect", "session": architect.Token}}}), http.StatusOK)
+			work := reportWithoutPull(t, f)
+			test := testAtHead(t, f, 1)
+			if got := storedDecision(t, f, test); got != string(report.TaskWaiting) {
+				t.Fatalf("with two pull requests on the work's branch at the reported commit, the tester's decision is %q, want %q", got, report.TaskWaiting)
+			}
+			if repository, number := mergerPull(t, f, work); repository != "" || number != 0 {
+				t.Fatalf("with two pull requests on the work's branch at the reported commit, the work's merger names pull request %s#%d, want none", repository, number)
+			}
+			if assigned {
+				apitest.SeedExec(t, f.Database, "name the first pull request in the placement of the tester's launch",
+					`update workflow_run_launches l set placement = l.placement || jsonb_build_object('pull_request', $3::int)
+					from workflow_run_reports r
+					where r.issue_key = $1 and r.id = $2::uuid and l.issue_key = r.issue_key and l.run_id = r.run_id and l.launch = r.launch`,
+					f.Issue.Key, test, apitest.SettlementPull)
+			}
+			var received time.Time
+			if err := f.Database.Pool.QueryRow(t.Context(), `select received_at from workflow_run_reports where issue_key = $1 and id = $2`,
+				f.Issue.Key, test).Scan(&received); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := api.NoticeTesterWaitsForTest(testwait.Context(t), *api.ServerDepsForTest(f.Served), received.Add(testerWaitTenMinutes), time.Minute); err != nil {
+				t.Fatalf("the notice pass: %v", err)
+			}
+			rows, err := f.Database.Pool.Query(t.Context(), `select body from messages where issue_key = $1 and target = $2 order by created_at, id`,
+				f.Issue.Key, "session:"+architect.Token)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bodies, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil {
+				t.Fatal(err)
+			}
+			first, second := fmt.Sprintf("%s#%d", apitest.SettlementRepo, apitest.SettlementPull), fmt.Sprintf("%s#%d", apitest.SettlementRepo, other)
+			switch {
+			case len(bodies) != 1:
+				t.Fatalf("the architect got the notices %q, want one", bodies)
+			case !assigned && (!strings.Contains(bodies[0], first) || !strings.Contains(bodies[0], second)):
+				t.Fatalf("the architect got the notice %q, want one that names %s and %s", bodies[0], first, second)
+			case assigned && strings.Contains(bodies[0], second):
+				t.Fatalf("the tester's launch names %s, and the architect got the notice %q, want one that names no choice of %s", first, bodies[0], second)
+			}
+		})
 	}
 }
 

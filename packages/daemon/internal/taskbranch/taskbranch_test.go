@@ -196,9 +196,15 @@ type dispatchReads struct {
 }
 
 // start launches attempt at placement as the daemon does (Choose) and checks that Dispatch names the
-// same branch for the attempt's task from the launches so far (report.TaskBranches).
+// same branch for the attempt's task from the launches so far (report.TaskBranches). The daemon
+// names no branch for a task that pushes no work (taskLaunchBranch), and records its launch alone.
 func (d *dispatchReads) start(t *testing.T, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, placement report.Placement) {
 	t.Helper()
+	if !ProducesWork(attempt.Definition) {
+		d.recorded.all = append(d.recorded.all, Launch{TaskKey: attempt.TaskKey, Attempt: attempt.ID})
+		d.imported(snapshot, attempt, placement)
+		return
+	}
 	chosen := d.recorded.start(t, snapshot, attempt, placement)
 	d.imported(snapshot, attempt, placement)
 	owner := report.TaskBranchOwner{TaskKey: attempt.TaskKey, Plan: attempt.PlanID}
@@ -210,14 +216,17 @@ func (d *dispatchReads) start(t *testing.T, snapshot dispatch.WorkflowSnapshot, 
 // imported adds a launch that the daemon did not start, as of a task imported on placement.
 func (d *dispatchReads) imported(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, placement report.Placement) {
 	d.starts = append(d.starts, report.TaskBranchStart{TaskKey: attempt.TaskKey, Plan: attempt.PlanID, ID: cmp.Or(attempt.Definition.ID, attempt.Task),
-		Generation: snapshot.Plan.Generation, Place: placement.PlaceKey, PullRequest: placement.PullRequest > 0})
+		Generation: snapshot.Plan.Generation, Place: placement.PlaceKey, PullRequest: placement.PullRequest > 0,
+		Produces: ProducesWork(attempt.Definition)})
 }
 
 // Dispatch binds the pull request of a task's branch to a report that names none, so it names the
 // branch that the daemon gives the task at each launch: by the task's id in either start order; the
 // branch of the first launch after a rename; the branch of its key for a new task that takes a
-// renamed task's id, once it starts; the branch of its key beside a task imported on the branch of
-// its id; and a later generation's branch.
+// renamed task's id, once it starts; the branch of its id for a new task that launches before an
+// attempt that was taken with that id before a rename, which then gets the branch of its key; the
+// branch of its id after a tester with that id, which holds none; the branch of its key beside a
+// task imported on the branch of its id; and a later generation's branch.
 func TestDispatchNamesTheBranchThatTheDaemonGivesATask(t *testing.T) {
 	t.Parallel()
 	for _, order := range [][]string{{"a", "b"}, {"b", "a"}} {
@@ -240,6 +249,26 @@ func TestDispatchNamesTheBranchThatTheDaemonGivesATask(t *testing.T) {
 	reads.start(t, edited, reused, issuePlacement)
 	reads.start(t, edited, renamed, issuePlacement)
 	reads.start(t, edited, first, issuePlacement)
+
+	reads = &dispatchReads{}
+	waiting := attemptOf("attempt-waiting", "a")
+	took := attemptOf("attempt-took-a", "a")
+	took.TaskKey = "default/a-added"
+	renamedLater := planOf(1, "build", "a")
+	renamedLater.Attempts = []dispatch.WorkflowAttempt{waiting, took}
+	reads.start(t, renamedLater, took, issuePlacement)
+	reads.start(t, renamedLater, waiting, issuePlacement)
+	if got := report.TaskBranches(issue, reads.starts)[report.TaskBranchOwner{TaskKey: took.TaskKey, Plan: took.PlanID}]; got != "legion/LEGION-208.a" {
+		t.Errorf("the new task a that launched first is on %q, want legion/LEGION-208.a", got)
+	}
+
+	reads = &dispatchReads{}
+	tester := attemptOf("attempt-check", "a")
+	tester.TaskKey, tester.Definition.Role = "default/check", "tester"
+	checked := planOf(1, "a")
+	checked.Attempts = []dispatch.WorkflowAttempt{tester}
+	reads.start(t, checked, tester, issuePlacement)
+	reads.start(t, checked, attemptOf("attempt-a", "a"), issuePlacement)
 
 	reads = &dispatchReads{}
 	imported := attemptOf("attempt-imported", "b")

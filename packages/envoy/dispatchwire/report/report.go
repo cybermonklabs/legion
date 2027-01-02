@@ -502,6 +502,7 @@ type TaskBranchStart struct {
 	Generation  int64
 	Place       string
 	PullRequest bool
+	Produces    bool
 }
 
 // TaskBranchOwner is a task of a plan: its key and the plan.

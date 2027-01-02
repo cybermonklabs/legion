@@ -38,12 +38,12 @@ func TestABranchOfATaskIsTheIssuesBranchOrTheBranchOfTheTasksSlug(t *testing.T) 
 
 // Each task of a plan keeps the branch that its first launch got (TaskBranches): a rename does not
 // move it, and a new task that takes the old id gets the branch of its key, whichever launches next.
-// A launch on an assigned pull request names no branch, and a task imported on a branch of the
-// issue keeps that branch against a native task whose id gives it.
+// A launch on an assigned pull request names no branch, a task that pushes no work holds none, and a
+// task imported on a branch of the issue keeps that branch against a native task whose id gives it.
 func TestATaskKeepsTheBranchThatItsFirstLaunchGot(t *testing.T) {
 	t.Parallel()
 	start := func(key, id string) TaskBranchStart {
-		return TaskBranchStart{TaskKey: key, Plan: "plan", ID: id, Generation: 1, Place: "ACME-1"}
+		return TaskBranchStart{TaskKey: key, Plan: "plan", ID: id, Generation: 1, Place: "ACME-1", Produces: true}
 	}
 	old, added := TaskBranchOwner{"default/a", "plan"}, TaskBranchOwner{"default/a-added", "plan"}
 	branches := TaskBranches("ACME-1", []TaskBranchStart{start("default/a", "a"), start("default/a-added", "a"), start("default/a", "alpha")})
@@ -54,6 +54,12 @@ func TestATaskKeepsTheBranchThatItsFirstLaunchGot(t *testing.T) {
 	onPull.PullRequest = true
 	if branches := TaskBranches("ACME-1", []TaskBranchStart{onPull}); len(branches) != 0 {
 		t.Errorf("a launch on an assigned pull request names the branches %v, want none", branches)
+	}
+	tester := start("default/check", "a")
+	tester.Produces = false
+	branches = TaskBranches("ACME-1", []TaskBranchStart{tester, start("default/a", "a")})
+	if _, named := branches[TaskBranchOwner{"default/check", "plan"}]; named || branches[old] != "legion/ACME-1.a" {
+		t.Errorf("after a tester with the id a, the branches are %v, want legion/ACME-1.a for task a and none for the tester", branches)
 	}
 	imported := start("default/b", "b")
 	imported.Place = "legion/ACME-1.b"
