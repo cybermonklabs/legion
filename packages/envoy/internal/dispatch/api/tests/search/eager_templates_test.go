@@ -5,6 +5,7 @@ package search_test
 import (
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/searchresults"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -140,9 +141,12 @@ func eagerTemplates() []storetest.Filled {
 func besideTemplates() []storetest.Filled {
 	hiddenRows := testserver.FilledInMain(hiddenRowsBaseFilled)
 	hiddenRowsVector := testserver.FilledInMain(func(t testing.TB) storetest.Filled { return hiddenRowsVectorBaseFilled(t, hiddenRows) })
-	return testserver.EagerFor(
-		testserver.EagerTemplate{Filled: hiddenRows, Users: hiddenRowsBaseUsers},
-		testserver.EagerTemplate{Filled: hiddenRowsVector, Users: hiddenRowsVectorUsers},
-		testserver.EagerTemplate{Filled: testserver.FilledInMain(searchResultsFilled), Users: searchResultsUsers},
-	)
+	templates := []testserver.EagerTemplate{
+		{Filled: hiddenRows, Users: hiddenRowsBaseUsers},
+		{Filled: hiddenRowsVector, Users: hiddenRowsVectorUsers},
+	}
+	if !searchresults.InSnapshot() {
+		templates = append(templates, testserver.EagerTemplate{Filled: testserver.FilledInMain(searchResultsFilled), Users: searchResultsUsers})
+	}
+	return testserver.EagerFor(templates...)
 }

@@ -198,6 +198,12 @@ postgres_snapshot(
     builder_inputs = _COLD_START_BUILDER_INPUTS,
 )
 
+postgres_snapshot(
+    name = "dispatch_search_results_snapshot",
+    testonly = True,
+    builder = "//packages/envoy/internal/dispatch/api/apitest/searchresults/cmd/buildsearchresults",
+)
+
 _DISPATCH_SNAPSHOT_INPUTS = [
     "pg_snapshot.sh",
     "pg_server.sh",
@@ -268,6 +274,12 @@ postgres_server(
 postgres_server(
     name = "server_dispatch_cold_start",
     snapshot = ":dispatch_cold_start_snapshot",
+    visibility = ["//visibility:public"],
+)
+
+postgres_server(
+    name = "server_dispatch_search_results",
+    snapshot = ":dispatch_search_results_snapshot",
     visibility = ["//visibility:public"],
 )
 
