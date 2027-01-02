@@ -10908,10 +10908,8 @@ function installReconcile(
       }
     }
     handle.check();
-    if (registrationState.inboundOpenVisit() === visit) {
-      vars.relay?.followsBack.resolve();
-      vars.way?.followsBack.resolve();
-    }
+    const areFollowsBack = registrationState.inboundOpenVisit() === visit;
+    if (areFollowsBack) vars.relay?.followsBack.resolve();
     const failureText =
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
     vars.passFailure =
@@ -10935,6 +10933,7 @@ function installReconcile(
         () => undefined,
         (error: unknown) => ({ error })
       );
+    if (areFollowsBack) way?.followsBack.resolve();
     if (registration !== undefined && stepWasRefused(registration.error)) throw registration.error;
     handle.check();
     if (vars.shuttingDown) return false;

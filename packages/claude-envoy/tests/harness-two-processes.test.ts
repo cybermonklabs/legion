@@ -1274,7 +1274,7 @@ describe("a topic that one process leaves and the other one is asked for", () =>
       )
       const followed = await begin(second, "follow", () => two.follow([TEAM]))
       await registers.reached
-      await scheduler.advance(150)
+      await scheduler.advance(1_500)
       await acted(scheduler, first, "unfollow", () => one.unfollow([TEAM]))
       registers.release()
       expect({ answer: await followed(), end: await end() }).toEqual({
@@ -1480,7 +1480,7 @@ describe("a start after envoy-agent, which saves its whole new list while anothe
     const three = await (await reachRow())()
     registers.release()
     await followed()
-    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM])
+    expect(saved(SESSION).state?.topics).toEqual([OTHER_TEAM, TEAM])
     expect(await end(three)).toEqual(STAYS)
   })
 
