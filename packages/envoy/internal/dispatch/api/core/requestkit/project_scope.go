@@ -62,18 +62,34 @@ func AskProject(ctx context.Context, q core.Queryer, id string) (string, bool, e
 	`, id))
 }
 
+// ProjectOfCheckResult is the project of the issue that recorded a result, and none for a carried pass that the viewer of
+// ctx does not see: to that caller its id is one that no result has.
 func (s *Server) ProjectOfCheckResult(ctx context.Context, q core.Queryer, path core.PathValues) (string, bool, error) {
 	id, ok := access.CanonicalID(path.PathValue("id"))
 	if !ok {
 		return "", false, nil
 	}
-	return core.ScanProjectKey(q.QueryRow(ctx, `
-		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false)
+	var project string
+	var private, carried bool
+	err := q.QueryRow(ctx, `
+		select coalesce(i.project_key, ''), coalesce(p.visibility = 'private', false), c.carried_from is not null
 		from check_results c
 		left join issues i on i.key = c.issue_key
 		left join projects p on p.key = i.project_key
 		where c.id = $1
-	`, id))
+	`, id).Scan(&project, &private, &carried)
+	if err != nil {
+		if core.Unaddressed(err) {
+			err = nil
+		}
+		return "", false, err
+	}
+	if carried {
+		if sees, err := core.SeesResult(ctx, q, id); err != nil || !sees {
+			return "", false, err
+		}
+	}
+	return project, private, nil
 }
 
 func (s *Server) RefusesSessionOtherThanProved(w http.ResponseWriter, r *http.Request, method, pattern, addressed string) bool {

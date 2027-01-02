@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  `PUT /api/v2/results/{id}/state`, `PUT /api/v2/results/{id}/supersession` and
+  `POST /api/v1/results/{id}/retract` find a result repeated from another, and write to it, only for a
+  caller who sees both. To every other caller they answer as for an id that no result has. The same rule
+  holds for the result that `supersedes` names in the request and `supersession` in an answer.
+time: 2027-01-02T11:00:00Z
+custom:
+  Issue: INFRA-10471
