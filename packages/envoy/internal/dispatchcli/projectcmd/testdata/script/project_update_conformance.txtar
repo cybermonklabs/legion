@@ -27,6 +27,7 @@ dispatch-exit 2 project update CORE --proven-sessions maybe
 stderr '--proven-sessions'
 dispatch-exit 2 project update --proven-sessions on
 ! stdout .
+stderr 'KEY'
 fake-idle dispatch
 
 # A dry run prints the parsed input and sends nothing (c-contract-output part 16).

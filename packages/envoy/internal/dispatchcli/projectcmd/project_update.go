@@ -9,7 +9,12 @@ import (
 )
 
 func projectUpdate() (*cobra.Command, dispatchcli.Command) {
-	cmd := &cobra.Command{Use: "update KEY", Short: "Change a project's defaults.", Args: cobra.ExactArgs(1)}
+	cmd := &cobra.Command{Use: "update KEY", Short: "Change a project's defaults.", Args: func(_ *cobra.Command, args []string) error {
+		if len(args) != 1 {
+			return clikit.Usage("Give one KEY: the key of the project to change, such as DSP.")
+		}
+		return nil
+	}}
 	flags := cmd.Flags()
 	flags.String("default-assignee", "", "Email of the person the project's unowned work lands on, who must have signed in to Dispatch")
 	flags.String("default-repository", "", "Repository, owner/name, that an issue of the project resolves to when neither it nor an issue above it names one; an empty value clears it")
