@@ -162,7 +162,7 @@ func (c *core) rowLost(s *session, newest uint64) bool {
 	case s.named != nil:
 		var passed look.Known
 		if s.passed != nil {
-			passed = look.Known{LogID: c.logID, Seq: s.passed.Entry.Seq}
+			passed = look.Known{LogID: c.logID, Seq: s.passed.Entry.InForceFrom()}
 		}
 		found := look.NewJudge().Row(*s.named, passed, look.Bounds{ID: c.logID, At: c.now()})
 		if found.Older {
@@ -172,7 +172,9 @@ func (c *core) rowLost(s *session, newest uint64) bool {
 		}
 		return found.Lost
 	case s.passed != nil:
-		return look.MissingRow(c.began, c.logID, s.passed.Entry.Seq, []look.Entry{s.passed.asEntry()})
+		passed := s.passed.asEntry()
+		passed.Seq = s.passed.Entry.InForceFrom()
+		return look.MissingRow(c.began, c.logID, passed.Seq, []look.Entry{passed})
 	case s.entry != nil:
 		return look.FirstRowAt(c.began, c.logID, s.entry.asEntry(), newest).Lost
 	}
@@ -265,11 +267,9 @@ func (c *core) lookAtLists(start Start, passed map[string]StoredList) []route.Li
 		first := list.firstSeq()
 		switch {
 		case first <= place:
-			entry := list.Entry
-			entry.Seq = place
-			fromPlace = append(fromPlace, entry)
+			list.Entry.CountsFrom = place
+			fromPlace = append(fromPlace, list.Entry)
 			if c.owns(name) {
-				list.from = place
 				c.session(name).addList(list)
 			}
 		case c.owns(name) && (list.Origin.RestsOn != 0 || list.Entry.Kind != route.EntryList):
