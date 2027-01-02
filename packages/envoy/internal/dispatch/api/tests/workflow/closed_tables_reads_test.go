@@ -29,6 +29,7 @@ func closedTablesRig(t *testing.T) testserver.TaskWorkflowRig {
 	t.Helper()
 	rig := testserver.NewTaskWorkflowRig(t)
 	storetest.OpenTaskTables(t, rig.Database)
+	storetest.OpenToRequests(t, rig.Database, "check_state_pull_scope_owed")
 	rig.ServeRepositoryRead(apitest.ProtectedDeliveryRepo)
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOf(rig.Issue.Key), apitest.ProtectedDeliveryRepo)
 	now := time.Now().UTC()
@@ -73,7 +74,6 @@ func launchClosedTablesTask(t *testing.T, rig testserver.TaskWorkflowRig, handle
 func TestAnIssuesRoutesReadTheClosedTablesThroughTheirFunctions(t *testing.T) {
 	t.Parallel()
 	rig := closedTablesRig(t)
-	storetest.OpenToRequests(t, rig.Database, "check_state_pull_scope_owed")
 	rig.ServeTaskPullIdentity(apitest.ProtectedDeliveryRepo, closedTablesPull)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
 	launchClosedTablesTask(t, rig, rig.Handler, closedTablesPull, apitest.DeliveryHeadSHA(closedTablesPull))
