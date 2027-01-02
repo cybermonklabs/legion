@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"block is in its spec, oldest first, each as GET /api/v2/asks answers it. " +
 			"include=entries adds entries beside them, always whole: limit and offset page items alone, so a caller that " +
 			"wants entries only sends limit=1. entries holds the issue's decision records, the open and the declined asks " +
-			"that items leaves out among them: one entry for each ask node of a question the issue asked, on any of its " +
+			"that items leaves out among them: one entry for the node of each ask the issue asked, on any of its " +
 			"documents or on the issue itself, and each `decision` block node of any of its documents, each at any state " +
 			"but gone, found by its node and not by a block-index row, so a document that still owes its block index lists " +
 			"its decisions; a copy of an answered ask is no entry. Open asks come first, oldest first, then every other " +

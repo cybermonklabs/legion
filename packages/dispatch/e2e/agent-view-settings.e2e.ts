@@ -704,7 +704,7 @@ test("a switch to a session that is not running is refused rather than stored fo
 
     await setSessionStopped(id, true);
     await pickFromList(model, "anthropic/model-b");
-    await expect(status).toHaveText("No answer came from the agent: the session is stopped");
+    await expect(status).toHaveText("No answer came from the agent: the agent is stopped");
     await expect(model).toBeEnabled();
     await expect(thinking).toBeEnabled();
     await expectPicked(page, "anthropic/model-a", "auto");

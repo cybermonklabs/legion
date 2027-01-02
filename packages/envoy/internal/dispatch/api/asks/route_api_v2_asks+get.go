@@ -21,9 +21,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"<email> keeps the asks waiting on that person, resolved as each ask is read: the person named " +
 			"at creation or handed to later, then the issue's assignee, then the project's default assignee (an email nobody has " +
 			"signed in with is 400 ASSIGNEE_NOT_ALLOWED), and waiting_on=none the asks no step names anybody for. " +
-			"author_session=<session> keeps one session's own asks. " +
+			"author_session=<session> keeps one agent's own asks. " +
 			"from and to (RFC3339) window created_at, from inclusive and to exclusive. source=<kind>:<id> (kind artifact, " +
-			"ask, comment or message; id a whole uuid or a unique prefix of 8 characters or more) reads the question map of " +
+			"ask, comment or message; id a whole uuid or a unique prefix of 8 characters or more) reads the ask blocks of " +
 			"the document that source's text belongs to: one row for each `:::ask{#id}` block the document's latest version " +
 			"declares with the ask settlement made for it, question_block_id naming the block a #id in the source's text " +
 			"names, of every state where no state is given; the document's id is beside the page as document, a source on " +
@@ -32,7 +32,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"turn it is, the person's before the agent's, then the latest activity, newest first) or created_at (oldest " +
 			"first), each reversed after a -. " + core.IncludedPageLimitText(conversationkit.V2AskList, askroutes.AskListV2Query{}) + " {items, total, limit, offset, count, " +
 			"waiting_on_human, waiting_on_agent, as_of}: count the rows the filters keep, as total does (under source=, " +
-			"one per question block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent " +
+			"one per ask block, so an ask two blocks hold counts twice), waiting_on_human and waiting_on_agent " +
 			"count the rows among " +
 			"them whose state is open by whose turn it is (under state=open, the open asks on open " +
 			"issues and project documents; under another state, every ask of state open it keeps, one on a closed issue " +

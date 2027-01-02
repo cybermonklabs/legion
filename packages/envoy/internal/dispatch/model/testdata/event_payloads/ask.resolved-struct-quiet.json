@@ -40,7 +40,7 @@
     "resolution": {
       "kind": "declined",
       "reason": "This decision belongs to the release owner.",
-      "dispatch_words": "The person chose not to answer this ask. Decide the next step without an answer. Do not open this ask again unless the facts change. Write in your work what you assumed.",
+      "dispatch_words": "The person chose not to answer this ask. Decide the next step without an answer. Do not ask this question again unless the facts change. Write in your work what you assumed.",
       "actor": {
         "kind": "user",
         "id": "alice@example.com"

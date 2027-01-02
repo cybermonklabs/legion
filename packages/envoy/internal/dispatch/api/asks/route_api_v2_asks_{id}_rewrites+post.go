@@ -18,13 +18,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/asks/{id}/rewrites", Caller: routing.Caller{Kind: routing.CallerPerson}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
-		Description: "PUT /asks/{id}/rewrite takes the place of this route. Rewrite an open question for its reader: answers 202 at once with {ask_id, started, " +
+		Description: "PUT /asks/{id}/rewrite takes the place of this route. Rewrite an open ask for its reader: answers 202 at once with {ask_id, started, " +
 			"rewrite} and rewrites in the background. rewrite is {state, by, at, original, reason?, instructions?} as every " +
 			"ask read carries it: rewriting while the rewrite runs. A Rewrite with the person's own instructions is POST " +
 			"/asks/{id}/instructed-rewrites. One rewrite of an ask runs at a time: a request while one runs starts none " +
 			"(started false) and gets that run's result. The rewrite reads Dispatch's record and is applied, or fails, once " +
 			"its side question, where one goes, is stored or known not to go, or once the run's bound has passed. Where the " +
-			"session that asked it is live and its host advertises btw, Dispatch also sends it one " +
+			"agent that opened it is live and its host advertises btw, Dispatch also sends it one " +
 			"side question, as a message on its own conversation, unless a run before still waits for the answer to one, " +
 			"which this run then waits for; an answer within 60 s refines the applied rewrite, while nothing has edited " +
 			"the question since, and a later answer or a refused refine changes nothing. A rewrite that " +
@@ -34,7 +34,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"each option's id, and is a quiet ask.edited from Dispatch holding the old wording, who asked, and whether the " +
 			"agent's answer was read; a refine's ask.edited also holds the agent's own wording as rewrite.original. A " +
 			"refine is an edit: an answer to the wording before it is 409 ASK_EDITED. ask.rewriting, " +
-			"ask.edited and ask.rewrite_failed reach no session as a card. It takes no body: an empty one, or one of " +
+			"ask.edited and ask.rewrite_failed reach no agent as a card. It takes no body: an empty one, or one of " +
 			"white space alone, is the Rewrite, and one that holds anything else is 400 INVALID_JSON, naming what it " +
 			"holds and, where that is instructions, POST /asks/{id}/instructed-rewrites, before the ask is read: it " +
 			"starts no run. Each request for an ask is recorded rewrite_requested once, but one answered 503 WRITE_CONFLICT is not. A " +

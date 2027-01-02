@@ -1243,7 +1243,7 @@ describe("renderInbound dispatch events", () => {
     const note = "Whoever builds it decides.";
     const dispatchWords =
       "The person chose not to answer this ask. Decide the next step without an answer. " +
-      "Do not open this ask again unless the facts change. Write in your work what you assumed.";
+      "Do not ask this question again unless the facts change. Write in your work what you assumed.";
     const declined = {
       ...openAsk,
       state: "resolved",

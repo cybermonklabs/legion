@@ -17,9 +17,9 @@ func AskOpenRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	}...), more...)
 }
 
-const askDryRunDescription = "dry_run=true opens nothing: it compares the question with those that a person already " +
+const askDryRunDescription = "dry_run=true opens nothing: it compares the ask with those that a person already " +
 	"answered in the project or on the issue's parent, under the id in comparison, and answers 200 within 15 seconds. " +
-	"outcome is passed; refused, with at most 5 earlier questions in matches and the person the new one would go to in " +
+	"outcome is passed; refused, with at most 5 earlier asks in matches and the person the new one would go to in " +
 	"would_go_to; or not_made, with its reason. It refuses what the create refuses, and it keeps no answer under an " +
 	"Idempotency-Key. Then send the create without dry_run: comparison names the comparison, or with force the refusal " +
 	"that the ask goes past, and unread says that no result was heard. None of the three refuses the ask, and the " +

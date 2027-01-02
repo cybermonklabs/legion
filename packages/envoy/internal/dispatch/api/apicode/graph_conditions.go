@@ -58,16 +58,16 @@ var (
 	NodeSourceIneligible      = Condition{"node source ineligible"}
 	NodeRevisionMoved         = Condition{"node revision moved"}
 	NodeHeadSuperseded        = Condition{"second supersession of a head"}
-	NodeMissing               = Condition{"requirement or check missing"}
-	NodeHeldGone              = Condition{"requirement or check gone"}
-	NodeHeldNotProposed       = Condition{"requirement or check not proposed"}
-	NodeHeldNotSettled        = Condition{"requirement or check not settled"}
-	NodeHeldNotGone           = Condition{"requirement or check not gone"}
-	NodeSettleWithoutApprove  = Condition{"settle, unsettle or settled restore without approve"}
+	NodeMissing               = Condition{"statement or check missing"}
+	NodeHeldGone              = Condition{"statement or check gone"}
+	NodeHeldNotProposed       = Condition{"statement or check not proposed"}
+	NodeHeldNotSettled        = Condition{"statement or check not accepted"}
+	NodeHeldNotGone           = Condition{"statement or check not gone"}
+	NodeSettleWithoutApprove  = Condition{"accept, take back or restore as accepted without approve"}
 	NodeDeleteNotOwn          = Condition{"delete or restore of another's node without approve"}
 	NodeCheckFieldInvalid     = Condition{"check field value outside its choices"}
 	NodeCheckControlMissing   = Condition{"before_merge check without negative control"}
-	RequirementChecksStranded = Condition{"checks left serving no requirement"}
+	RequirementChecksStranded = Condition{"checks left serving no statement"}
 	NodeUnderItsOwnTree       = Condition{"move under the node itself or a node beneath it"}
 	// NodePostMissing is the ask or the comment that a move places, named by its address.
 	NodePostMissing          = Condition{"ask or comment missing"}
@@ -88,8 +88,8 @@ var (
 	WrittenNodeGone         = Condition{"written node or its parent gone"}
 	VisibilityWiderThanLens = Condition{"visibility wider than the lens"}
 	NodeAttributeInvalid    = Condition{"node state or visibility outside its values"}
-	NodeNotAtProposed       = Condition{"settled node not at proposed"}
-	SettleByOther           = Condition{"settle by neither a person nor the node's author"}
+	NodeNotAtProposed       = Condition{"accepted node not at proposed"}
+	SettleByOther           = Condition{"acceptance by neither a person nor the node's author"}
 	StateMoveByOther        = Condition{"state move by neither a person nor the node's author"}
 	NodeStateFixed          = Condition{"node state not writable"}
 	AskBlockState           = Condition{"state of an ask block held by its ask"}

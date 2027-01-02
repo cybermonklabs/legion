@@ -36,7 +36,7 @@ var (
 
 var (
 	// SessionNotFollowing is the unfollow of an ask by a session that does not follow it.
-	SessionNotFollowing = Condition{"session not following"}
+	SessionNotFollowing = Condition{"agent not following"}
 )
 
 var (
@@ -78,7 +78,7 @@ var (
 	FollowerSessionNotToken = Condition{"trimmed follower session ID is not one literal notification address token"}
 	FollowerSessionTooLong  = Condition{"new follower's session ID over the longest one the server stores"}
 	FollowerUnreached       = Condition{"new follower that what its limited writer says does not reach"}
-	FollowOfAnotherSession  = Condition{"follow of another session without the person scope"}
+	FollowOfAnotherSession  = Condition{"follow of another agent without the person scope"}
 )
 
 var (

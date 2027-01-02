@@ -760,7 +760,7 @@ function issueUpdateProblem(value: unknown): string | undefined {
 }
 
 const MESSAGE_OWNER_RULE =
-  "issue is required unless in_reply_to names a message delivered to this session, which is the one message with no issue.";
+  "issue is required unless in_reply_to names a message delivered to you, which is the one message with no issue.";
 
 const messageValidation: NonNullable<DispatchToolSpec["validation"]> = {
   check: (value) => {

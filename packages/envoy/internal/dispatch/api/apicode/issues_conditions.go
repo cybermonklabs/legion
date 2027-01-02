@@ -66,7 +66,7 @@ var (
 var (
 	// PriorityZeroWithoutP0Scope is an issue write, a create or a change, that makes the issue's own
 	// priority 0 from a credential that does not hold the p0 scope (RefuseP0WithoutScope).
-	PriorityZeroWithoutP0Scope = Condition{"issue priority 0 written without the p0 scope"}
+	PriorityZeroWithoutP0Scope = Condition{"issue priority level 0 written without the p0 scope"}
 )
 
 var (
@@ -83,7 +83,7 @@ var (
 	ComponentsInvalid        = Condition{"components invalid"}
 	DueDateInvalid           = Condition{"due_date invalid"}
 	IssueInputInvalid        = Condition{"issue input invalid"}
-	PriorityInvalid          = Condition{"priority invalid"}
+	PriorityInvalid          = Condition{"priority level invalid"}
 	LabelsInvalid            = shared("labels invalid", LabelsInput)
 	ParentInvalid            = Condition{"parent invalid"}
 	ParentChainTooDeep       = Condition{"parent chain too deep"}

@@ -420,7 +420,7 @@ test("the live view's switch to a running session is a direct post with connecte
     await pickFromList(model, "openai/model-c");
     const stopped = await postedId(await second);
     await expect(page.getByRole("status").and(page.getByTestId("agent-switch-status"))).toHaveText(
-      "No answer came from the session: the session is stopped"
+      "No answer came from the agent: the agent is stopped"
     );
     expect(await attemptsOf(stopped)).toEqual([
       { attempt: 1, delivery: "steer", state: "failed", target: AGENT_TARGET },

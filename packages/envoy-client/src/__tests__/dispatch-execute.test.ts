@@ -21366,6 +21366,7 @@ describe("executeDispatchTool", () => {
 
     test.each([
       ["blocked_by", "needed by", "needs"],
+      ["needs", "needed by", "needs"],
       ["child_of", "parent of", "child_of"],
       ["owned_by", "owns", "owned_by"],
       ["followed_by", "follows", "followed_by"],

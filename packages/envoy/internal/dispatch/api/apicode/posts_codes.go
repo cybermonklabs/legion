@@ -6,17 +6,17 @@ import (
 
 var (
 	AcceptAlreadyAccepted      = both("ACCEPT_ALREADY_ACCEPTED", http.StatusConflict, "An attempt of this message was already accepted.")
-	AcceptFailed               = both("ACCEPT_FAILED", http.StatusConflict, "The attempt failed, and only a pending, sent or queued attempt is taken as the session's turn.")
-	AcceptForbidden            = both("ACCEPT_FORBIDDEN", http.StatusForbidden, "A session accepts only its own delivery, under a bearer credential.")
-	AcceptNotAsideOrSteer      = both("ACCEPT_NOT_ASIDE_OR_STEER", http.StatusConflict, "The attempt was sent neither as a Send nor as an Aside, and only those are taken as the session's turn.")
-	AcceptNotDirect            = both("ACCEPT_NOT_DIRECT", http.StatusConflict, "Only a direct message to this session, on no issue and from no broadcast, is taken as its turn.")
+	AcceptFailed               = both("ACCEPT_FAILED", http.StatusConflict, "The attempt failed, and only a pending, sent or queued attempt is taken as the agent's turn.")
+	AcceptForbidden            = both("ACCEPT_FORBIDDEN", http.StatusForbidden, "An agent accepts only its own delivery, under a bearer credential.")
+	AcceptNotAsideOrSteer      = both("ACCEPT_NOT_ASIDE_OR_STEER", http.StatusConflict, "The attempt was sent neither as a Send nor as an Aside, and only those are taken as the agent's turn.")
+	AcceptNotDirect            = both("ACCEPT_NOT_DIRECT", http.StatusConflict, "Only a direct message to this agent, on no issue and from no broadcast, is taken as its turn.")
 	AcceptNotRequestedByAuthor = both("ACCEPT_NOT_REQUESTED_BY_AUTHOR", http.StatusConflict, "The attempt was requested by someone other than the person who wrote the message.")
 	AcceptNotRequestedByPerson = both("ACCEPT_NOT_REQUESTED_BY_PERSON", http.StatusConflict, "No person requested the attempt.")
-	AcceptNotWrittenByPerson   = both("ACCEPT_NOT_WRITTEN_BY_PERSON", http.StatusConflict, "Only a message a person wrote is taken as the session's turn.")
+	AcceptNotWrittenByPerson   = both("ACCEPT_NOT_WRITTEN_BY_PERSON", http.StatusConflict, "Only a message a person wrote is taken as the agent's turn.")
 	AcceptStale                = both("ACCEPT_STALE", http.StatusConflict, "The attempt was requested more than a minute ago.")
 	AcceptSuperseded           = both("ACCEPT_SUPERSEDED", http.StatusConflict, "The attempt is not the message's latest attempt.")
 	AcceptWithdrawn            = both("ACCEPT_WITHDRAWN", http.StatusConflict, "A stop withdrew the attempt.")
-	AcceptWrittenByAgent       = both("ACCEPT_WRITTEN_BY_AGENT", http.StatusConflict, "An agent acting for the person wrote the message, so it is shown as a card rather than taken as the session's turn.")
+	AcceptWrittenByAgent       = both("ACCEPT_WRITTEN_BY_AGENT", http.StatusConflict, "An agent acting for the person wrote the message, so it is shown as a card rather than taken as the agent's turn.")
 )
 
 var (
@@ -24,8 +24,8 @@ var (
 )
 
 var (
-	BroadcastEmpty    = v2Only("BROADCAST_EMPTY", http.StatusBadRequest, "No selected session can receive the broadcast; the error says why each was left out.")
-	BroadcastInput    = v2Only("BROADCAST_INPUT", http.StatusBadRequest, "The broadcast's input is invalid: its delivery is not btw, aside or steer, it names no session, too many sessions, or a session id Dispatch does not send to.")
+	BroadcastEmpty    = v2Only("BROADCAST_EMPTY", http.StatusBadRequest, "No selected agent can receive the broadcast; the error says why each was left out.")
+	BroadcastInput    = v2Only("BROADCAST_INPUT", http.StatusBadRequest, "The broadcast's input is invalid: its delivery is not btw, aside or steer, it names no agent, too many agents, or a session id Dispatch does not send to.")
 	BroadcastNotFound = v2Only("BROADCAST_NOT_FOUND", http.StatusNotFound, "No broadcast has the id the request names.")
 )
 
@@ -74,7 +74,7 @@ var (
 )
 
 var (
-	ReplyForbidden = both("REPLY_FORBIDDEN", http.StatusForbidden, "The caller may not answer the delivery attempt: for example it is not an agent session the attempt or its role names, a reply carries neither or both of body and error, a command_outcome answers no accepted command of its own session, or it answers a definition's side question that did not go to it.")
+	ReplyForbidden = both("REPLY_FORBIDDEN", http.StatusForbidden, "The caller may not answer the delivery attempt: for example it is not an agent the attempt or its role names, a reply carries neither or both of body and error, a command_outcome answers no accepted command of its own, or it answers a definition's side question that did not go to it.")
 )
 
 var (
@@ -86,7 +86,7 @@ var (
 )
 
 var (
-	ThreadForbidden = both("THREAD_FORBIDDEN", http.StatusForbidden, "The session is not in the direct conversation and did not replace its recipient, or the comment has no issue and no document.")
+	ThreadForbidden = both("THREAD_FORBIDDEN", http.StatusForbidden, "The agent is not in the direct conversation and did not replace its recipient, or the comment has no issue and no document.")
 )
 
 var (

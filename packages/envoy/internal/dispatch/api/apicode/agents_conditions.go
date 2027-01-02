@@ -15,7 +15,7 @@ var (
 	SessionIDBlank          = Condition{"session id blank"}
 	InterruptSessionNotUUID = Condition{"interrupt session id is not a uuid"}
 	InterruptTurnInvalid    = Condition{"interrupt turn id missing, empty or over its length limit"}
-	InterruptUnanswered     = Condition{"session absent, silent or returned an invalid stop answer"}
+	InterruptUnanswered     = Condition{"agent absent, silent or returned an invalid stop answer"}
 	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
 )
 
@@ -23,13 +23,13 @@ var (
 var (
 	HistorySessionNotUUID = Condition{"agent history session id is not a UUID"}
 	HistoryCursorInvalid  = Condition{"agent history cursor missing or invalid"}
-	HistoryUnanswered     = Condition{"session did not answer with a valid history page, on a page read or on a probe without the probe header"}
+	HistoryUnanswered     = Condition{"agent did not answer with a valid history page, on a page read or on a probe without the probe header"}
 	HistoryUnavailable    = Condition{"agent history relay unavailable"}
 )
 
 var (
 	// SessionNotSubscribed is the unsubscription of a session that holds no topic of the owner.
-	SessionNotSubscribed = Condition{"session not subscribed"}
+	SessionNotSubscribed = Condition{"agent not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
 	// UnsubscribeUnproven is the unsubscription of a session by a credential that neither proves
@@ -49,8 +49,8 @@ var (
 var (
 	// UnsubscribeRequestNotTheSession is a read or report of a session's unsubscribe requests
 	// from a person's cookie or from another session.
-	UnsubscribeRequestNotTheSession = Condition{"unsubscribe request read or report from a cookie or another session"}
+	UnsubscribeRequestNotTheSession = Condition{"unsubscribe request read or report from a cookie or another agent"}
 	// MarkSessionUnread is a mark on an agent session that the request's credential does not read,
 	// where that credential is not the person's own sign-in.
-	MarkSessionUnread = Condition{"mark on an agent session the credential does not read"}
+	MarkSessionUnread = Condition{"mark on an agent the credential does not read"}
 )

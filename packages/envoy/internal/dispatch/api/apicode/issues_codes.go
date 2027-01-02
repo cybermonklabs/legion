@@ -19,7 +19,7 @@ var (
 )
 
 var (
-	BlockedByInput = both("BLOCKED_BY_INPUT", http.StatusBadRequest, "The blocked_by, needs_add or needs_remove input is invalid: for example an issue is in both lists, blocked_by or needs is sent beside the other two, a list holds more keys than the cap, a key names the issue itself or no issue the caller sees, or the issue would have more blockers than its cap.")
+	BlockedByInput = both("BLOCKED_BY_INPUT", http.StatusBadRequest, "The blocked_by, needs_add or needs_remove input is invalid: for example an issue is in both lists, blocked_by or needs is sent beside the other two, a list holds more keys than the cap, a key names the issue itself or no issue the caller sees, or the issue would need more issues than its cap.")
 )
 
 var (
@@ -73,7 +73,7 @@ var (
 )
 
 var (
-	InvalidPriority = both("INVALID_PRIORITY", http.StatusBadRequest, "The priority is not an integer from 0 to 3 or null, or a priority filter value is not 0 to 3 or the word for unset.")
+	InvalidPriority = both("INVALID_PRIORITY", http.StatusBadRequest, "The priority level is not an integer from 0 to 3 or null, or a priority level filter value is not 0 to 3 or the word for unset.")
 )
 
 var (
@@ -159,7 +159,7 @@ var (
 
 	ParentTooDeep = renamed("PARENT_INPUT", http.StatusConflict, "PARENT_TOO_DEEP", "The parent would put an issue more links below its root than the cap allows.")
 
-	DependencyCycle = renamed("DEPENDENCY_CYCLE", http.StatusConflict, "ISSUE_CYCLE", "The dependency graph would make an issue wait on itself, for example through blocked_by, parent links or plan dependencies, or the chain is deeper than the walk that checks for such a loop.")
+	DependencyCycle = renamed("DEPENDENCY_CYCLE", http.StatusConflict, "ISSUE_CYCLE", "The dependency graph would make an issue need itself, for example through blocked_by, parent links or plan dependencies, or the chain is deeper than the walk that checks for such a loop.")
 )
 
 var (

@@ -20,8 +20,8 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Sight:   routing.SightPath,
 	Description: "Reword an open ask (its author, or a credential holding the person scope); a block ask's `:::ask` block is rewritten with it. A block ask whose block is in a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing; in an issue's decisions document once it is retired it is 409 DECISIONS_ARE_NODES instead: a decision is a `decision` block in the spec." +
 		" Edit question, options, multiple or urgency on an open ask. A credential with the person scope can " +
-		"edit another author’s open question, but not an approval ask. Dispatch records the person and any " +
-		"acting agent. An asking session can edit its own question. Dispatch records that edit under the " +
+		"edit another author’s open ask, but not an approval ask. Dispatch records the person and any " +
+		"acting agent. An asking agent can edit its own ask. Dispatch records that edit under the " +
 		"session. The response contains edited_at. The ask.edited event contains the current ask, the prior " +
 		"mutable fields and edited_by. This route cannot change the anchor selected at creation. For a block " +
 		"ask, the block and ask row update in one transaction. The row uses the block’s parsed values if the " +

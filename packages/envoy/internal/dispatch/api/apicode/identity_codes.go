@@ -43,7 +43,7 @@ var (
 )
 
 var (
-	OAuthScopeRequired    = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden, "The credential does not hold the scope the request needs, such as the person scope, the p0 scope for priority 0, or the person's own current sign-in to review a run.")
+	OAuthScopeRequired    = both("OAUTH_SCOPE_REQUIRED", http.StatusForbidden, "The credential does not hold the scope the request needs, such as the person scope, the p0 scope for priority level 0, or the person's own current sign-in to review a run.")
 	OIDCIssuerUnavailable = both("OIDC_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable, "Dispatch could not reach the issuer of the Kubernetes service-account token to judge it. The token is not refused; try again in a minute.")
 	OIDCTokenInvalid      = both("OIDC_TOKEN_INVALID", http.StatusUnauthorized, "Dispatch verified the Kubernetes service-account token and refused it; the error gives the reason.")
 )
@@ -92,10 +92,10 @@ var (
 
 	DelegationOnlyToken = both(contracts.DispatchDelegationOnlyToken, http.StatusForbidden, "A delegation-only token calls a route its delegation does not admit, or writes outside its operation and project; the error names the reason.")
 	// PersonPodToken is a decision on a person's ask, an answer, an approval, a decline, a hand-on
-	// to another person or the close of another session's approval request, under a token the
+	// to another person or the close of another agent's approval request, under a token the
 	// secrets broker minted for a person's pod (model.Credential.PersonPod): the pod's agent acts
 	// for its person, and the decision is that person's own, so nothing is recorded.
-	PersonPodToken     = both("PERSON_POD_TOKEN", http.StatusForbidden, "A token the secrets broker minted for a person's pod makes a decision that is the person's own, such as an answer, an approval, a decline, a hand-on or the close of another session's approval request, so nothing is recorded.")
+	PersonPodToken     = both("PERSON_POD_TOKEN", http.StatusForbidden, "A token the secrets broker minted for a person's pod makes a decision that is the person's own, such as an answer, an approval, a decline, a hand-on or the close of another agent's approval request, so nothing is recorded.")
 	AsOfTokenNotServed = both(contracts.DispatchAsOfTokenNotServed, http.StatusForbidden, "A read-only token that reads Dispatch as of a past time calls a route that holds no past answer, such as the live socket or a read with no history.")
 )
 

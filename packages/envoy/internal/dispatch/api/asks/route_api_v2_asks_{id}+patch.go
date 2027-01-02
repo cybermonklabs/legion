@@ -16,7 +16,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Method: http.MethodPatch, Pattern: "/asks/{id}", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
 		Description: "Change an open ask: reword it, " +
-			"its author or a credential holding the person scope (another session's ask is 403 NOT_AUTHOR otherwise), a " +
+			"its author or a credential holding the person scope (another agent's ask is 403 NOT_AUTHOR otherwise), a " +
 			"block ask's `:::ask` block rewritten with it; or hand it to another person asked_of, the email of somebody " +
 			"who has signed in (400 ASSIGNEE_NOT_ALLOWED otherwise), which needs the person scope: the ask waits on them " +
 			"from now on, wherever its issue goes, and naming the assignee of its own issue empties the field instead, so the " +

@@ -20,7 +20,7 @@ var (
 	AskNotDeclinable    = both("ASK_NOT_DECLINABLE", http.StatusConflict, "An approval request is answered with one of its options; it is not declined.")
 	AskNotOpen          = both("ASK_NOT_OPEN", http.StatusConflict, "The ask's state or recipient does not permit this operation: for example it is not open for editing, rewriting or hand-on, it was resolved before a workflow wait was declared, or the declared revision neither waits on a person nor has a matching answer from a person.")
 	AskResolved         = both("ASK_RESOLVED", http.StatusConflict, "The ask is already resolved.")
-	AskRevisionRequired = both("ASK_REVISION_REQUIRED", http.StatusBadRequest, "An answer to an ask names no expected_edited_at, the version of the question it answers.")
+	AskRevisionRequired = both("ASK_REVISION_REQUIRED", http.StatusBadRequest, "An answer to an ask names no expected_edited_at, the revision of the ask it answers.")
 	AskStateInvalid     = both("ASK_STATE_INVALID", http.StatusInternalServerError, "A server fault: the ask's stored state is one this build does not know.")
 )
 
@@ -34,9 +34,9 @@ var (
 )
 
 var (
-	FollowerForbidden = both("FOLLOWER_FORBIDDEN", http.StatusForbidden, "A session follows or unfollows an ask or a comment thread only for itself; acting for another session needs the person scope.")
+	FollowerForbidden = both("FOLLOWER_FORBIDDEN", http.StatusForbidden, "An agent follows or unfollows an ask or a comment thread only for itself; acting for another agent needs the person scope.")
 	FollowerInput     = both("FOLLOWER_INPUT", http.StatusBadRequest, "The follower session id is missing, is not one literal notification address token, is over 1,024 bytes for a new follower, or is of an agent that what its limited writer says does not reach.")
-	FollowerNotFound  = both("FOLLOWER_NOT_FOUND", http.StatusNotFound, "The session does not follow this ask.")
+	FollowerNotFound  = both("FOLLOWER_NOT_FOUND", http.StatusNotFound, "The agent does not follow this ask.")
 )
 
 var (

@@ -26,7 +26,7 @@ var projectKeyHeldRefusal = apicode.Refusal{Condition: apicode.ProjectKeyHeld, C
 
 const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created without " +
 	"unassigned=true or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to, " +
-	"and who a question without an explicit recipient on an unassigned issue reaches"
+	"and who an ask without an explicit recipient on an unassigned issue reaches"
 
 const projectDefaultRepositoryText = "the repository, owner/name, an issue of the project resolves to when neither " +
 	"the issue nor an issue above it names one"

@@ -8,8 +8,8 @@ const V2_FIRST_RELEASE = "the first `legion-envoy` release that carries pull req
 const CALLERS: Record<string, { label: string; meaning: string }> = {
   public: { label: "Anyone", meaning: "no credential is needed." },
   any: {
-    label: "Human or agent",
-    meaning: "a signed-in human (browser session) or an agent (bearer token).",
+    label: "Person or agent",
+    meaning: "a signed-in person (browser session) or an agent (bearer token).",
   },
   bearer: {
     label: "Agent only",
@@ -17,12 +17,12 @@ const CALLERS: Record<string, { label: string; meaning: string }> = {
   },
   browser: {
     label: "Browser sign-in only",
-    meaning: "a signed-in human's browser session; a bearer token is refused.",
+    meaning: "a signed-in person's browser session; a bearer token is refused.",
   },
   "sign-in": {
     label: "Current sign-in only",
     meaning:
-      "a human's current sign-in. Agent credentials, including personal and broker-issued tokens, are refused.",
+      "a person's current sign-in. Agent credentials, including personal and broker-issued tokens, are refused.",
   },
 };
 

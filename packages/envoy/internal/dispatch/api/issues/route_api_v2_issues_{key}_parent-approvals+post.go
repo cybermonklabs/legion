@@ -15,7 +15,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Sight: routing.SightPath,
 		Description: "Use this route to approve a child's spec or test plan as the architect of its parent issue. " +
 			"Use it only when both issues belong to the same project. " +
-			"You can approve requirements that only divide work already approved for the parent. " +
+			"You can approve statements that only divide work already approved for the parent. " +
 			"You can approve a test plan that keeps the child's last approved checks at least as strong. " +
 			"The test plan can add new checks. " +
 			"A person must approve work outside the parent's approved scope, removal of approved child work, or a weaker check. " +
@@ -24,8 +24,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"Use spec_version for the current spec version you reviewed. " +
 			"Use verification_version for the current version of the child's test plan, called Verification in Dispatch. " +
 			"Give either version or both.\n\n" +
-			"Use divides to pair each requirement added or changed since the child's last approved spec with the approved parent requirement it helps deliver. " +
-			"If the child has no approved spec, include every requirement. " +
+			"Use divides to pair each statement added or changed since the child's last approved spec with the approved parent statement it helps deliver. " +
+			"If the child has no approved spec, include every statement. " +
 			"Use carries to pair each check you reuse from the parent with the link to its approved source. " +
 			"Use the child block ID as the key in each map and the link to the parent block as the value. " +
 			"A new check needs no map entry. " +

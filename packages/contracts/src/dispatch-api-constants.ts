@@ -786,12 +786,15 @@ function timeTried(ms: number): string {
   return `${count} ${unit}${count === 1 ? "" : "s"}`;
 }
 
+const SESSION_STOPPED_CAUSE = "the session is stopped";
+
 /** A stored cause in the words a reader meets. The stored text stays as the servers write and
  * compare it. */
 export function deliveryCauseText(cause: string): string {
   if (cause === ROLE_SEND_UNREAD_CAUSE) {
     return "Envoy stored the message for the role, and no agent confirmed in time that it read it; the message may already have been delivered.";
   }
+  if (cause === SESSION_STOPPED_CAUSE) return "the agent is stopped";
   return cause.startsWith(NO_LIVE_SESSION)
     ? `no live agent${cause.slice(NO_LIVE_SESSION.length)}`
     : cause;
