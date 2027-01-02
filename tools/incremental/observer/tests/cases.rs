@@ -1403,6 +1403,12 @@ fn world_of(how: &str, is_root: bool, unit: Option<&str>, way: &str) -> Result<(
     };
     let Some(ended) = ended else { return Ok(("it hung".to_owned(), (true, Vec::new()))) };
     let printed = fs::read_to_string(d.join("out")).unwrap_or_default();
+    // Where it printed nothing, how it ended and what it said of errors tell why.
+    let printed = if printed.is_empty() {
+        format!("(nothing; {ended}; errors: {:?})", fs::read_to_string(d.join("error")).unwrap_or_default())
+    } else {
+        printed
+    };
     if ended.code() == Some(3) {
         return Err(printed.trim().to_owned());
     }
