@@ -181,3 +181,33 @@ func TestTheReadinessCensusLineNamesItsSlotWaitAndItsPaceApart(t *testing.T) {
 			time.Duration(slot), time.Duration(pace), time.Duration(github), time.Duration(wall))
 	}
 }
+
+// A paced window query counts the time it waited for its installation's GraphQL slot apart from the
+// time it slept to keep to its share of GitHub's budget. Here the slot takes 5 s to come free,
+// GitHub answers in 1 s, and the readiness sweep's share paces that second. Negative control:
+// counting the pacing as a slot wait, or the slot wait as pacing, fails the test.
+func TestAPacedWindowQueryCountsItsSlotWaitAndItsPaceApart(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	pace := newWindowPace(time.Second)
+	fake := newFakeGitHub(t)
+	fake.handle("POST /graphql", func(w http.ResponseWriter, _ *http.Request) {
+		pace.query()
+		_, _ = fmt.Fprint(w, `{"data":{"rateLimit":{"cost":1}}}`)
+	})
+	limits := windowTestSlot{Limits: ratelimit.New(pool), clock: pace.Fake}
+	client := fake.newHoldingClient(githubapp.WithLimits(limits), githubapptest.WithRateLimitClock(pace))
+	r := NewWindowReconcile(pool, client, &windowTestCI{}, []string{"acme/widgets"}, nil)
+	r.clock = pace
+	ctx, cancel := pace.WithTimeout(ctx, windowPassTimeout)
+	defer cancel()
+	cost := windowPassCost{lane: githubapp.GraphQLBulk, queryShare: windowReadinessSweepShare}
+	var data any
+	if _, err := r.query(ctx, windowRepo{owner: "acme", name: "widgets"}, "query { rateLimit { cost } }", nil, &data, &cost); err != nil {
+		t.Fatal(err)
+	}
+	pacing := githubapp.GraphQLWait(time.Second, windowReadinessSweepShare)
+	if pacing <= 0 || cost.slotWait != 5*time.Second || cost.paceWait != pacing || cost.wait != cost.slotWait+cost.paceWait {
+		t.Fatalf("slot wait %s, pacing %s and wait %s; want a slot wait of 5s, pacing of %s, and a wait of both", cost.slotWait, cost.paceWait, cost.wait, pacing)
+	}
+}

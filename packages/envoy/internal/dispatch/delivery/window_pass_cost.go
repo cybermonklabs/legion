@@ -19,7 +19,7 @@ type windowPassCost struct {
 	points                                       int64
 	openPages                                    int
 	headsWritten, headsRepaired, linkedHeadsRead int
-	github, wait                                 time.Duration
+	github, wait, slotWait, paceWait             time.Duration
 	requests                                     githubapp.RequestCounter
 	unread                                       map[PullRequestKey]map[string]windowUnreadCause
 	whole                                        map[PullRequestKey]bool

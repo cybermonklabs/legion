@@ -41,6 +41,7 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 		}
 		cost.github += times.GitHub
 		cost.wait += times.Wait
+		cost.slotWait += times.Wait
 		if points, priced := githubrate.GraphQLCost(body); priced {
 			cost.points += points
 		}
@@ -50,6 +51,7 @@ func (r *WindowReconcile) query(ctx context.Context, repo windowRepo, query stri
 		if err == nil && cost.queryShare > 0 {
 			wait := githubapp.GraphQLWait(times.GitHub, cost.queryShare)
 			cost.wait += wait
+			cost.paceWait += wait
 			if waitErr := r.clock.Sleep(asked, wait); waitErr != nil {
 				err = fmt.Errorf("pacing after POST /graphql: %w", waitErr)
 			}

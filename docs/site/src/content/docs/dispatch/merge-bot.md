@@ -412,10 +412,9 @@ that runs out while the write waits for a lock does not stop it. Each open pull 
 facts are older than the sweep and that the sweep did not answer then has its
 facts made unread and its draft flag unknown, and the sweep wakes the readiness
 repair, which reads both again. Where a confirming list sees the count hold,
-only the pull requests GitHub left out are made unread. The log line
-`dispatch: merge window readiness census` names whether the sweep renewed the
-completion (`renewed`), how many pull requests it made unread
-(`made_unread`), and the error of each confirming list that failed (`error`).
+only the pull requests GitHub left out are made unread.
+The log line `dispatch: merge window readiness census` names whether the sweep renewed the completion (`renewed`), how many pull requests it made unread (`made_unread`), and the error of each confirming list that failed (`error`).
+It also names the time the sweep's GraphQL queries waited for the installation's bulk slot (`slot_wait`) apart from the time the sweep slept after its queries to keep to its share of GitHub's budget (`pace_wait`), so the line of a sweep that reaches its bound shows which wait took the time.
 
 ## Exact groups and staging refs
 

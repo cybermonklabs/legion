@@ -221,8 +221,8 @@ func (r *WindowReconcile) readGitHubReadinessRepository(ctx context.Context, ful
 	cancel()
 	r.logger.Info("dispatch: merge window readiness census", "repo", full, "complete", err == nil, "renewed", cost.readinessRenewed,
 		"made_unread", cost.readinessInvalidated, "subjects", cost.readinessSubjects, "candidates", cost.readinessCandidates,
-		"rules_reads", cost.readinessRuleReads, "github_time", cost.github+cost.readinessRuleTime, "wall", r.clock.Now().Sub(start),
-		"bound", bound, "error", err)
+		"rules_reads", cost.readinessRuleReads, "github_time", cost.github+cost.readinessRuleTime, "slot_wait", cost.slotWait,
+		"pace_wait", cost.paceWait, "wall", r.clock.Now().Sub(start), "bound", bound, "error", err)
 	r.logUnread(&cost)
 	if err != nil {
 		return fmt.Errorf("%s: %w", full, err)

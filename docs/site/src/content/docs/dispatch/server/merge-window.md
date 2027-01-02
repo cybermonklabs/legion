@@ -424,7 +424,7 @@ A change of the title or summary alone makes no new run where the posted run is 
 The line of a pull request that waits for a lower layer names no queue length or count, so while it waits for the same layer, a change of the queue's length patches nothing of it.
 While GitHub is unread, a pull request that comes, goes or changes can rewrite the give-way summary at each such head, so such a change alone causes no patch at a head with no queue stay where every pull request gives way.
 
-An installation's new runs post in four classes, in this order, whatever the delivery ranks across them:
+A repository's new runs post in four classes, in this order, whatever the delivery ranks across them:
 
 1. A verdict that revokes a recorded pass, so GitHub does not show two conflicting pull requests as passing.
    A refused write can leave the old success visible until a later pass.
@@ -438,6 +438,10 @@ An installation's new runs post in four classes, in this order, whatever the del
 
 In a class, successes post before the other verdicts.
 Merge groups then post by queue position, and other heads by delivery rank, except that in the last class a success that replaces a `failure` or an `action_required` recorded at the same head posts before the other successes, whatever the delivery rank of its pull request.
+The repositories of one installation take its writes in turns.
+Each repository's writes keep the order above, and the pass sends the first write of each repository, then the second write of each, and so on; the writes of one turn go in the order above, and then by the repository's name.
+So a repository with a few runs to post gets them while another repository of the same installation has more than the limit allows, and each repository still sends its revokes before its other runs.
+Writes held to half of each limit go in turns by repository in the same way, after the writes that are not held to half.
 A first run posts before the runs that replace a recorded conclusion because one event can change the verdicts of hundreds of heads that have a run, and while the hour's attempts are spent a head with no run would otherwise wait behind all of them for many passes.
 Where a ruleset requires the window's check, GitHub holds a head with no run as it holds a head with a red run, and where none does, a pull request at a head with no run can merge with no verdict posted.
 Whether a head has a run, and its conclusion, is read from the run recorded at the head, not from GitHub, so a head whose recorded run lags GitHub, or whose record was pruned, is ordered as its record says.

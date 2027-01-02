@@ -53,11 +53,13 @@ func comparePosts(a, b change) int {
 type publicationPost struct {
 	publication *publication
 	create      change
+	turn        int
 }
 
 func installationOrder(pubs []*publication) []publicationPost {
 	var order []publicationPost
 	for _, p := range pubs {
+		var own []publicationPost
 		for _, c := range p.creates {
 			if c.unreadRelabel() {
 				continue
@@ -65,11 +67,18 @@ func installationOrder(pubs []*publication) []publicationPost {
 			if c.verdict.mergeGroup() {
 				c.queuePosition = p.groupPosition(c.verdict.Head)
 			}
-			order = append(order, publicationPost{publication: p, create: c})
+			own = append(own, publicationPost{publication: p, create: c})
 		}
+		slices.SortFunc(own, func(a, b publicationPost) int {
+			return cmp.Or(comparePosts(a.create, b.create), strings.Compare(a.create.verdict.Head, b.create.verdict.Head))
+		})
+		for k := range own {
+			own[k].turn = k
+		}
+		order = append(order, own...)
 	}
 	slices.SortFunc(order, func(a, b publicationPost) int {
-		return cmp.Or(comparePosts(a.create, b.create), strings.Compare(a.publication.repo, b.publication.repo),
+		return cmp.Or(cmp.Compare(a.turn, b.turn), comparePosts(a.create, b.create), strings.Compare(a.publication.repo, b.publication.repo),
 			strings.Compare(a.create.verdict.Head, b.create.verdict.Head))
 	})
 	return order
@@ -96,28 +105,45 @@ func (e *Evaluator) publish(pubs []*publication) {
 
 func (e *Evaluator) patch(publications []*publication) {
 	type pending struct {
-		p *publication
-		c change
+		p    *publication
+		c    change
+		half bool
+		turn int
 	}
-	var all []pending
-	for _, p := range publications {
-		for _, c := range p.creates {
-			if c.unreadRelabel() {
-				all = append(all, pending{p, c})
-			}
-		}
-		for _, c := range p.patches {
-			all = append(all, pending{p, c})
-		}
-	}
-	slices.SortStableFunc(all, func(a, b pending) int {
+	byWrite := func(a, b pending) int {
 		if order := writeOrder(a.c, b.c, a.p.journal.named()); order != 0 {
 			return order
 		}
 		if a.c.capWait != b.c.capWait {
 			return falseFirst(a.c.capWait, b.c.capWait)
 		}
-		return cmp.Or(failureFirst(a.c, b.c), cmp.Compare(a.p.order, b.p.order), strings.Compare(a.c.verdict.Head, b.c.verdict.Head))
+		return failureFirst(a.c, b.c)
+	}
+	var all []pending
+	for _, p := range publications {
+		var own []pending
+		for _, c := range p.creates {
+			if c.unreadRelabel() {
+				own = append(own, pending{p: p, c: c})
+			}
+		}
+		for _, c := range p.patches {
+			own = append(own, pending{p: p, c: c})
+		}
+		slices.SortStableFunc(own, func(a, b pending) int {
+			return cmp.Or(byWrite(a, b), strings.Compare(a.c.verdict.Head, b.c.verdict.Head))
+		})
+		turns := map[bool]int{}
+		for k := range own {
+			own[k].half = own[k].c.halfBound(p.journal.named())
+			own[k].turn = turns[own[k].half]
+			turns[own[k].half]++
+		}
+		all = append(all, own...)
+	}
+	slices.SortStableFunc(all, func(a, b pending) int {
+		return cmp.Or(falseFirst(a.half, b.half), cmp.Compare(a.turn, b.turn), byWrite(a, b), cmp.Compare(a.p.order, b.p.order),
+			strings.Compare(a.c.verdict.Head, b.c.verdict.Head))
 	})
 	for _, x := range all {
 		if e.renew(x.p); !x.p.stopped {

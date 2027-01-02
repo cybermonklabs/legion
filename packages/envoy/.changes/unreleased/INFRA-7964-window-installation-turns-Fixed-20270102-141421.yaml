@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch's merge window now sends the check writes of one GitHub App installation in turns by repository, so a repository with a few runs to post gets them while another repository of the installation has more than the write limit allows.
+  Each repository keeps its own order of writes, and writes held to half of each limit also go in turns, after the others.
+  The readiness census log line now names the time its GraphQL queries waited for the installation's bulk slot (`slot_wait`) apart from the time it slept to keep to its share (`pace_wait`).
+time: 2027-01-02T14:14:21Z
+custom:
+    Issue: INFRA-7964
