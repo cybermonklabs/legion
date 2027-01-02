@@ -1,4 +1,4 @@
--- 20270110000008_link_facts_deletion.up.sql: a job of the server deletes the facts of graph_tuples that repeat a link.
+-- 20270102070008_link_facts_deletion.up.sql: a job of the server deletes the facts of graph_tuples that repeat a link.
 --
 -- The facts are too many for a migration. The job reads and writes the row that this file adds: how far it is, how many
 -- facts it deleted, and copied_at once none is left. No trigger lets such a fact in any more (link_facts_closed).

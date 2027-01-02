@@ -1,4 +1,4 @@
--- 20270110000003_comment_block_refs_gone.up.sql: text_links holds every link.
+-- 20270102070003_comment_block_refs_gone.up.sql: text_links holds every link.
 --
 -- No release at or above the rollback floor reads or writes this table.
 -- Its foreign key lies on comments too, so the drop needs that table free as well.

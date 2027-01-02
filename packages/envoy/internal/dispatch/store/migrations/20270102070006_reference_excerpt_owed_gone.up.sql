@@ -1,4 +1,4 @@
--- 20270110000006_reference_excerpt_owed_gone.up.sql: each passage is read where its link stands.
+-- 20270102070006_reference_excerpt_owed_gone.up.sql: each passage is read where its link stands.
 --
 -- No release at or above the rollback floor reads or writes this table.
 --

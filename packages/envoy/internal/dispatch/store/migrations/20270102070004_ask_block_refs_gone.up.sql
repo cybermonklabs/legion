@@ -1,4 +1,4 @@
--- 20270110000004_ask_block_refs_gone.up.sql: text_links holds every link.
+-- 20270102070004_ask_block_refs_gone.up.sql: text_links holds every link.
 --
 -- No release at or above the rollback floor reads or writes this table.
 -- Its foreign key lies on asks too, so the drop needs that table free as well.

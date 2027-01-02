@@ -1,4 +1,4 @@
--- 20270110000002_block_refs_gone.up.sql: text_links holds every link.
+-- 20270102070002_block_refs_gone.up.sql: text_links holds every link.
 --
 -- No release at or above the rollback floor reads or writes this table.
 -- Its foreign keys lie on artifacts and graph_nodes too, so the drop needs those tables free as well.
