@@ -89,6 +89,7 @@ type comparison struct {
 	needless   bool
 	parts      int
 	rows       int
+	inside     int
 	read       int
 	difference string
 }
@@ -140,6 +141,19 @@ func (d document) compare(text string) comparison {
 					return result
 				}
 				nodes = append(nodes, table)
+				continue
+			}
+		}
+		if to == from+1 {
+			read, block, ok, err := d.readInside(from, text[part.New.Start:part.New.End], outside(definitions, from, to))
+			if err != nil {
+				result.needless = wholeErr == nil
+				return result
+			}
+			if ok {
+				result.read += read
+				result.inside++
+				nodes = append(nodes, block)
 				continue
 			}
 		}
@@ -210,6 +224,83 @@ func (d document) readPart(part textparts.Part, from, to int, text string, stand
 		return read, nil, errors.New("the block after a part reads otherwise than it is stored")
 	}
 	return read, nodes[before : len(nodes)-after], nil
+}
+
+func (d document) readInside(index int, next, stands string) (read int, node *pmdoc.Node, ok bool, err error) {
+	block := d.blocks[index]
+	stored, whole := d.text[block.Start:block.End], strings.TrimRight(next, " \t\n")
+	closing := strings.LastIndexByte(stored, '\n') + 1
+	if !strings.HasPrefix(stored, ":::") || closing == 0 || next[len(whole):] != d.text[block.End:d.pieceEnd(index)] {
+		return 0, nil, false, nil
+	}
+	head := strings.IndexByte(stored, '\n') + 1
+	inner, innerErr := readDocument(stored[head:closing])
+	if innerErr != nil || len(inner.blocks) != len(d.nodes[index].Children) || len(inner.blocks) == 0 {
+		return 0, nil, false, nil
+	}
+	inner.nodes = d.nodes[index].Children
+	blocks, starts := make([]textparts.Block, len(inner.blocks)), map[int]int{}
+	for at, block := range inner.blocks {
+		blocks[at] = textparts.Block{Range: textparts.Range{Start: head + block.Start, End: head + block.End}, Kind: block.Kind}
+		starts[blocks[at].Start] = at
+	}
+	starts[blocks[len(blocks)-1].End+1] = len(blocks)
+	parts, ok := textparts.Inside(stored, blocks, whole)
+	if !ok {
+		return 0, nil, false, nil
+	}
+	var children []*pmdoc.Node
+	kept := 0
+	for _, part := range parts {
+		from, begins := starts[part.Stored.Start]
+		to, ends := starts[part.Stored.End]
+		if !begins || !ends || part.New.End > len(whole) {
+			return 0, nil, false, fmt.Errorf("part %v of a typed block does not begin and end at a border", part)
+		}
+		children = append(children, inner.nodes[kept:from]...)
+		kept = to
+		before, after, lead := "", "", ""
+		if from > 0 {
+			before = stored[blocks[from-1].Start:part.Stored.Start]
+		}
+		if from > 1 {
+			lead = "Before.\n\n"
+		}
+		if to < len(blocks) {
+			end := blocks[to].End + 1
+			if to+1 < len(blocks) {
+				end = blocks[to+1].Start
+			}
+			after = stored[part.Stored.End:end]
+		}
+		piece := stored[:head] + lead + before + whole[part.New.Start:part.New.End] + after + stored[closing:]
+		read += len(piece)
+		tree, err := readTree(stands + "Before.\n\n" + piece)
+		if err != nil {
+			return read, nil, true, err
+		}
+		got := tree.Children[len(tree.Children)-1]
+		if len(tree.Children) != 2+strings.Count(stands, standInText) || got.Type != d.nodes[index].Type {
+			return read, nil, true, errors.New("a part of a typed block does not read as one typed block")
+		}
+		read := got.Children[strings.Count(lead, "\n\n"):]
+		first, last := min(from, 1), len(read)-min(len(blocks)-to, 1)
+		if last < first || !reflect.DeepEqual(withoutMintedIDs(read[:first]), withoutMintedIDs(inner.nodes[from-first:from])) ||
+			!reflect.DeepEqual(withoutMintedIDs(read[last:]), withoutMintedIDs(inner.nodes[to:to+len(read)-last])) {
+			return 0, nil, true, errors.New("a block beside a part of a typed block reads otherwise than it is stored")
+		}
+		children = append(children, read[first:last]...)
+	}
+	changed := *d.nodes[index]
+	changed.Children = append(children, inner.nodes[kept:]...)
+	return read, &changed, true, nil
+}
+
+func (d document) pieceEnd(index int) int {
+	if index+1 < len(d.blocks) {
+		return d.blocks[index+1].Start
+	}
+	return len(d.text)
 }
 
 func readRows(stored, written string, table *pmdoc.Node, parts []textparts.Part, stands string) (read int, node *pmdoc.Node, difference string, err error) {
@@ -390,6 +481,14 @@ func (g *generator) table() string {
 	return table + "\n"
 }
 
+func (g *generator) typed() string {
+	block := fmt.Sprintf("::::::callout{#g%d kind=\"note\" title=\"T\"}\n", g.IntN(1_000_000))
+	for range 2 + g.IntN(5) {
+		block += g.piece()
+	}
+	return strings.TrimRight(block, "\n") + "\n::::::\n\n"
+}
+
 func (g *generator) stored() (document, bool) {
 	var text strings.Builder
 	for range 1 + g.IntN(3) {
@@ -399,6 +498,9 @@ func (g *generator) stored() (document, bool) {
 		}
 		if g.IntN(3) == 0 {
 			text.WriteString(g.table())
+		}
+		if g.IntN(3) == 0 {
+			text.WriteString(g.typed())
 		}
 	}
 	stored := strings.TrimRight(text.String(), "\n") + "\n"
@@ -522,10 +624,11 @@ func TestPartsReadAsTheWholeText(t *testing.T) {
 			counts[verdict+", parts"]++
 			counts[fmt.Sprintf("parts %d", min(result.parts, 4))]++
 			counts["tables read by rows"] += result.rows
+			counts["typed blocks read inside"] += result.inside
 		}
 	}
-	if counts["read, parts"] < compared/3 || counts["tables read by rows"] == 0 {
-		t.Errorf("parts answer only %d of %d pairs, and rows %d tables", counts["read, parts"], compared, counts["tables read by rows"])
+	if counts["read, parts"] < compared/3 || counts["tables read by rows"] == 0 || counts["typed blocks read inside"] == 0 {
+		t.Errorf("parts answer too few of the %d pairs: %v", compared, counts)
 	}
 	if counts[needless] > compared/50 {
 		t.Errorf("the parts of %d of %d pairs give no answer, and the whole text reads", counts[needless], compared)
