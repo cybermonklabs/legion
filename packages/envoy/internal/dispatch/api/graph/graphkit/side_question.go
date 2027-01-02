@@ -176,16 +176,22 @@ type sideQuestionTry struct {
 	cause error
 }
 
-// trySideQuestion claims the question under ctx and sends it under sending. Where sending has ended by the
-// time of the claim, it gives the claim back: a claimed question is ended by nobody until its claim lapses.
+// trySideQuestion claims the question under ctx and sends it under sending. Where sending alone has ended by
+// the time of the claim, it gives the claim back, since a claimed question is ended by nobody until its claim
+// lapses. Where ctx has ended, it writes nothing more, and the next pass sends the question after the lapse.
 func (s *Server) trySideQuestion(ctx, sending context.Context, id string, first time.Time) (sideQuestionTry, error) {
 	send, cancel := context.WithTimeout(sending, dispatchenvoy.CallWindow)
 	defer cancel()
 	claiming, stopClaiming := context.WithTimeout(ctx, dispatchenvoy.CallWindow)
 	defer stopClaiming()
 	claim, err := s.ClaimSideQuestion(claiming, id)
-	if err == nil && !claim.at.IsZero() && (core.SweepStopped(ctx) || sending.Err() != nil) {
-		err = errors.Join(cmp.Or(ctx.Err(), sending.Err(), core.ErrSweepCutoff), s.settleClaim(claim, giveBackSideQuestionSQL))
+	if err == nil && !claim.at.IsZero() {
+		switch {
+		case core.SweepStopped(ctx):
+			err = cmp.Or(ctx.Err(), core.ErrSweepCutoff)
+		case sending.Err() != nil:
+			err = errors.Join(sending.Err(), s.settleClaim(claim, giveBackSideQuestionSQL))
+		}
 	}
 	if err != nil {
 		return sideQuestionTry{again: true, cause: err}, err
