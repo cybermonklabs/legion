@@ -818,11 +818,13 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	afterClose := start == supervise.RetroAfterClose
 	var podPlacement runtime.TaskPodPlacement
 	var podSlot claim.Agent
-	if outsideTask {
+	agent := taskAgentKey(snapshot, attempt)
+	owner := attempt.Definition.Agent == "owner" && agent == string(claim.RoleArchitect)
+	teamArchitect := outsideTask && owner
+	if outsideTask && !teamArchitect {
 		podPlacement, podSlot = outsideTaskPodSlot(sup.deps.Runtime, role)
 	}
-	agent := taskAgentKey(snapshot, attempt)
-	if attempt.Definition.Agent == "owner" && agent == string(claim.RoleArchitect) && podPlacement == nil {
+	if owner {
 		role = claim.RoleArchitect
 	}
 	issue, tree := snapshot.Issue, ""
@@ -865,7 +867,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	if podPlacement == nil {
 		podSlot = ""
 	}
-	worker, err := claim.AgentToken(w.projectID, issue, taskWorkerName(agent, snapshot.Issue, slot.Key, outsideTask, podSlot))
+	worker, err := claim.AgentToken(w.projectID, issue, taskWorkerName(agent, snapshot.Issue, slot.Key, outsideTask && !teamArchitect, podSlot))
 	if err != nil {
 		return err
 	}
@@ -905,7 +907,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	s := &taskStart{
 		w: w, client: client, snapshot: snapshot, slot: slot, attempt: attempt, worker: worker, launch: launch, found: found, queued: queued,
 		issue: issue, tree: tree, agent: agent, role: role, kind: start, outside: outsideTask, newAttempt: !found && queued.ID == "",
-		podPlacement: podPlacement, mayLaunch: mayLaunch,
+		teamArchitect: teamArchitect && architectWorker(worker), podPlacement: podPlacement, mayLaunch: mayLaunch,
 	}
 	return s.run(ctx)
 }
@@ -1216,19 +1218,20 @@ func (w *workflowRuntime) revisionlessImportedPull(ctx context.Context, snapshot
 	return false, nil
 }
 
-// servedTaskRole is the role of a task that the plan or the repository defines, with the built-in role
-// that it serves as. A role that nothing defines is refused later, where the start of its agent is built.
-func (w *workflowRuntime) servedTaskRole(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role,
-	snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue, repository string) (claimRole, error) {
+func (w *workflowRuntime) readTaskRole(ctx context.Context, builder supervise.Specs, worker supervise.Claim, role claim.Role,
+	snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, issue, repository string) (resolved claimRole, refusal, err error) {
+	if claim.IsBuiltin(role) && role != acceptanceRole && taskLaunchDefinition(snapshot, attempt).Model == "" {
+		return claimRole{}, nil, nil
+	}
 	launch, err := w.selectedTaskLaunchSpec(ctx, snapshot, attempt, issue, report.Placement{Repository: repository})
 	if err != nil {
-		return claimRole{}, err
+		return claimRole{}, nil, err
 	}
-	resolved, _, err := resolvedTaskRole(ctx, builder, worker, role, launch)
-	if undefined := (undefinedTaskRoleError{}); errors.As(err, &undefined) {
-		return claimRole{}, nil
+	resolved, _, err = resolvedTaskRole(ctx, builder, worker, role, launch)
+	if errors.As(err, new(unlaunchableTaskRole)) {
+		return claimRole{}, err, nil
 	}
-	return resolved, err
+	return resolved, nil, err
 }
 
 // resolvedTaskRole asks the builder of the starts for the role of a task. It answers false where the
@@ -2126,6 +2129,15 @@ func isOutsideTaskLaunch(launch store.SavedTaskLaunch) bool {
 	return ok && issue != launch.Issue
 }
 
+func architectWorker(worker claim.Token) bool {
+	slot, _ := worker.Slot()
+	return slot == claim.Agent(claim.RoleArchitect)
+}
+
+func launchInArchitectSession(launch store.SavedTaskLaunch) bool {
+	return launch.ProcessLocator != nil && !launch.ProcessLocator.OutsideTask && architectWorker(launch.Claim)
+}
+
 func outsideTaskNeverStarted(launch store.SavedTaskLaunch) bool {
 	return launch.ProcessGeneration == 0 && launch.ProcessLocator == nil && launch.Session == ""
 }
@@ -2244,16 +2256,18 @@ func (w *workflowRuntime) endOutsideTaskScope(ctx context.Context, launch store.
 	if launch.ScopeEnd != nil {
 		return nil
 	}
-	stopper, ok := w.outbox.supervisor.deps.Runtime.(runtime.TaskScopeStopper)
-	if !ok || launch.ProcessLocator == nil {
-		return fmt.Errorf("release of %s task %s cannot prove its exact process scope ended", launch.Issue, launch.Task)
-	}
-	if err := stopper.StopTaskScope(ctx, *launch.ProcessLocator, launch.ProcessGeneration); err != nil {
-		saved, readErr := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
-		if readErr == nil && saved.BindingID == launch.BindingID && saved.ScopeEnd != nil {
-			return nil
+	if !launchInArchitectSession(launch) {
+		stopper, ok := w.outbox.supervisor.deps.Runtime.(runtime.TaskScopeStopper)
+		if !ok || launch.ProcessLocator == nil {
+			return fmt.Errorf("release of %s task %s cannot prove its exact process scope ended", launch.Issue, launch.Task)
 		}
-		return errors.Join(err, readErr, w.noticeUnprovedTaskEnd(ctx, launch, err))
+		if err := stopper.StopTaskScope(ctx, *launch.ProcessLocator, launch.ProcessGeneration); err != nil {
+			saved, readErr := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
+			if readErr == nil && saved.BindingID == launch.BindingID && saved.ScopeEnd != nil {
+				return nil
+			}
+			return errors.Join(err, readErr, w.noticeUnprovedTaskEnd(ctx, launch, err))
+		}
 	}
 	end := runtime.Observation{Locator: *launch.ProcessLocator, Kind: runtime.Gone, At: w.clockNow()}
 	if observed != nil {

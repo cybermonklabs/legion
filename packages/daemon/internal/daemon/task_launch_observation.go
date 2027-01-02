@@ -100,7 +100,7 @@ func (w *workflowRuntime) noticeTaskLaunchFailure(ctx context.Context, c supervi
 	return w.noticeTaskLaunchOnce(ctx, c.Issue, "task-launch-failed", launch.BindingID, notice)
 }
 
-func (w *workflowRuntime) noticeTaskPlacementRefused(ctx context.Context, role claim.Role, launch store.SavedTaskLaunch, refusal error) error {
+func (w *workflowRuntime) noticeTaskLaunchRefused(ctx context.Context, issue, source string, role claim.Role, launch store.SavedTaskLaunch, refusal error) error {
 	reason := storetext.FarSideError(refusal.Error())
 	notice := record.Notice{Kind: "worker-died", Role: role,
 		Reason: fmt.Sprintf("Task %s, attempt %s, launch %d.", launch.Task, launch.Attempt, launch.Launch),
@@ -108,7 +108,7 @@ func (w *workflowRuntime) noticeTaskPlacementRefused(ctx context.Context, role c
 			Detail: reason, StartFailure: reason},
 	}
 	key := fmt.Sprintf("%s/%x", launch.BindingID, sha256.Sum256([]byte(refusal.Error())))
-	return w.noticeTaskLaunchOnce(ctx, launch.Issue, "task-launch-placement-refused", key, notice)
+	return w.noticeTaskLaunchOnce(ctx, issue, source, key, notice)
 }
 
 // unprovedEndNoticeAfter is how long the end of a start stays unproved before the architect hears of it.

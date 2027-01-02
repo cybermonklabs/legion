@@ -108,14 +108,8 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 				}
 			}
 		}
-		if pods, agent := outsideTaskPodSlot(s.runtime, role); pods != nil {
-			_, lack, err := pods.TaskPodPlacement(ctx, issue, agent, role)
-			if err != nil {
-				return err
-			}
-			if lack.Any() {
-				return fmt.Errorf("%w: the worker pod lacks %s", api.ErrTaskTakeRefused, lack.Names(agent, role))
-			}
+		if err := outsideTakePodRefusal(ctx, s.runtime, issue, task, role); err != nil {
+			return err
 		}
 		launch := taskLaunchSpec{Definition: task, Outside: true}
 		if launch.usesRepositoryRole(role) {
@@ -134,8 +128,7 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 		worker := supervise.Claim{Issue: issue, Role: role}
 		resolved, err := baseLaunch.resolveTaskRole(ctx, worker, launch, repo, launch.DefaultBranch)
 		if err != nil {
-			var undefinedRole undefinedTaskRoleError
-			if errors.As(err, &undefinedRole) {
+			if errors.As(err, new(unlaunchableTaskRole)) {
 				return fmt.Errorf("%w: %s", api.ErrTaskTakeRefused, err)
 			}
 			return err
@@ -186,6 +179,21 @@ func (s *supervision) proveOutsideTaskCapability(w *workflowRuntime) outsideTask
 		_, err = baseLaunch.repositoryRole(ctx, worker, repo, read.DefaultBranch)
 		return err
 	}
+}
+
+func outsideTakePodRefusal(ctx context.Context, rt runtime.Runtime, issue string, task dispatch.WorkflowTask, role claim.Role) error {
+	pods, agent := outsideTaskPodSlot(rt, role)
+	if pods == nil || task.Agent == "owner" {
+		return nil
+	}
+	_, lack, err := pods.TaskPodPlacement(ctx, issue, agent, role)
+	if err != nil {
+		return err
+	}
+	if lack.Any() {
+		return fmt.Errorf("%w: the worker pod lacks %s", api.ErrTaskTakeRefused, lack.Names(agent, role))
+	}
+	return nil
 }
 
 func (w *workflowRuntime) readOutsideTaskRole(ctx context.Context, repo ghrepo.Repository, repositoryID int64, role claim.Role) (string, *stepplan.PlanRole, error) {

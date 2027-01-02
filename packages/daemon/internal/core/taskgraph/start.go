@@ -140,7 +140,8 @@ const (
 // values of one moment only, so the same facts always give the same step.
 type StartFacts struct {
 	// Outside says that the worker's team belongs to another issue than the task does.
-	Outside bool
+	Outside       bool
+	TeamArchitect bool
 	// RunsByCommand says that the living process reads its tasks from Dispatch, StartsByCommand that the
 	// next one would.
 	RunsByCommand   bool
@@ -155,6 +156,7 @@ type StartFacts struct {
 	AwaitsPod bool
 	// PodPlaceOnly says that the task is bound to a pod of its own, which this runtime cannot provide.
 	PodPlaceOnly bool
+	RoleRefused  bool
 
 	// Left is what has to be settled first. The facts below are read after that.
 	Left StartLeft
@@ -239,6 +241,8 @@ const (
 	RefusePlacement
 	RefuseRevision
 	RefusePodPlace
+	// RefuseRole tells the architect why no agent can run the task, and starts nothing.
+	RefuseRole
 	// RecordProcess names the ended process that served the launch, so that its end can be recorded.
 	RecordProcess
 	// ConfirmLaunch asks Dispatch to confirm the launch for the step's Way.
@@ -331,6 +335,9 @@ func NextStart(f StartFacts) StartStep {
 	if step, left := nextSettle(f); left {
 		return step
 	}
+	if f.RoleRefused {
+		return StartStep{Do: RefuseRole}
+	}
 	w, l := f.Worker, f.Launch
 	runs := w.Process == ProcessRuns
 	byCommand := f.StartsByCommand
@@ -347,7 +354,7 @@ func NextStart(f StartFacts) StartStep {
 		return startWaits(MissingPodRound)
 	case f.PodPlaceOnly:
 		return StartStep{Do: RefusePodPlace}
-	case free && f.Place == PlaceUnread:
+	case free && f.Place == PlaceUnread && !f.TeamArchitect:
 		return StartStep{Do: ReadPlace}
 	}
 	step, decided := heldMessage(f, free, byCommand)
@@ -496,11 +503,12 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 	endedQueued := w.State == WorkerQueued && w.Process == ProcessEnded
 	kept := w.State == WorkerQueued && w.Process == ProcessNone && !l.Prepared
 	unbound := l.Generation == 0 && held == ""
-	if free && f.Outside && (!w.OwnsLaunch || f.Place == PlaceDiffers) {
+	if free && f.Outside && !f.TeamArchitect && (!w.OwnsLaunch || f.Place == PlaceDiffers) {
 		return waits
 	}
 	var replace string
 	switch {
+	case f.TeamArchitect:
 	case free && f.Place == PlaceDiffers:
 		replace = otherWorkspace
 	case !f.Outside && unbound && w.Session != "" && (free || endedQueued || kept):
@@ -509,8 +517,11 @@ func servingWay(f StartFacts, step StartStep, free bool) StartStep {
 		}
 		replace = f.Fit.Mismatch
 	}
-	restart := free && !f.Outside && replace == "" && unbound && f.NeedsNewProcess
+	restart := free && !f.Outside && !f.TeamArchitect && replace == "" && unbound && f.NeedsNewProcess
 	attach := free && replace == "" && !restart && w.Session != ""
+	if f.TeamArchitect && !attach {
+		return waits
+	}
 	if f.Outside && !attach && (l.Generation != 0 || runs) {
 		return waits
 	}

@@ -111,6 +111,21 @@ func (e undefinedTaskRoleError) Error() string {
 	return fmt.Sprintf("task role %q is undefined for %s", e.role, e.issue)
 }
 
+type unlaunchableTaskRole struct{ error }
+
+func (e unlaunchableTaskRole) Unwrap() error { return e.error }
+
+const acceptanceRole claim.Role = "acceptance"
+
+func ownerlessAcceptance(d dispatch.WorkflowTask) error {
+	who := "a fresh agent, because it names no agent"
+	if d.Agent != "" {
+		who = fmt.Sprintf("the agent %q", d.Agent)
+	}
+	return unlaunchableTaskRole{fmt.Errorf(`task %q gives acceptance, which only the assigned architect gives, and the plan gives it to %s: set agent="owner" on task %q`,
+		d.ID, who, d.ID)}
+}
+
 // serveByCommand gives a role of the plan or the repository the program of the built-in role that it serves
 // as, where that role's agents get their tasks by command. Every other such role runs on Oh My Pi.
 func (s specs) serveByCommand(c supervise.Claim, serves claim.Role, resolved *claimRole) {
@@ -126,6 +141,9 @@ func (s specs) serveByCommand(c supervise.Claim, serves claim.Role, resolved *cl
 func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task taskLaunchSpec, repo ghrepo.Repository, branch string) (claimRole, error) {
 	var read planRoleReader
 	d := task.Definition
+	if c.Role == acceptanceRole && d.Agent != "owner" {
+		return claimRole{}, ownerlessAcceptance(d)
+	}
 	if task.generatedRetro(c.Role) {
 		read = func(context.Context, string, claim.Role) (record.PlanRole, bool, error) {
 			return record.PlanRole{Role: d.Role, Type: stepplan.TypeReview,
@@ -163,7 +181,7 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 		return claimRole{}, err
 	}
 	if resolved.source == stepplan.SourceNone {
-		return claimRole{}, undefinedTaskRoleError{role: c.Role, issue: c.Issue}
+		return claimRole{}, unlaunchableTaskRole{undefinedTaskRoleError{role: c.Role, issue: c.Issue}}
 	}
 	serves := resolved.def.Type.ServesAs()
 	if task.generatedRetro(c.Role) {
@@ -178,7 +196,7 @@ func (s specs) resolveTaskRole(ctx context.Context, c supervise.Claim, task task
 		resolved.def.Model = task.Definition.Model
 	}
 	if model := resolved.def.Model; model != "" && !slices.Contains(s.models, model) {
-		return claimRole{}, fmt.Errorf("task role %q uses unavailable model %q", c.Role, model)
+		return claimRole{}, unlaunchableTaskRole{fmt.Errorf("task role %q uses unavailable model %q", c.Role, model)}
 	}
 	return resolved, nil
 }

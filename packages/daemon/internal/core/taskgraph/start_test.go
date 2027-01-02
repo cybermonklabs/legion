@@ -66,6 +66,11 @@ func TestNextStartNamesOneStep(t *testing.T) {
 		{"a worker in a turn is left alone", func(f *StartFacts) { f.Worker.State = WorkerInTurn }, StartStep{Do: StartWaits, Missing: MissingTurnEnd}},
 		{"a pod without the slot waits for its round", func(f *StartFacts) { f.AwaitsPod = true }, StartStep{Do: StartWaits, Missing: MissingPodRound}},
 		{"a pod place is refused where there are no pods", func(f *StartFacts) { f.PodPlaceOnly = true }, StartStep{Do: RefusePodPlace}},
+		{"a role that no agent can run is refused before anything starts", func(f *StartFacts) { f.RoleRefused = true }, StartStep{Do: RefuseRole}},
+		{"a role that no agent can run is refused while its worker's turn goes on", func(f *StartFacts) { f.RoleRefused, f.Worker.State = true, WorkerInTurn }, StartStep{Do: RefuseRole}},
+		{"a role that no agent can run is refused and its worker's session stays", func(f *StartFacts) {
+			f.RoleRefused, f.Worker, f.Place, f.Confirmed = true, free, PlaceDiffers, true
+		}, StartStep{Do: RefuseRole}},
 		{"the place of a live session is read first", func(f *StartFacts) { f.Worker = free }, StartStep{Do: ReadPlace}},
 		{"a task that is read by command needs no relaunch sentence", func(f *StartFacts) { f.StartsByCommand, f.Message = true, MessageRelaunch }, StartStep{Do: DropMessage}},
 		{"a task that is read by command needs no message of its launch", func(f *StartFacts) { f.StartsByCommand, f.Message = true, MessageOfLaunch }, StartStep{Do: DropMessage}},
@@ -140,6 +145,22 @@ func TestNextStartNamesOneStep(t *testing.T) {
 			f.Worker, f.Place, f.Fit.Read, f.NeedsNewProcess, f.Confirmed = free, PlaceMatches, true, true, true
 			f.Worker.InPodRound = true
 		}, StartStep{Do: StartWaits, Missing: MissingPodRound}},
+		{"the architect of the team that took the task is given it in its live session", func(f *StartFacts) {
+			f.Outside, f.TeamArchitect, f.Worker = true, true, free
+		}, StartStep{Do: ConfirmLaunch, Way: AttachProcess}},
+		{"the architect of the team that took the task keeps its session in its own place", func(f *StartFacts) {
+			f.Outside, f.TeamArchitect, f.Worker, f.Place, f.Confirmed = true, true, free, PlaceDiffers, true
+		}, StartStep{Do: AttachProcess}},
+		{"the architect of the team that took the task is not started again at the commit", func(f *StartFacts) {
+			f.Outside, f.TeamArchitect, f.Worker, f.NeedsNewProcess, f.Confirmed = true, true, free, true, true
+		}, StartStep{Do: AttachProcess}},
+		{"the architect of the team that took the task is not started for it", func(f *StartFacts) {
+			f.Outside, f.TeamArchitect = true, true
+		}, StartStep{Do: StartWaits, Missing: MissingSession}},
+		{"the ended architect of the team that took the task is not started again for it", func(f *StartFacts) {
+			f.Outside, f.TeamArchitect, f.Worker = true, true, ended
+		}, StartStep{Do: StartWaits, Missing: MissingSession}},
+		{"a task that another team took starts its own process", func(f *StartFacts) { f.Outside = true }, StartStep{Do: ConfirmLaunch, Way: StartProcess}},
 		{"a refused launch is settled", func(f *StartFacts) { f.Failure = FailureRefused }, StartStep{Do: RefuseLaunch}},
 		{"a failure that nothing explains is given back", func(f *StartFacts) { f.Failure = FailureOther }, StartStep{Do: ReturnFailure}},
 		{"a start behind a pod round waits for it", func(f *StartFacts) { f.Failure = FailurePodRound }, StartStep{Do: StartWaits, Missing: MissingPodRound}},

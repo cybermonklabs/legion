@@ -67,6 +67,8 @@ type taskStart struct {
 	plannedCheck    bool
 	renamePossible  bool
 	reuseRoleType   string
+	teamArchitect   bool
+	roleRefusal     error
 	// session is the session that the launch holds, in the daemon's record or in Dispatch's.
 	session string
 	// otherReservation says that Dispatch bound the number of the launch to another reservation than the daemon's,
@@ -127,6 +129,8 @@ func (s *taskStart) take(ctx context.Context, step taskgraph.StartStep) (over bo
 			fmt.Errorf("the workflow names no commit of %s#%d to start at", s.binding.Repository, s.binding.PullRequest))
 	case taskgraph.RefusePodPlace:
 		return true, fmt.Errorf("task %s is bound to a pod workspace, which the tmux runtime cannot provide", s.slot.Key)
+	case taskgraph.RefuseRole:
+		return true, s.refuseRole(ctx)
 	case taskgraph.RecordProcess:
 		if err := s.w.bootStore.BindTaskProcessSeen(ctx, s.launch, s.c.Generation, s.c.Locator); err != nil {
 			return true, err
@@ -172,12 +176,13 @@ func (s *taskStart) read(ctx context.Context) error {
 	s.c = s.m.View().Claim
 	serving := s.serving()
 	programRole := s.role
+	served, refusal, err := w.readTaskRole(ctx, w.outbox.supervisor.deps.Specs, serving, s.role, s.snapshot, s.attempt, s.issue, s.binding.Repository)
+	s.roleRefusal = refusal
 	if w.agentProgramOf != nil && !claim.IsBuiltin(s.role) {
-		var err error
-		if s.served, err = w.servedTaskRole(ctx, w.outbox.supervisor.deps.Specs, serving, s.role, s.snapshot, s.attempt, s.issue, s.binding.Repository); err != nil {
+		if err != nil {
 			return err
 		}
-		programRole = s.served.typeServes
+		s.served, programRole = served, served.typeServes
 	}
 	s.way = nextAgentWay(w.agentProgramOf, rt, s.c.Token, programRole)
 
@@ -190,7 +195,7 @@ func (s *taskStart) read(ctx context.Context) error {
 			s.attempt.BoundPull == nil && hasRenamedPullHead(s.snapshot, s.binding))
 
 	f := &s.facts
-	f.Outside = s.outside
+	f.Outside, f.TeamArchitect, f.RoleRefused = s.outside, s.teamArchitect, s.roleRefusal != nil
 	f.AwaitsPod = waitsForTheSamePod(rt, s.m, s.c)
 	f.PodPlaceOnly = s.tmux != nil && s.expected.Workspace == "pod"
 	f.Unbound = s.bindingErr != nil
@@ -555,7 +560,14 @@ func (s *taskStart) refusePlacement(ctx context.Context) error {
 	if allowed, err := s.w.taskLaunchAllowed(ctx, s.issue); !allowed || err != nil {
 		return err
 	}
-	return s.w.noticeTaskPlacementRefused(ctx, s.c.Role, s.launch, s.bindingErr)
+	return s.w.noticeTaskLaunchRefused(ctx, s.launch.Issue, "task-launch-placement-refused", s.c.Role, s.launch, s.bindingErr)
+}
+
+func (s *taskStart) refuseRole(ctx context.Context) error {
+	if allowed, err := s.mayLaunch(ctx); !allowed || err != nil {
+		return err
+	}
+	return s.w.noticeTaskLaunchRefused(ctx, s.issue, "task-launch-role-refused", s.role, s.launch, s.roleRefusal)
 }
 
 // confirm asks Dispatch to confirm the launch with the binding of the step's way, and checks that the answer
@@ -748,7 +760,7 @@ func (s *taskStart) attach(ctx context.Context, step taskgraph.StartStep) error 
 	if !bound || err != nil {
 		return err
 	}
-	if s.outside {
+	if s.outside && !s.teamArchitect {
 		if tracker, ok := w.outbox.supervisor.deps.Runtime.(runtime.TaskScopeTracker); ok {
 			if err := tracker.TrackTaskScope(ctx, *c.Locator, c.Generation); err != nil {
 				return err
