@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  An issue's own read and the answers of its writes list a strategic priority that it inherits only where the
+  reader sees each issue that it comes through, as the `/api/v2` lists do. The inherited P0 to P3 stays in the
+  answer, and its source is named only to a reader who sees that issue.
+time: 2027-01-02T05:30:00Z
+custom:
+  Issue: INFRA-9224
