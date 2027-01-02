@@ -30,6 +30,8 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts read ISSUE daemon-pods|pods|claims
   agent-staging.ts read ISSUE records CLAIM
   agent-staging.ts read ISSUE commit SHA
+  agent-staging.ts read ISSUE enrollment-before CLAIM
+  agent-staging.ts read ISSUE enrollment CLAIM HARNESS_POD --baseline FILE
   agent-staging.ts project roles [set [ROLE...] [--lose ISSUE]|immovable ROLE...]
   agent-staging.ts project backend [ROLE PROGRAM]
   agent-staging.ts --self-test
@@ -615,15 +617,21 @@ async function commandResult(
 
 type CommandResult = { out: string; err: string; code: number };
 
-async function kubectlWith(input: string | undefined, ...args: string[]): Promise<string> {
+function kubectlWith(input: string | undefined, ...args: string[]): Promise<string> {
+  return kubectlIn(required("AGENT_STAGING_NAMESPACE"), input, ...args);
+}
+async function kubectlIn(
+  namespace: string,
+  input: string | undefined,
+  ...args: string[]
+): Promise<string> {
   const context = process.env.AGENT_STAGING_CONTEXT;
   if (targetMode() === "scratch" && !context?.startsWith("kind-"))
     throw new Error(
       `AGENT_STAGING_CONTEXT is ${context ?? "not set"}, want the kind cluster of this copy`
     );
   const cluster = context ? ["--context", context] : ["--kubeconfig", "/dev/null"];
-  const namespace = ["--namespace", required("AGENT_STAGING_NAMESPACE")];
-  return run(["kubectl", ...cluster, ...namespace, ...args], undefined, input);
+  return run(["kubectl", ...cluster, "--namespace", namespace, ...args], undefined, input);
 }
 function kubectl(...args: string[]): Promise<string> {
   return kubectlWith(undefined, ...args);
@@ -639,8 +647,10 @@ type PodItem = {
   };
   spec?: {
     nodeName?: string;
+    serviceAccountName?: string;
     containers?: {
       name: string;
+      image?: string;
       readinessProbe?: { periodSeconds?: number; failureThreshold?: number };
     }[];
   };
@@ -808,6 +818,19 @@ function sessionOf(work: Workflow, agent: string, role?: string): string | null 
     .flatMap((attempt) => attempt.launches)
     .filter((launch) => launch.agent_key === agent && launch.session);
   return (named.findLast((launch) => !launch.ended_at) ?? named.at(-1))?.session ?? null;
+}
+
+class AmbiguousAgent extends Error {}
+
+function rolesOfAgent(work: Workflow, key: string): string[] {
+  return work.attempts
+    .filter(({ launches }) => launches.some(({ agent_key }) => agent_key === key))
+    .map(({ definition }) => definition.role);
+}
+
+function checkAgentRole(key: string, roles: string[]) {
+  if (new Set(roles).size > 1)
+    throw new AmbiguousAgent(`agent key ${key} belongs to several roles, so name the role`);
 }
 
 function sessionsOf(
@@ -1170,7 +1193,9 @@ function startsIn(pod: string, issue: string, claims: Claim[], programs: Program
       (each) =>
         slotOf(each, issue) === program.agent &&
         each.generation === program.generation &&
-        (!program.role || each.role === program.role)
+        (program.harness
+          ? each.role === program.role && each.locator?.sandbox?.podUid === pod
+          : !program.role || each.role === program.role)
     );
     if (!claim || others.length > 0)
       throw new Error(`the daemon does not have start ${program.generation} of ${program.agent}`);
@@ -1470,6 +1495,7 @@ type Line = {
   session?: string;
   seq?: number;
   executor?: string;
+  executorIncarnation?: string;
 };
 function conversationIn(files: [string, string][]): Line[] {
   const known = new Set<string>();
@@ -1544,8 +1570,16 @@ function harnessLines(events: HarnessEvent[], session?: string): Line[] {
     const coordinates = session === undefined ? {} : { session, seq };
     if (kind === "tool_started") {
       const id = body?.call_id ?? "";
-      const executor = body?.executor_incarnation || body?.executor_id;
-      lines.push({ at, id, kind, name: tools.get(id) ?? "", text: null, ...coordinates, executor });
+      lines.push({
+        at,
+        id,
+        kind,
+        name: tools.get(id) ?? "",
+        text: null,
+        ...coordinates,
+        executor: body?.executor_id,
+        executorIncarnation: body?.executor_incarnation,
+      });
       continue;
     }
     if (kind === "model_reply" && body?.fault) {
@@ -1722,11 +1756,12 @@ async function roleSessions(
   byRole: boolean,
   claimed: () => Promise<string[]>
 ): Promise<string[]> {
+  if (!byRole) checkAgentRole(name, rolesOfAgent(work, name));
   const { all, runs } = sessionsOf(work, name, byRole);
   const more = runs
     ? []
     : await claimed().catch((error) => {
-        if (all.length === 0) throw error;
+        if (all.length === 0 || error instanceof AmbiguousAgent) throw error;
         return [];
       });
   return [...new Set([...all, ...more])];
@@ -1952,7 +1987,13 @@ type Deployment = {
     selector: { matchLabels: Record<string, string> };
     template?: {
       spec?: {
-        containers: { volumeMounts?: { name: string; mountPath: string }[] }[];
+        serviceAccountName?: string;
+        containers: {
+          name?: string;
+          image?: string;
+          env?: { name: string; value?: string }[];
+          volumeMounts?: { name: string; mountPath: string }[];
+        }[];
         volumes?: { name: string; configMap?: { name: string } }[];
       };
     };
@@ -2076,7 +2117,7 @@ async function configOfDaemon(): Promise<ConfigMap> {
 
 type Config = {
   acp_roles?: string[] | null;
-  worker_backends?: Record<string, string>;
+  worker_backends?: Record<string, string> | null;
   harness?: unknown;
 };
 function rolesIn(text: string): string[] {
@@ -2084,8 +2125,8 @@ function rolesIn(text: string): string[] {
 }
 
 function immovable(text: string, roles: string[]): string[] {
-  const { worker_backends: programs = {} } = Bun.YAML.parse(text) as Config;
-  return roles.filter((role) => !["claude", "omp"].includes(programs[role] ?? "omp"));
+  const { worker_backends: programs } = Bun.YAML.parse(text) as Config;
+  return roles.filter((role) => !["claude", "omp"].includes(programs?.[role] ?? "omp"));
 }
 
 // The backends on which the daemon starts a role of acp_roles: Claude Code and Oh My Pi
@@ -2100,7 +2141,7 @@ function withRoles(text: string, roles: string[]): string {
   if (new Set(roles).size !== roles.length) throw new Error("acp_roles names a role twice");
   if (roles.some((role) => !legionRoles.includes(role)))
     throw new Error(`acp_roles must name Legion roles: ${legionRoles.join(", ")}`);
-  const { acp_roles: now, worker_backends: programs = {} } = Bun.YAML.parse(text) as Config;
+  const { acp_roles: now, worker_backends: programs } = Bun.YAML.parse(text) as Config;
   const other = immovable(
     text,
     roles.filter((role) => !(now ?? []).includes(role))
@@ -2109,7 +2150,7 @@ function withRoles(text: string, roles: string[]): string {
     throw new Error(
       `the launcher cannot run the program of ${other.join(", ")}, so it cannot move`
     );
-  const kept = (now ?? []).filter((role) => programs[role] === "legion" && !roles.includes(role));
+  const kept = (now ?? []).filter((role) => programs?.[role] === "legion" && !roles.includes(role));
   if (kept.length > 0)
     throw new Error(`${kept.join(", ")} runs on legion, which the daemon runs only in acp_roles`);
   const line = `acp_roles: [${roles.join(", ")}]`;
@@ -2226,6 +2267,278 @@ async function setRoles(roles: string[], lose?: string) {
   }
 }
 
+type EnrollmentPod = { uid: string; account: string };
+type BrokerLog = Record<string, unknown>;
+const centralAccount = "system:serviceaccount:legion:central-harness";
+const daemonAccounts = [
+  "system:serviceaccount:legion:legion-daemon",
+  "system:serviceaccount:legion:legion-infra-daemon",
+];
+const enrollmentVerified = "broker: verified a harness enrollment";
+const enrollmentRefused = "broker: a harness enrollment proof was refused";
+
+function keeperFields(line: string): BrokerLog {
+  try {
+    return JSON.parse(line) ?? {};
+  } catch {
+    const fields: BrokerLog = {};
+    for (const [, key, value] of line.matchAll(
+      /\b(msg|message|enrollment|lease_expires_at)=("(?:[^"\\]|\\.)*"|\S+)/g
+    ))
+      fields[key] = value.startsWith('"') ? JSON.parse(value) : value;
+    return fields;
+  }
+}
+
+function enrollmentFrom(
+  claim: string,
+  keeperLog: string,
+  broker: BrokerLog[],
+  central: EnrollmentPod,
+  executor: EnrollmentPod,
+  daemon: string
+) {
+  if (broker.length === 0) throw new Error("UNKNOWN the broker log is empty");
+  const own = broker.filter((entry) => entry.claim === claim);
+  if (own.some((entry) => entry.message === enrollmentRefused))
+    throw new Error("the broker refused an enrollment proof for this claim");
+  const keeper = keeperLog.split("\n").map(keeperFields);
+  const messageOf = (entry: BrokerLog) => entry.message ?? entry.msg;
+  const live = keeper.filter(
+    (entry) => messageOf(entry) === "cipherclient: the pod's enrollment is live"
+  );
+  const enrollment = live[0]?.enrollment;
+  if (live.length !== 1 || typeof enrollment !== "string" || enrollment === "")
+    throw new Error("UNKNOWN the keeper did not log one live enrollment");
+  const lost = keeper.some((entry) => {
+    const message = messageOf(entry);
+    return (
+      message === "cipherclient: the pod's enrolment failed" ||
+      message === "cipherclient: the pod's enrollment failed" ||
+      (entry.enrollment === enrollment &&
+        (message === "cipherclient: the pod's enrollment was not renewed" ||
+          message === "cipherclient: the broker holds the pod's enrollment no longer"))
+    );
+  });
+  if (lost) throw new Error("the keeper could not enroll or renew the harness pod");
+  const renewed = keeper
+    .filter(
+      (entry) =>
+        entry.enrollment === enrollment &&
+        messageOf(entry) === "cipherclient: the pod's enrollment was renewed"
+    )
+    .map((entry) => Date.parse(String(entry.lease_expires_at)));
+  if (
+    renewed.length < 2 ||
+    renewed.some((lease, at) => !Number.isFinite(lease) || (at > 0 && lease <= renewed[at - 1]))
+  )
+    throw new Error("the keeper did not show two increasing renewals of its enrollment");
+  const verified = (pod: EnrollmentPod, verifier: string, expected?: string) =>
+    own.some(
+      (entry) =>
+        entry.message === enrollmentVerified &&
+        entry.verifier === verifier &&
+        entry.service_account === pod.account &&
+        entry.pod_uid === pod.uid &&
+        typeof entry.enrollment === "string" &&
+        entry.enrollment !== "" &&
+        (expected === undefined || entry.enrollment === expected)
+    );
+  if (!verified(central, daemon, enrollment))
+    throw new Error("the broker did not verify the keeper enrollment of this harness pod");
+  if (!verified(executor, central.account))
+    throw new Error("the broker did not verify the enrollment of this executor pod");
+  return {
+    enrollment,
+    renewals: renewed.length,
+    harnessPod: central.uid,
+    executorPod: executor.uid,
+  };
+}
+
+async function brokerEnrollmentLogs(since?: string) {
+  const namespace = required("AGENT_STAGING_BROKER_NAMESPACE");
+  const image = required("AGENT_STAGING_BROKER_IMAGE");
+  const broker = (...args: string[]) => kubectlIn(namespace, undefined, ...args);
+  const deploy: Deployment = JSON.parse(
+    await broker("get", "deployment/envoy-broker", "-o", "json")
+  );
+  const brokerContainer = deploy.spec.template?.spec?.containers.find(({ env }) =>
+    env?.some(({ name }) => name === "BROKER_HARNESS_ENROLLMENT_VERIFIERS")
+  );
+  if (brokerContainer?.image !== image || !brokerContainer.name)
+    throw new Error("the broker deployment does not have the verified enrollment release");
+  const setting = (name: string) =>
+    brokerContainer.env?.find((entry) => entry.name === name)?.value;
+  const verifiers = setting("BROKER_HARNESS_ENROLLMENT_VERIFIERS")?.trim().split(/\s+/).sort();
+  if (
+    JSON.stringify(verifiers) !== JSON.stringify([...daemonAccounts, centralAccount].sort()) ||
+    !setting("BROKER_SERVICE_LOGINS")
+      ?.split(/[\s,]+/)
+      .includes(`legion-harness=${centralAccount}=dispatch-stg`)
+  )
+    throw new Error(
+      "the broker deployment does not have the expected enrollment verifier and service login settings"
+    );
+  const selector = selectorOf(deploy);
+  if (!selector) throw new Error("UNKNOWN the broker deployment has no pod selector");
+  const { items }: { items: PodItem[] } = JSON.parse(
+    await broker("get", "pods", "--selector", selector, "-o", "json")
+  );
+  if (items.length === 0) throw new Error("UNKNOWN no broker pods were found");
+  const snapshots = await Promise.all(
+    items.map(async (item) => {
+      const { name, uid, starts } = podFrom(item);
+      if (
+        !uid ||
+        item.spec?.containers?.find((one) => one.name === brokerContainer.name)?.image !== image
+      )
+        throw new Error(`UNKNOWN broker pod ${name} does not have the verified release`);
+      const log = await broker(
+        "logs",
+        name,
+        "--all-containers",
+        since ? `--since-time=${since}` : "--since=30m"
+      );
+      const lines = linesIn(log.split("\n")).filter((entry) => typeof entry?.message === "string");
+      if (lines.length === 0) throw new Error(`UNKNOWN the broker log for ${name} is empty`);
+      return { uid, starts, lines };
+    })
+  );
+  return {
+    replicas: snapshots.map(({ uid, starts }) => ({ uid, starts })),
+    log: snapshots.flatMap(({ lines }) => lines),
+  };
+}
+
+function brokerEnrollmentURL() {
+  const url = new URL(required("AGENT_STAGING_BROKER_URL"));
+  const privateFixture =
+    targetMode() === "scratch" && url.protocol === "http:" && url.hostname === "127.0.0.1";
+  if (
+    (!privateFixture && url.protocol !== "https:") ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== "/"
+  )
+    throw new Error("AGENT_STAGING_BROKER_URL must name the broker origin");
+  return url;
+}
+
+async function enrollmentRoute(url: URL) {
+  const post = (path: string) =>
+    fetch(new URL(path, url), {
+      method: "POST",
+      redirect: "manual",
+      signal: AbortSignal.timeout(10_000),
+    });
+  const control = await post("/v1/harness-enrollments-absent");
+  if (control.status !== 404) throw new Error("the control route did not return 404");
+  const answer = await post(`/v1/harness-enrollments/acceptance-probe/${"A".repeat(43)}`);
+  const body = await answer.json().catch(() => null);
+  if (answer.status !== 401 || (body?.code ?? body?.error?.code) !== "ACCOUNT_TOKEN_INVALID")
+    throw new Error("the enrollment route did not refuse an unauthenticated request as expected");
+}
+
+async function enrollmentBaseline(issue: string, claim: string) {
+  const at = new Date().toISOString();
+  const { replicas, log } = await brokerEnrollmentLogs();
+  if (
+    log.some(
+      (entry) =>
+        entry.claim === claim &&
+        (entry.message === enrollmentVerified || entry.message === enrollmentRefused)
+    ) ||
+    (await claimsOf("--issue", issue)).some((entry) => entry.token === claim)
+  )
+    throw new Error("the enrollment control started after the claim appeared");
+  await enrollmentRoute(brokerEnrollmentURL());
+  return { issue, claim, at, replicas };
+}
+
+function executorBrokerMatches(role: string, generation: number, expected: string) {
+  const { readdirSync, readFileSync } = require("node:fs");
+  const matching = [];
+  for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name))) {
+    try {
+      const [program, command] = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+      if (!program.endsWith("/legion-harness") && program !== "legion-harness") continue;
+      if (command !== "executor") continue;
+      const env = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0");
+      if (env.includes(`LEGION_ROLE=${role}`) && env.includes(`LEGION_GENERATION=${generation}`))
+        matching.push(env.includes(`AGENT_SECRETS_URL=${expected}`));
+    } catch {}
+  }
+  console.log(JSON.stringify(matching.length === 1 && matching[0]));
+}
+
+async function readEnrollment(issue: string, claim: string, harness: string, baselinePath: string) {
+  const baseline = JSON.parse(readFileSync(baselinePath, "utf8")) as Awaited<
+    ReturnType<typeof enrollmentBaseline>
+  >;
+  if (
+    baseline.issue !== issue ||
+    baseline.claim !== claim ||
+    !baseline.replicas?.length ||
+    !Number.isFinite(Date.parse(baseline.at)) ||
+    Date.parse(baseline.at) > Date.now()
+  )
+    throw new Error("the enrollment baseline is not for this claim");
+  brokerEnrollmentURL();
+  const [where, claims, deploy, audit, central] = await Promise.all([
+    needPod(issue),
+    claimsOf("--issue", issue),
+    deploymentOfDaemon(),
+    brokerEnrollmentLogs(baseline.at),
+    kubectlIn("legion", undefined, "get", "pod", harness, "-o", "json").then(
+      (text) => JSON.parse(text) as PodItem
+    ),
+  ]);
+  if (
+    baseline.replicas.some(
+      ({ uid, starts }) => !audit.replicas.some((one) => one.uid === uid && one.starts === starts)
+    )
+  )
+    throw new Error("UNKNOWN a broker replica lost its logs after the baseline");
+  const [one, ...others] = claims.filter(
+    (entry) => entry.token === claim && entry.locator?.sandbox?.podUid === where.uid
+  );
+  if (!one || others.length > 0 || one.generation < 1)
+    throw new Error("UNKNOWN the issue pod does not hold one generation of this claim");
+  const daemon = `system:serviceaccount:${required("AGENT_STAGING_NAMESPACE")}:${deploy.spec.template?.spec?.serviceAccountName}`;
+  if (!daemonAccounts.includes(daemon))
+    throw new Error("the daemon is not one of the enrollment verifiers");
+  if (central.spec?.serviceAccountName !== "central-harness" || !central.metadata.uid)
+    throw new Error("the named harness pod does not run as central-harness");
+  const expected = required("AGENT_STAGING_BROKER_URL");
+  const check = `(${executorBrokerMatches})(${JSON.stringify(one.role)}, ${one.generation}, ${JSON.stringify(expected)})`;
+  const container = process.env.AGENT_STAGING_EXECUTOR_CONTAINER ?? "roles";
+  const [worker, env, keeper] = await Promise.all([
+    kubectl("get", "pod", where.name, "-o", "json").then((text) => JSON.parse(text) as PodItem),
+    kubectl("exec", where.name, "--container", container, "--", "bun", "-e", check),
+    kubectlIn("legion", undefined, "logs", harness, "--all-containers", "--since=30m"),
+  ]);
+  if (env.trim() !== "true")
+    throw new Error(
+      "UNKNOWN the claim's actual executor did not have the expected AGENT_SECRETS_URL"
+    );
+  if (worker.metadata.uid !== where.uid || !worker.spec?.serviceAccountName)
+    throw new Error("UNKNOWN the executor pod identity changed");
+  return enrollmentFrom(
+    claim,
+    keeper,
+    audit.log,
+    { uid: central.metadata.uid, account: centralAccount },
+    {
+      uid: where.uid,
+      account: `system:serviceaccount:${required("AGENT_STAGING_NAMESPACE")}:${worker.spec.serviceAccountName}`,
+    },
+    daemon
+  );
+}
+
 async function readOf(issue: string, what: string, role: string, child?: string): Promise<unknown> {
   switch (what) {
     case "work":
@@ -2261,6 +2574,8 @@ async function readOf(issue: string, what: string, role: string, child?: string)
       const failures: string[] = [];
       const claimed = async () => {
         const own = claimsFor(await claimsOf("--issue", issue), issue, role, byRole);
+        if (!byRole)
+          checkAgentRole(role, [...rolesOfAgent(work, role), ...own.map((claim) => claim.role)]);
         for (const claim of own) {
           const slot = slotOf(claim, issue);
           if (slot && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(slot) && !agents.includes(slot))
@@ -2455,6 +2770,7 @@ async function call(argv: string[]): Promise<unknown> {
       times: option,
       instead: option,
       lose: option,
+      baseline: option,
     },
   });
   const [verb, issue, ...words] = positionals;
@@ -2521,6 +2837,25 @@ async function call(argv: string[]): Promise<unknown> {
     }
     case "read":
       await ask({ verb: "about", issue });
+      if (
+        words[0] === "enrollment-before" &&
+        words.length === 2 &&
+        Object.keys(values).length === 0
+      )
+        return enrollmentBaseline(issue, words[1]);
+      if (
+        words[0] === "enrollment" &&
+        words.length === 3 &&
+        Object.keys(values).length === 1 &&
+        values.baseline
+      )
+        return readEnrollment(issue, words[1], words[2], values.baseline);
+      if (
+        words[0] === "enrollment" ||
+        words[0] === "enrollment-before" ||
+        values.baseline !== undefined
+      )
+        throw new Error(usage);
       return readOf(issue, words[0] ?? "", words[1] ?? "implementer", words[2]);
     default:
       throw new Error(usage);
@@ -2534,6 +2869,80 @@ async function selfTest() {
     faults++;
     console.error("FAIL self-test", what, "got", JSON.stringify(got), "want", JSON.stringify(want));
   };
+
+  const auditCentral = {
+    uid: "central-pod",
+    account: "system:serviceaccount:legion:central-harness",
+  };
+  const auditExecutor = { uid: "worker-pod", account: "system:serviceaccount:legion:worker" };
+  const auditDaemon = "system:serviceaccount:legion:legion-daemon";
+  const auditClaim = "claim-for-test";
+  const auditKeeper = [
+    `{"msg":"cipherclient: the pod's enrollment is live","enrollment":"E"}`,
+    `msg="cipherclient: the pod's enrollment was renewed" enrollment=E lease_expires_at=2026-01-01T00:15:00Z`,
+    `{"msg":"cipherclient: the pod's enrollment was renewed","enrollment":"E","lease_expires_at":"2026-01-01T00:20:00Z"}`,
+  ];
+  const auditVerified = (identity: typeof auditCentral, verifier: string, enrollment: string) => ({
+    message: "broker: verified a harness enrollment",
+    claim: auditClaim,
+    verifier,
+    service_account: identity.account,
+    pod_uid: identity.uid,
+    enrollment,
+  });
+  const auditBroker = [
+    auditVerified(auditCentral, auditDaemon, "E"),
+    auditVerified(auditExecutor, auditCentral.account, "worker-E"),
+  ];
+  const audit = (keeper: string[], logs: Record<string, unknown>[]) => {
+    try {
+      return enrollmentFrom(
+        auditClaim,
+        keeper.join("\n"),
+        logs,
+        auditCentral,
+        auditExecutor,
+        auditDaemon
+      );
+    } catch (error) {
+      return (error as Error).message;
+    }
+  };
+  same("the broker verified both enrollments after two renewals", audit(auditKeeper, auditBroker), {
+    enrollment: "E",
+    renewals: 2,
+    harnessPod: "central-pod",
+    executorPod: "worker-pod",
+  });
+  same(
+    "a single keeper renewal is insufficient",
+    audit(auditKeeper.slice(0, 2), auditBroker),
+    "the keeper did not show two increasing renewals of its enrollment"
+  );
+  same(
+    "a stale keeper lease is insufficient",
+    audit([...auditKeeper.slice(0, 2), auditKeeper[1]], auditBroker),
+    "the keeper did not show two increasing renewals of its enrollment"
+  );
+  same(
+    "a broker refusal for the claim fails even with two verified proofs",
+    audit(auditKeeper, [
+      ...auditBroker,
+      { claim: auditClaim, message: "broker: a harness enrollment proof was refused" },
+    ]),
+    "the broker refused an enrollment proof for this claim"
+  );
+  same("an empty log is unknown", audit(auditKeeper, []), "UNKNOWN the broker log is empty");
+  same(
+    "a verification from a different executor pod does not count",
+    audit(auditKeeper, [auditBroker[0], { ...auditBroker[1], pod_uid: "other" }]),
+    "the broker did not verify the enrollment of this executor pod"
+  );
+  same(
+    "a verification for a different keeper enrollment does not count",
+    audit(auditKeeper, [{ ...auditBroker[0], enrollment: "other" }, auditBroker[1]]),
+    "the broker did not verify the keeper enrollment of this harness pod"
+  );
 
   const modelMarker = "agent-restart-ready-42";
   same(
@@ -3932,12 +4341,12 @@ async function selfTest() {
       await roleSessions(sharedWork, "implementer", true, async () =>
         claimedBy(sharedClaims, "T-1", "implementer", true)
       ),
-      await roleSessions(sharedWork, "a", false, down),
+      await roleSessions(sharedWork, "a", false, down).then(
+        () => "read",
+        (error) => error.message
+      ),
     ],
-    [
-      [oldSession, newSession],
-      [oldSession, otherSession],
-    ]
+    [[oldSession, newSession], "agent key a belongs to several roles, so name the role"]
   );
   same(
     "the starts in a pod",
@@ -3958,6 +4367,15 @@ async function selfTest() {
   );
   refused("a program of another start", () =>
     startsIn("u", "T-1", [{ ...claims[0], generation: 4 }], startedIn(older))
+  );
+  const goStart = startedIn(older).map((program) => ({ ...program, harness: true }));
+  same(
+    "the Go claim belongs to the pod that ran its executor",
+    startsIn("u", "T-1", claims, goStart).length,
+    1
+  );
+  refused("an executor observed in a different pod does not count", () =>
+    startsIn("old", "T-1", claims, goStart)
   );
   const queued = { ...claims[0], state: "queued" };
   same("a claim without a program yet", startsIn("u", "T-1", [queued], []), []);
@@ -4033,6 +4451,16 @@ async function selfTest() {
   const asked = ["architect", "implementer", "planner", "tester"];
   same("the roles that cannot move", immovable(given, asked), ["architect"]);
   same("no program is named", immovable("a: 1\n", asked), []);
+  same(
+    "a null backend map uses the default program",
+    immovable("worker_backends: null\n", asked),
+    []
+  );
+  same(
+    "removing roles works with a null backend map",
+    withRoles("acp_roles: [implementer]\nworker_backends: null\n", []),
+    "acp_roles: []\nworker_backends: null\n"
+  );
   const commented = given.replace("]", "] # by hand");
   same("a comment is lost", withRoles(withRoles(commented, []), ["implementer"]), given);
   const setting = "harness:\n  issuer: https://issuer.test\n  service_account: legion/harness\n";

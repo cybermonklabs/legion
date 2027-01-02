@@ -145,7 +145,7 @@ Times are in Unix seconds.
 - `conversation`: the saved conversation of the role, as `at`, `id`, `kind`, `name` and `text`.
   `kind` is `message`, `call`, `result` or `answer`.
   A call and its result have one `id`, and the text of a call is its input as JSON.
-  In place of the role it takes the name of one agent, and gives the lines of that agent alone; a name that is also a role means the role.
+  You can give an agent key that only one role used. Give the role when several roles used the same key. A name that is also a role means that role.
   Each session is read where it is, not by the role's backend now: a file of Claude Code on the disk of the pod, else Oh My Pi's database of the project's sessions, which the program reads from inside the pod, else the log of the Go harness's central harness.
   So a role whose backend changed during the issue has the lines of both, and the reading needs no daemon.
   The workflow names the sessions, and while no launch of the role runs, the daemon's claims name more, such as the architect's; while the daemon is down, those of the workflow are read alone.
@@ -159,6 +159,7 @@ Times are in Unix seconds.
   In the Go harness log, inputs are messages, model text is an answer, and function calls carry their arguments as JSON.
   A result has a structured `status`. A successful result holds its output in `text`, and a failed result has null `text` and keeps the tool output in `diagnostic`.
   Conversation readings also include tool starts, model errors and messages from completed subagents.
+  A Go tool start records `executor` and `executorIncarnation` separately.
   The `id` of a message or an answer is the number of its event, and that of a call and its result is the call's ID; the model's reasoning gives no line.
   The conversations of other programs cannot be read.
 
@@ -206,6 +207,26 @@ Times are in Unix seconds.
 - `records CLAIM`: what an agent saved about the messages that it got.
   `older` has its conversations and the record file of the older Envoy plugin, and `launcher` has the journal of its launcher.
   The reading fails when one of the three is not there.
+
+## Harness enrollment
+
+Use an isolated run with a claim name known before the claim starts. Set `AGENT_STAGING_BROKER_NAMESPACE` and `AGENT_STAGING_BROKER_URL`. Set `AGENT_STAGING_BROKER_IMAGE` to the exact deployed image reference after verifying that the release contains [the enrollment verifier](https://github.com/cybermonklabs/legion/pull/22893). The executor container defaults to `roles`. Set `AGENT_STAGING_EXECUTOR_CONTAINER` if the run uses a different container.
+
+Before starting the claim, save the baseline to a file in the run's directory.
+
+```sh
+bun scripts/e2e/agent-staging.ts read "$issue" enrollment-before "$claim" > "$run/enrollment-before.json"
+```
+
+The baseline checks the deployment and every broker replica, requires no existing log or daemon record for the claim, and checks that the enrollment route returns `401` while an absent route returns `404`.
+
+Once the harness keeper has renewed its enrollment twice, read the evidence for the same claim.
+
+```sh
+bun scripts/e2e/agent-staging.ts read "$issue" enrollment "$claim" "$harness_pod" --baseline "$run/enrollment-before.json"
+```
+
+The reading checks the `AGENT_SECRETS_URL` of the running Go executor without printing its environment. It checks the keeper's lease expirations and matches the broker's two verified proofs to the claim, service accounts and pod UIDs. An incomplete broker log makes the result unknown. A broker refusal for the claim fails the reading.
 
 ## The pass-through
 

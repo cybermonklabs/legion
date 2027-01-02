@@ -114,7 +114,7 @@ judge_start() {
   local file files=()
   for file in work starts stop last; do files+=(--slurpfile "$file" "$1/$file.json"); done
   jq -rn "${files[@]}" '
-    [$starts[0][] | select((.command | test("^\\s*dispatch (task start|start-task)\\s*$")) and .text != null)] as $plain |
+    [$starts[0][] | select((.command | test("^\\s*dispatch (task start|start-task)\\s*$")) and (.text != null or .refused != null))] as $plain |
     (first($plain[] | select(.refused == null)) // null) as $first |
     [$plain[] | select(.asked >= $stop[0].start and .at <= $stop[0].end)] as $alone |
     [$last[0][] | select(.kind == "call" and (.text | fromjson | .command? // "" | tostring | test("\\bdispatch report\\b(?!.*--help)"))) | .at] as $reports |
@@ -192,7 +192,7 @@ judge_next() {
   jq -rn "${files[@]}" "$two_tasks"'
     $last[0] as $said |
     ($said | message(of_task($second))) as $told |
-    (if $told == null then null else first($starts[0][] | select(.asked >= $said[$told].at and .text != null)) // null end) as $start |
+    (if $told == null then null else first($starts[0][] | select(.asked >= $said[$told].at and (.text != null or .refused != null))) // null end) as $start |
     ($starts[0] | given | first) as $before |
     [$disk[0].reports[] | select(.attempt == $one)] as $saved |
     if $met[0][0].requests == 0 then "UNKNOWN the fault met no report"
@@ -442,6 +442,7 @@ self_test() {
   one=start
   files stop '{"start":20,"end":50}' starts "[$first,$second,$third,$fourth]" last "[$reported]" work '{"attempts":['"$implementer"']}'
   expect judge_start ""
+  expect judge_start "" starts "[$first,$second,$third,$(jq -c '.text = null' <<<"$fourth")]"
   expect judge_start "UNKNOWN the task was not read before the daemon stopped" starts "[$second,$third,$fourth]"
   expect judge_start "UNKNOWN the agent asked 1 times for its task while the daemon was stopped" starts "[$first,$second,$fourth]"
   expect judge_start "while the daemon was stopped, the start said: timed out" starts "[$first,$second,$(start 40 41 'dispatch task start: timed out' 'timed out'),$fourth]"
@@ -501,6 +502,7 @@ self_test() {
   expect judge_next "the agent got no message about its second task" last "[$turn,$ended]"
   expect judge_next "UNKNOWN the agent did not ask for its second task" starts "[$do_first]"
   expect judge_next "after the message about the second task, the start said: no task is ready" starts "[$do_first,$(start 43 44 "$none" 'no task is ready'),$(start 60 61 'do second')]"
+  expect judge_next "after the message about the second task, the start said: no task is ready" starts "[$do_first,$(start 43 44 "$none" 'no task is ready' | jq -c '.text = null'),$(start 60 61 'do second')]"
   expect judge_next "after the message about the second task, the start gave the first one" starts "[$do_first,$(start 43 44 'do first')]"
   expect judge_next "UNKNOWN nobody read the disk after the second start" disk '{"at":43,"reports":[{"attempt":"a","answer":null}]}'
   expect judge_next "UNKNOWN the first report had its answer when the second task started" disk '{"at":46,"reports":[{"attempt":"a","answer":{"id":"r1"}}]}'
@@ -628,7 +630,7 @@ reported() {
 }
 met_start() { staging met "$issue" >"$dir/met.json" && jq -e '.[0].requests > 0' "$dir/met.json" >/dev/null; }
 asked_alone() {
-  staging read "$issue" conversation | task_starts | jq -e --argjson start "$1" '[.[] | select(.asked >= $start and .text != null)] | length >= 2' >/dev/null
+  staging read "$issue" conversation | task_starts | jq -e --argjson start "$1" '[.[] | select(.asked >= $start and (.text != null or .refused != null))] | length >= 2' >/dev/null
 }
 look() {
   keep agents agents-after && keep pod pod-after || return 1

@@ -9,10 +9,16 @@ harness_talk='
   def began_command($id): command_start($id).at;
   def follows($event): if .seq != null and $event.seq != null then .seq > $event.seq else .at > $event.at end;
   def open_command($id): command_start($id) != null and tool_result($id) == null;
-  def replacement_work($id; $after):
-    command_start($id) as $original | tool_result($id) as $interrupted |
-    $original.executor != null and $interrupted != null and $after != null and
-    any(.[]; .kind == "tool_started" and .executor != null and .executor != $original.executor and .at >= $after and follows($interrupted));
+  def replacement_work($id; $after; $pod):
+    . as $log | command_start($id) as $original | tool_result($id) as $interrupted |
+    ($original.executor // "") != "" and ($original.executorIncarnation // "") != "" and
+    $interrupted != null and $after != null and ($pod // "") != "" and
+    any(.[]; select(.kind == "tool_started" and (.executor // "") != "" and
+      (.executorIncarnation // "") != "" and .executorIncarnation != $original.executorIncarnation and
+      .at >= $after and follows($interrupted)) as $start |
+      any($log[]; named_call("bash") and .id == $start.id) and
+      ($log | tool_result($start.id) | .status == "ok" and follows($start) and
+        ((.text // "") | split("\n") | index("agent-restart-pod \($pod)") != null)));
   def harness_call($run):
     . as $log |
     (first(to_entries[] | select(.value |
@@ -124,6 +130,22 @@ self_test_harness_hung() {
         down: 1020, up: 1150, met: 1, metAt: 1000, metTool: "ready", childCall: {began: 1002, ended: 1482, status: "timeout", deadline: 480}} |
       [wrong($run)] | join("; ") |
       select(if $want == "" then . != "" else contains($want) | not end) | "\($run), want \($want), got \(.)";
+    def recovery:
+      [{kind: "tool_started", id: "old", executor: "a", executorIncarnation: "first", at: 100},
+       {kind: "result", id: "old", status: "cancelled", at: 110},
+       {kind: "call", id: "new", name: "bash", text: "agent-restart-call", at: 120},
+       {kind: "tool_started", id: "new", executor: "a", executorIncarnation: "second", at: 121},
+       {kind: "result", id: "new", status: "ok", text: "agent-restart-pod new-pod\n125\n", at: 125}];
+    def replacement_check($want; change):
+      recovery | change | replacement_work("old"; 120; "new-pod") |
+      select(. != $want) | "Go replacement proof was \(.) and should be \($want)";
+    replacement_check(true; .),
+    replacement_check(false; del(.[4])),
+    replacement_check(false; .[4].status = "not_started"),
+    replacement_check(false; .[4].text = "agent-restart-pod old-pod"),
+    replacement_check(false; .[3].executorIncarnation = "first"),
+    replacement_check(false; del(.[3].executorIncarnation)),
+    replacement_check(false; .[3].at = 119),
     (command_log | check("daemon-down"; "")),
     (command_log | .[3].status = "not_started" | check("daemon-down"; "expected timeout")),
     (command_log | del(.[1]) | check("tool-call-hangs"; "no durable start")),
