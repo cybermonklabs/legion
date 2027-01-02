@@ -195,7 +195,7 @@
           "^packages/dispatch/web/src/features/inbox/BlockedOnYou\\.tsx$",
           "^packages/dispatch/web/src/features/inbox/BlockedOnYouLink\\.tsx$",
           "^packages/dispatch/web/src/features/inbox/DefinePopover\\.tsx$",
-          "^packages/dispatch/web/src/features/inbox/Inbox\\.tsx$",
+          "^packages/dispatch/web/src/features/inbox/InboxAskWrites\\.tsx$",
           "^packages/dispatch/web/src/features/inbox/PaneDocument\\.tsx$",
           "^packages/dispatch/web/src/features/inbox/RewriteBadge\\.tsx$",
           "^packages/dispatch/web/src/features/inbox/SnoozeControl\\.tsx$",
@@ -226,6 +226,7 @@
           "^packages/dispatch/web/src/features/inbox/head-acts\\.ts$",
           "^packages/dispatch/web/src/features/inbox/held-press-words\\.ts$",
           "^packages/dispatch/web/src/features/inbox/inbox-drawer-loader\\.ts$",
+          "^packages/dispatch/web/src/features/inbox/inbox-list-pane\\.ts$",
           "^packages/dispatch/web/src/features/inbox/inbox-read-back\\.ts$",
           "^packages/dispatch/web/src/features/inbox/inbox-route\\.ts$",
           "^packages/dispatch/web/src/features/inbox/inbox-row\\.ts$",
@@ -264,6 +265,7 @@
           "^packages/dispatch/web/src/features/issue-page/first-new-row\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/focused-node\\.tsx$",
           "^packages/dispatch/web/src/features/issue-page/margin-slot\\.tsx$",
+          "^packages/dispatch/web/src/features/issue-page/node-row-chip\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/page-structure\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/page-words\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/property-labels\\.ts$",
@@ -273,6 +275,7 @@
           "^packages/dispatch/web/src/features/issue-page/scroll-box\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/statement-rules\\.ts$",
           "^packages/dispatch/web/src/features/issue-page/target-naming\\.ts$",
+          "^packages/dispatch/web/src/features/issue-page/timeline/Timeline\\.tsx$",
           "^packages/dispatch/web/src/features/issue-page/waiting\\.ts$",
           "^packages/dispatch/web/src/features/issue-threads/MessageBox\\.tsx$",
           "^packages/dispatch/web/src/features/issue-threads/NewMessageThread\\.tsx$",
@@ -599,6 +602,17 @@
         "pathNot": "^packages/$1/",
         "dependencyTypes": ["local"],
         "dependencyTypesNot": ["aliased"]
+      }
+    },
+    {
+      "name": "timeline-leaves-the-outline",
+      "comment": "The timeline's folder, its tests too, reaches the outline only through the Gantt chart's files in plan-filter, which it is built on. Move what else both need out of the outline's files.",
+      "severity": "error",
+      "from": {
+        "path": "^packages/dispatch/web/src/features/issue-page/timeline/"
+      },
+      "to": {
+        "path": "^packages/dispatch/web/src/features/issue-page/((issue-tree|IssueTree|outline-reads|presets)\\.tsx?|slots/view-plan\\.tsx)$"
       }
     },
     {

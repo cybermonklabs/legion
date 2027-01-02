@@ -1693,12 +1693,6 @@
   },
   {
     "rule": "shared-imports-no-feature",
-    "from": "packages/dispatch/web/src/components/usePanelDismiss.ts",
-    "to": "packages/dispatch/web/src/features/shell/useDialog.ts",
-    "owner": "INFRA-7732"
-  },
-  {
-    "rule": "shared-imports-no-feature",
     "from": "packages/dispatch/web/src/hooks/useFocusHandOff.ts",
     "to": "packages/dispatch/web/src/features/shell/roving.ts",
     "owner": "INFRA-7732"
