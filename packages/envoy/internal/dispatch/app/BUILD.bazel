@@ -15,11 +15,13 @@ go_library(
         "openapi.go",
         "sets.go",
         "table_testhooks.go",
+        "unsubscribe_requests.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/app",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/dispatch/api",
+        "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/allroutes",
         "//packages/envoy/internal/dispatch/api/core",
         "//packages/envoy/internal/dispatch/api/usecases",
