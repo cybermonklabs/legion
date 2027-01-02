@@ -533,7 +533,7 @@ func testFirstAlone(t *testing.T, outcome string, word func(*campaignState, *cam
 	table := testShapeTable()
 	// The other runs plan with two places. All six would not start in time there, and then none could wait for n4-48.
 	table["shapes"] = slices.DeleteFunc(table["shapes"].([]any), func(s any) bool {
-		return !slices.Contains([]string{"n4-48", "ep-32-cache", "alone-32", "shared-64"}, s.(map[string]any)["name"].(string))
+		return !slices.Contains([]string{"n4-48", "ep-32-cache", "alone-32", "prod-32"}, s.(map[string]any)["name"].(string))
 	})
 	table["fleet"].(map[string]any)["places"] = 3
 	tc.start[slices.Index(tc.start, "-table")+1] = writeShapeTable(t, t.TempDir(), table)
