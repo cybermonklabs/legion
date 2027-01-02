@@ -977,7 +977,10 @@ func cutReadsChangeEvery(t *testing.T, database *store.Store, every int, keepMes
 		           to_jsonb(e.payload->>case changed.kind when 'issue' then 'title' when 'ask' then 'question' else 'body' end || ' (then)'))
 		  from (select distinct kind, id, case when kind <> 'issue' then event_id end as event_id from changed) changed
 		  where case when changed.kind = 'issue' then e.issue_key = changed.id and e.type in ('issue.created', 'issue.updated', 'issue.closed')
-		             else e.id = changed.event_id end)
+		             else e.id = changed.event_id end),
+		touched as (
+		  update public.issues i set updated_at = clock_timestamp() + interval '1 hour'
+		  from changed where changed.kind = 'issue' and i.key = changed.id)
 		update public.messages m set edited_at = clock_timestamp() + interval '1 hour'
 		  from changed where changed.kind = 'message' and m.id = changed.id::uuid`, every, keepMessage); err != nil {
 		t.Fatal(err)
