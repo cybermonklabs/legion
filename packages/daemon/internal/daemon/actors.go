@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -77,11 +78,18 @@ type actorReads struct {
 	operators *actorOperators // the operator route's admission and a rescue's; nil when the block names none
 }
 
-// readActors reads the `runtime: actors:` block into what the runtime needs at its build.
-func readActors(cfg config.Config) (actorReads, error) {
+// readActors reads the `runtime: actors:` block into what the runtime needs at its build, and refuses a daemon whose
+// environment (getenv) names no alert route.
+func readActors(cfg config.Config, getenv func(string) string) (actorReads, error) {
 	block := cfg.Runtime.Actors
 	if block == nil {
 		return actorReads{}, errors.New("runtime actors names no runtime.actors block")
+	}
+	// The actor runtime takes a drain of an actor that the daemon did not ask for only once its alert is delivered,
+	// so a daemon with no alert route would leave each such drain with its launcher.
+	if getenv(alertline.TopicVariable) == "" && getenv(alertline.SNSTopicVariable) == "" {
+		return actorReads{}, fmt.Errorf("runtime actors needs an alert route: set %s or %s; an actor's drain that the daemon did not ask for is taken only once its alert is delivered",
+			alertline.TopicVariable, alertline.SNSTopicVariable)
 	}
 	issuers := make([]actortoken.Issuer, len(block.ActorTokenIssuers))
 	for i, issuer := range block.ActorTokenIssuers {

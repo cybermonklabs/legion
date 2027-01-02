@@ -21,6 +21,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/sjawhar/legion/daemon/internal/actorrequests"
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -45,6 +46,14 @@ import (
 	kubefake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
+
+// alertTopic is the environment of a daemon with an alert route.
+func alertTopic(name string) string {
+	if name == alertline.TopicVariable {
+		return "projects/legion-test/topics/legion-alerts"
+	}
+	return ""
+}
 
 func testActorsBlock() *config.Actors {
 	return &config.Actors{
@@ -83,10 +92,26 @@ func TestTheDaemonBuildsTheActorRuntimeFromItsActorsBlock(t *testing.T) {
 		Runtime:         config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
 		RoleConfigFiles: map[claim.Role][]string{claim.RoleReviewer: {"/etc/legion/reviewer.json"}},
 	}
-	if _, err := readActors(config.Config{Runtime: config.Runtime{Name: config.RuntimeActors}}); err == nil {
+	if _, err := readActors(config.Config{Runtime: config.Runtime{Name: config.RuntimeActors}}, alertTopic); err == nil {
 		t.Fatal("control: readActors of a config with no actors block took it, want a refusal")
 	}
-	reads, err := readActors(cfg)
+	// The review's round-2 finding 15: a daemon with no alert route would take no drain that it did not ask for, so
+	// its actors runtime is refused at load, naming the variables that set the route. Control: readActors that reads
+	// no alert route.
+	for _, env := range []func(string) string{
+		func(string) string { return "" },
+		func(name string) string { return map[string]string{"LEGION_ALERT_SNS_TOPIC_ARN": ""}[name] },
+	} {
+		if _, err := readActors(cfg, env); err == nil || !strings.Contains(err.Error(), "LEGION_ALERT_TOPIC") || !strings.Contains(err.Error(), "LEGION_ALERT_SNS_TOPIC_ARN") {
+			t.Fatalf("readActors of a daemon whose environment names no alert route = %v, want a refusal naming LEGION_ALERT_TOPIC and LEGION_ALERT_SNS_TOPIC_ARN", err)
+		}
+	}
+	if _, err := readActors(cfg, func(name string) string {
+		return map[string]string{"LEGION_ALERT_SNS_TOPIC_ARN": "arn:aws:sns:us-west-2:123456789012:legion-alerts"}[name]
+	}); err != nil {
+		t.Fatalf("readActors of a daemon whose environment names an SNS alert topic = %v, want it read", err)
+	}
+	reads, err := readActors(cfg, alertTopic)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +311,7 @@ func TestTheDaemonServesTheOperatorRouteFromItsActorsBlock(t *testing.T) {
 
 	plainCfg := withOps(nil)
 	plainCfg.Runtime.Actors.Operators = nil
-	plain, err := readActors(plainCfg)
+	plain, err := readActors(plainCfg, alertTopic)
 	if err != nil || plain.operators != nil {
 		t.Fatalf("control: a block with no operators: operators = %+v, %v, want none", plain.operators, err)
 	}
@@ -296,7 +321,7 @@ func TestTheDaemonServesTheOperatorRouteFromItsActorsBlock(t *testing.T) {
 	}
 
 	cfg := withOps(nil)
-	reads, err := readActors(cfg)
+	reads, err := readActors(cfg, alertTopic)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -362,7 +387,7 @@ func TestTheDaemonServesTheOperatorRouteFromItsActorsBlock(t *testing.T) {
 				Tolerations: []config.RescueToleration{{Key: "ate.dev/sandboxClass", Operator: "Exists", Effect: "NoSchedule"}}}}
 		}, "rescue_placements.mvm-8g: the rescue placement's toleration"},
 	} {
-		if _, err := readActors(withOps(tc.edit)); err == nil || !strings.Contains(err.Error(), tc.want) {
+		if _, err := readActors(withOps(tc.edit), alertTopic); err == nil || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: readActors = %v, want an error naming %q", name, err, tc.want)
 		}
 	}
@@ -379,7 +404,7 @@ func TestTheActorRuntimeHoldsASuspendByTheDaemonsOwnJobRead(t *testing.T) {
 		Project: "LEGION", Bind: "127.0.0.1", WorkerStreamPort: 13372, WorkerStopTimeout: 45 * time.Second,
 		Runtime: config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()},
 	}
-	reads, err := readActors(cfg)
+	reads, err := readActors(cfg, alertTopic)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -661,7 +686,7 @@ func TestAnOperatorsSuspendReachesTheRealRuntimeThroughTheOperatorRoute(t *testi
 
 	cfg := config.Config{Project: testpg.Project, Bind: "127.0.0.1", WorkerStreamPort: 13374, WorkerStopTimeout: 45 * time.Second,
 		Runtime: config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()}}
-	reads, err := readActors(cfg)
+	reads, err := readActors(cfg, alertTopic)
 	if err != nil {
 		t.Fatal(err)
 	}

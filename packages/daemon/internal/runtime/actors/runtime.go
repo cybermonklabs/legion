@@ -256,6 +256,20 @@ func (r *Runtime) lock(key string) func() {
 	return mu.Unlock
 }
 
+// deliver sends the alert and answers nil only once its route took it: a runtime with no alert route, or a route with
+// no alert topic, delivers nothing.
+func (r *Runtime) deliver(ctx context.Context, a alertline.Alert) error {
+	if r.alerts == nil {
+		alertline.Log(ctx, r.log, a)
+		return fmt.Errorf("the alert %s has no recipient: the actor runtime has no alert route", a.Key)
+	}
+	if err := r.alerts.Deliver(ctx, a); err != nil {
+		r.log.Error("actor runtime: an alert could not be delivered", "kind", a.Kind, "issue", a.Issue, "error", err)
+		return err
+	}
+	return nil
+}
+
 func (r *Runtime) alert(ctx context.Context, kind, issue, key, text string) error {
 	a := alertline.Alert{Project: r.project, Kind: kind, Issue: issue, Key: key, Text: text}
 	alertline.Log(ctx, r.log, a)

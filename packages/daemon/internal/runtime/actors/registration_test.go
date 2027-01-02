@@ -1207,8 +1207,9 @@ func (f alertFunc) Deliver(ctx context.Context, a alertline.Alert) error { retur
 
 // The review's drain finding (B): the daemon checks a drain's activation when it takes it, and
 // takes a drain, which makes the launcher forget it, only once the drain's alert is delivered. A
-// drain of another activation than the actor link's came before a resume: it is taken with no
-// alert. The control takes every drain at once, whatever its activation or alert.
+// drain of another activation than the one the owner record holds (act-2, the link's too) came
+// before a resume: it is taken with no alert. The control takes every drain at once, whatever its
+// activation or alert.
 func TestADrainIsTakenInItsLinksActivationOnlyOnceItsAlertIsDelivered(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
@@ -1257,6 +1258,74 @@ func TestADrainIsTakenInItsLinksActivationOnlyOnceItsAlertIsDelivered(t *testing
 	got := alerts()
 	if len(got) != 3 || !strings.Contains(got[1], "in activation act-2") || !strings.Contains(got[2], "in activation UNKNOWN") {
 		t.Fatalf("alerts = %q, want the resent drain's alert naming act-2 and the last naming its activation UNKNOWN", got)
+	}
+}
+
+// The review's round-2 finding 15: a drain is judged by the actor's owner record, not by its link.
+// A drain of the activation the link says, while the record holds a later one, came before that
+// resume: it is taken with no alert. A drain while the record holds the daemon's own suspend is one
+// the daemon asked for: taken with no alert. A drain the daemon did not ask for is taken only once
+// its alert is delivered: a runtime with no alert route, or a route with no alert topic, takes none.
+// The control is the drain that compares the link's activation and alerts every drain, and takes
+// one whose alert no route took.
+func TestADrainIsJudgedByTheOwnerRecordAndTakenUnaskedOnlyOnceItsAlertIsDelivered(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		alerts AlertSender
+	}{
+		{"no alert route", nil},
+		{"an alert route with no alert topic", alertFunc(func(_ context.Context, a alertline.Alert) error {
+			return fmt.Errorf("the alert %s has no recipient: %w", a.Key, alertline.ErrNoTopic)
+		})},
+	} {
+		g := newRig(t, func(o *Options) { o.Alerts = tc.alerts })
+		if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+			t.Fatal(err)
+		}
+		owner := g.owner(testIssue)
+		link := g.r.links.Link(owner.UID, owner.UID)
+		if err := g.r.drain(link, shimwire.LauncherDrain{ID: "drain-1", Reason: shimwire.LauncherDrainSIGTERM, ActivationUID: link.ActivationUID}); err == nil {
+			t.Fatalf("%s: a drain the daemon did not ask for = taken, want an error, so the launcher keeps the notice until an alert is delivered", tc.name)
+		}
+	}
+
+	var mu sync.Mutex
+	var sent []string
+	g := newRig(t, func(o *Options) {
+		o.Alerts = alertFunc(func(_ context.Context, a alertline.Alert) error {
+			mu.Lock()
+			defer mu.Unlock()
+			sent = append(sent, a.Kind+" "+a.Issue+": "+a.Text)
+			return nil
+		})
+	})
+	alerts := func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(sent)
+	}
+	g.activation = "act-2"
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	link := g.r.links.Link(owner.UID, owner.UID)
+	g.owners.setActivation(owner.UID, "act-3")
+	if err := g.r.drain(link, shimwire.LauncherDrain{ID: "drain-old", Reason: shimwire.LauncherDrainSIGTERM, ActivationUID: "act-2"}); err != nil || len(alerts()) != 0 {
+		t.Fatalf("a drain of act-2, the link's activation, while the record holds act-3 = %v with alerts %q; want it taken with no alert", err, alerts())
+	}
+	g.owners.setActivation(owner.UID, "act-2")
+	g.owners.setSleep(owner.UID, Sleep{Suspended: true, Transition: "suspend/daemon", Phase: SleepSuspending})
+	if err := g.r.drain(link, shimwire.LauncherDrain{ID: "drain-suspend", Reason: shimwire.LauncherDrainSIGTERM, ActivationUID: "act-2"}); err != nil || len(alerts()) != 0 {
+		t.Fatalf("a drain of act-2 while the record holds the daemon's own suspend = %v with alerts %q; want it taken with no alert", err, alerts())
+	}
+	g.owners.setSleep(owner.UID, Sleep{})
+	if err := g.r.drain(link, shimwire.LauncherDrain{ID: "drain-unasked", Reason: shimwire.LauncherDrainSIGTERM, ActivationUID: "act-2"}); err != nil {
+		t.Fatalf("a drain the daemon did not ask for, whose alert was delivered = %v, want it taken", err)
+	}
+	if got := alerts(); len(got) != 1 || !strings.Contains(got[0], "did not ask for it") {
+		t.Fatalf("alerts = %q, want one, of the drain the daemon did not ask for", got)
 	}
 }
 

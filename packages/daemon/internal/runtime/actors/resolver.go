@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -231,30 +232,54 @@ func (r *Runtime) roleClaim(owner Owner, slot claim.Agent, served []string) (cla
 	return token, owner.Key, nil
 }
 
-// drain takes an actor launcher's SIGTERM drain: Agent Substrate is stopping the actor. The daemon
-// suspends no actor in this runtime, so every drain is one the daemon did not ask for. A drain of
-// another activation than the link's came before a resume, which the SIGTERM no longer stops: the
-// daemon takes it with no alert. Any other drain is taken only once its alert is delivered, so the
-// launcher keeps and resends a notice whose alert failed.
+// drain takes an actor launcher's SIGTERM drain: Agent Substrate is stopping the actor. The drain is judged by the
+// actor's owner record, not by the link it came on. A drain the daemon asked for is taken with no alert: that of an
+// actor the record holds suspended or suspending, as the daemon's own suspend or rescue does (a resume it records
+// beside the suspend is no such ask), or intended deleted.
+// So is a drain of another activation than the one the record holds: it came before a resume, which the SIGTERM no
+// longer stops. Any other drain is one the daemon did not ask for, and it is taken only once its alert is delivered,
+// so the launcher keeps and resends a notice whose alert failed or that no alert topic took: a daemon with no alert
+// route takes none.
 func (r *Runtime) drain(link *launcherconn.Link, drain shimwire.LauncherDrain) error {
 	ctx, cancel := context.WithTimeout(context.Background(), helloBound)
 	defer cancel()
-	if drain.ActivationUID != "" && link.ActivationUID != "" && drain.ActivationUID != link.ActivationUID {
-		r.log.Info("actor runtime: an actor's launcher reports a drain of an earlier activation; it no longer stops the actor",
-			"actor", link.PodUID, "drain", drain.ID, "activation", drain.ActivationUID, "linkActivation", link.ActivationUID)
+	owner, ok, err := r.owners.ByUID(ctx, link.PodUID)
+	if err != nil {
+		return fmt.Errorf("read the owner record of actor %s, whose launcher reports a drain: %w", link.PodUID, err)
+	}
+	taken := func(why string) error {
+		r.log.Info("actor runtime: an actor's launcher reports a drain the daemon asked for; it is taken with no alert",
+			"actor", link.PodUID, "drain", drain.ID, "activation", drain.ActivationUID, "why", why)
 		return nil
 	}
+	if !ok || owner.Deleting() {
+		return taken("the actor's owner record is intended deleted, or closed")
+	}
+	records, err := r.sleepRecords()
+	if err != nil {
+		return err
+	}
+	sleep, err := sleepOf(ctx, records, owner.UID)
+	if err != nil {
+		return err
+	}
+	switch {
+	case sleep.Suspended && sleep.Phase != SleepResuming:
+		return taken(fmt.Sprintf("the owner record holds the actor suspended (transition %q, phase %q)", sleep.Transition, sleep.Phase))
+	case drain.ActivationUID != "" && owner.Activation != "" && drain.ActivationUID != owner.Activation:
+		return taken("the drain is of activation " + drain.ActivationUID + ", before the activation " + owner.Activation + " the owner record holds")
+	}
 	issue := ""
-	if owner, ok, err := r.owners.ByUID(ctx, link.PodUID); err == nil && ok && owner.Kind == OwnerIssue {
+	if owner.Kind == OwnerIssue {
 		issue = owner.Key
 	}
 	activation := drain.ActivationUID
 	if activation == "" {
 		activation = "UNKNOWN (the launcher could not read it)"
 	}
-	r.log.Warn("actor runtime: an actor's launcher reports a drain", "actor", link.PodUID, "issue", issue,
+	r.log.Warn("actor runtime: an actor's launcher reports a drain the daemon did not ask for", "actor", link.PodUID, "issue", issue,
 		"drain", drain.ID, "reason", drain.Reason, "activeTurns", drain.ActiveTurns, "activation", activation)
-	return r.alert(ctx, "actor-drain", issue, "actor-drain/"+link.PodUID+"/"+drain.ID,
-		fmt.Sprintf("The launcher of actor %s reports a drain (%s) with %d turns running in activation %s: Agent Substrate is stopping the actor, and the daemon did not ask for it.",
-			link.PodUID, drain.Reason, drain.ActiveTurns, activation))
+	return r.deliver(ctx, alertline.Alert{Project: r.project, Kind: "actor-drain", Issue: issue, Key: "actor-drain/" + link.PodUID + "/" + drain.ID,
+		Text: fmt.Sprintf("The launcher of actor %s reports a drain (%s) with %d turns running in activation %s: Agent Substrate is stopping the actor, and the daemon did not ask for it.",
+			link.PodUID, drain.Reason, drain.ActiveTurns, activation)})
 }

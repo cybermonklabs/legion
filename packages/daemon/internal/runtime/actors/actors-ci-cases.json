@@ -53,7 +53,8 @@
     "TestARefusedResumeThatTheNextDaemonFinishesKeepsTheSuspendAndItsTimer",
     "TestTheReplayAtStartFinishesADeleteWhoseReplyWasLost",
     "TestAnOperatorsResumeReportsRunningOnlyFromALinkOfTheRecordedActivation",
-    "TestARoleIsAdmittedOnlyOnceItsLauncherAnsweredAnAdoptionOnItsLiveConnection"
+    "TestARoleIsAdmittedOnlyOnceItsLauncherAnsweredAnAdoptionOnItsLiveConnection",
+    "TestADrainIsJudgedByTheOwnerRecordAndTakenUnaskedOnlyOnceItsAlertIsDelivered"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",
