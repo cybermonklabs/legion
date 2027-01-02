@@ -199,11 +199,11 @@ func TestATargetRunsInPartOnlyWhereItCouldBeLeftOutButForSomeTests(t *testing.T)
 		held   map[string][]string
 	}{
 		{"nothing changed", func(map[string]target, records) {}, nil},
-		{"no record of one test", func(_ map[string]target, r records) { delete(r.Tests, "app TestC") }, map[string][]string{two: {"TestB"}}},
+		{"no record of one test", func(_ map[string]target, r records) { delete(r.Tests, "app TestC") }, map[string][]string{two: {"app TestB"}}},
 		{"no record of any test of it", func(_ map[string]target, r records) {
 			delete(r.Tests, "app TestB")
 			delete(r.Tests, "app TestC")
-		}, map[string][]string{one: {"TestA"}}},
+		}, map[string][]string{one: {"app TestA"}}},
 		{"another way to build or start it", func(m map[string]target, r records) {
 			m[two] = target{Tests: m[two].Tests, Built: "other"}
 			delete(r.Tests, "app TestC")
@@ -266,6 +266,7 @@ func TestTheReportNamesEachLeftOutTestOfATargetThatRunsInPart(t *testing.T) {
 	targets[two] = target{Tests: []string{"app TestB", "app TestC", "app TestD"}, Built: "as before"}
 	recorded.Tests["app TestB"] = held{From: "c2", Gap: []string{"app.Other"}}
 	recorded.Tests["app TestD"] = held{From: "c3", GapUnknown: true}
+	delete(recorded.Tests, "app TestC")
 	said := parts([]string{one, two}, targets, recorded).report()
 	for _, want := range []string{
 		"1 of 2 targets with known tests are left out",
@@ -286,6 +287,7 @@ func TestTheListsNameEachLeftOutTestOfATargetThatRunsInPartWithWhy(t *testing.T)
 	targets[two] = target{Tests: []string{"app TestC", "app TestB", "app TestD"}, Built: "as before"}
 	recorded.Tests["app TestB"] = held{From: "c2", Gap: []string{"app.Other"}}
 	recorded.Tests["app TestD"] = held{From: "c3", GapUnknown: true}
+	delete(recorded.Tests, "app TestC")
 	want := two + "\tTestB\tstored pass recorded at c2; it can reach app.Other, which changed and which its run did not run\n" +
 		two + "\tTestD\tstored pass recorded at c3; nobody knows whether it can reach changed code that its run did not run\n"
 	if got := parts([]string{one, two}, targets, recorded).lists(); got != want {
