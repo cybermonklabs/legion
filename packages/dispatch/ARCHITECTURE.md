@@ -116,14 +116,36 @@ Each concern goes through one module (paths under `web/src/`):
   A write that went out without a key left no answer to ask for: it goes to the new address under its key, and where it is then refused or gets no answer, its row says that it may have been saved.
   A write that never went out goes to the new address at once.
   The messages that an earlier page kept for `/api/v1/…/messages` have no new address: after a `410` the page sends none of them by itself, and keeps the words readable.
-  After `KEY_REUSED` a new line of the tree says that it may be a row already, and is not sent again by itself.
-  A line whose key is older than `IDEMPOTENCY_KEY_TTL_MS` is treated the same with no request, since Dispatch may no longer know the key.
-  The key of a new line that an earlier page kept can be a random one, which tells no age.
-  The page then reads the whole tree first and takes the time of the oldest row of that person with the same kind and words as the time of the first try (`firstTryRead`); where no row has those words, the line goes out under its key.
-  The doubt is stored as the note `savedElsewhere` with a mark beside it, since a tab of an earlier build knows that note alone and would send the line again under a new key.
-  An edit waits for the tree's next read, and is saved where that read shows its words.
-  Otherwise it goes out under a new key and names the revision of the words that it was made over, so Dispatch refuses it where they changed.
-  An edit that an earlier page kept without a revision goes out only where the read still shows those words.
+
+- Whether a line that the Conversation tree kept goes out by itself: `keptSend` in `features/conversation-tree/kept-send.ts`, one rule over the line, the age of its key and the last read of the tree.
+  The line store asks it before each send of a kept write, and once more between the `410` of an earlier address and the second request, since the line, the words or the day can have changed in between.
+  Two faults are to be kept out: words stored twice, and words that go over newer ones of somebody else.
+  The key keeps out the first while Dispatch knows it, and the revision that an edit names keeps out the second, so the rule is for the writes that have only one of the two.
+
+  - A read counts only if it began after the line began to wait, and for one minute.
+    What the page drew before, such as an outline of its cache, can be older than the row that the first try made.
+
+  - A key counts as known to Dispatch until ten minutes before `IDEMPOTENCY_KEY_TTL_MS`, by the oldest time that the line or the key gives.
+    A random key of an earlier page gives none, and a time in the future counts for none, since a clock that was ahead made it.
+
+  - A new line goes out under its own key or not at all.
+    Where no time is known, the page takes the oldest row of that person with the same kind and words as the first try (`firstTryRead`); with no such row, the line goes out.
+
+  - An edit that names a revision goes out as it is at any age.
+
+  - An edit that an earlier page kept without a revision waits for a read.
+    It goes out as it is while its key is known and the row holds the old words.
+    Later it goes out under a new key, and names the revision of that read, only where the old words stand at a count of 0 or 1: a higher count can mean that the edit was saved and somebody put the old words back.
+
+  - After `KEY_REUSED` Dispatch has run the first try, so nothing goes out again by itself.
+
+  - A refusal for another reason, such as a closed issue, says nothing of an earlier try whose key may be forgotten.
+    The line then keeps that first request (`Line.doubted`), and the next send repeats it by this same rule.
+
+  A line that the rule holds back says that it may have been saved, and keeps its words.
+  An edit offers one press that saves it over the words that stand there; a new line is saved as a new row once the person changes it.
+  The doubt is stored as the note `savedElsewhere` or `textChanged` with a mark beside it, since a tab of an earlier build knows those notes alone and would send the line again under a new key.
+  One case stays open: a new line with no known time, stored more than a day ago, whose row somebody deleted or reworded since, goes out a second time.
 
 - A write that two places draw: the row of the store, which Pending changes and the page both read by the write's subject, so neither says less than the other.
   A refused row stays until the reader discards it or presses anew, or until a Retry lands, and each place that draws its subject says it, whichever place made the Retry.

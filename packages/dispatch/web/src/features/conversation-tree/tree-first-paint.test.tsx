@@ -26,6 +26,7 @@ import {
   treeNode,
   withShortWait,
 } from "./tree-fixtures";
+import { keepLines } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
 beforeAll(async () => {
@@ -49,6 +50,7 @@ interface Reads {
   asks: number;
   tree: number;
   asksHeld: Promise<void>;
+  treeHeld?: Promise<void>;
   refuseAsks: boolean;
   waitingOnAgent: boolean;
 }
@@ -124,6 +126,7 @@ function openTab(given: Reads, client: QueryClient, target: string | null = null
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     given.tree += 1;
+    await given.treeHeld;
     return conversationPage(given.nodes);
   }) as never);
   restores.push(() => get.mockRestore());
@@ -248,6 +251,36 @@ test("a tree that holds a question, whose questions' read is slow, is drawn with
     expect(tab.row(Q2).textContent).not.toContain(Q2_OPTION);
     await act(async () => asks.resolve());
     await waitFor(() => expect(tab.row(Q2).textContent).toContain(Q2_OPTION), SEEN);
+  });
+});
+
+test("a day-old outline that is drawn when the questions' read answers is no read for a line that waits for one", async () => {
+  await withoutTheWait(async () => {
+    const given = reads();
+    const asks = Promise.withResolvers<void>();
+    const tree = Promise.withResolvers<void>();
+    given.asksHeld = asks.promise;
+    given.treeHeld = tree.promise;
+    const client = treeClient();
+    const yesterday = Date.now() - 25 * 3_600_000;
+    client.setQueryData(conversationTreeKey(KEY), pagesOf(given.nodes), { updatedAt: yesterday });
+    const body = { body: "Written once.", under: `dispatch://${KEY}` };
+    const request = { body, method: "POST", path: `/api/v2/issues/${KEY}/comments` } as const;
+    const create = { key: crypto.randomUUID(), request, text: body.body };
+    keepLines("alice", KEY, [
+      { after: null, create, key: "line:kept", kind: "post", parent: null, text: body.body },
+    ]);
+    const send = spyOn(api, "send").mockImplementation((async () => ({ id: "c-new" })) as never);
+    restores.push(() => send.mockRestore());
+    const tab = openTab(given, client);
+    await rest(50);
+    await act(async () => asks.resolve());
+    await waitFor(() => expect(tab.drawn()).toBe(true), SEEN);
+    await rest(50);
+    expect(send, "the line went out on the word of the day-old outline").not.toHaveBeenCalled();
+    await act(async () => tree.resolve());
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1), SEEN);
+    expect(send.mock.calls[0]?.[1]).toMatchObject({ key: create.key });
   });
 });
 

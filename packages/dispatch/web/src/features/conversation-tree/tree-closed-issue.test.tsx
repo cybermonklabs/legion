@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, render, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 
@@ -10,7 +10,8 @@ import { ApiError, api, type WriteRequest } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import ConversationTreeTab from "./ConversationTreeTab";
-import { conversationPage, KEY, READ_MARK_ANSWERS } from "./tree-fixtures";
+import type { ConversationNode } from "./conversation-wire";
+import { conversationPage, KEY, READ_MARK_ANSWERS, treeNode } from "./tree-fixtures";
 import { resetTreeLineStores } from "./tree-line-store";
 import { keepLines, type Line, type LineKind, readLines } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
@@ -46,7 +47,8 @@ async function withIssue(
     readonly line: (key: string) => HTMLElement | null;
     readonly sent: readonly Sent[];
   }) => Promise<void>,
-  isClosedAtFirst = true
+  isClosedAtFirst = true,
+  nodes: readonly ConversationNode[] = []
 ): Promise<void> {
   keepLines(READER, KEY, kept);
   const sent: Sent[] = [];
@@ -58,7 +60,7 @@ async function withIssue(
   );
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
-    return conversationPage([]);
+    return conversationPage(nodes);
   }) as never);
   const send = spyOn(api, "send").mockImplementation((async (
     { path }: WriteRequest,
@@ -187,6 +189,49 @@ test("an edit of a question that a closed issue refused is sent again when the i
     await waitFor(() => expect(sent).toHaveLength(1));
   });
 });
+
+const ROW = "ask/a-1";
+const QUESTION = treeNode({
+  author: [{ id: READER, kind: "user" }],
+  id: "a-1",
+  kind: "ask",
+  text: "Which photo?",
+  words_revision: "3",
+});
+
+for (const [what, drawnAt, nodes] of [
+  ["a row of the outline", ROW, [QUESTION]],
+  ["a line whose row no read has shown yet", `line:row:${ROW}`, []],
+] as const) {
+  test(`an edit of ${what} that may have been saved goes out at one press, which a closed issue does not offer`, async () => {
+    const edit = keptLine("question", {
+      failed: TREE_WORDS.notes.textChanged,
+      key: `line:row:${ROW}`,
+      refused: [{ text: WORDS }],
+      savedText: "Which photo?",
+      stored: { id: "a-1", kind: "ask", revision: "3" },
+      unsure: true,
+    });
+    await withIssue(
+      [edit],
+      async ({ line, sent, setClosed }) => {
+        const press = () =>
+          within(line(drawnAt) ?? document.body).queryByRole("button", {
+            name: TREE_WORDS.saveAnyway,
+          });
+        expect(line(drawnAt)?.textContent).toContain(TREE_WORDS.notes.changeMaybeSaved);
+        expect(press(), "the press on a closed issue").toBeNull();
+        await setClosed(false);
+        expect(sent, "what went out before the press").toEqual([]);
+        await userEvent.click(press() ?? document.body);
+        await waitFor(() => expect(sent.map(({ path }) => path)).toEqual(["a-1"]));
+        expect(press(), "the press once the words went out").toBeNull();
+      },
+      true,
+      nodes
+    );
+  });
+}
 
 test("the line a person types in when its issue is closed stays open until they leave it", async () => {
   await withIssue(

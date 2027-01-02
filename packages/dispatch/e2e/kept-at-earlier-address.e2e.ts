@@ -30,6 +30,7 @@ import { expect, type Locator, type Page, type Request, test } from "./test";
 import { asUser } from "./users";
 
 const WORDS = "Is the rollout green?";
+const OLD_WORDS = "Who reads the log last?";
 const MAY_BE_THERE = /it may have been (?:delivered|posted|saved|sent)\b/i;
 const AGENT = boxSession("kept-kestrel", "Kestrel", { capabilities: ["aside", "btw", "steer"] });
 const AGENT_TARGET = `session:${AGENT.session_id}`;
@@ -201,7 +202,7 @@ async function editWords(page: Page, id: string): Promise<Locator> {
 async function outlineLine(what: "edit" | "new", lacks: readonly LineMark[]): Promise<Pressed> {
   const key = await issueWith("A kept line");
   const { id } = await createComment(key, {
-    body: "Who reads the log last?",
+    body: OLD_WORDS,
     under: `dispatch://${key}`,
   });
   const edit = what === "edit";
@@ -458,25 +459,128 @@ for (const [what, seed] of Object.entries(PRESSED)) {
   }
 }
 
+async function aDayLater(key: string): Promise<void> {
+  await changeItems(
+    `UPDATE comments SET created_at = now() - interval '25 hours', edited_at = edited_at WHERE body = ${sqlLiteral(WORDS)}`
+  );
+  await sql(`DELETE FROM request_keys WHERE idempotency_key = ${sqlLiteral(key)}`);
+}
+
+function turnIntoQuestion(page: Page): Promise<unknown> {
+  return page.addInitScript(() => {
+    for (const [name, value] of Object.entries(window.localStorage)) {
+      if (!/^dispatch\.tree-lines\.v\d+:.*-\d+$/u.test(name)) continue;
+      const lines = (JSON.parse(value) as { create?: unknown }[]).map((line) =>
+        line.create === undefined ? line : { ...line, kind: "question" }
+      );
+      window.localStorage.setItem(name, JSON.stringify(lines));
+    }
+  });
+}
+
+for (const turned of [false, true]) {
+  // SLOW(>=2s): a seeded issue, a press whose answer the page waits for, and a reload of it.
+  test(`a new line of the outline that an earlier page kept for a day after its answer was lost${turned ? ", and that the person made a question since," : ""} is not sent again: its key tells no age, and the row with its words does`, async ({
+    browser,
+  }) => {
+    const pressed = await outlineLine("new", ["typed", "typedAt"]);
+    const { held, now, once } = pressed;
+    const alice = await asUser(browser, "alice");
+    try {
+      const page = await alice.newPage();
+      const { key, path } = await keptByEarlierPage(page, pressed, true);
+      await aDayLater(key);
+      if (turned) await turnIntoQuestion(page);
+      const asked = now.path.replace(/comments$/u, "asks");
+      const answers = answersAt(page, [now.path, path, asked]);
+      await page.reload();
+      const line = page.locator("[data-tree-line]").filter({ hasText: /Not confirmed/ });
+      await expect(line).toContainText(
+        `${turned ? "your first words" : "this"} may be saved as another row already`
+      );
+      await expect(line).toContainText(WORDS);
+      expect(answers, "what the page sent after the reload").toEqual([]);
+      expect(await held(), "what the server holds").toEqual(once);
+    } finally {
+      await alice.close();
+    }
+  });
+}
+
 // SLOW(>=2s): a seeded issue, a press whose answer the page waits for, and a reload of it.
-test("a new line of the outline that an earlier page kept for a day after its answer was lost is not sent again: its key tells no age, and the row with its words does", async ({
+test("new words in the outline that an earlier page kept for a day, and whose old words somebody put back since, go out at a press of Save it alone", async ({
   browser,
 }) => {
-  const pressed = await outlineLine("new", ["typed", "typedAt"]);
-  const { held, now, once, says } = pressed;
+  const pressed = await outlineLine("edit", ["revision", "typed", "typedAt"]);
+  const { held, now } = pressed;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     const { key, path } = await keptByEarlierPage(page, pressed, true);
-    await changeItems(
-      `UPDATE comments SET created_at = now() - interval '25 hours', edited_at = edited_at WHERE body = ${sqlLiteral(WORDS)}`
-    );
-    await sql(`DELETE FROM request_keys WHERE idempotency_key = ${sqlLiteral(key)}`);
+    const putBackWords = await page.request.patch(now.path, {
+      data: { body: OLD_WORDS },
+      headers: { Origin: dashboardOrigin },
+    });
+    expect(putBackWords.ok(), await putBackWords.text()).toBe(true);
+    await aDayLater(key);
     const answers = answersAt(page, [now.path, path]);
     await page.reload();
-    await says?.(page);
-    expect(answers, "what the page sent after the reload").toEqual([]);
-    expect(await held(), "what the server holds").toEqual(once);
+    const row = page.locator("[data-tree-row]").filter({ hasText: WORDS });
+    await expect(row).toContainText("this change may have been saved before");
+    expect(answers, "what the page sent before the press").toEqual([]);
+    expect(await held(), "what the server holds before the press").toEqual([OLD_WORDS, 2]);
+
+    await row.getByRole("button", { exact: true, name: "Save it" }).click();
+    await expect.poll(held).toEqual([WORDS, 3]);
+    await expect.poll(() => unsavedLines(page), { message: "a line is unsaved" }).toEqual([]);
+    await expect(row.getByRole("button", { exact: true, name: "Save it" })).toHaveCount(0);
+    expect(answers).toEqual([{ key: expect.any(String), ...now, status: 200 }]);
+    expect(answers[0]?.key, "the press went out under the key of the first try").not.toBe(key);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): a seeded issue, a press whose answer the page waits for, and a reload of it.
+test("a new line of the outline that the person takes back while the address of its first try answers that it has ended is not sent to the next one", async ({
+  browser,
+}) => {
+  const pressed = await outlineLine("new", []);
+  const { held, now } = pressed;
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    const { path } = await keptByEarlierPage(page, pressed, false);
+    await endAddress(page, path);
+    const asked = Promise.withResolvers<void>();
+    const answer = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname === path,
+      async (route) => {
+        if (route.request().method() === "POST") {
+          asked.resolve();
+          await answer.promise;
+        }
+        await route.fallback();
+      }
+    );
+    const answers = answersAt(page, [now.path, path]);
+    await page.reload();
+    await asked.promise;
+    const line = page.locator("[data-tree-line]").filter({ hasText: WORDS });
+    await line.click();
+    await page.locator("[data-tree-line] textarea").fill("");
+    await page.keyboard.press("Escape");
+    await expect(page.locator("[data-tree-line]")).toHaveCount(0);
+    const sent: string[] = [];
+    page.on("request", (request) => {
+      if (request.method() === "POST") sent.push(new URL(request.url()).pathname);
+    });
+    answer.resolve();
+    await expect.poll(() => answers.map(({ status }) => status)).toEqual([410]);
+    await page.evaluate(() => fetch("/healthz").then(() => undefined));
+    expect(sent, "what the page sent after the first address answered").not.toContain(now.path);
+    expect(await held(), "what the server holds").toEqual([]);
   } finally {
     await alice.close();
   }
@@ -590,7 +694,7 @@ for (const arrived of [false, true]) {
   }) => {
     const issue = await issueWith("A kept edit");
     const { id } = await createComment(issue, {
-      body: "Who reads the log last?",
+      body: OLD_WORDS,
       under: `dispatch://${issue}`,
     });
     const key = randomUUID();
