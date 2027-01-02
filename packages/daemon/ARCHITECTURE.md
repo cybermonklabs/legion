@@ -250,7 +250,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - Different issues can reconcile at the same time, with work for one issue ordered by that issue's revision and key.
   Admission, pause and release keep their own records.
-  Task reconciliation takes no shared project lock, except to apply a fact or to record a changed priority or the close of a delivered issue, and holds no database lock across a network call or process start.
+  Task reconciliation takes no shared project lock, except to apply a fact, or to record a changed priority, the new parent of a root or the close of a delivered issue, and holds no database lock across a network call or process start.
   Existing wakes retain their source receipts and cue the issue that needs to read again.
 
 - A pass of admission gives a starting slot only to an issue that it has read at Dispatch.
