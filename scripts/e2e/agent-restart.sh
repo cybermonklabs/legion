@@ -828,14 +828,15 @@ talk='
   def agent($agents; $role): [$agents[] | select(.role == $role)] | first;
   def receiver($agents): . as $to | if test("-(architect|controller|implementer)$") then capture("-(?<role>[a-z]+)$").role
     else [$agents[] | select(.conversation == $to) | .role] | first // $to end;
-  # Envoy took a notice when it answered with a 2xx, and a notice that the daemon sends again keeps its key.
+  # Envoy took a notice when it answered with a 2xx, and a notice that the daemon sends again keeps its key. Its message
+  # has only the kind and the issue, and its payload the whole sentence.
   def took: .status != null and .status >= 200 and .status < 300;
   def sent($published; $agents; $from):
     [[$published[] | select($from != null and .at >= $from and
         (.to | startswith("notifications.role.") or (startswith("notifications.") | not)))] |
       group_by([.to, .key // .at])[] | ([.[] | select(took)] | first) as $taken | ($taken // .[0]) +
         {took: ($taken != null), waits: ($taken == null and any(.[]; .status == null))} |
-      {to: (.to | receiver($agents)), kind: (.payload.kind? // null), text, took, waits}];
+      {to: (.to | receiver($agents)), kind: (.payload.kind? // null), text: (.payload.reason? // .text), took, waits}];
   def told($published; $agents; $from): [sent($published; $agents; $from)[] | select(.took)];'
 
 # hung_reading RUN ROLE ISSUE DIR makes run.json of the readings of a run of hung-call.
@@ -991,7 +992,8 @@ self_test_readings() {
   printf '[{"role":"architect","conversation":"A"},{"role":"implementer","conversation":"C","pids":[7],"generation":1}]' >"$work/agents.json"
   printf '{"task":"T","conversation":"C"}' >"$work/before.json"
   printf '{"uid":"P"}' >"$work/pod.json"
-  jq -cn '{key: "K", to: "notifications.role.legion-x-x-1-architect", text: "cancelled, because a call of its tool Read"} as $notice |
+  jq -cn '{key: "K", to: "notifications.role.legion-x-x-1-architect", text: "message-refused on X-1",
+      payload: {kind: "message-refused", reason: "cancelled, because a call of its tool Read"}} as $notice |
     [{at: 900, to: "A", key: "P", status: 200, text: "the plan"}, $notice + {at: 1203, status: null}, $notice + {at: 1204, status: 503}, $notice + {at: 1205, status: 200},
     $notice + {at: 1206, status: 200}, {at: 1206, to: "C", key: "W", status: 200, text: "a task waits"}]' >"$work/published.json"
   jq -cn --arg new "$new" '[{at: 1, kind: "message", text: "start"}, {at: 990, kind: "call", id: "1", name: "Bash", text: "mkfifo agent-restart-call"},
