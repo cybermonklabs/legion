@@ -28,12 +28,12 @@ const unreadableOuterSightEnv = "UNREADABLE_ROWS_OUTER_SIGHT"
 const unreadableOuterSightOutEnv = "UNREADABLE_ROWS_OUTER_SIGHT_OUT"
 
 var unreadableDeployedRoutes = sync.OnceValues(func() (map[string]core.ApiRoute, error) {
-	composed, faults := app.Compose(app.Modules(), core.Deps{})
-	if len(faults) > 0 {
-		return nil, fmt.Errorf("the composed routes cannot be served: %s", strings.Join(faults, "; "))
+	composition := app.Build(app.Modules(), core.Deps{})
+	if len(composition.Faults) > 0 {
+		return nil, fmt.Errorf("the composed routes cannot be served: %s", strings.Join(composition.Faults, "; "))
 	}
-	routes := make(map[string]core.ApiRoute, len(composed))
-	for _, route := range composed {
+	routes := make(map[string]core.ApiRoute, len(composition.Routes))
+	for _, route := range composition.Routes {
 		routes[route.Key()] = route.Route.Route
 	}
 	return routes, nil

@@ -77,6 +77,13 @@ func OfKind(kind Kind, err error) error {
 	return &ofKind{error: err, kind: kind}
 }
 
+// Unanswered reports whether GitHub gave the read that err ended no usable answer, or a rate limit
+// stopped it. A read that its own caller ended is not one of these.
+func Unanswered(err error) bool {
+	kind := kindOf(err)
+	return kind == NoAnswer || kind == RateLimited
+}
+
 func failureOf(err error) Failure {
 	return Failure{Kind: kindOf(err), Cause: Cause(err.Error())}
 }

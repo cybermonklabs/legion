@@ -23,6 +23,7 @@ import { listTrigger } from "./filters";
 import { selectedRow } from "./inbox-pane";
 import { pressChord } from "./keyboard";
 import { modKey, openIssue } from "./keyboard-palette";
+import { issueReadPath } from "./pick-writes";
 import { searchable, searchPath, searchTerm } from "./search";
 import { knownMisses } from "./stub/known-misses";
 import { stubbed } from "./stub/stub-test";
@@ -67,6 +68,11 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     request: "GET //stub/api/v2/search-results?number_project=CORE&q=operations",
     row: "g d opens the route's project Documents, from an issue key or a project path, and g p picks a project",
+  },
+  {
+    project: "stub",
+    request: `GET //stub${issueReadPath("CORE-1")}`,
+    row: "a board card's row runs on the card that opened the palette",
   }
 );
 

@@ -16,7 +16,7 @@ import { documentRow } from "../../__tests__/document-rows";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import { issueStepsQuery } from "../../api/queries";
-import { theReaderIsScrolling } from "../doc/readers-scroll";
+import { theReaderIsScrolling } from "../../lib/readers-scroll";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";
 import { PlanTab } from "./PlanTab";

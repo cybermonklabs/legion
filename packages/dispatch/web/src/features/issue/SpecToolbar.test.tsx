@@ -17,13 +17,13 @@ import {
 } from "../../__tests__/proof-document";
 import { ApiError, api } from "../../api/client";
 import { pressIsArmedOwn } from "../../components/focus-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { NameVersionDialog } from "../doc/NameVersionDialog";
 import { type DocumentToolbar, ProofDocument } from "../doc/ProofDocument";
 import { DocumentRuntime } from "../doc/runtime";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { MarginProvider } from "../margin/margin-context";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SpecToolbar } from "./SpecToolbar";
 
 beforeAll(async () => {
@@ -173,10 +173,10 @@ test("the version menu says that its versions could not be read, and reads them 
   const view = render(toolbarView(unlistedToolbar(2)), { wrapper: withQueryClient() });
   try {
     await user.click(versionTrigger());
-    expect(await screen.findByText("Could not load the versions.")).toBeVisible();
+    expect(await screen.findByText("Could not load older versions.")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Retry loading versions" }));
     expect(await screen.findByRole("option", { name: "Version 2" })).toBeVisible();
-    expect(screen.queryByText("Could not load the versions.")).toBeNull();
+    expect(screen.queryByText("Could not load older versions.")).toBeNull();
     expect(read).toHaveBeenCalledTimes(2);
   } finally {
     view.unmount();

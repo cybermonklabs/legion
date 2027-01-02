@@ -1,8 +1,9 @@
 import type { Version } from "@legion/contracts";
-import { ListboxAction, ListboxNote } from "@legion/design/ui";
+import { ListboxAction } from "@legion/design/ui";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { api } from "../../api/client";
+import { api, canReadAgain } from "../../api/client";
+import { QueryError } from "../../components/QueryError";
 
 export function useVersionPages(
   artifactId: string,
@@ -43,8 +44,12 @@ export function useVersionPages(
     </p>
   ) : query.isError ? (
     <>
-      <ListboxNote failed>Could not load the versions.</ListboxNote>
-      <ListboxAction onClick={more}>Retry loading versions</ListboxAction>
+      <div className="px-2 py-1">
+        <QueryError error={query.error} message="Could not load older versions." />
+      </div>
+      {canReadAgain(query.error) ? (
+        <ListboxAction onClick={more}>Retry loading versions</ListboxAction>
+      ) : null}
     </>
   ) : query.hasNextPage ? (
     <ListboxAction onClick={more}>Load older versions</ListboxAction>

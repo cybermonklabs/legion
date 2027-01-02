@@ -31,10 +31,10 @@ import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, REQUEST_DEADLINE_MS } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
-import { thePageLeftItThere } from "../doc/readers-place";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { thePageLeftItThere } from "../../lib/readers-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
 import { writesOf } from "../writes/useWrites";
 import { ArchitecturePage } from "./ArchitecturePage";
@@ -261,9 +261,9 @@ test("the header reads the source and scope, and root rows carry bars, counts, a
   }
 });
 
-test("the scope line's counts are the package's chips, with no dot between them, and a press marks one chosen", async () => {
+test("the scope line's counts are the package's chips that wrap, with no dot between them, and a press marks one chosen", async () => {
   const user = userEvent.setup();
-  const probe = render(<Chip label="Probe" selected={false} size="page" smallOnPhone />);
+  const probe = render(<Chip label="Probe" selected={false} size="page" smallOnPhone wrap />);
   const resting = probe.getByRole("button").className;
   probe.unmount();
   const pane = renderPane(fixture());
