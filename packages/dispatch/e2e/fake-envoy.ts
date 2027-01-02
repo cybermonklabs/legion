@@ -7,7 +7,6 @@ import {
   roleClaimKey,
   topicForms,
 } from "@legion/contracts";
-import { type KV, Kvm } from "@nats-io/kv";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import {
@@ -17,6 +16,12 @@ import {
   type PublishedMessage,
   roleHolderRefusal,
 } from "./fake-envoy-publish";
+import {
+  answerForRoles,
+  type RoleFacts,
+  type RoleHolding,
+  type RoleSend,
+} from "./fake-envoy-roles";
 import {
   answerDispatch,
   type HeldSession as FakeSession,
@@ -88,6 +93,8 @@ interface FakeEnvoyState {
   readonly legionAgents: Set<string>;
   readonly sentMessages: SentMessage[];
   readonly publishes: PublishedMessage[];
+  readonly roleHoldings: Map<string, RoleHolding>;
+  readonly roleSends: RoleSend[];
   readonly publishedKeys: Set<string>;
   readonly unsubscribeCalls: unknown[];
   lists: ListsState;
@@ -107,6 +114,8 @@ function emptyState(): FakeEnvoyState {
     publishedKeys: new Set(),
     publishes: [],
     records: new Map(),
+    roleHoldings: new Map(),
+    roleSends: [],
     sendDelays: new Map(),
     sendStates: new Map(),
     sendStatuses: new Map(),
@@ -271,6 +280,27 @@ const sessionFacts: SessionFacts = {
   unfollow,
 };
 
+function roleHolding(role: string): RoleHolding | undefined {
+  const holder = liveHolder(role);
+  if (holder === undefined) return undefined;
+  const { session_id } = holder;
+  const before = state.roleHoldings.get(role);
+  const epoch = (before?.epoch ?? 0n) + (before?.session === session_id ? 0n : 1n);
+  const held = { epoch, session: session_id, state: stateOf(session_id) };
+  state.roleHoldings.set(role, held);
+  return held;
+}
+
+const roleFacts: RoleFacts = {
+  claimed: () => [...new Set(state.sessions.flatMap((session) => session.roles ?? []))],
+  holder: roleHolding,
+  take: (sent, publicationID) => {
+    if (!state.publishedKeys.has(publicationID)) state.roleSends.push(sent);
+    state.publishedKeys.add(publicationID);
+    return `role-send-${publicationID}`;
+  },
+};
+
 const busServers = (process.env.DISPATCH_E2E_NATS_URLS ?? "")
   .split(",")
   .map((server) => server.trim())
@@ -288,31 +318,6 @@ let busConnection: Promise<NatsConnection> | undefined;
 function connectedBus(): Promise<NatsConnection> {
   busConnection ??= connect({ servers: busServers });
   return busConnection;
-}
-
-let busBuckets: Promise<{ roles: KV; sessions: KV }> | undefined;
-
-function roleBuckets(): Promise<{ roles: KV; sessions: KV }> {
-  busBuckets ??= (async () => {
-    const kvm = new Kvm(await connectedBus());
-    return {
-      roles: await kvm.create("envoy_roles"),
-      sessions: await kvm.create("envoy_sessions"),
-    };
-  })();
-  return busBuckets;
-}
-
-async function claimedHolder(roles: KV, role: string): Promise<string> {
-  const entry = await roles.get(role);
-  if (entry === null || entry.operation !== "PUT") return "";
-  const claim: unknown = entry.json();
-  return typeof claim === "object" &&
-    claim !== null &&
-    "holder_session_id" in claim &&
-    typeof claim.holder_session_id === "string"
-    ? claim.holder_session_id
-    : "";
 }
 
 async function readBusFrames(): Promise<void> {
@@ -350,6 +355,9 @@ const server = Bun.serve({
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname.startsWith("/__envoy/")) {
       const question = url.pathname.slice("/__envoy/".length);
+      if (question.startsWith("role-")) {
+        return answerForRoles(question, await request.text(), roleFacts);
+      }
       return answerDispatch(question, await request.json(), sessionFacts);
     }
     if (request.method === "GET" && url.pathname === "/v1/sessions") {
@@ -541,50 +549,6 @@ const server = Bun.serve({
       };
       return Response.json({ ok: true });
     }
-    if (request.method === "PUT" && url.pathname.startsWith("/__fixture/role-claims/")) {
-      const role = decodeURIComponent(url.pathname.slice("/__fixture/role-claims/".length));
-      const holder = liveHolder(role);
-      if (holder === undefined) {
-        return Response.json({ error: `no live holder for role ${role}` }, { status: 404 });
-      }
-      if (busServers.length === 0) return noBus();
-      const { roles, sessions } = await roleBuckets();
-      const previous = await claimedHolder(roles, role);
-      const now = Date.now();
-      await sessions.put(
-        holder.session_id,
-        JSON.stringify({
-          capabilities: holder.capabilities ?? [],
-          dir: holder.dir ?? "",
-          host: holder.host ?? holder.machine_id,
-          machine_id: holder.machine_id ?? "",
-          port: 0,
-          title: holder.title,
-          updated_at: now,
-        })
-      );
-      await roles.put(
-        role,
-        JSON.stringify({
-          claimed_at: now,
-          holder_session_id: holder.session_id,
-          previous_session_id: previous,
-          renewed_at: now,
-        })
-      );
-      return Response.json({ holder: holder.session_id, previous, role });
-    }
-    if (request.method === "DELETE" && url.pathname.startsWith("/__fixture/role-claims/")) {
-      const role = decodeURIComponent(url.pathname.slice("/__fixture/role-claims/".length));
-      if (busServers.length === 0) return noBus();
-      const { roles, sessions } = await roleBuckets();
-      const released = await claimedHolder(roles, role);
-      if (released !== "") {
-        await roles.delete(role);
-        await sessions.delete(released);
-      }
-      return Response.json({ released, role });
-    }
     if (request.method === "PUT" && url.pathname === "/__fixture/legion-answering") {
       const body = (await request.json()) as { answering?: unknown };
       if (typeof body.answering !== "boolean") {
@@ -711,8 +675,8 @@ const server = Bun.serve({
     if (request.method === "GET" && url.pathname === "/__fixture/sends") {
       return Response.json(state.sentMessages);
     }
-    if (request.method === "GET" && url.pathname === "/__fixture/publishes") {
-      return Response.json(state.publishes);
+    if (request.method === "GET" && url.pathname === "/__fixture/role-sends") {
+      return Response.json(state.roleSends);
     }
     if (request.method === "GET" && url.pathname === "/v1/interests/") {
       if (state.lists !== "ok") return listRefusal(state.lists, state.listsRetryAfterSeconds);

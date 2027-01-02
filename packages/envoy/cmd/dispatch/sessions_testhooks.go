@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -27,8 +28,42 @@ func testHookSessions(state *startupState) {
 	}
 	slog.Info("dispatch: the test stand-in for Envoy answers for sessions and takes what goes to them")
 	standIn := &standInSessions{url: state.boot.EnvoyStandIn + "/__envoy/"}
+	caller, err := dispatchenvoy.NewRoleCaller(cmp.Or(state.boot.MachineID, "stand-in"))
+	if err != nil {
+		slog.Error("dispatch: name the caller that the stand-in for Envoy answers about roles", "error", err)
+		state.exitBoot()
+	}
+	sender, holders := dispatchenvoy.NewRoleClients(caller, standInRoles{standIn}, clock.Real(), slog.Default())
+	if state.runner.allows(jobOutboxPublisher) {
+		state.roleSender = sender
+	}
+	state.roleHolders = holders
 	state.reachSessions(standIn, standIn, clock.Real(), slog.Default())
 }
+
+type standInRoles struct{ envoy *standInSessions }
+
+func (r standInRoles) ask(ctx context.Context, question string, body []byte) (envoybus.RoleServiceAnswer, error) {
+	answer, err := askStandIn[json.RawMessage](ctx, r.envoy, question, json.RawMessage(body))
+	return envoybus.RoleServiceAnswer{Body: answer}, err
+}
+
+func (r standInRoles) Read(ctx context.Context, _ string, body []byte) (envoybus.RoleServiceAnswer, error) {
+	return r.ask(ctx, "role-read", body)
+}
+
+func (r standInRoles) Holders(ctx context.Context, _ string, body []byte) (envoybus.RoleServiceAnswer, error) {
+	return r.ask(ctx, "role-holders", body)
+}
+
+func (r standInRoles) Request(ctx context.Context, body []byte, limitPassed func() bool) (envoybus.RoleServiceAnswer, error) {
+	if limitPassed != nil && limitPassed() {
+		return envoybus.RoleServiceAnswer{}, envoybus.ErrLimitPassed
+	}
+	return r.ask(ctx, "role-send", body)
+}
+
+func (standInRoles) MaxPayload() int64 { return 0 }
 
 type standInSessions struct{ url string }
 

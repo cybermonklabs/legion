@@ -64,17 +64,12 @@ printf 'Authorization: Bearer %s\n' "$token" >"$work/auth"
 key=""
 message_key=""
 fixture_saved=0
-role_claimed=0
 cleanup() {
   local code=$?
   if [[ "$fixture_saved" == 1 ]]; then
     curl -sS -o /dev/null -X PUT -H 'Content-Type: application/json' \
       --data-binary "@$work/sessions.json" "$envoy/__fixture/sessions" ||
       printf 'graph-store.sh: could not put the fake Envoy session fixture back\n' >&2
-  fi
-  if [[ "$role_claimed" == 1 ]]; then
-    curl -sSf -o /dev/null -X DELETE "$envoy/__fixture/role-claims/$(q "$role")" ||
-      printf 'graph-store.sh: could not release the claim of %s on the bus\n' "$role" >&2
   fi
   for issue in "$key" "$message_key"; do
     [[ -n "$issue" ]] || continue
@@ -179,17 +174,6 @@ token_comment() {
   want_status 201 "$1" "$2"
   comment="$(jq -er '.id' "$work/body")" || fail "$1" "$2" "no comment id: $(body)"
   pass "$1" "$2 ($comment)"
-}
-
-claim_role() {
-  local code
-  code="$(curl -sS -o "$work/claim.json" -w '%{http_code}' -X PUT \
-    "$envoy/__fixture/role-claims/$(q "$role")" 2>"$work/curl")" ||
-    fail "$1" "claim $role for $2 on the bus" "curl: $(<"$work/curl")"
-  if [[ "$code" == 200 ]]; then role_claimed=1; fi
-  jq -e --arg h "$2" --arg p "$3" '.holder == $h and .previous == $p' "$work/claim.json" >/dev/null ||
-    fail "$1" "claim $role for $2 on the bus" "HTTP $code: $(head -c 300 "$work/claim.json")"
-  pass "$1" "the fake Envoy claims $role for $2 on the bus${3:+, in place of $3}"
 }
 
 identities=(
@@ -493,7 +477,6 @@ want_value G8 "no delivered_to tuple stands on an attempt the listener did not t
 want_value G8 "a failed attempt earns no node" 0 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$dead_session'"
 
-claim_role G9 "$holder_session" ""
 request "person:$person" PATCH "/api/v2/issues/$key" \
   "$(jq -cn --arg r "role:$role" '{route: $r}')"
 want_status 200 G9 "route the issue to the role"
@@ -540,7 +523,6 @@ curl -sS -o "$work/first-holder.json" -X PATCH -H 'Content-Type: application/jso
   fail G9 "take $holder_session off the listener's live sessions" "curl: $(<"$work/curl")"
 jq -e '.live == false' "$work/first-holder.json" >/dev/null ||
   fail G9 "take $holder_session off the listener's live sessions" "$(head -c 300 "$work/first-holder.json")"
-claim_role G9 "$second_holder_session" "$holder_session"
 comment G9 "a comment the role's second holder is forwarded" "person:$person" \
   "Another note for whoever holds $role."
 readonly second_role_comment="$comment"

@@ -408,6 +408,16 @@ if ! listed DISPATCH_TEST_MODEL_URL; then
   without_group 'the fake model' "${generated_model_env[@]}"
   generated_model_env=()
 fi
+envoy_env=(DISPATCH_TEST_ENVOY_STAND_IN="http://127.0.0.1:$fake_envoy_port")
+listener_env=(
+  ENVOY_URL="http://127.0.0.1:$fake_envoy_port"
+  ENVOY_ACCOUNT_TOKEN_FILE="$run_server_dir/fake-listener-account-token"
+)
+if [ "$probed" = 0 ]; then
+  envoy_env+=("${listener_env[@]}")
+elif ! listed DISPATCH_TEST_ENVOY_STAND_IN; then
+  envoy_env=(DISPATCH_TEST_SESSIONS_AT_ENVOY_URL=1 "${listener_env[@]}")
+fi
 only_listed=()
 if [ "$probed" = 1 ]; then
   # shellcheck disable=SC2016 # the child bash expands these after env sets the final environment
@@ -456,6 +466,7 @@ if [ -n "$server_log" ]; then
   exec 2> >(tee -a "$server_log" >&2)
 fi
 exec "${listen[@]}" env \
+  "${envoy_env[@]}" \
   "${broker_env[@]}" \
   "${file_store_env[@]}" \
   "${fake_embedder_env[@]}" \
@@ -488,12 +499,9 @@ exec "${listen[@]}" env \
   DISPATCH_TEST_POOL_IDLE="$pool_idle" \
   DISPATCH_TEST_POOL_BUDGET="$pool_budget" \
   DISPATCH_TEST_ROSTER_UNCACHED=1 \
-  DISPATCH_TEST_SESSIONS_AT_ENVOY_URL=1 \
   DISPATCH_TEST_SETTLE_DELAY="$settle_delay" \
   DISPATCH_TEST_UNRECORDED_MARK_TTL="$unrecorded_mark_ttl" \
   DISPATCH_WEB_DIST="$web_dist" \
-  ENVOY_URL="http://127.0.0.1:$fake_envoy_port" \
-  ENVOY_ACCOUNT_TOKEN_FILE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/fake-listener-account-token" \
   "${gomaxprocs_env[@]}" \
   HOME=/nonexistent \
   XDG_CACHE_HOME=/nonexistent \

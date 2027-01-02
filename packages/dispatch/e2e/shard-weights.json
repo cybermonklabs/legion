@@ -1830,9 +1830,8 @@
         "with the focus in the spec page's comment box, d types d there and neither Define key opens a popover": 2.46
       },
       "delivery-kept-role.e2e.ts": {
-        "a mention of a role with no entry, of a project that answers, is kept for the role's first session": 1.52,
-        "a message to a role of a project that does not answer fails with no holder": 1.73,
-        "a person's message to a role with no entry, of a project that answers, is kept for the role's first session": 1.43
+        "a mention of a role that nobody holds is kept for the role's first session": 1.52,
+        "a person's message to a role that nobody holds is kept for the role's first session": 1.43
       },
       "delivery-queued.e2e.ts": {
         "a broadcast keeps a session that stopped after it was ticked, and queues for it": 2.08,

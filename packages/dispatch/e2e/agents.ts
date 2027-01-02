@@ -29,6 +29,7 @@ import {
   putIssueRoleHolders,
   replyToMessageDelivery,
 } from "./api";
+import type { RoleSend } from "./fake-envoy-roles";
 import { control, controlRow, openFilterPanel } from "./filters";
 import { harnessPorts } from "./harness-ports";
 import { type KeyedWrite, keyedWrite, watchWrites } from "./keyed-writes";
@@ -405,10 +406,8 @@ export async function getSentMessages(): Promise<Record<string, unknown>[]> {
   >;
 }
 
-export async function getPublishedMessages(): Promise<Record<string, unknown>[]> {
-  return (await fixtureRequest("/__fixture/publishes", "GET")).json() as Promise<
-    Record<string, unknown>[]
-  >;
+export async function getRoleSends(): Promise<RoleSend[]> {
+  return (await fixtureRequest("/__fixture/role-sends", "GET")).json() as Promise<RoleSend[]>;
 }
 
 export interface BusFrame {
