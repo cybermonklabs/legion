@@ -1950,7 +1950,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
       trigger: author,
       value: shown(author),
       word: personWord,
-      left: [person],
+      left: [person, `Use ${personWord}`],
       picked: new RegExp(`^Author ${person}$`),
       inPanel: true,
     },
