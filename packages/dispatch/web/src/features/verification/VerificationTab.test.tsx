@@ -4,16 +4,20 @@ import type {
   CheckBasis,
   CheckBlock,
   CheckResult,
+  GraphReferences,
   ResultCommitStands,
 } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { inABrowser } from "../../__tests__/app-query-client";
 import { onFakeClock, onRealTurns, tick } from "../../__tests__/fake-clock";
+import { afterFrameAndTasks } from "../../__tests__/frames";
+import { graphNode } from "../../__tests__/graph-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
+import { KeptPanel } from "../../components/KeptPanel";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { VerificationTab } from "./VerificationTab";
 
@@ -127,7 +131,9 @@ function renderTab(
   const tab = (active: boolean) => (
     <MemoryRouter>
       <QueryClientProvider client={client}>
-        <VerificationTab active={active} artifact={artifact} issueKey="CORE-1" />
+        <KeptPanel shown>
+          <VerificationTab active={active} artifact={artifact} issueKey="CORE-1" />
+        </KeptPanel>
       </QueryClientProvider>
     </MemoryRouter>
   );
@@ -1030,6 +1036,34 @@ test("a check the server gives no ci reads as an ordinary check", async () => {
     within(cards[1] as HTMLElement).getByTestId("verification-check-no-results").textContent
   ).toBe("No result recorded against this check.");
   expect(screen.queryByTestId("verification-check-ci-unproved")).toBeNull();
+});
+
+test("what Referenced by on a check loads waits for a tap on the next check's fold, so that fold opens too", async () => {
+  const read = Promise.withResolvers<GraphReferences>();
+  const getReferences = spyOn(api, "getReferences").mockReturnValue(read.promise);
+  const { getIssueResults, view } = renderTab(verification, [check("c1", []), check("c2", [])]);
+  restore = () => {
+    view.unmount();
+    getIssueResults.mockRestore();
+    getReferences.mockRestore();
+  };
+  const user = userEvent.setup();
+  const [first, next] = await screen.findAllByRole("button", { name: "Referenced by" });
+  if (first === undefined || next === undefined) throw new Error("two checks draw two folds");
+  await user.click(first);
+  await screen.findByText("Loading references…");
+  await user.pointer({ keys: "[TouchA>]", target: next });
+  await act(async () =>
+    read.resolve({
+      edges: [],
+      node: graphNode({ id: "CORE-1/artifact/verification-md#b-c1", kind: "block" }),
+    })
+  );
+  await afterFrameAndTasks();
+  expect(screen.getByText("Loading references…")).toBeInTheDocument();
+  await user.pointer({ keys: "[/TouchA]", target: next });
+  await waitFor(() => expect(screen.queryByText("Loading references…")).toBeNull());
+  expect(next).toHaveAttribute("aria-expanded", "true");
 });
 
 test("an issue with no Verification document shows the command that makes one", () => {

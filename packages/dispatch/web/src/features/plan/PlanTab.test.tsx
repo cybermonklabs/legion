@@ -16,6 +16,7 @@ import { afterFrameAndTasks } from "../../__tests__/frames";
 import { graphNode } from "../../__tests__/graph-fixture";
 import { ApiError, api } from "../../api/client";
 import { issueStepsQuery } from "../../api/queries";
+import { KeptPanel } from "../../components/KeptPanel";
 import { theReaderIsScrolling } from "../../lib/readers-scroll";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stepRecord } from "../steps/step-record-fixture";
@@ -114,7 +115,9 @@ function renderTab(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={client}>
         {navigation ? <TestNavigation /> : null}
-        <PlanTab artifact={artifact} documentHasWords issueKey="CORE-1" />
+        <KeptPanel shown>
+          <PlanTab artifact={artifact} documentHasWords issueKey="CORE-1" />
+        </KeptPanel>
       </QueryClientProvider>
     </MemoryRouter>
   );

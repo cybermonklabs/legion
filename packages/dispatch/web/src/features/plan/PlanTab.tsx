@@ -13,7 +13,7 @@ import {
 import { useLocation } from "react-router-dom";
 import { artifactBlocksQuery } from "../../api/queries";
 import { EmptyState } from "../../components/EmptyState";
-import { useHeldThroughPress } from "../../hooks/useHeldThroughPress";
+import { StillWhilePressed } from "../../components/StillWhilePressed";
 import { theReaderIsScrolling, watchTheReadersScroll } from "../../lib/readers-scroll";
 import { textMutedOnCanvas } from "../../theme/classes";
 import { card, dangerText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -182,13 +182,11 @@ function RunDisclosure({
 
 function Task({
   children,
-  held,
   recordedNeeds,
   task,
   targets,
 }: {
   children: ReactNode;
-  held: boolean;
   recordedNeeds: boolean;
   task: PlanTask;
   targets: ReadonlyMap<string, ReferenceTarget>;
@@ -214,7 +212,7 @@ function Task({
           testId="plan-task-needs"
         />
       ) : null}
-      <BlockReferences held={held} reference={task.reference} />
+      <BlockReferences reference={task.reference} />
       {children}
     </li>
   );
@@ -240,12 +238,9 @@ function Tasks({
   markEmpty: boolean;
 }): ReactNode {
   const [runsRequested, setRunsRequested] = useState(legacy || addressed !== undefined);
-  const {
-    drawn: query,
-    held,
-    holdThroughPress,
-  } = useHeldThroughPress(
-    useStepRecords(issueKey, active && (runsRequested || legacy || addressed !== undefined))
+  const query = useStepRecords(
+    issueKey,
+    active && (runsRequested || legacy || addressed !== undefined)
   );
   const receiveRuns = useCallback(() => setRunsRequested(true), []);
   const blocks = useQuery({
@@ -359,7 +354,6 @@ function Tasks({
           const cardAddressed = active && target === task.id && otherTarget === undefined;
           return (
             <Task
-              held={held}
               key={task.id}
               recordedNeeds={runs !== undefined && taskNeedsLine(runs) !== null}
               task={task}
@@ -387,12 +381,12 @@ function Tasks({
   }
 
   return (
-    <div className="space-y-4" onPointerDownCapture={holdThroughPress}>
+    <StillWhilePressed>
       {variant === null ? null : <p className={`text-sm ${textMutedOnCanvas}`}>{variant}</p>}
       {awaitingTarget ? notice : null}
       {cards}
       {other}
-    </div>
+    </StillWhilePressed>
   );
 }
 

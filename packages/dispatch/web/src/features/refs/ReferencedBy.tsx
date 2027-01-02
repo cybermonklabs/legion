@@ -7,7 +7,7 @@ import { Link } from "react-router-dom";
 import { Timestamp } from "../../components/list/age";
 import { QueryError, type QueryErrorProps } from "../../components/QueryError";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
-import { StillWhile } from "../../components/StillWhile";
+import { StillWhilePressed } from "../../components/StillWhilePressed";
 import { pageRowAct } from "../../theme/classes";
 import {
   borderDefault,
@@ -292,22 +292,17 @@ export interface ListPlace {
 }
 
 interface ReferencedByProps extends ListPlace {
-  held?: boolean | undefined;
   reference: ItemReference;
 }
 
-export function ReferencedBy({
-  held = false,
-  reference,
-  ...drawing
-}: ReferencedByProps): ReactNode {
+export function ReferencedBy({ reference, ...drawing }: ReferencedByProps): ReactNode {
   const freshness = useNewIssuePageFreshness();
   const read = referencesQuery(reference);
   const query = useQuery({ ...read, ...freshness });
   const edges = query.data?.edges?.filter(drawsEdge);
   const failure = useReadFailure(read.queryKey, query);
   return (
-    <StillWhile held={held}>
+    <StillWhilePressed>
       <ListDrawing
         {...drawing}
         edges={edges}
@@ -318,7 +313,7 @@ export function ReferencedBy({
         retry={() => query.refetch({ cancelRefetch: false }).then((answer) => !answer.isError)}
         unavailable={failure && { error: failure.error, retrying: query.isFetching }}
       />
-    </StillWhile>
+    </StillWhilePressed>
   );
 }
 
@@ -554,10 +549,7 @@ export function ListDrawing({
   );
 }
 
-export function BlockReferences({
-  held,
-  reference,
-}: Pick<ReferencedByProps, "held" | "reference">): ReactNode {
+export function BlockReferences({ reference }: { reference: ItemReference }): ReactNode {
   const panelId = useId();
   const [open, setOpen] = useState(false);
 
@@ -568,7 +560,7 @@ export function BlockReferences({
         expanded={open}
         onToggle={() => setOpen((shown) => !shown)}
       />
-      {open ? <ReferencedBy held={held} reference={reference} toggle={{ id: panelId }} /> : null}
+      {open ? <ReferencedBy reference={reference} toggle={{ id: panelId }} /> : null}
     </div>
   );
 }

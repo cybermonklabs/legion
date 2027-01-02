@@ -33,6 +33,7 @@ import {
 import { accessChangeReads } from "../../api/event-refresh";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
+import { KeptPanel } from "../../components/KeptPanel";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { buildIssuePath } from "../refs/page-routes";
@@ -136,7 +137,9 @@ function renderTab(
   const view = render(
     <MemoryRouter initialEntries={[path]}>
       <QueryClientProvider client={queryClient}>
-        <ArtifactsTab isClosed={isClosed} />
+        <KeptPanel shown>
+          <ArtifactsTab isClosed={isClosed} />
+        </KeptPanel>
         <Location />
       </QueryClientProvider>
     </MemoryRouter>,
