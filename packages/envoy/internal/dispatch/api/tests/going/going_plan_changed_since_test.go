@@ -433,7 +433,8 @@ func changedBesideClosedChildren(t *testing.T, w testserver.CommandWitness, pare
 }
 
 // TestAChangeBesideALaterRowWaitsAgainWhereTheEarlierRowWritesAnotherItem: the last row of a plan
-// closes or reopens an issue, replies in a thread or edits a document's blocks, and an earlier row
+// closes or reopens an issue, replies in a thread (by reply_to, by under or to a reply in it) or
+// edits a document's blocks, and an earlier row
 // writes another item or another part of what the last row counts: it closes, asks on, claims or
 // comments on another issue, labels or claims the issue, labels the issue or an issue under it,
 // closes an issue under the issue, reopens an issue under another closed parent, replies in another
@@ -468,6 +469,30 @@ func TestAChangeBesideALaterRowWaitsAgainWhereTheEarlierRowWritesAnotherItem(t *
 	another := func(method, under string, body map[string]any) func(t *testing.T, w testserver.CommandWitness, issue string) agentwire.PlanChange {
 		return func(t *testing.T, w testserver.CommandWitness, _ string) agentwire.PlanChange {
 			return apitest.CommandCall(t, method, "/api/v2/issues/"+w.FileIssue(t, "Ferry work")+under, body)
+		}
+	}
+	inAnotherThread := func(names func(t *testing.T, w testserver.CommandWitness, issue, root string) (string, string)) func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+		return func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+			thread := func(body string) string {
+				return changedSinceID(t, changedSinceWrite(t, w, "start a thread", http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": body}, http.StatusCreated))
+			}
+			root, other := thread("Is the ferry late?"), thread("Is the pier shut?")
+			reply := func(member, to, body string) agentwire.PlanChange {
+				return apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": body, member: to})
+			}
+			member, to := names(t, w, issue, root)
+			return changedBesideRows{changes: []agentwire.PlanChange{reply("reply_to", other, "The pier is open."), reply(member, to, "It is late again.")},
+				now: "Also opens the resolved thread again.",
+				meanwhile: func(t *testing.T) {
+					changedSinceWrite(t, w, "resolve the thread outside the bar", http.MethodPut, "/api/v2/comments/"+root+"/state", map[string]any{"state": "resolved"}, http.StatusOK)
+				},
+				unwritten: func(t *testing.T) {
+					var read struct{ Comment struct{ Resolved bool } }
+					if err := json.Unmarshal(changedSinceWrite(t, w, "read the thread", http.MethodGet, "/api/v1/comments/"+root, nil, http.StatusOK), &read); err != nil || !read.Comment.Resolved {
+						t.Fatalf("the thread is open again (%v), want the reply that would open a thread the person saw open left unwritten", err)
+					}
+				}}
 		}
 	}
 	for name, seed := range map[string]func(t *testing.T, w testserver.CommandWitness) changedBesideRows{
@@ -537,27 +562,16 @@ func TestAChangeBesideALaterRowWaitsAgainWhereTheEarlierRowWritesAnotherItem(t *
 				map[string]any{"body": "Is the pier late?"}, http.StatusCreated))
 			return apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "It is late again.", "reply_to": root})
 		}),
-		"after_a_reply_in_another_thread": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
-			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
-			thread := func(body string) string {
-				return changedSinceID(t, changedSinceWrite(t, w, "start a thread", http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": body}, http.StatusCreated))
-			}
-			root, other := thread("Is the ferry late?"), thread("Is the pier shut?")
-			reply := func(to, body string) agentwire.PlanChange {
-				return apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": body, "reply_to": to})
-			}
-			return changedBesideRows{changes: []agentwire.PlanChange{reply(other, "The pier is open."), reply(root, "It is late again.")},
-				now: "Also opens the resolved thread again.",
-				meanwhile: func(t *testing.T) {
-					changedSinceWrite(t, w, "resolve the thread outside the bar", http.MethodPut, "/api/v2/comments/"+root+"/state", map[string]any{"state": "resolved"}, http.StatusOK)
-				},
-				unwritten: func(t *testing.T) {
-					var read struct{ Comment struct{ Resolved bool } }
-					if err := json.Unmarshal(changedSinceWrite(t, w, "read the thread", http.MethodGet, "/api/v1/comments/"+root, nil, http.StatusOK), &read); err != nil || !read.Comment.Resolved {
-						t.Fatalf("the thread is open again (%v), want the reply that would open a thread the person saw open left unwritten", err)
-					}
-				}}
-		},
+		"after_a_reply_in_another_thread": inAnotherThread(func(_ *testing.T, _ testserver.CommandWitness, _, root string) (string, string) {
+			return "reply_to", root
+		}),
+		"after_a_reply_in_another_thread_then_a_reply_under_the_thread": inAnotherThread(func(_ *testing.T, _ testserver.CommandWitness, issue, root string) (string, string) {
+			return "under", "dispatch://" + issue + "/comment/" + root
+		}),
+		"after_a_reply_in_another_thread_then_a_reply_to_a_reply": inAnotherThread(func(t *testing.T, w testserver.CommandWitness, issue, root string) (string, string) {
+			return "reply_to", changedSinceID(t, changedSinceWrite(t, w, "reply in the thread", http.MethodPost, "/api/v2/issues/"+issue+"/comments",
+				map[string]any{"body": "Ten minutes late.", "reply_to": root}, http.StatusCreated))
+		}),
 		"after_an_edit_of_another_document": func(t *testing.T, w testserver.CommandWitness) changedBesideRows {
 			f := testserver.SeedCommandDocument(t, w)
 			var made struct {
@@ -608,6 +622,54 @@ func TestAChangeBesideALaterRowWaitsAgainWhereTheEarlierRowWritesAnotherItem(t *
 			last := len(rows.changes) - 1
 			if fresh := w.ReadPlan(t, path); fresh.State != "waiting" || fresh.Rows[last].State != "waiting" || fresh.Rows[last].Also != rows.now {
 				t.Fatalf("the plan is %s with its last row %s saying %q, want it waiting again and saying %q", fresh.State, fresh.Rows[last].State, fresh.Rows[last].Also, rows.now)
+			}
+		})
+	}
+}
+
+// TestAReplyUnderANodeThatIsNoCommentOfItsIssueSaysNothingBesideIt: a plan row writes a comment on an
+// issue under a dispatch:// address that names a comment of another issue, a comment of the issue
+// under another issue's key, a comment of another issue under the issue's key, or a question of the
+// issue. Each comment's thread is resolved before the plan shows the row. The row says nothing beside
+// its change, as the route refuses the reply under each comment and writes the one under the
+// question in the question's thread, and no thread opens again.
+func TestAReplyUnderANodeThatIsNoCommentOfItsIssueSaysNothingBesideIt(t *testing.T) {
+	t.Parallel()
+	resolved := func(t *testing.T, w testserver.CommandWitness, issue string) string {
+		root := changedSinceID(t, changedSinceWrite(t, w, "start a thread", http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "Is the ferry late?"}, http.StatusCreated))
+		changedSinceWrite(t, w, "resolve the thread", http.MethodPut, "/api/v2/comments/"+root+"/state", map[string]any{"state": "resolved"}, http.StatusOK)
+		return root
+	}
+	for name, under := range map[string]func(t *testing.T, w testserver.CommandWitness, issue, other string) (string, string){
+		"a_comment_of_another_issue": func(t *testing.T, w testserver.CommandWitness, _, other string) (string, string) {
+			root := resolved(t, w, other)
+			return "dispatch://" + other + "/comment/" + root, root
+		},
+		"a_comment_of_the_issue_under_another_issues_key": func(t *testing.T, w testserver.CommandWitness, issue, other string) (string, string) {
+			root := resolved(t, w, issue)
+			return "dispatch://" + other + "/comment/" + root, root
+		},
+		"a_comment_of_another_issue_under_the_issues_key": func(t *testing.T, w testserver.CommandWitness, issue, other string) (string, string) {
+			root := resolved(t, w, other)
+			return "dispatch://" + issue + "/comment/" + root, root
+		},
+		"a_question_of_the_issue": func(t *testing.T, w testserver.CommandWitness, issue, _ string) (string, string) {
+			return "dispatch://" + issue + "/ask/" + w.SessionAsk(t, issue, "Is the pier open?").ID, ""
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := testserver.NewCommandWitness(t)
+			issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry timetable")
+			address, root := under(t, w, issue, w.FileIssue(t, "Pier timetable"))
+			_, answer, err := changedBesideLand(t, w, changedBesideRows{changes: []agentwire.PlanChange{
+				apitest.CommandCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "It is late again.", "under": address})}})
+			if written := err == nil && answer.Status < 300; written != (root == "") {
+				t.Fatalf("the reply under %s answered %d %s, %v; want it written only under the question", address, answer.Status, answer.Body, err)
+			}
+			var read struct{ Comment struct{ Resolved bool } }
+			if root != "" && (json.Unmarshal(changedSinceWrite(t, w, "read the thread", http.MethodGet, "/api/v1/comments/"+root, nil, http.StatusOK), &read) != nil || !read.Comment.Resolved) {
+				t.Fatalf("the thread of %s is open again, want it resolved", address)
 			}
 		})
 	}

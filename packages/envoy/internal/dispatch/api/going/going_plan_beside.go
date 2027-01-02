@@ -310,7 +310,8 @@ const goingUnderStatement = `with recursive below as (
 	select coalesce(array_agg(key), '{}') from below`
 
 const goingReopensStatement = `select coalesce((select resolved and not (suggestion is not null and
-	jsonb_typeof(suggestion->'accepted') is not distinct from 'boolean') from comments where id::text = $1 and deleted_at is null), false)`
+	jsonb_typeof(suggestion->'accepted') is not distinct from 'boolean') from comments where id = (select coalesce(reply_to, id)
+	from comments where id::text = $1 and $2 in (issue_key, artifact_id::text) and deleted_at is null)), false)`
 
 const goingAnchoredStatement = `select
 	(select count(*) from comments where deleted_at is null and anchor->>'artifact_id' = $1
@@ -341,12 +342,12 @@ func (b *PlanBackend) sayCallBeside(ctx context.Context, change agentwire.PlanCh
 	artifact, edited := b.server.GoingAPI.EditedDocument(call.Method, call.Path)
 	switch {
 	case call.Method == http.MethodPost && (strings.HasPrefix(call.Path, "/api/v2/issues/") || strings.HasPrefix(call.Path, "/api/v2/artifacts/")) && strings.HasSuffix(call.Path, "/comments"):
-		root, _ := call.Body["reply_to"].(string)
+		root := goingplan.RepliesTo(call.Path, call.Body)
 		if root == "" {
 			return nil
 		}
 		var reopens bool
-		if err := b.Q.QueryRow(ctx, goingReopensStatement, root).Scan(&reopens); err != nil {
+		if err := b.Q.QueryRow(ctx, goingReopensStatement, root, strings.Split(strings.TrimPrefix(call.Path, "/api/v2/"), "/")[1]).Scan(&reopens); err != nil {
 			return err
 		}
 		if reopens {
