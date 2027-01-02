@@ -429,9 +429,9 @@ export interface AskSubmitGuard extends Omit<SubmitGuard, "guard" | "retryLast">
   guard: (action: PressAction, fn: () => void) => boolean;
   press: (action: PressAction, fn: () => void) => void;
   retryLast: (action: PressAction, mutation: RetryableMutation) => boolean;
-  /** For SECOND_PRESS_MS after a write of this item lands, a press of another action would be
-   *  taken for a second press of the first: true for those actions, whose controls the card holds,
-   *  busy, until then. */
+  /** For SECOND_PRESS_MS after a write of this item settles, landed or refused, a press of another
+   *  action would be taken for a second press of the first: true for those actions, whose controls
+   *  the card holds, busy, until then. */
   readonly holds: (action: PressAction) => boolean;
 }
 

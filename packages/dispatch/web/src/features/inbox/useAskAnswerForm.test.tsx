@@ -23,6 +23,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { KeptWrites } from "../writes/KeptWrites";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { SECOND_PRESS_MS } from "../writes/second-press";
 import { writesOf } from "../writes/write-store";
 import { AskCard } from "./AskCard";
 import {
@@ -1010,7 +1011,9 @@ for (const { name, open, pick, words } of [
       await user.click(box);
       await user.keyboard(" now");
       const answer = card.getByRole("button", { name: ASK_FORM_WORDS.answer });
-      expect(answer).not.toHaveAttribute("aria-disabled");
+      await waitFor(() => expect(answer).not.toHaveAttribute("aria-disabled"), {
+        timeout: SECOND_PRESS_MS + 1_000,
+      });
       await user.keyboard("{Backspace}{Backspace}{Backspace}{Backspace}");
       expect(box).toHaveValue(words);
       expect(answer).not.toHaveAttribute("aria-disabled");
@@ -1145,7 +1148,11 @@ for (const outcome of ["refused", "stopped"] as const) {
       const editedBox = card.getByLabelText("Reply or answer");
       await userEvent.setup().click(editedBox);
       await userEvent.setup().keyboard(" now");
-      expect(card.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-disabled");
+      await waitFor(
+        () =>
+          expect(card.getByRole("button", { name: "Answer" })).not.toHaveAttribute("aria-disabled"),
+        { timeout: SECOND_PRESS_MS + 1_000 }
+      );
     } finally {
       act(() => writesOf(client).clear());
       second.unmount();
@@ -2166,7 +2173,10 @@ async function heldThroughWhitespace(
   expect(card.getByRole("button", { name: "Answer" })).toHaveAccessibleDescription(
     ASK_FORM_WORDS.answer_refused.no_pick
   );
-  expect(card.getByRole("button", { name: "Reply" })).not.toHaveAttribute("aria-disabled");
+  await waitFor(
+    () => expect(card.getByRole("button", { name: "Reply" })).not.toHaveAttribute("aria-disabled"),
+    { timeout: SECOND_PRESS_MS + 1_000 }
+  );
 }
 
 test("a pick held after an edit stays held over trailing whitespace until the words change", async () => {
@@ -2229,8 +2239,12 @@ test("an edit of the words lets a held pick go, and the action still reads Answe
     expect(card.getByRole("button", { name: ASK_FORM_WORDS.answer })).toHaveAccessibleDescription(
       ASK_FORM_WORDS.answer_refused.no_pick
     );
-    expect(card.getByRole("button", { name: ASK_FORM_WORDS.reply })).not.toHaveAttribute(
-      "aria-disabled"
+    await waitFor(
+      () =>
+        expect(card.getByRole("button", { name: ASK_FORM_WORDS.reply })).not.toHaveAttribute(
+          "aria-disabled"
+        ),
+      { timeout: SECOND_PRESS_MS + 1_000 }
     );
   } finally {
     writesOf(client).clear();
