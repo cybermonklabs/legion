@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -37,30 +36,32 @@ import (
 // store.WriteBatch.QueueLockWait, and the owner lock's own, lockIssueOwners through
 // store.LockOwnersAndRead): the write ahead holds it through its whole transaction
 // (storetest.RequireLockWaitsPastTheRolesDefault). A shared wait waits behind an exclusive hold.
-// The row locks take the rows of one message of a conversation, the caller's Inbox rows of its
-// thread, an attempt of that message, an attempt of a mention on a conversation's file, that file's
-// document and a request's key, which the test writes first.
+// The row locks take the row of one direct post, the caller's Inbox rows of its conversation, an
+// attempt and the mention of a post on a conversation's file, that file's document and a request's
+// key, which the test writes first.
 //
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
 	const login = "marks@example.test"
-	message := apitest.SeedConversationMessage(t, database, model.Actor{Kind: "user", ID: login}, "Held.", "session:ses_lock_waits")
+	var post string
+	if err := database.Pool.QueryRow(ctx, `
+		insert into comments (author, body, direct_session_id)
+		values (jsonb_build_object('kind', 'user', 'id', $1::text), 'Held.', 'ses_lock_waits')
+		returning id::text
+	`, login).Scan(&post); err != nil {
+		t.Fatalf("write a direct post: %v", err)
+	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into user_threads (login, thread_id, kind, project_key, read_through) values ($1, $2::uuid, 'message', 'WAIT', now())
-	`, login, message); err != nil {
-		t.Fatalf("write the caller's Inbox row of the message's thread: %v", err)
+	`, login, post); err != nil {
+		t.Fatalf("write the caller's Inbox row of the post's conversation: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		insert into user_agent_thread_dismissed (login, message_id, dismissed_at) values ($1, $2::uuid, now())
-	`, login, message); err != nil {
-		t.Fatalf("write the caller's dismissal of the message's thread: %v", err)
-	}
-	if _, err := database.Pool.Exec(ctx, `
-		insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1::uuid, 1, 'steer', 'ses_lock_waits', 'queued')
-	`, message); err != nil {
-		t.Fatalf("write an attempt of the message: %v", err)
+		insert into user_agent_comment_thread_dismissed (comment_id, login, dismissed_at) values ($2::uuid, $1, now())
+	`, login, post); err != nil {
+		t.Fatalf("write the caller's dismissal of the post's conversation: %v", err)
 	}
 	var comment string
 	if err := database.Pool.QueryRow(ctx, `
@@ -72,12 +73,15 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 			insert into comments (artifact_id, author, body)
 			select id, '{"kind":"user","id":"alice"}', 'Held.' from artifact
 			returning id
+		), mention as (
+			insert into comment_mentions (comment_id, target, delivery)
+			select id, 'role:reviewer', 'aside' from comment
 		)
 		insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state)
 		select id, 'role:reviewer', 1, 'aside', 'ses_lock_waits', 'failed' from comment
 		returning comment_id::text
 	`).Scan(&comment); err != nil {
-		t.Fatalf("write an attempt of a mention: %v", err)
+		t.Fatalf("write a mention and its attempt: %v", err)
 	}
 	var document string
 	if err := database.Pool.QueryRow(ctx, `select artifact_id::text from comments where id = $1::uuid`, comment).Scan(&document); err != nil {
@@ -104,33 +108,28 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	}
 	issueTree := func(ctx context.Context, tx pgx.Tx) error { return core.LockIssueTreeForTest(ctx, tx, "WAIT-1") }
 	specTerms := func(ctx context.Context, tx pgx.Tx) error { return core.LockSpecTermsForTest(ctx, tx, "WAIT-1") }
-	delivered := func(ctx context.Context, tx pgx.Tx) error {
-		return conversations.LockDeliveredMessageForTest(ctx, tx, message)
-	}
+	delivered := func(ctx context.Context, tx pgx.Tx) error { return core.LockDirectPostForTest(ctx, tx, post) }
 	withdrawn := func(ctx context.Context, tx pgx.Tx) error {
-		return conversations.LockWithdrawnMessagesForTest(ctx, tx, []string{message})
+		return conversations.LockWithdrawnPostsForTest(ctx, tx, []string{post})
 	}
-	replyParent := func(ctx context.Context, tx pgx.Tx) error {
-		return conversations.LockReplyParentMessageForTest(ctx, tx, message)
-	}
-	messageAttempt := func(ctx context.Context, tx pgx.Tx) error {
-		return conversations.LockMessageAttemptTxForTest(ctx, tx, message, 1)
+	mention := func(ctx context.Context, tx pgx.Tx) error {
+		return conversations.LockCommentMentionForTest(ctx, tx, comment, "role:reviewer")
 	}
 	commentAttempt := func(ctx context.Context, tx pgx.Tx) error {
 		return conversations.LockCommentAttemptTxForTest(ctx, tx, comment, "role:reviewer", 1)
 	}
 	agentRoots := func(ctx context.Context, tx pgx.Tx) error {
-		return inbox.LockInboxAgentRootsForTest(ctx, tx, []string{message})
+		return inbox.LockInboxAgentRootsForTest(ctx, tx, []string{post})
 	}
 	agentThreads := func(ctx context.Context, tx pgx.Tx) error {
-		return inbox.LockInboxAgentThreadsForTest(ctx, tx, login, []string{message})
+		return inbox.LockInboxAgentThreadsForTest(ctx, tx, login, []string{post})
 	}
 	threads := func(ctx context.Context, tx pgx.Tx) error {
-		return inbox.LockInboxThreadsForTest(ctx, tx, login, message, "WAIT")
+		return inbox.LockInboxThreadsForTest(ctx, tx, login, post, "WAIT")
 	}
 	agentRoot := func(ctx context.Context, tx pgx.Tx) error {
 		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-			conversationkit.QueueOwnAgentReplyRootLockForTest(b, message)
+			conversationkit.QueueOwnAgentReplyRootLockForTest(b, post)
 			return nil
 		})
 	}
@@ -155,10 +154,9 @@ func TestTheRequestWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a root's spec terms (lockSpecTerms)", Hold: specTerms, Wait: specTerms},
 		{Name: "a person's marks, exclusive (lockPersonMarks)", Hold: marks(core.MarksAloneForTest), Wait: marks(core.MarksAloneForTest)},
 		{Name: "a person's marks, shared beside the Inbox (lockPersonMarks)", Hold: marks(core.MarksAloneForTest), Wait: marks(core.MarksBesideTheInboxForTest)},
-		{Name: "a delivered message's row (lockDeliveredMessage)", Hold: delivered, Wait: delivered},
-		{Name: "a stop's withdrawn messages (lockWithdrawnMessages)", Hold: withdrawn, Wait: withdrawn},
-		{Name: "a reply's parent message (lockReplyParentMessage)", Hold: replyParent, Wait: replyParent},
-		{Name: "a message attempt's row (lockMessageAttemptTx)", Hold: messageAttempt, Wait: messageAttempt},
+		{Name: "a direct post's row, which its take and a reply to its block lock (lockDirectPost)", Hold: delivered, Wait: delivered},
+		{Name: "a stop's withdrawn posts (lockWithdrawnPosts)", Hold: withdrawn, Wait: withdrawn},
+		{Name: "a mention a Retry claims an attempt of (lockCommentMention)", Hold: mention, Wait: mention},
 		{Name: "a mention attempt's row (lockCommentAttemptTx)", Hold: commentAttempt, Wait: commentAttempt},
 		{Name: "a removed document's row (lockRemovedDocument)", Hold: removed, Wait: removed},
 		{Name: "a request's key (HoldUntilBound)", Hold: requestKey, Wait: requestKey},
