@@ -44,7 +44,7 @@ import { openDelivery, settled } from "./channel-session-harness"
 import { type StoredVersion, storedRow } from "./claude-stored-rows"
 import { personSendFrame } from "./dispatch-frames"
 import { NO_TRANSCRIPT } from "./no-transcript"
-import { heldClock, holdsRequest, startMod, untilItComes } from "./started-mod"
+import { A_SECOND_MS, heldClock, holdsRequest, startMod, untilItComes } from "./started-mod"
 
 type SubmitResult = Awaited<ReturnType<WriterHost["submit"]>>
 
@@ -1789,7 +1789,7 @@ test.each([
   "a message whose terminal is killed %s is in the conversation once, and says there that it may be a repeat: %p",
   async (_, isRepeat, point, jumpsAMinute) => {
     useRowGuard(30_000)
-    const { clock, passes, timers } = heldClock({ holdsLooks: true })
+    const { clock, follows, passes, timers } = heldClock({ holdsLooks: true })
     const at = await conversation()
     const killed = new AbortController()
     const kills = (): Promise<never> => {
@@ -1832,25 +1832,27 @@ test.each([
       },
     })
     let isGivenUp = false
-    let hasJumped = false
+    let hasTakenOver = false
+    const jumps: boolean[] = []
     server.onGivenUp(() => {
       if (jumpsAMinute && !isGivenUp) {
-        hasJumped = true
-        passes(A_MINUTE_MS)
+        queueMicrotask(() => {
+          jumps.push(server.connected())
+          passes(A_MINUTE_MS)
+        })
       }
       isGivenUp = true
       running.session.modGivenUp()
     })
-    let hasHandedOver = false
-    const isHandedOver = (): boolean => {
-      hasHandedOver ||= isGivenUp && server.connected()
-      return hasHandedOver
-    }
+    server.onConnected(() => {
+      if (!isGivenUp || hasTakenOver) return
+      hasTakenOver = true
+      follows()
+    })
     let isShown = false
     const second = await startMod({
       version,
       clock,
-      timers,
       beside: first,
       async submit({ text }, { enters }) {
         const uuid = crypto.randomUUID()
@@ -1871,18 +1873,22 @@ test.each([
 
     const sent = running.send(FIRST)
     await until("the end of the first terminal", () => killed.signal.aborted)
+    await until("the other terminal at the link", () => {
+      if (!hasTakenOver) passes(A_SECOND_MS)
+      return hasTakenOver
+    })
     const isOver = ({ state }: typeof sent): boolean => state.done || state.failed
-    await untilItComes(passes, () => isOver(sent), isHandedOver)
+    await until("the end of the first send", () => isOver(sent))
     const last = sent.state.failed ? running.send(FIRST) : sent
-    await untilItComes(passes, () => isShown || isOver(last), isHandedOver)
+    await until("the message in the other terminal", () => isShown || isOver(last))
     await second.run("turn.start", { text: "next", turnId: "next" })
     await second.request("next")
-    await untilItComes(passes, () => isOver(last), isHandedOver)
+    await until("the end of the send", () => isOver(last))
     const rows = await at.showing(WORDS)
-    expect({ isDone: last.state.done, repeats: rows.map(saysRepeat), hasJumped }).toEqual({
+    expect({ isDone: last.state.done, repeats: rows.map(saysRepeat), jumps }).toEqual({
       isDone: true,
       repeats: [isRepeat],
-      hasJumped: jumpsAMinute,
+      jumps: jumpsAMinute ? [false] : [],
     })
   },
 )

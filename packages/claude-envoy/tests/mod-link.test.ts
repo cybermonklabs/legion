@@ -39,6 +39,7 @@ import {
   type ModResult,
   modSocketPath,
 } from "../hooks/mod-protocol"
+import { createModSeat } from "../src/mod-holder"
 import {
   MOD_APART_READ_MS,
   MOD_POLL_HOLD_VARIABLE,
@@ -970,7 +971,7 @@ test.each([
   ],
   ["the link's close", (link: ModLink) => link.close()],
 ] as const)(
-  "%s answers a held poll through timers whose methods use their own object, and leaves none of them running",
+  "%s answers a held poll through timers whose methods use their own object, and stops that poll's timer",
   async (_, answers) => {
     const timers = new TimersOfTheirOwn()
     const link = await start(await directory(), "s31", { timers })
@@ -988,6 +989,22 @@ test.each([
     })
   },
 )
+
+test("a seat with no way of its own to stop timers stops a held poll's timer with the clearTimeout there is when it answers that poll", () => {
+  const seat = createModSeat(() => undefined)
+  const timer = setTimeout(() => undefined, MOD_POLL_HOLD_MS)
+  const answers: (readonly ModRequest[])[] = []
+  seat.holder.polls.add({ answer: (requests) => void answers.push(requests), timer })
+  let stopped: boolean[] = []
+  const stops = spyOn(globalThis, "clearTimeout")
+  try {
+    seat.answersPolls()
+    stopped = stops.mock.calls.map(([each]) => each === timer)
+  } finally {
+    stops.mockRestore()
+  }
+  expect({ stopped, answers }).toEqual({ stopped: [true], answers: [[]] })
+})
 
 test("a request made while a poll is held is answered at once, not after the hold", async () => {
   const dir = await directory()
@@ -1204,6 +1221,30 @@ test("a request that timed out is not handed to a mod that polls afterwards", as
   expect(await answered).toBe("claude-opus-5")
 })
 
+test("a request that no poll took is not sent where its limit passes on the link's own timers", async () => {
+  const limit = 45_000
+  const limits: (() => void)[] = []
+  const timers: ModLinkTimers = {
+    setTimeout: (look, ms) => {
+      if (ms !== limit) return setTimeout(look, ms)
+      limits.push(look)
+      return setTimeout(() => undefined, ms)
+    },
+    clearTimeout: (timer) => clearTimeout(timer),
+    setInterval: (look, ms) => setInterval(look, ms),
+    clearInterval: (timer) => clearInterval(timer),
+  }
+  const link = await start(await directory(), "s45", { timers })
+  const gone = link
+    .request("session.model", undefined, { timeoutMs: limit })
+    .catch((error: unknown) => error)
+  expect(limits).toHaveLength(1)
+  for (const reaches of limits) reaches()
+  const error = await gone
+  expect(error).toBeInstanceOf(ModRequestNotSentError)
+  expect(String(error)).toContain(`was not sent before its ${limit} ms timeout`)
+})
+
 test("the link reports the first poll of a mod that never said hello, and only the first", async () => {
   const dir = await directory()
   const link = await start(dir, "s16")
@@ -1295,7 +1336,7 @@ test("a mod that comes after two looks without one is kept at its first look aft
   expect(named).toEqual([undefined, undefined, "s36", undefined])
 })
 
-test("a clock that holds a link's looks leaves a store's wait of the same length to real time", async () => {
+test("the test's held clock, moved past a store's wait, leaves that wait to real time", async () => {
   const { passes } = heldClock({ holdsLooks: true })
   const refusals: string[] = []
   const hold = createStoreHold({

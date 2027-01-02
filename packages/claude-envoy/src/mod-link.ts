@@ -101,10 +101,28 @@ export interface StartedModLink extends ModLink {
 }
 
 export interface ModLinkTimers {
-  readonly setTimeout: (look: () => void, ms: number) => ReturnType<typeof setTimeout>
-  readonly clearTimeout: (timer: ReturnType<typeof setTimeout> | undefined) => void
-  readonly setInterval: (look: () => void, ms: number) => ReturnType<typeof setInterval>
-  readonly clearInterval: (timer: ReturnType<typeof setInterval>) => void
+  readonly setTimeout: (
+    this: ModLinkTimers,
+    look: () => void,
+    ms: number,
+  ) => ReturnType<typeof setTimeout>
+  readonly clearTimeout: (
+    this: ModLinkTimers,
+    timer: ReturnType<typeof setTimeout> | undefined,
+  ) => void
+  readonly setInterval: (
+    this: ModLinkTimers,
+    look: () => void,
+    ms: number,
+  ) => ReturnType<typeof setInterval>
+  readonly clearInterval: (this: ModLinkTimers, timer: ReturnType<typeof setInterval>) => void
+}
+
+const globalTimers: ModLinkTimers = {
+  setTimeout: (look, ms) => setTimeout(look, ms),
+  clearTimeout: (timer) => clearTimeout(timer),
+  setInterval: (look, ms) => setInterval(look, ms),
+  clearInterval: (timer) => clearInterval(timer),
 }
 
 export interface ModLinkOptions {
@@ -319,7 +337,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
   const connectedListeners: (() => void)[] = []
   const givenUpListeners: (() => void)[] = []
   const holdMs = shorterInterval(options.env, MOD_POLL_HOLD_VARIABLE, MOD_POLL_HOLD_MS, warn)
-  const timers: ModLinkTimers = options.timers ?? globalThis
+  const timers = options.timers ?? globalTimers
   const seat = createModSeat(
     () => {
       for (const listener of givenUpListeners) listener()

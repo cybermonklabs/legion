@@ -121,6 +121,7 @@ export function startClock(): EngineInterface["clock"] {
 }
 
 const HELD_WAIT_MS = 1_000
+const FOLLOWING_TICK_MS = 10
 
 interface HeldWait extends Wait {
   readonly stop: (error: Error) => void
@@ -139,9 +140,16 @@ interface HeldClockRig {
 
 export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClockRig = {}) {
   let now = Date.now()
+  let followedAt: number | undefined
   let waits: readonly HeldWait[] = []
   const looks = new Map<unknown, HeldLook>()
-  const time = spyOn(Date, "now").mockImplementation(() => now)
+  const current = (): number =>
+    followedAt === undefined ? now : now + performance.now() - followedAt
+  const moves = (ms: number): void => {
+    now = current() + ms
+    if (followedAt !== undefined) followedAt = performance.now()
+  }
+  const time = spyOn(Date, "now").mockImplementation(current)
   onTestFinished(() => {
     time.mockRestore()
   })
@@ -149,7 +157,7 @@ export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClo
     setInterval: (look, ms) => {
       if (!holdsLooks || ms !== MOD_POLL_HOLD_MS) return setInterval(look, ms)
       const timer = setInterval(() => undefined, ms)
-      looks.set(timer, { look, every: ms, due: now + ms })
+      looks.set(timer, { look, every: ms, due: current() + ms })
       return timer
     },
     clearInterval: (timer) => {
@@ -159,7 +167,7 @@ export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClo
     setTimeout: (look, ms) => {
       if (!holdsLooks || ms !== MOD_APART_READ_MS) return setTimeout(look, ms)
       const timer = setTimeout(() => undefined, ms)
-      looks.set(timer, { look, due: now + ms })
+      looks.set(timer, { look, due: current() + ms })
       return timer
     },
     clearTimeout: (timer) => {
@@ -171,7 +179,7 @@ export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClo
     sleep(ms, { signal } = {}) {
       if (!limitsAnswers && isAnswerLimit(ms)) return neverOver()
       const { promise, resolve, reject } = Promise.withResolvers<void>()
-      const due = now + ms
+      const due = current() + ms
       if (ms >= HELD_WAIT_MS) {
         const wait = { due, wake: resolve, stop: reject }
         waits = [...waits, wait]
@@ -179,6 +187,8 @@ export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClo
           waits = waits.filter((each) => each !== wait)
           reject(new Error("the wait was aborted"))
         })
+      } else if (followedAt !== undefined) {
+        setTimeout(resolve, ms)
       } else {
         setImmediate(() => {
           now = Math.max(now, due)
@@ -188,25 +198,34 @@ export function heldClock({ holdsLooks = false, limitsAnswers = false }: HeldClo
       return promise
     },
   }
+  const passes = (ms: number): void => {
+    moves(ms)
+    const over = waits.filter(({ due }) => due <= now)
+    waits = waits.filter(({ due }) => due > now)
+    for (const { wake } of over) wake()
+    for (const [timer, each] of looks) {
+      if (each.due > now) continue
+      if (each.every === undefined) looks.delete(timer)
+      else each.due = now + each.every
+      each.look()
+    }
+  }
   return {
     clock,
     timers,
     waiting: (): number => waits.length,
     looksSoon: (): boolean => [...looks.values()].some(({ every }) => every === undefined),
-    passes(ms: number): void {
-      now += ms
-      const over = waits.filter(({ due }) => due <= now)
-      waits = waits.filter(({ due }) => due > now)
-      for (const { wake } of over) wake()
-      for (const [timer, each] of looks) {
-        if (each.due > now) continue
-        if (each.every === undefined) looks.delete(timer)
-        else each.due = now + each.every
-        each.look()
-      }
+    passes,
+    follows(): void {
+      if (followedAt !== undefined) return
+      followedAt = performance.now()
+      const ticks = setInterval(() => passes(0), FOLLOWING_TICK_MS)
+      onTestFinished(() => {
+        clearInterval(ticks)
+      })
     },
     breaks(ms: number): void {
-      now += ms
+      moves(ms)
       const broken = waits
       waits = []
       for (const { stop } of broken) stop(new Error("the turn was aborted"))
@@ -220,15 +239,13 @@ export const A_MINUTE_MS = 60_000
 export async function untilItComes(
   passes: (ms: number) => void,
   isThere: () => boolean,
-  isHandedOver: () => boolean = () => false,
 ): Promise<void> {
   let left = A_MINUTE_MS
   let looked = performance.now()
   await until("what the row waits for, while the mod's time passes", () => {
     const now = performance.now()
-    const isAhead = left > 0 && !isHandedOver()
-    passes(isAhead ? A_SECOND_MS : now - looked)
-    if (isAhead) left -= A_SECOND_MS
+    passes(left > 0 ? A_SECOND_MS : now - looked)
+    left -= A_SECOND_MS
     looked = now
     return isThere()
   })

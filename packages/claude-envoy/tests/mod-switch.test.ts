@@ -591,7 +591,7 @@ const ANSWERED = { answer: "", durationMs: 1, isAborted: false, reason: "answer"
 
 type TerminalRig = NonNullable<Parameters<typeof startMod>[0]>
 
-async function startWatched(rig: TerminalRig = {}) {
+async function startWatched(rig: Omit<TerminalRig, "clock" | "timers"> = {}) {
   const { breaks, clock, passes, timers, waiting } = heldClock({ holdsLooks: true })
   const answer = Promise.withResolvers<PromptSubmitResult>()
   let session = STARTED_SESSION

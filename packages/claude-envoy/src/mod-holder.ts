@@ -39,7 +39,7 @@ export interface ModSeat {
 
 export function createModSeat(
   givenUp: () => void,
-  stops: (timer: HeldPoll["timer"]) => void = (timer) => clearTimeout(timer),
+  stops: (this: void, timer: HeldPoll["timer"]) => void = (timer) => clearTimeout(timer),
 ): ModSeat {
   const nobody = (): Holder => ({
     name: undefined,
