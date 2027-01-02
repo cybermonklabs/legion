@@ -79,6 +79,48 @@ test("a header with no landing highlight carries neither the ring nor the mark",
   }
 });
 
+test("a landing highlight that comes again shows the ring for two seconds again, and one taken away ends it at once", async () => {
+  const client = new QueryClient();
+  const page = (highlight: boolean) => (
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <ArtifactHeader
+          artifact={artifact}
+          highlight={highlight}
+          isClosed={false}
+          showVersionPicker
+          version={undefined}
+        >
+          <p>the document</p>
+        </ArtifactHeader>
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+  await onFakeClock(async () => {
+    const view = render(page(false));
+    try {
+      const header = screen.getByTestId("artifact-header");
+      const ringed = () => header.hasAttribute("data-highlighted");
+      expect(ringed()).toBe(false);
+      view.rerender(page(true));
+      expect(ringed()).toBe(true);
+      expect(header.className).toContain(highlightRing);
+      await tick(1_000);
+      view.rerender(page(true));
+      await tick(1_100);
+      expect(ringed()).toBe(false);
+      view.rerender(page(false));
+      view.rerender(page(true));
+      expect(ringed()).toBe(true);
+      view.rerender(page(false));
+      expect(ringed()).toBe(false);
+      expect(header.className).not.toContain(highlightRing);
+    } finally {
+      view.unmount();
+    }
+  });
+});
+
 function version(number: number): Version {
   return {
     authors: [{ id: "alice", kind: "user" }],

@@ -467,26 +467,6 @@
       "count": 1
     }
   },
-  "packages/dispatch/web/src/features/artifacts/ArtifactHeader.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/artifacts/ArtifactUpload.tsx": {
-    "react-hooks/refs": {
-      "count": 3
-    }
-  },
-  "packages/dispatch/web/src/features/artifacts/FileView.tsx": {
-    "@typescript-eslint/switch-exhaustiveness-check": {
-      "count": 1
-    }
-  },
-  "packages/dispatch/web/src/features/artifacts/MediaView.tsx": {
-    "react-hooks/set-state-in-effect": {
-      "count": 1
-    }
-  },
   "packages/dispatch/web/src/features/ask-body/AskBody.tsx": {
     "react-hooks/immutability": {
       "count": 2

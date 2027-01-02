@@ -794,7 +794,7 @@ export function ArtifactDropZone({
   children: ReactNode;
   upload: ArtifactUpload;
 }): ReactNode {
-  const { dropTarget } = upload;
+  const { dropTarget, fileInputRef, refusal, selectFile } = upload;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: a passive drag-and-drop surface — the host's own picker button remains the keyboard-reachable way to add a file.
     <div
@@ -809,9 +809,9 @@ export function ArtifactDropZone({
       <input
         aria-label="Upload artifact"
         className="sr-only left-0"
-        disabled={upload.refusal !== null}
-        onChange={upload.selectFile}
-        ref={upload.fileInputRef}
+        disabled={refusal !== null}
+        onChange={selectFile}
+        ref={fileInputRef}
         type="file"
       />
     </div>
