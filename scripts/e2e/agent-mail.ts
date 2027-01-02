@@ -202,12 +202,20 @@ type System = {
   dispatch: { url: string };
   listener: { url: string; token_file: string };
   broker: { url: string };
+  postgres: { databases: { sessions: string } };
   hub?: Mail;
   services?: { url: string; names: string[] };
   kubernetes: { kubectl: string; namespace: string };
   daemon: { config: string; operatorTokenFile: string };
 };
-type Claim = { token: string; role: string; session: string; generation: number; state: string };
+type Claim = {
+  token: string;
+  role: string;
+  session: string;
+  sessionFile?: string;
+  generation: number;
+  state: string;
+};
 type Process = { pid: number; began: number; words: string };
 
 const shownProcesses = `for p in /proc/[0-9]*; do
@@ -365,10 +373,13 @@ class Agent {
   async setStatus(status: string) {
     const path = `/api/v2/issues/${this.issue}`;
     const headers = { "x-dispatch-user": this.system.person };
-    const { last_seq } = (await (
-      await fetch(`${this.system.dispatch.url}${path}`, { headers })
-    ).json()) as { last_seq: number };
-    await this.asPerson(path, { status, expected_sequence: last_seq }, "PATCH");
+    await until(`the move to ${status}`, 60, async () => {
+      const { last_seq } = (await (
+        await fetch(`${this.system.dispatch.url}${path}`, { headers })
+      ).json()) as { last_seq: number };
+      await this.asPerson(path, { status, expected_sequence: last_seq }, "PATCH");
+      return true;
+    });
   }
 
   /** The ways in which others write to an agent. */
@@ -803,10 +814,30 @@ const inBackground = {
     "with yield_time_ms 1000, so that the call returns a session while the command runs, then wait for its end with further calls",
 };
 const returned = {
-  omp: /"async"|[Bb]ackground/,
+  omp: /[Bb]ackground/,
   claude: /running in background with ID/,
   codex: /Process running with session ID/,
 };
+const isCall = (entry: string) => /"(tool_use|function_call|toolCall)"/.test(entry);
+function hasReturned(program: Program, transcript: string, command: string): boolean {
+  const said = transcript.split("\n");
+  const call = said.findLastIndex((each) => each.includes(command) && isCall(each));
+  return call >= 0 && said.slice(call + 1).some((each) => returned[program].test(each));
+}
+
+async function storedTalk(system: System, file: string): Promise<string> {
+  const database = new Bun.SQL(system.postgres.databases.sessions, { max: 1 });
+  try {
+    const [row] = await database`select f.content || coalesce((
+        select string_agg(p.content, '' order by p.start_offset)
+        from public.omp_session_files_parts p where p.path = f.path), '') as text
+      from public.omp_session_files f where f.path = ${file}`;
+    if (!row) throw new Error(`the database of the conversations has no ${file}`);
+    return row.text;
+  } finally {
+    await database.close();
+  }
+}
 
 /**
  * A person stops a turn with a command in the foreground, and one with a command in the background. A command whose call
@@ -814,16 +845,23 @@ const returned = {
  * lives on and its result comes once, in a turn of its own or in the next one. A stop of the issue ends each command.
  */
 async function stop(program: Program, agent: Agent, system: System, dir: string): Promise<Found> {
+  await until("the end of the issue's other tasks", 300, async () =>
+    (await agent.read()).lines.some(({ text }) => text.includes("waits for you: default/"))
+      ? true
+      : undefined
+  ).catch((error) => agent.note(String(error)));
   const ran = await works(agent, 20);
   const { lines: whole } = await agent.gets([ran.first], 240);
   const view = await watch(system, (await agent.claim()).session, dir);
   const transcript = async (name: string) => {
-    const { session } = await agent.claim();
-    const text = await agent.inPod([
+    const { session, sessionFile = "" } = await agent.claim();
+    const inFile = [
       "sh",
       "-c",
       `cat "$(find / /proc/[0-9]*/root/home/legion/.omp \\( -path /proc -o -path /sys \\) -prune -o -name '*${session}.jsonl' -exec ls -S {} + 2>/dev/null | head -1)"`,
-    ]);
+    ];
+    const text =
+      program === "omp" ? await storedTalk(system, sessionFile) : await agent.inPod(inFile);
     writeFileSync(join(dir, `${name}.jsonl`), text);
     if (!text.includes("/bin/sleep ")) throw new Error("the transcript names no command");
     return text;
@@ -832,9 +870,7 @@ async function stop(program: Program, agent: Agent, system: System, dir: string)
     const started = await works(agent, seconds, then, inBackground[program]);
     await until("the return of the call that started the command", 120, async () => {
       const text = await transcript("background");
-      return returned[program].test(text.slice(text.lastIndexOf(started.command)))
-        ? true
-        : undefined;
+      return hasReturned(program, text, started.command) ? true : undefined;
     });
     return started;
   };
@@ -844,10 +880,13 @@ async function stop(program: Program, agent: Agent, system: System, dir: string)
     const from = view.turns.length;
     const { first, command } =
       form === "background" ? await inTheBackground(100, then) : await works(agent, 100, then);
+    const began = (await agent.processes(command)).map((each) => `${each.pid} ${each.began}`);
     const since = Date.now();
     const wrong = await interrupt(agent, view, from, first);
     await Bun.sleep(10_000);
-    const lives = (await agent.processes(command)).length > 0;
+    const left = (await agent.processes(command)).map((each) => `${each.pid} ${each.began}`);
+    const lives = left.some((each) => began.includes(each));
+    const isNew = left.some((each) => !began.includes(each));
     await until("the end of the command", 200, async () =>
       (await agent.processes(command)).length === 0 ? true : undefined
     );
@@ -868,7 +907,7 @@ async function stop(program: Program, agent: Agent, system: System, dir: string)
           `the result of the command in the ${form} came ${reached} times`
         ),
       ],
-      counts: `in the ${form}: lives on ${lives}, its call is named as stopped ${isNamed}, its result came ${reached} times`,
+      counts: `in the ${form}: lives on ${lives}, its call is named as stopped ${isNamed}, its result came ${reached} times${isNew ? ", the agent ran it again" : ""}`,
     };
   };
   try {
