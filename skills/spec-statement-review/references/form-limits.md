@@ -1,5 +1,9 @@
 # Form limits
 
+The form check reads statements, checks, term definitions and component purposes such as `Purpose of <id>:`.
+It checks sentences, words, hard findings (not advice) from ASD-STE100's `ste-lint`, and procedure instructions.
+It also checks for links to Dispatch records and names of incidents, pull requests and people.
+
 Report `form-limit` when the form check misses a defect below.
 Use the rule the text breaks as the subject: `instructions`, `dispatch-link`, `incident`, `pull-request`, `person` or `language`.
 

@@ -64,13 +64,19 @@ func (p roleReplies) settled() bool {
 	return p.state == RepliesConfirmed || p.state == RepliesRefused
 }
 
+// ErrRepliesRefused is ErrPublishDenied where the server refuses the subscription that the answer arrives
+// on, and not the send. ReplyState is then RepliesRefused.
+var ErrRepliesRefused = errors.New("NATS refuses the subscription that the answer arrives on")
+
 type repliesRefused struct{ refusal error }
 
 func (e *repliesRefused) Error() string {
 	return fmt.Sprintf("bus: not sent, since NATS refuses the subscription that the answer arrives on: %v", e.refusal)
 }
 
-func (e *repliesRefused) Is(target error) bool { return target == ErrPublishDenied }
+func (e *repliesRefused) Is(target error) bool {
+	return target == ErrPublishDenied || target == ErrRepliesRefused
+}
 
 func (e *repliesRefused) Unwrap() error { return e.refusal }
 

@@ -57,7 +57,7 @@ func TestAStatusCommentHasNoCopyInTheMeaningVectors(t *testing.T) {
 	t.Parallel()
 	const words = "wibbleflorp"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{words: apitest.QueryVector()}}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsAll})
 	parent := rig.Issue(t, apitest.BrokerTestProject, "Parent of a status change", nil)
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "Child moved to another status", nil)
 	body := "Dispatch changed the issues below.\n\n- " + hidden + " moved from `triage` to `done` (`include_children`)"
@@ -146,7 +146,7 @@ func TestAStatusCommentsCopyOfTheReleaseBeforeIsFoundByNoMeaningArm(t *testing.T
 		t.Run(form.name, func(t *testing.T) {
 			t.Parallel()
 			embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{words: apitest.QueryVector()}}
-			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true, ForceMeaningVectorWalk: form.walked})
+			rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsAll, ForceMeaningVectorWalk: form.walked})
 			var mu sync.Mutex
 			var ran []core.MeaningItemKind
 			rig.Served.Hooks.BeforeMeaningItem = func(_ context.Context, item core.MeaningItemSeen) []string {
@@ -222,7 +222,7 @@ func TestAStatusCommentFoundByItsWordsKeepsItsOwnWindowBesideItsOldCopy(t *testi
 	t.Parallel()
 	const word = "moved"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{word: apitest.QueryVector()}}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsAll})
 	parent := rig.Issue(t, apitest.BrokerTestProject, "Parent of a status change", nil)
 	child := rig.Issue(t, apitest.BrokerTestProject, "Child in another status", nil)
 	status := testserver.StoreLegacyStatusComment(t, rig, parent, "- "+child+" moved from `triage` to `done` (`include_children`)")
@@ -257,7 +257,7 @@ func TestATotalCountsOnlyTheCommentsItsReaderCanPageTo(t *testing.T) {
 	t.Parallel()
 	const word = "moved"
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{word: apitest.QueryVector()}}
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: true})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: embedder, MeaningVectorArms: core.MeaningVectorArmsAll})
 	parent := rig.Issue(t, apitest.BrokerTestProject, "Parent of a status change", nil)
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "Child in another project", nil)
 	post := func(issue string) string {

@@ -72,6 +72,52 @@ func TestCodexTmuxBootRefusesMissingExecutableAndBundle(t *testing.T) {
 	}
 }
 
+// A role on Codex that acp_roles names runs under the launcher of its pane, so the boot asks for the adapter and the
+// skill installer, and for none of the packages of the daemon's own bridge.
+func TestCodexTmuxBootOfARoleInACPRolesNeedsTheAdapterAndTheSkillInstaller(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	token := filepath.Join(dir, "gateway-token")
+	if err := os.WriteFile(token, []byte("fixture"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Config{
+		StateDir:       dir,
+		ACPRoles:       []claim.Role{claim.RoleReviewer},
+		WorkerBackends: map[claim.Role]runtime.Backend{claim.RoleReviewer: runtime.BackendCodex},
+		Runtime: config.Runtime{Name: "tmux", Tmux: &config.Tmux{PaneEnv: map[string]string{
+			"LEGION_CODEX_BASE_URL": "https://models.example/v1", "LEGION_CODEX_MODEL": "codex-example",
+			"LEGION_CODEX_TOKEN_FILE": token,
+		}}},
+	}
+	env := map[string]string{"PATH": dir}
+	lookup := func(name string) (string, bool) { value, ok := env[name]; return value, ok }
+	getenv := func(name string) string { return env[name] }
+	for _, tool := range []string{"codex", "codex-acp", "activate-role"} {
+		_, err := resolveLaunchers(cfg, lookup, getenv, false)
+		if err == nil || !strings.Contains(err.Error(), "acp_roles names a role on codex") || !strings.Contains(err.Error(), toolEnv(tool)) {
+			t.Fatalf("boot without %s: %v, want a refusal that names acp_roles and %s", tool, err, toolEnv(tool))
+		}
+		if err := os.WriteFile(filepath.Join(dir, tool), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	launchers, err := resolveLaunchers(cfg, lookup, getenv, false)
+	if err != nil || launchers[runtime.BackendCodex].launcher == nil {
+		t.Fatalf("boot with Codex, its adapter and the skill installer, and no package of the bridge: %v", err)
+	}
+	if got := codexGatewayTokenFile(cfg); got != token {
+		t.Errorf("the token file of the gateway is %q, want %q for a role on Codex that is not the implementer", got, token)
+	}
+	var logged strings.Builder
+	launchers[runtime.BackendCodex].log(slog.New(slog.NewTextHandler(&logged, nil)))
+	for _, tool := range []string{"codex-acp", "activate-role"} {
+		if want := filepath.Join(dir, tool); !strings.Contains(logged.String(), want) {
+			t.Errorf("the boot logged %q, want %s", logged.String(), want)
+		}
+	}
+}
+
 type paneDataScopeProbe struct{ runtime.Runtime }
 
 func (paneDataScopeProbe) PaneDataDirs(token claim.Token, backend runtime.Backend) []string {

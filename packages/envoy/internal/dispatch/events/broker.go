@@ -145,6 +145,10 @@ type ownerRankRevisionPayload interface {
 	WithRankRevision(revision *int64) any
 }
 
+type ownRankRevisionPayload interface {
+	OwnRankRevision() *int64
+}
+
 type ownerClosedAtPayload interface {
 	WithOwnerClosedAt(closedAt *time.Time) any
 }
@@ -273,6 +277,10 @@ func (b *Broker) queueAppend(batch *store.WriteBatch, e model.Event, logins *Log
 		ownerRevision := store.StoredProjectRankRevision("$3")
 		if e.IssueKey != nil {
 			ownerRevision = store.StoredIssueRankRevision("$1")
+		}
+		if carrier, ok := e.Payload.(ownRankRevisionPayload); ok && carrier.OwnRankRevision() != nil {
+			args = append(args, *carrier.OwnRankRevision())
+			ownerRevision = `$` + strconv.Itoa(len(args)) + `::bigint`
 		}
 		storedPayload = `jsonb_set(` + storedPayload + `, '{rank_revision}', to_jsonb(` + ownerRevision + `))`
 		storedRankRevision = `(payload->>'rank_revision')::bigint`
@@ -629,12 +637,29 @@ func agentEventSessionID(e model.Event) (string, error) {
 		target = payload.Target
 	case model.UserAgentStateEventPayload:
 		target = "session:" + payload.SessionID
+	case model.CommentEventPayload:
+		return directPostSession(payload.DirectSessionID)
+	case model.CommentDeliveryEventPayload:
+		return directPostSession(payload.DirectSessionID)
+	case model.CommentAcceptedEventPayload:
+		return directPostSession(&payload.DirectSessionID)
+	case model.CommentWithdrawnEventPayload:
+		return directPostSession(&payload.DirectSessionID)
+	case model.CommentWrittenEventPayload:
+		return directPostSession(&payload.DirectSessionID)
 	}
 	route, err := model.ParseRoute(target)
 	if err != nil || route.Kind != "session" {
 		return "", fmt.Errorf("ownerless event requires session target")
 	}
 	return route.ID, nil
+}
+
+func directPostSession(session *string) (string, error) {
+	if session == nil || *session == "" {
+		return "", fmt.Errorf("ownerless comment event requires the session of a direct post")
+	}
+	return *session, nil
 }
 
 func eventOwnerLock(e model.Event) (store.Owner, bool) {
@@ -686,7 +711,7 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event, project *string) {
 // recipient.
 func ReachesNobody(e model.Event) bool {
 	switch e.Type {
-	case "message.withdrawn", model.CheckInReminded:
+	case "message.withdrawn", "comment.withdrawn", model.CheckInReminded:
 		return true
 	case "subscription.removed":
 		removal, err := model.SubscriptionRemoved.Payload(e)
@@ -696,11 +721,15 @@ func ReachesNobody(e model.Event) bool {
 }
 
 func Quiet(e model.Event) bool {
-	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
+	switch e.Type {
+	case "message.delivery", "comment.delivery", "message.withdrawn", "comment.withdrawn", "comment.written":
 		return true
-	}
-	if e.Type == "message.created" || e.Type == "message.answered" {
+	case "message.created", "message.answered":
 		if message, decoded := model.DecodedEventPayload(e).(model.MessageEventPayload); decoded && message.Target != nil {
+			return true
+		}
+	case "comment.created", "comment.answered":
+		if comment, decoded := model.DecodedEventPayload(e).(model.CommentEventPayload); decoded && comment.DirectSessionID != nil {
 			return true
 		}
 	}

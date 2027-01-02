@@ -1041,7 +1041,7 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	}
 	graphstore.QueueNodes(batch, b.stated)
 	if len(b.respelledIDs) > 0 {
-		batch.Queue(fmt.Sprintf("record the blocks version %d of %s holds respelled", version, artifactID), `
+		batch.QueueList(len(b.respelledIDs), fmt.Sprintf("record the blocks version %d of %s holds respelled", version, artifactID), `
 			update document_blocks d set text_sha256 = r.sum, excerpt = r.excerpt
 			from unnest($2::text[], $3::text[], $4::text[]) as r (id, sum, excerpt)
 			where d.artifact_id = $1 and d.block_id = r.id
@@ -1082,6 +1082,8 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 			select $1::uuid, t.id, t.version, t.text from unnest($2::text[], $3::text[], $4::int[]) as t (id, text, version)
 			on conflict (artifact_id, block_id, version) do update set kept_text = excluded.kept_text
 		`, artifactID, b.textIDs, b.texts, b.textVersions)
+		batch.Queue(fmt.Sprintf("record when block texts of %s were written", artifactID),
+			`update document_block_versions set texts_written_at = now() where artifact_id = $1`, artifactID)
 	}
 	b.queueBlockParents(batch)
 	b.queueBlockRefs(batch)
@@ -1099,6 +1101,7 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 // text by the first version that held it, although a batch of a pass that did not end has recorded a later text.
 func QueueStandingTexts(b *store.WriteBatch, artifactID string, version int) {
 	b.Queue(fmt.Sprintf("record the texts that stand at version %d of %s over later ones", version, artifactID), `
+		with written as (
 		insert into document_block_text_store (artifact_id, block_id, version, kept_text)
 		select d.artifact_id, d.block_id, $2::int, stands.text
 		from document_blocks d
@@ -1115,6 +1118,9 @@ func QueueStandingTexts(b *store.WriteBatch, artifactID string, version int) {
 		where d.artifact_id = $1::uuid and newest.version > d.changed_version
 		  and latest.text_sha256 is distinct from stands.text_sha256
 		on conflict (artifact_id, block_id, version) do update set kept_text = excluded.kept_text
+		returning 1)
+		update document_block_versions set texts_written_at = now()
+		where artifact_id = $1::uuid and exists (select from written)
 	`, artifactID, version)
 }
 
@@ -1793,8 +1799,8 @@ func uuidAfter(after string) string {
 	return after
 }
 
-// citedBlocks is, of the document's blocks named by ids, each that a source cites (a refs or a
-// block_refs row points at its node), as a block target.
+// citedBlocks is, of the document's blocks named by ids, each that a source cites (a block_refs row
+// points at its node, or a refs row whose source is no direct post), as a block target.
 func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []string) ([]Target, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -1806,7 +1812,8 @@ func citedBlocks(ctx context.Context, q store.Queryer, artifactID string, ids []
 			from unnest($2::text[]) as t (id)
 			cross join (select ref_key from artifacts where id = $1::uuid) a
 		) b
-		where exists (select 1 from refs r where r.to_kind = 'block' and r.to_id = b.node_id)
+		where exists (select 1 from refs r where r.to_kind = 'block' and r.to_id = b.node_id
+		              and not `+DirectPostSource(`r.from_kind`, `r.from_id`)+`)
 		   or exists (select 1 from block_refs r where r.to_kind = 'block' and r.to_id = b.node_id)
 	`, artifactID, ids))
 	if err != nil {

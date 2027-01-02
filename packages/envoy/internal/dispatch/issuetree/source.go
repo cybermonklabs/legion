@@ -139,7 +139,6 @@ func (s *StoreSource) ResolveBranch(ctx context.Context, id string) (Position, e
 	select k.kind from (
 		select 'comment' kind from comments c where c.id=`+store.CanonicalUUID("$1")+`
 		union all select 'ask' from `+askrows.Judged(askrows.ID, askrows.IssueKey)+` a where a.id=`+store.CanonicalUUID("$1")+`
-		union all select 'message' from messages m where m.id=`+store.CanonicalUUID("$1")+`
 		union all select 'artifact' from artifacts a where a.ref_key=$1
 		union all select 'block' from document_blocks d where d.node_id=$1
 		union all select `+graphstore.AddressKindSQL("n.kind", "n.id")+` from graph_nodes n where n.id=$1
@@ -306,9 +305,6 @@ func visibleTreePosition(position, issue, actor, viewer string) string {
 		when 'ask' then exists (
 			select from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` placement_ask where placement_ask.id=` + store.CanonicalUUID(id) + ` and placement_ask.issue_key=` + issue + `
 			and ` + refs.VisibleKind("ask", "placement_ask.id::text", actor) + `)
-		when 'message' then exists (
-			select from messages placement_message where placement_message.id=` + store.CanonicalUUID(id) + ` and placement_message.issue_key=` + issue + `
-			and placement_message.deleted_at is null and ` + refs.VisibleKind("message", "placement_message.id::text", actor) + `)
 		else exists (
 			select from graph_nodes placement_node where placement_node.kind=` + kind + ` and placement_node.id=` + id + `
 			and placement_node.state<>'gone' and ` + refs.VisibleNode("placement_node.kind", "placement_node.id", actor) + `
@@ -324,7 +320,7 @@ func visiblePlacement(kind, id, issue, actor, viewer string) string {
 			union
 			select placement_parent.kind,placement_parent.id from placed child
 			cross join lateral (
-				select edge.to_kind as kind,edge.to_id as id
+				select ` + graphstore.PostKindSQL("edge.to_kind") + ` as kind,edge.to_id as id
 				from (` + graphstore.CurrentTupleRead(`t.to_kind,t.to_id`, `t.to_kind,t.to_id,t.asserted`,
 		`t.from_kind=child.kind and t.from_id=child.id and t.kind='part_of' and t.to_kind<>'value'
 		and child.kind not in ('issue','artifact','block','comment','ask','message')`) + `) edge
@@ -341,8 +337,6 @@ func visiblePlacement(kind, id, issue, actor, viewer string) string {
 				select 'issue',c.issue_key from comments c where child.kind='comment' and c.id=` + store.CanonicalUUID("child.id") + `
 				union all
 				select 'issue',a.issue_key from ` + askrows.Judged(askrows.ID, askrows.IssueKey) + ` a where child.kind='ask' and a.id=` + store.CanonicalUUID("child.id") + `
-				union all
-				select 'issue',m.issue_key from messages m where child.kind='message' and m.id=` + store.CanonicalUUID("child.id") + `
 			) placement_parent
 			where ` + visibleTreePosition("placement_parent", issue, actor, viewer) + `
 		)
@@ -391,12 +385,6 @@ var candidates = `select 'comment' as kind,c.id::text as id, '1' || c.created_at
 	select 'ask',a.id::text,'1' || a.created_at::text || '/' || a.id::text
 	from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.CreatedAt) + ` a where $7::timestamptz is null and p.kind='issue' and a.issue_key=p.id and ` + visible("ask", "a.id::text") + `
 	union all
-	select 'message',m.id::text,'1' || m.created_at::text || '/' || m.id::text
-	from messages m where $7::timestamptz is null and p.kind='issue' and m.issue_key=p.id and m.deleted_at is null and m.in_reply_to is null and ` + visible("message", "m.id::text") + `
-	union all
-	select 'message',m.id::text,'1' || m.created_at::text || '/' || m.id::text
-	from messages m where p.kind='message' and m.issue_key=$6 and m.deleted_at is null and m.in_reply_to::text=p.id and ` + visible("message", "m.id::text") + `
-	union all
 	select 'artifact',a.ref_key,'3' || a.created_at::text || '/' || a.ref_key
 	from artifacts a where $7::timestamptz is null and p.kind='issue' and a.issue_key=p.id and a.kind='doc' and not ` + roleDocument + ` and ` + visibleDocument("a") + `
 	union all
@@ -426,7 +414,7 @@ var candidates = `select 'comment' as kind,c.id::text as id, '1' || c.created_at
 	union all
 	select ` + graphstore.AddressKindSQL("n.kind", "n.id") + `,n.id,'4' || n.made_at::text || '/' || n.kind || '/' || n.id
 	from (` + graphstore.CurrentTupleRead(`t.from_kind,t.from_id`, `t.from_kind,t.from_id,t.asserted`,
-	`t.to_kind=p.kind and t.to_id=p.id and t.kind='part_of' and t.to_kind<>'value'`) + `) edge
+	`t.to_kind=any(`+graphstore.PostKindsSQL("p.kind")+`) and t.to_id=p.id and t.kind='part_of' and t.to_kind<>'value'`) + `) edge
 	join graph_nodes n on n.kind=edge.from_kind and n.id=edge.from_id
 	where not ($7::timestamptz is not null and p.kind='issue')
 	  and edge.asserted and n.state<>'gone' and n.kind not in ('artifact','ask','block','comment','issue','message')
@@ -439,16 +427,15 @@ var countTreeSource = `select p.position, count(k.kind), count(k.kind) filter(wh
 	group by p.position order by p.position`
 
 var readTreeSource = `select p.position,k.kind,k.id,k.order_key,
-	coalesce(c.body,m.body,ask.question,bt.text,a.name,n.attributes->>'text',n.attributes->>'heading',n.attributes->>'verdict',''),
+	coalesce(c.body,ask.question,bt.text,a.name,n.attributes->>'text',n.attributes->>'heading',n.attributes->>'verdict',''),
 	coalesce(d.type,n.supertag,k.kind),coalesce(n.state,'live'),coalesce(n.visibility,'project'),
-	coalesce(n.made_at,c.created_at,m.created_at,ask.created_at,a.created_at),
-	coalesce(n.made_by,c.author,m.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
+	coalesce(n.made_at,c.created_at,ask.created_at,a.created_at),
+	coalesce(n.made_by,c.author,ask.author,a.created_by),coalesce(n.attributes,'{}'::jsonb),
 	d.block_id,d.artifact_id::text,da.slug,d.position,stands.version,a.id::text,c.author
 	from ` + parentsInput + `
 	cross join lateral (select * from (select distinct * from (` + candidates + `) source) distinct_keys where order_key collate "C" > p.after collate "C" order by order_key collate "C" limit $14) k
 	left join graph_nodes n on n.kind=case when k.kind='lens_block' then 'block' else k.kind end and n.id=k.id
 	left join comments c on k.kind='comment' and c.id::text=k.id
-	left join messages m on k.kind='message' and m.id::text=k.id
 	left join ` + askrows.Judged(askrows.ID, askrows.Question, askrows.Author, askrows.CreatedAt) + ` ask on k.kind='ask' and ask.id::text=k.id
 	left join artifacts a on k.kind='artifact' and a.ref_key=k.id
 	left join document_blocks d on k.kind='block' and d.node_id=k.id

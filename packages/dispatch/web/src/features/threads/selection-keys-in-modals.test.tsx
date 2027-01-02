@@ -3,8 +3,8 @@ import { Dialog, DialogPopup } from "@legion/design/ui";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import { type ReactNode, useRef } from "react";
 
-import { KeymapProvider } from "../shell/KeymapProvider";
-import { useKeymap } from "../shell/keymap";
+import { KeymapProvider } from "../../components/KeymapProvider";
+import { useKeymap } from "../../hooks/keymap";
 import { useQuoteTarget } from "./quote-reply";
 import { SelectedWordsBar } from "./SelectedWordsBar";
 
