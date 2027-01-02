@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -27,13 +29,15 @@ func (s *wavesSide) serviceIn(ctx context.Context, token string) error {
 }
 
 // serviceSignsIn begins a sign-in every wavesServiceEvery until in is closed, also while an earlier one still
-// waits, and tells how many were refused and how long the slowest of the others took.
+// waits. It tells how many were refused, when each of these began and how long it waited for its answer, and how long
+// the slowest of the others took.
 func (s *wavesSide) serviceSignsIn(ctx context.Context, token string, in <-chan struct{}) map[string]any {
 	var signing sync.WaitGroup
 	var mu sync.Mutex
 	var slowest time.Duration
-	signIns, refused, told := 0, 0, map[string]int{}
-	for began, ended := time.Now(), false; !ended; _, ended = testwait.Within(in, time.Until(began.Add(time.Duration(signIns)*wavesServiceEvery))) {
+	signIns, refusals, told := 0, [][2]int64{}, map[string]int{}
+	began := time.Now()
+	for ended := false; !ended; _, ended = testwait.Within(in, time.Until(began.Add(time.Duration(signIns)*wavesServiceEvery))) {
 		signIns++
 		signing.Go(func() {
 			sent := time.Now()
@@ -42,7 +46,7 @@ func (s *wavesSide) serviceSignsIn(ctx context.Context, token string, in <-chan 
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				refused++
+				refusals = append(refusals, [2]int64{sent.Sub(began).Milliseconds(), took.Milliseconds()})
 				told[wavesTold(err)]++
 				return
 			}
@@ -50,8 +54,9 @@ func (s *wavesSide) serviceSignsIn(ctx context.Context, token string, in <-chan 
 		})
 	}
 	signing.Wait()
-	row := map[string]any{"sign_ins": signIns, "refused": refused, "told": told}
-	if refused < signIns {
+	slices.SortFunc(refusals, func(a, b [2]int64) int { return cmp.Compare(a[0], b[0]) })
+	row := map[string]any{"sign_ins": signIns, "refused": len(refusals), "told": told, "refused_at_ms": refusals}
+	if len(refusals) < signIns {
 		row["slowest_ms"] = slowest.Milliseconds()
 	}
 	return row

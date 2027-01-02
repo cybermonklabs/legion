@@ -262,6 +262,7 @@ It writes the verdict into the second file, prints the table and each missed lim
   So it stands still where this process begins no look, and also where none finishes one.
   `loss` tells of the person who lost a project: when each connection was gone after the loss was first sent, by the process that gave its token (`gone_ms`), and what the first process answered (`answers`).
   `service` tells of the service beside the wave: how often it signed in and was refused, what it was told then, and how long the slowest of its other sign-ins took.
+  `refused_at_ms` has for each refusal when that sign-in began, from the start of the wave, and how long it waited for its answer.
   `service_reasons` has the auth service's own reasons for these refusals.
   A line `broken_wave` is a wave whose record is not whole, since the driver ended after it, as where a process died.
   A line `tokens` says which requests were sent again while the sessions got their tokens between the waves.
