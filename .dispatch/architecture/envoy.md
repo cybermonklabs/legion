@@ -188,6 +188,7 @@ paths:
   - packages/envoy/internal/textcheck
   - packages/envoy/internal/topology
   - packages/envoy/internal/wirecheck
+  - packages/envoy/internal/writeoutcome
   - packages/envoy/legionacp
   - packages/envoy/legiontasks
   - packages/envoy/listenerclient

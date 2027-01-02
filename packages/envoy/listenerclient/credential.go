@@ -2,21 +2,22 @@ package listenerclient
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/cipherclient"
 	internalcipher "github.com/sjawhar/envoy/internal/cipherclient"
+	"github.com/sjawhar/envoy/internal/writeoutcome"
 )
 
 const tradeBound = 20 * time.Second
 
 func credentialTransport(ctx context.Context, o Options, record *credentialRecord) (http.RoundTripper, string, bool, error) {
 	recorded := &recordingTransport{base: listenerConnection{base: countingTransport(o.Transport)}, record: record}
-	if o.Bearer != "" {
+	if o.Bearer != "" && !o.Managed {
 		record.add(o.Bearer)
 		return recorded, "", false, nil
 	}
@@ -40,28 +41,28 @@ func credentialTransport(ctx context.Context, o Options, record *credentialRecor
 	return cipherclient.NewTokenTransport(broker, recorded), session, true, nil
 }
 
+var machineRefusals = map[internalcipher.MachineStep]string{
+	internalcipher.MachineStepIdentity: "the broker identity could not be prepared",
+	internalcipher.MachineStepNoIdentity: "a broker route is set (" + cipherclient.BrokerURLVar +
+		"), but this machine has no broker identity to trade a listener credential with, so nothing is sent",
+	internalcipher.MachineStepProjects: "the projects named for the broker trade are invalid",
+	internalcipher.MachineStepKey:      "the broker signing key could not be prepared",
+	internalcipher.MachineStepClient:   "the broker route could not be prepared",
+}
+
 func tradedCredential(ctx context.Context, get func(string) string, owner, userAgent string, record *credentialRecord) (*cipherclient.Client, string, error) {
-	subject, err := cipherclient.MachineIdentity(get)
-	if err != nil {
-		return nil, "", localError("NOT_SIGNED_IN", "the broker identity could not be prepared")
-	}
-	if subject == nil {
-		return nil, "", nil
-	}
 	session := cipherclient.TradeSession(get, owner)
-	key, err := cipherclient.MachineKey(get)
+	broker, err := internalcipher.NewMachineClient(get, session, userAgent)
 	if err != nil {
-		return nil, "", localError("NOT_SIGNED_IN", "the broker signing key could not be prepared")
-	}
-	projects, err := internalcipher.TradeProjects(get)
-	if err != nil {
-		return nil, "", localError("NOT_SIGNED_IN", "the projects named for the broker trade are invalid")
-	}
-	brokerHTTP := cipherclient.HTTPClient()
-	brokerHTTP.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	broker, err := cipherclient.New(cipherclient.Config{BrokerURL: cipheraddr.New(get(cipherclient.BrokerURLVar)), Key: key, Subject: subject, Session: session, Projects: projects, NoLauncherCredential: true, UserAgent: userAgent, HTTP: brokerHTTP})
-	if err != nil {
-		return nil, "", localError("NOT_SIGNED_IN", "the broker route could not be prepared")
+		step := internalcipher.MachineStepClient
+		var failed *internalcipher.MachineClientError
+		if errors.As(err, &failed) {
+			step = failed.Step
+		}
+		if step == internalcipher.MachineStepNoIdentity && get(cipherclient.BrokerURLVar) == "" {
+			return nil, "", nil
+		}
+		return nil, "", localError("NOT_SIGNED_IN", machineRefusals[step])
 	}
 	trade, cancel := context.WithTimeout(ctx, tradeBound)
 	defer cancel()
@@ -73,9 +74,65 @@ func tradedCredential(ctx context.Context, get func(string) string, owner, userA
 	return broker, session, nil
 }
 
+// CompletionCredential is what a completer's request carries, from the Options a Caller would take:
+// o.Bearer when bearerReady says it needed no file read and no command
+// (envoysettings.Settings.CompletionBearer), or nothing for a standalone call whose environment
+// names no broker identity and no broker route. ok is false, and the completer sends nothing, for a
+// managed call, which needs the session's login, for a bearer that is not ready, and for a call
+// with no bearer that would need a broker trade.
+func CompletionCredential(o Options, bearerReady bool) (bearer string, ok bool) {
+	if o.Managed || !bearerReady {
+		return "", false
+	}
+	if o.Bearer != "" {
+		return o.Bearer, true
+	}
+	get := o.Lookup
+	if get == nil {
+		get = func(string) string { return "" }
+	}
+	if subject, err := cipherclient.MachineIdentity(get); err != nil || subject != nil || get(cipherclient.BrokerURLVar) != "" {
+		return "", false
+	}
+	return "", true
+}
+
+// Redact replaces in text each credential this Caller sent or traded, so a text that another
+// program answered (an agent socket's refusal, for example) repeats none of them.
+func (c *Caller) Redact(text string) string { return c.redact(text) }
+
 type recordingTransport struct {
 	base   http.RoundTripper
 	record *credentialRecord
+}
+
+type writePermitKey struct{}
+
+// WithWritePermit gives ctx a write permit: each attempt of a call made with the returned context
+// runs check after the credential is ready and before any byte of the attempt goes out, the first
+// attempt and every retry alike. When check refuses, the attempt sends nothing and the call ends
+// with a *writeoutcome.Refusal: check's own Refusal, or its error wrapped in one.
+func WithWritePermit(ctx context.Context, check func(context.Context) error) context.Context {
+	return context.WithValue(ctx, writePermitKey{}, check)
+}
+
+func permitRefusal(ctx context.Context) error {
+	check, _ := ctx.Value(writePermitKey{}).(func(context.Context) error)
+	if check == nil {
+		return nil
+	}
+	err := check(ctx)
+	if err == nil {
+		return nil
+	}
+	var refusal *writeoutcome.Refusal
+	if errors.As(err, &refusal) {
+		return refusal
+	}
+	if ctx.Err() != nil {
+		return &writeoutcome.Refusal{Code: "CANCELLED", Err: err}
+	}
+	return &writeoutcome.Refusal{Err: err}
 }
 
 func (t *recordingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -86,6 +143,12 @@ func (t *recordingTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 				t.record.add(credential)
 			}
 		}
+	}
+	if err := permitRefusal(r.Context()); err != nil {
+		if r.Body != nil {
+			_ = r.Body.Close()
+		}
+		return nil, err
 	}
 	return t.base.RoundTrip(r)
 }

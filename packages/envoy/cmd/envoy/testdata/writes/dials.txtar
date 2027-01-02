@@ -4,9 +4,10 @@
 # dial and take the next). A keyed send records two connections, 125 to 250 ms apart, and one
 # request. When the second dial is refused too, there is no third: two connections, no request,
 # exit 1 and applied no (nothing is stored). To the socket: the fake socket closes its first two
-# connections before it reads a byte and takes the third; topic follow records three connections
-# about 50 ms apart and one POST /subscribe. These dials are the wait for the socket, no write
-# attempts. (The socket that never answers is socket/wait.txtar.)
+# connections before it reads a byte and takes the third, the pin's GET /session; topic follow
+# records those three connections about 50 ms apart, then the write's own connection, which reads
+# GET /session again before its one POST /subscribe (B02). The first three dials are the wait for
+# the socket, no write attempts. (The socket that never answers is socket/wait.txtar.)
 [socket] env ENVOY_TEST_ANCESTRY=omp
 [!socket] env ENVOY_TEST_ANCESTRY=timer
 env ENVOY_TEST_SOCKET_TIMEOUT=2s
@@ -19,8 +20,8 @@ env ENVOY_MACHINE_ID=machine-1
 [socket] fake-refuse socket 2
 [socket] envoy-exit 0 topic follow notifications.team.example
 [socket] stdout '^Added: notifications.team.example$'
-[socket] fake-contacts socket 3 3
-[socket] fake-contact-gaps socket 45 150
+[socket] fake-contacts socket 4 4
+[socket] fake-contact-gaps socket 45 150 3
 [socket] fake-count socket POST /subscribe 1
 
 fake-start listener ENVOY_URL
@@ -36,7 +37,7 @@ fake-start listener2 ENVOY_URL
 fake-route listener2 POST /v1/messages/send sent.route
 env ENVOY_TEST_LISTENER_REFUSED_DIALS=2
 envoy-exit 1 session send 7f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0 --message-file body.txt --idempotency-key key-2 --json
-! stdout .
+! stdout '(?s).'
 stderr '"code":"TRANSPORT"'
 stderr '"applied":"no"'
 fake-contacts listener2 2 2

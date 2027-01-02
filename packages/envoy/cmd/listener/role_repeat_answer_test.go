@@ -28,9 +28,9 @@ func TestARolePublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testi
 		key     string
 		forward bool
 	}{
-		{"case: a repeat forwarded again answers the stored forward with duplicate", uuid.NewString(), true},
-		{"case: a repeat the route's confirm record answers gives the stored forward with duplicate, forwarding nothing", uuid.NewString(), false},
-		{"case: a repeat under a key of another form, forwarded again, answers the stored forward with duplicate", "retry-1", true},
+		{"case: a repeat forwarded again answers the stored forward with duplicate, and other words under the key learn the key is taken", uuid.NewString(), true},
+		{"case: a repeat the route's confirm record answers gives the stored forward with duplicate, forwarding nothing, and other words under the key learn the key is taken", uuid.NewString(), false},
+		{"case: a repeat under a key of another form, forwarded again, answers the stored forward with duplicate, and other words under the key learn the key is taken", "retry-1", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			role := "role-repeat-" + id.New()
@@ -44,8 +44,7 @@ func TestARolePublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testi
 				rig.deps.confirmed.Clear(bus.MsgIDKey(contracts.Envelope{DedupeKey: bus.PublishDedupePrefix + row.key}), holder)
 			}
 			before := *forwards
-			repeat := held(t, rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role,
-				map[string]any{"idempotency_key": row.key, "message": "the repeat's own body"}))
+			repeat := held(t, rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, map[string]any{"idempotency_key": row.key}))
 			repeat.requireHeld(t, "the repeated role publish", heldForward(t, rig.harness.client, holder), true)
 			if repeat.Holder != holder {
 				t.Fatalf("the repeated role publish named holder %q, want %s; body %s", repeat.Holder, holder, repeat.raw)
@@ -62,6 +61,9 @@ func TestARolePublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testi
 				}
 				repeat.requireUnnamed(t, "the repeat the confirm record answers")
 			}
+			other := held(t, rig.publishFromReading(t, sender, contracts.RoleTopicPrefix+role,
+				map[string]any{"idempotency_key": row.key, "message": "the repeat's own body"}))
+			other.requireKeyTaken(t, "the role publish with other words under the key", http.StatusOK, heldForward(t, rig.harness.client, holder), countedMessage)
 		})
 	}
 
@@ -93,7 +95,7 @@ func TestARolePublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testi
 		}
 	})
 
-	t.Run("case: a repeat whose forward is refused while the first is in process is tried again and answers the stored forward with duplicate", func(t *testing.T) {
+	t.Run("case: a repeat whose forward is refused while the first is in process is tried again and answers the stored forward with duplicate, and other words under the key learn the key is taken", func(t *testing.T) {
 		role := "role-repeat-in-process-" + id.New()
 		holder := "ses_role_repeat_in_process_" + id.New()
 		sender := "ses_role_repeat_in_process_sender_" + id.New()
@@ -112,23 +114,26 @@ func TestARolePublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testi
 			}
 			return forward()
 		})
-		repeat := held(t, rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role,
-			map[string]any{"idempotency_key": key, "message": "the repeat's own body"}))
+		repeat := held(t, rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, map[string]any{"idempotency_key": key}))
 		repeat.requireHeld(t, "the repeat whose first forward was refused in process", heldForward(t, rig.harness.client, holder), true)
 		if *made != 2 {
 			t.Fatalf("the repeat made %d forwards, want 2: the one refused in process and the one the stream answered a duplicate", *made)
 		}
+		other := held(t, rig.publishFromReading(t, sender, contracts.RoleTopicPrefix+role,
+			map[string]any{"idempotency_key": key, "message": "the repeat's own body"}))
+		other.requireKeyTaken(t, "the role publish with other words under the key", http.StatusOK, heldForward(t, rig.harness.client, holder), countedMessage)
 	})
 
-	keptRole := func(t *testing.T) (first, repeat heldAnswer, kept contracts.Envelope) {
+	keptRole := func(t *testing.T) (first, repeat, other heldAnswer, kept contracts.Envelope) {
 		t.Helper()
 		role := "role-repeat-unclaimed-" + id.New()
 		sender := "ses_role_repeat_unclaimed_sender_" + id.New()
 		key := map[string]any{"idempotency_key": uuid.NewString()}
 		first = held(t, rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, key))
-		repeat = held(t, rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role,
+		repeat = held(t, rig.publishFrom(t, sender, contracts.RoleTopicPrefix+role, key))
+		other = held(t, rig.publishFromReading(t, sender, contracts.RoleTopicPrefix+role,
 			map[string]any{"idempotency_key": key["idempotency_key"], "message": "the repeat's own body"}))
-		return first, repeat, heldCopy(t, rig.harness.client, bus.KeptRoleSubject(role))
+		return first, repeat, other, heldCopy(t, rig.harness.client, bus.KeptRoleSubject(role))
 	}
 	requireKept := func(t *testing.T, what string, answer heldAnswer, kept contracts.Envelope, duplicate bool) {
 		t.Helper()
@@ -142,7 +147,7 @@ func TestARolePublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testi
 	}
 
 	t.Run("control: a publish and its repeat to a role nobody claims answer 202 with the kept copy", func(t *testing.T) {
-		first, repeat, kept := keptRole(t)
+		first, repeat, _, kept := keptRole(t)
 		requireKept(t, "the first publish to the unclaimed role", first, kept, false)
 		repeat.requireStatus(t, "the repeated publish to the unclaimed role", http.StatusAccepted)
 		if repeat.envelope.EventID != kept.EventID || repeat.envelope.PayloadSummary != kept.PayloadSummary {
@@ -150,9 +155,10 @@ func TestARolePublishRepeatedUnderOneIdempotencyKeyAnswersTheStoredCopy(t *testi
 		}
 	})
 
-	t.Run("case: a repeat to a role nobody claims answers 202 with the kept copy and duplicate", func(t *testing.T) {
-		_, repeat, kept := keptRole(t)
+	t.Run("case: a repeat to a role nobody claims answers 202 with the kept copy and duplicate, and other words under the key learn the key is taken", func(t *testing.T) {
+		_, repeat, other, kept := keptRole(t)
 		requireKept(t, "the repeated publish to the unclaimed role", repeat, kept, true)
+		other.requireKeyTaken(t, "the publish with other words to the unclaimed role", http.StatusAccepted, kept, countedMessage)
 	})
 }
 
@@ -171,7 +177,7 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 		}
 	})
 
-	t.Run("case: the sender's repeat after it took the role answers the stored forward with duplicate", func(t *testing.T) {
+	t.Run("case: the sender's repeat after it took the role answers the stored forward with duplicate, and other words under the key learn the key is taken", func(t *testing.T) {
 		role := "role-echo-repeat-" + id.New()
 		bob := "ses_role_echo_bob_" + id.New()
 		alice := "ses_role_echo_alice_" + id.New()
@@ -181,14 +187,16 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 		stored := heldForward(t, rig.harness.client, bob)
 		first.requireHeld(t, "Alice's publish to Bob's role", stored, false)
 		claimRoleFor(t, rig.deps.registry, rig.deps.sessions, alice, role, nil)
-		repeat := held(t, rig.publishFrom(t, alice, contracts.RoleTopicPrefix+role,
-			map[string]any{"idempotency_key": key, "message": "the repeat's own body"}))
+		repeat := held(t, rig.publishFrom(t, alice, contracts.RoleTopicPrefix+role, map[string]any{"idempotency_key": key}))
 		withoutEpoch := stored
 		withoutEpoch.HolderEpoch = nil
 		repeat.requireHeld(t, "Alice's repeat after she took the role", withoutEpoch, true)
 		if repeat.Holder != alice {
 			t.Fatalf("Alice's repeat after she took the role named holder %q, want %s; body %s", repeat.Holder, alice, repeat.raw)
 		}
+		other := held(t, rig.publishFromReading(t, alice, contracts.RoleTopicPrefix+role,
+			map[string]any{"idempotency_key": key, "message": "the repeat's own body"}))
+		other.requireKeyTaken(t, "Alice's other words under the key after she took the role", http.StatusOK, stored, countedMessage)
 		heldForward(t, rig.harness.client, bob)
 	})
 
@@ -215,9 +223,9 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 		other, forward bool
 	}{
 		{"case: another sender's repeat the record answered, repeated after it took the role, learns only that the key is taken", true, false},
-		{"case: the sender's request to a second role the record answered, repeated after it took that role, answers the stored forward with duplicate", false, false},
+		{"case: the sender's request to a second role the record answered, repeated after it took that role, learns only that the key is taken", false, false},
 		{"case: another sender's repeat forwarded again, not answered from the record, repeated after it took the role, learns only that the key is taken", true, true},
-		{"case: the sender's request to a second role forwarded again, not answered from the record, repeated after it took that role, answers the stored forward with duplicate", false, true},
+		{"case: the sender's request to a second role forwarded again, not answered from the record, repeated after it took that role, learns only that the key is taken", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			roleA, roleB := "role-echo-recorded-a-"+id.New(), "role-echo-recorded-b-"+id.New()
@@ -239,13 +247,7 @@ func TestARoleRepeatFromTheSenderThatTookTheRoleAnswersTheStoredForward(t *testi
 			}
 			answers := func(what string, answer heldAnswer) {
 				t.Helper()
-				if row.other {
-					answer.requireKeyTaken(t, what, http.StatusOK, stored, words)
-					return
-				}
-				want := stored
-				want.HolderEpoch = nil
-				answer.requireHeld(t, what, want, true)
+				answer.requireKeyTaken(t, what, http.StatusOK, stored, words)
 			}
 			if row.forward {
 				rig.deps.confirmed.Clear(bus.MsgIDKey(contracts.Envelope{DedupeKey: bus.PublishDedupePrefix + key}), bob)

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/google/uuid"
@@ -32,6 +33,7 @@ type commandExec struct {
 	cmd         *cobra.Command
 	args        []string
 	declaration tools.Declaration
+	own         []string
 	guards      map[string]Guard
 	sessionless bool
 	dryRunReads bool
@@ -42,7 +44,8 @@ type commandExec struct {
 
 	invocation    *dispatchclient.Invocation
 	key           string
-	fileInput     map[string][]byte
+	calls         map[string]int
+	fileInput     map[string][][]byte
 	records       []stepRecord
 	writes        []clikit.Step
 	notices       []string
@@ -57,7 +60,7 @@ func (x *commandExec) Command() *cobra.Command { return x.cmd }
 
 func (x *commandExec) Step(ctx context.Context, name string, in StepInput, answer any) (dispatchclient.Answer, error) {
 	i := slices.IndexFunc(x.declaration.Steps, func(step tools.Step) bool { return step.Name == name })
-	if i < 0 {
+	if i < 0 || len(x.own) != 0 && !slices.Contains(x.own, name) {
 		return dispatchclient.Answer{}, clikit.Failure(clikit.Problem{Code: "UNDECLARED_STEP", Detail: fmt.Sprintf("%s does not declare a step named %q.", x.cmd.CommandPath(), name)})
 	}
 	step := x.declaration.Steps[i]
@@ -88,16 +91,20 @@ func (x *commandExec) Step(ctx context.Context, name string, in StepInput, answe
 		if err := x.prepareWrite(ctx, step, &request); err != nil {
 			return dispatchclient.Answer{}, err
 		}
+		ownKey := flagValue(x.cmd, "idempotency-key") != "" || flagValue(x.cmd, "invocation-id") != ""
+		guarded := false
 		for _, guard := range x.declaration.Guards {
 			if guard.Step != name {
 				continue
 			}
-			if flagValue(x.cmd, "idempotency-key") == "" && flagValue(x.cmd, "invocation-id") == "" {
-				if err := x.guards[name](ctx, x, in); err != nil {
-					return dispatchclient.Answer{}, err
-				}
-			} else if guard.ServerTwin == "" && guard.Notice != "" && !slices.Contains(x.notices, guard.Notice) {
+			guarded = true
+			if ownKey && guard.ServerTwin == "" && guard.Notice != "" && !slices.Contains(x.notices, guard.Notice) {
 				x.notices = append(x.notices, guard.Notice)
+			}
+		}
+		if guarded && !ownKey && x.guards[name] != nil {
+			if err := x.guards[name](ctx, x, in); err != nil {
+				return dispatchclient.Answer{}, err
 			}
 		}
 	}
@@ -192,10 +199,17 @@ func (x *commandExec) prepareWrite(ctx context.Context, step tools.Step, request
 			x.invocation = &dispatchclient.Invocation{ID: x.key, Digest: digest}
 		}
 	}
+	if x.calls == nil {
+		x.calls = make(map[string]int)
+	}
+	x.calls[step.Name]++
 	request.Key = x.key
 	if compound {
 		request.Key = dispatchclient.StepKey(x.key, step.Name)
 		request.Invocation = x.invocation
+	}
+	if call := x.calls[step.Name]; call > 1 {
+		request.Key = dispatchclient.StepKey(x.key, step.Name+"#"+strconv.Itoa(call))
 	}
 	return nil
 }
@@ -203,7 +217,7 @@ func (x *commandExec) prepareWrite(ctx context.Context, step tools.Step, request
 func (x *commandExec) compoundWrite() bool {
 	count := 0
 	for _, step := range x.declaration.Steps {
-		if step.Writes {
+		if step.Writes && (len(x.own) == 0 || slices.Contains(x.own, step.Name)) {
 			count++
 		}
 	}
@@ -222,9 +236,9 @@ func (x *commandExec) inputDigest() (string, error) {
 		}
 	})
 	input := struct {
-		Operands []string          `json:"operands"`
-		Flags    map[string]string `json:"flags"`
-		Files    map[string][]byte `json:"files"`
+		Operands []string            `json:"operands"`
+		Flags    map[string]string   `json:"flags"`
+		Files    map[string][][]byte `json:"files"`
 	}{Operands: x.args, Flags: setFlags, Files: x.fileInput}
 	return dispatchclient.Digest(strings.TrimSpace(x.cmd.CommandPath()), input)
 }

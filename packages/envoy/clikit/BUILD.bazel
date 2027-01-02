@@ -31,12 +31,14 @@ go_test(
     name = "clikit_test",
     size = "small",  # keep
     srcs = [
+        "args_table_test.go",
         "catalogue_tools_test.go",
         "checkpath_test.go",
         "color_linux_test.go",
         "completion_test.go",
         "declaration_launcher_test.go",
         "grouping_noun_test.go",
+        "help_test.go",
         "output_test.go",
         "program_test.go",
         "removedcheck_test.go",

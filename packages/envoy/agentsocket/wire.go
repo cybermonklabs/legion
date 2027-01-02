@@ -2,6 +2,7 @@
 package agentsocket
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -77,6 +78,30 @@ type Session struct {
 	TurnMode          string         `json:"turn_mode,omitempty"`
 	ReplyGrant        *ReplyGrant    `json:"reply_grant,omitempty"`
 	ReplyAddress      ReplyAddress   `json:"reply_address"`
+}
+
+// UnmarshalJSON decodes a GET /session answer. A session member that is no JSON string keeps its
+// JSON text, which is no session id, so the answer is an invalid session and not an unreadable
+// answer; an absent or null member is the empty session.
+func (s *Session) UnmarshalJSON(data []byte) error {
+	type plain Session
+	var decoded struct {
+		plain
+		Session json.RawMessage `json:"session"`
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	*s = Session(decoded.plain)
+	raw := bytes.TrimSpace(decoded.Session)
+	if len(raw) == 0 || bytes.Equal(raw, []byte("null")) {
+		s.Session = ""
+		return nil
+	}
+	if json.Unmarshal(raw, &s.Session) != nil {
+		s.Session = string(raw)
+	}
+	return nil
 }
 
 // DirectSource is the reply address for a direct message. Publish and broker trade use Session.

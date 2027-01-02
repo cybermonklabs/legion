@@ -263,7 +263,7 @@ func TestASessionChangeWritesNothingAsTheOtherSession(t *testing.T) {
 func TestTheFirstValidSessionBindsAfterARefusedStart(t *testing.T) {
 	for _, start := range agentsockettest.FirstBindingStarts() {
 		t.Run(start.Body, func(t *testing.T) {
-			r := envoyopstest.New(t).WithSocket(t, "", start, envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
+			r := envoyopstest.New(t).WithSocket(t, "", start, envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
 			r.Socket.Script(http.MethodPost, "/subscribe", agentsockettest.Answer{Body: `{"added":["notifications.team.example"],"already":[],"refused":[],"warnings":[]}`})
 			ops := open(t, r)
 			follow := func() error {
@@ -440,7 +440,7 @@ func TestAWriteReturnsTheSessionItWasCheckedAgainst(t *testing.T) {
 	} {
 		for _, start := range agentsockettest.FirstBindingStarts() {
 			t.Run(tc.route+"/"+start.Body, func(t *testing.T) {
-				r := envoyopstest.New(t).WithSocket(t, "", start, envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
+				r := envoyopstest.New(t).WithSocket(t, "", start, envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession(sessionB, ""))
 				r.Socket.Script(http.MethodPost, tc.route, agentsockettest.Answer{Body: tc.answer})
 				ops := open(t, r)
 				if _, err := tc.write(t.Context(), ops); err == nil {
@@ -450,8 +450,8 @@ func TestAWriteReturnsTheSessionItWasCheckedAgainst(t *testing.T) {
 				if err != nil || session == nil || session.Session != sessionA {
 					t.Fatalf("the first valid session: %+v, %v; want session %s, which the write was checked against", session, err, sessionA)
 				}
-				if reads := len(r.SocketRequests("/session")); reads != 2 {
-					t.Errorf("%d session reads; want two, one for each write, so the returned session cost no read of its own", reads)
+				if reads := len(r.SocketRequests("/session")); reads != 3 {
+					t.Errorf("%d session reads; want three: the refused start, then the pin and the write's own read, so the returned session cost no read of its own", reads)
 				}
 				if self, err := ops.ViewSelf(t.Context()); err == nil && self.Session == sessionA {
 					t.Errorf("ViewSelf after the write = %+v; the fixture's next read must show another session", self)
@@ -726,7 +726,7 @@ func TestAnUnknownIdentitySendsNothingAsSessionless(t *testing.T) {
 		for _, call := range append(identityDependent, reads...) {
 			refused(t, call.name, call.run(t.Context(), ops))
 		}
-		_, err := ops.CompletionRequest(t.Context())
+		_, _, err := ops.CompletionRequest(t.Context())
 		refused(t, "CompletionRequest", err)
 		if got := len(r.Listener.Requests()) + len(r.Broker.Sessions()); got != 0 {
 			t.Errorf("%d listener requests or trades (%q); want none", got, r.Broker.Sessions())
@@ -829,7 +829,7 @@ func TestTheGoHarnessWithoutASocket(t *testing.T) {
 }
 
 func TestAKeptOrTakenWriteReturnsTheListenersAnswer(t *testing.T) {
-	taken := `{"event_id":"e-held","duplicate":true,"recipient":"` + sessionB + `","state":"connected"}`
+	taken := `{"event_id":"e-held","source":"","payload_summary":"","duplicate":true,"recipient":"` + sessionB + `","state":"connected"}`
 	for _, tc := range []struct {
 		name, route, code, answer string
 		status                    int
@@ -884,7 +884,7 @@ func TestABroadcastEncodesItsStepsAndItsProblem(t *testing.T) {
 	keyB := uuid.NewSHA1(uuid.MustParse(invocation), []byte(sessionB)).String()
 	keyC := uuid.NewSHA1(uuid.MustParse(invocation), []byte(sessionC)).String()
 	failed := `{"type":"urn:legion:cli:problem:SERVER_REFUSED","title":"Command failed","detail":"Busy.","status":503,"code":"SERVER_REFUSED","applied":"unknown","retryable":true,"idempotency_key":"` + keyC + `",` +
-		`"hint":"The message may have landed. Send it again with the same idempotency key and inputs: the listener does not deliver one key twice."}`
+		`"hint":"The message may have landed. Send it again with the same idempotency key, the same message and the same target, while the listener still holds the key: envoy session send ` + sessionC + ` --idempotency-key ` + keyC + `. The listener does not deliver one key twice."}`
 	want := `{"invocation_id":"` + invocation + `","total":2,"sent":[{"session_id":"` + sessionB + `","key":"` + keyB + `","answer":` + sent + `}],` +
 		`"failed":[{"session_id":"` + sessionC + `","key":"` + keyC + `","applied":"unknown","problem":` + failed + `}]}`
 	got, err2 := json.Marshal(result)
@@ -892,7 +892,7 @@ func TestABroadcastEncodesItsStepsAndItsProblem(t *testing.T) {
 		t.Errorf("json.Marshal(result) =\n%s\nwant\n%s", got, want)
 	}
 	steps, err3 := json.Marshal(envoyops.Problem(err))
-	wantSteps := `{"type":"","title":"","detail":"The broadcast sent to 1 of 2 sessions; these failed: ` + sessionC + `: SERVER_REFUSED.","code":"BROADCAST_INCOMPLETE","applied":"unknown","invocation_id":"` + invocation + `",` +
+	wantSteps := `{"type":"","title":"","detail":"The broadcast sent to 1 of 2 sessions: ` + sessionB + `: sent; ` + sessionC + `: unknown (SERVER_REFUSED).","code":"BROADCAST_INCOMPLETE","applied":"unknown","invocation_id":"` + invocation + `",` +
 		`"hint":"A message may have landed. Send the same message again to each recipient whose step is unknown, with that step's key (envoy session send ` + sessionC + ` --idempotency-key ` + keyC + `): the listener does not deliver one key twice.",` +
 		`"steps":[{"step":"` + sessionB + `","applied":"yes","key":"` + keyB + `"},{"step":"` + sessionC + `","applied":"unknown","key":"` + keyC + `"}]}`
 	if err3 != nil || string(steps) != wantSteps {
@@ -954,7 +954,7 @@ func TestAnAnswerLostBroadcastStepIsRecoveredBySendingItsKey(t *testing.T) {
 	sent := func(session string) listenerclienttest.Answer {
 		return listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + session + `","state":"connected"}`}
 	}
-	noReceipt := listenerclienttest.Answer{Status: http.StatusAccepted, Body: `{}`}
+	noReceipt := listenerclienttest.Answer{Status: http.StatusOK, Body: `{}`}
 	busy := listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Body: `{"error":"busy"}`}
 	for _, tc := range []struct {
 		name, applied, whose, reruns string

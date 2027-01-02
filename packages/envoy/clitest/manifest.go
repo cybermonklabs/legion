@@ -50,6 +50,8 @@ const (
 
 var localKinds = []string{KindHelp, KindCompletion, KindUnknownFlag}
 
+const emptyStdout = `! stdout '(?s).'`
+
 type inventoryFile struct {
 	Program string `json:"program"`
 	Leaves  []struct {
@@ -388,8 +390,8 @@ func checkBlock(b scenarioBlock, program string, dispatchCheck bool) error {
 			return fmt.Errorf("exits %s and holds no fake-idle; want exit 2 and no request", code)
 		}
 	case KindStderr:
-		if code == "0" || !has("! stdout .") {
-			return fmt.Errorf("exits %s or holds no \"! stdout .\"; want a failure with nothing on stdout", code)
+		if code == "0" || !has(emptyStdout) {
+			return fmt.Errorf("exits %s or holds no %q; want a failure with nothing on stdout", code, emptyStdout)
 		}
 	case KindOutput, KindJSON:
 		if !has("fake-fed ") && !has("fake-idle ") && !(dispatchCheck && has("fake-expect ")) {
@@ -405,7 +407,7 @@ func checkBlock(b scenarioBlock, program string, dispatchCheck bool) error {
 			line = strings.TrimSpace(line)
 			return strings.HasPrefix(line, "stderr ") && strings.Contains(line, newForm)
 		})
-		if code != "2" || !has("! stdout .") || !names {
+		if code != "2" || !has(emptyStdout) || !names {
 			return fmt.Errorf("exits %s, or writes stdout, or names no %q on stderr; want exit 2 that names the new form", code, newForm)
 		}
 	}

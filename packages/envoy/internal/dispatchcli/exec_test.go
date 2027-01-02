@@ -11,8 +11,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"reflect"
+	"slices"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -327,5 +332,200 @@ func TestExecutorKeylessWriteSendsOnce(t *testing.T) {
 				t.Errorf("Keyless write allocated a key or lost its outcome: key %q, writes %+v", x.key, x.writes)
 			}
 		})
+	}
+}
+
+func TestExecutorGuardRunsOncePerStep(t *testing.T) {
+	decl := tools.Declaration{
+		Steps: []tools.Step{{Name: "upload", Writes: true, Route: tools.Route{Method: http.MethodPost, Path: "/upload"}}},
+		Guards: []tools.Guard{
+			{Step: "upload", Description: "Check the file size", Notice: "The size check did not run."},
+			{Step: "upload", Description: "Check the name", Notice: "The name check did not run."},
+		},
+	}
+	for _, key := range []string{"", "caller-key"} {
+		t.Run("key="+key, func(t *testing.T) {
+			cmd := &cobra.Command{Use: "sample"}
+			cmd.Flags().String("idempotency-key", key, "")
+			calls := 0
+			guards := map[string]Guard{"upload": func(context.Context, Exec, StepInput) error {
+				calls++
+				return nil
+			}}
+			backend := &executorClient{mode: dispatchclient.Keyed}
+			x := &commandExec{cmd: cmd, declaration: decl, client: backend, index: backend, guards: guards}
+			if _, err := x.Step(t.Context(), "upload", StepInput{}, nil); err != nil {
+				t.Fatal(err)
+			}
+			wantCalls, wantNotices := 1, []string(nil)
+			if key != "" {
+				wantCalls, wantNotices = 0, []string{"The size check did not run.", "The name check did not run."}
+			}
+			if calls != wantCalls || !reflect.DeepEqual(x.notices, wantNotices) || len(backend.requests) != 1 {
+				t.Errorf("Guard callback ran %d times with notices %q and %d requests, want %d times with notices %q", calls, x.notices, len(backend.requests), wantCalls, wantNotices)
+			}
+		})
+	}
+}
+
+func TestExecutorRepeatedWriteStepKeys(t *testing.T) {
+	upload := tools.Step{Name: "upload", Writes: true, Route: tools.Route{Method: http.MethodPost, Path: "/upload"}}
+	create := tools.Step{Name: "create", Writes: true, Route: tools.Route{Method: http.MethodPost, Path: "/create"}}
+	run := func(t *testing.T, steps []tools.Step, mode dispatchclient.Mode, flags []string, calls ...string) []string {
+		t.Helper()
+		cmd := &cobra.Command{Use: "sample"}
+		cmd.Flags().String("idempotency-key", "", "")
+		cmd.Flags().String("invocation-id", "", "")
+		if err := cmd.ParseFlags(flags); err != nil {
+			t.Fatal(err)
+		}
+		backend := &executorClient{mode: mode}
+		x := &commandExec{cmd: cmd, client: backend, index: backend, declaration: tools.Declaration{Steps: steps}}
+		for _, name := range calls {
+			if _, err := x.Step(t.Context(), name, StepInput{}, nil); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var keys []string
+		for _, request := range backend.requests {
+			keys = append(keys, request.Key)
+		}
+		return keys
+	}
+	distinct := func(keys []string, want int) bool {
+		seen := map[string]bool{}
+		for _, key := range keys {
+			if key == "" || seen[key] {
+				return false
+			}
+			seen[key] = true
+		}
+		return len(seen) == want
+	}
+	compound := []tools.Step{upload, create}
+	invocation := []string{"--invocation-id", "0183e845-86cc-7faa-83b9-e504d7fc995c"}
+	first := run(t, compound, dispatchclient.Invocations, invocation, "upload", "upload", "create")
+	if !distinct(first, 3) || !reflect.DeepEqual(first, run(t, compound, dispatchclient.Invocations, invocation, "upload", "upload", "create")) {
+		t.Errorf("Invocation keys %q: want one key for each write, the same on a rerun of the invocation", first)
+	}
+	if keys := run(t, compound, dispatchclient.Keyed, nil, "upload", "upload", "create"); !distinct(keys, 3) {
+		t.Errorf("Keyed compound keys %q: want one key for each write", keys)
+	}
+	caller := []string{"--idempotency-key", "caller-key"}
+	single := run(t, []tools.Step{upload}, dispatchclient.Keyed, caller, "upload", "upload")
+	if !distinct(single, 2) || single[0] != "caller-key" || !reflect.DeepEqual(single, run(t, []tools.Step{upload}, dispatchclient.Keyed, caller, "upload", "upload")) {
+		t.Errorf("One-step keys %q: want the caller's key, then another key that a rerun repeats", single)
+	}
+}
+
+func TestExecutorDigestKeepsEveryFileOfAFlag(t *testing.T) {
+	dir := t.TempDir()
+	first, second := filepath.Join(dir, "first.png"), filepath.Join(dir, "second.png")
+	digest := func(t *testing.T, one, two string) string {
+		t.Helper()
+		for path, body := range map[string]string{first: one, second: two} {
+			if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := &cobra.Command{Use: "sample"}
+		cmd.Flags().String("invocation-id", "", "")
+		cmd.Flags().StringArray("image", nil, "")
+		if err := cmd.ParseFlags([]string{"--invocation-id", "0183e845-86cc-7faa-83b9-e504d7fc995c", "--image", first, "--image", second}); err != nil {
+			t.Fatal(err)
+		}
+		backend := &executorClient{mode: dispatchclient.Invocations}
+		x := &commandExec{runtimeFrame: &runtimeFrame{}, cmd: cmd, client: backend, index: backend, declaration: tools.Declaration{Steps: []tools.Step{
+			{Name: "upload", Writes: true, Route: tools.Route{Method: http.MethodPost, Path: "/upload"}},
+			{Name: "create", Writes: true, Route: tools.Route{Method: http.MethodPost, Path: "/create"}},
+		}}}
+		for _, path := range []string{first, second} {
+			if _, err := x.ReadFile("image", path, 1024); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := x.Step(t.Context(), "create", StepInput{}, nil); err != nil {
+			t.Fatal(err)
+		}
+		if len(backend.requests) != 1 || backend.requests[0].Invocation == nil || backend.requests[0].Invocation.Digest == "" {
+			t.Fatalf("The write carried no invocation digest: %#v", backend.requests)
+		}
+		return backend.requests[0].Invocation.Digest
+	}
+	base := digest(t, "one", "two")
+	if again := digest(t, "one", "two"); again != base {
+		t.Errorf("The same files gave digests %s and %s", base, again)
+	}
+	if changed := digest(t, "ONE", "two"); changed == base {
+		t.Error("A change to the first file of --image left the digest unchanged")
+	}
+	if swapped := digest(t, "two", "one"); swapped == base {
+		t.Error("Reading the files of --image in the other order left the digest unchanged")
+	}
+}
+
+func TestLeafStepsDecideCompoundWrite(t *testing.T) {
+	var mu sync.Mutex
+	var sent []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/openapi" {
+			_, _ = io.WriteString(w, `{"openapi":"3.1.0","x-dispatch-invocations":true,"paths":{"/api/v2/projects/{key}/results":{"post":{}},"/api/v2/projects/{key}/notes":{"post":{}}}}`)
+			return
+		}
+		key, _ := strconv.Unquote(r.Header.Get("Idempotency-Key"))
+		line := r.URL.Path + " key=" + key
+		for name := range r.Header {
+			if strings.Contains(strings.ToLower(name), "invocation") {
+				line += " " + name
+			}
+		}
+		mu.Lock()
+		sent = append(sent, line)
+		mu.Unlock()
+		w.Header().Set("Idempotency-Key", r.Header.Get("Idempotency-Key"))
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	env := func(name string) string {
+		switch name {
+		case "DISPATCH_URL":
+			return server.URL
+		case "DISPATCH_RESULTS_TOKEN":
+			return "fixture-airlock"
+		}
+		return ""
+	}
+	decl := tools.Declaration{Tool: "dispatch_result", Right: tools.RightNone, Steps: []tools.Step{
+		{Name: "record", Role: tools.Main, Writes: true, Route: tools.Route{Method: http.MethodPost, Path: "/api/v2/projects/{key}/results", Document: tools.Public}},
+		{Name: "note", Role: tools.Main, Writes: true, Route: tools.Route{Method: http.MethodPost, Path: "/api/v2/projects/{key}/notes", Document: tools.Public}},
+	}}
+	call := func(own []tools.Step, step string) (int, string, []string) {
+		mu.Lock()
+		sent = nil
+		mu.Unlock()
+		var stderr bytes.Buffer
+		group := func(r Registrar) {
+			cmd := &cobra.Command{Use: "record", Short: "Record a result"}
+			cmd.Flags().String("project", "", "Project key")
+			cmd.Flags().String("idempotency-key", "", "Key of the write")
+			cmd.Flags().String("invocation-id", "", "Invocation of the writes")
+			r.Add(r.Group("result", "Work with results"), cmd, Command{Tool: "dispatch_result", Steps: own, Run: func(ctx context.Context, x Exec, _ []string) error {
+				_, err := x.Step(ctx, step, StepInput{Path: map[string]string{"key": "DSP"}}, nil)
+				return err
+			}})
+		}
+		code := Main([]string{"result", "record", "--project", "DSP", "--idempotency-key", "caller-key"}, env, Stdio{Stdout: io.Discard, Stderr: &stderr}, []tools.Declaration{decl}, group)
+		mu.Lock()
+		defer mu.Unlock()
+		return code, stderr.String(), slices.Clone(sent)
+	}
+	if code, stderr, got := call([]tools.Step{{Name: "record"}}, "record"); code != 0 || stderr != "" || !reflect.DeepEqual(got, []string{"/api/v2/projects/DSP/results key=caller-key"}) {
+		t.Errorf("A leaf that names its one write step: exit %d, stderr %q, sent %q", code, stderr, got)
+	}
+	if code, stderr, got := call(nil, "record"); code != 2 || !strings.Contains(stderr, "Use --invocation-id for a command that makes several writes.") || len(got) != 0 {
+		t.Errorf("A leaf that names no steps runs every write of its declaration: exit %d, stderr %q, sent %q", code, stderr, got)
+	}
+	if code, stderr, got := call([]tools.Step{{Name: "record"}}, "note"); code != 1 || !strings.Contains(stderr, `"note"`) || len(got) != 0 {
+		t.Errorf("A leaf sent a step it does not name: exit %d, stderr %q, sent %q", code, stderr, got)
 	}
 }

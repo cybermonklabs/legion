@@ -23,7 +23,7 @@ type Stdio struct {
 // Main builds and runs one Dispatch invocation from arguments after the executable name.
 func Main(args []string, getenv func(string) string, stdio Stdio, decls []tools.Declaration, groups ...AddGroup) int {
 	program, frame := newProgram(getenv, stdio, decls, groups...)
-	if code := program.Run(context.Background(), args); code != clikit.Done {
+	if code := program.Run(withCallArgs(context.Background(), args), args); code != clikit.Done {
 		return code
 	}
 	return int(frame.exit)
@@ -71,8 +71,8 @@ func newProgram(getenv func(string) string, stdio Stdio, decls []tools.Declarati
 	for _, group := range groups {
 		group(&r)
 	}
-	program.Before = migrationBefore(program)
 	program.Prepare()
+	installMigration(program)
 	for _, cmd := range r.hiddenRaw {
 		cmd.Args = cobra.ArbitraryArgs
 	}

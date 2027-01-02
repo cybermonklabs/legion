@@ -63,7 +63,10 @@ export function renderEnvoyNativeRecordsGo(): string {
 
 package native
 
-import "regexp"
+import (
+	"regexp"
+	"sync"
+)
 
 ${goWordList("DeadLetterForm", "deadLetterForms", "form", "DEAD_LETTER_FORMS", DEAD_LETTER_FORMS)}
 

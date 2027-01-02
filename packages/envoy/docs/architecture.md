@@ -1132,9 +1132,11 @@ place of such a frame too large to relay carries the frame's `holder_epoch` wher
 (`tooLargeMessage.notice`, `cmd/listener/relay_too_large.go`), but for the bare notice, which
 keeps none (`tooLargeMessage.bareNotice`), and the form of a build before the holder epoch, which
 the relay sends once an edge refused the other (`tooLargeMessage.beforeHolderEpoch`). A role publish's 200
-carries the `holder_epoch` of the forward the stream stored (`sendToRole`, and `deliveredCopy` for
-a repeat that reads that forward back); a repeat that may not read the stored forward is answered
-with the envelope it built itself (`requestSender.answer`), which carries none. A copy stored on a
+carries the `holder_epoch` of the claim the request read and forwarded under (`sendToRole`, and
+`deliveredCopy` for a repeat that reads the stored forward back, since the stored forward's epoch
+can name a claim that no longer stands); a repeat that may not read the stored forward is answered
+with the envelope it built itself (`requestSender.answer`), which carries none, and so does a repeat
+that the keyed lookup answers, which reads no claim. A copy stored on a
 role's kept lane (`storeKeptRoleCopy`, `keepTakenRoleFrame`, `withdrawnFrame`) carries none, since
 the walk writes the epoch of the claim it reads when it forwards the copy. An answer carries a
 claim's epoch only where it names that claim's holder: an answer that names no holder (an

@@ -23,6 +23,7 @@ fake-field socket POST /send /nested/0/n 1 '^7$'
 
 # Gaps between connections and between requests.
 fake-contact-gaps socket 0 60000
+fake-contact-gaps socket 0 60000 2
 fake-request-gaps socket POST /send 0 60000
 
 -- sent.json --
