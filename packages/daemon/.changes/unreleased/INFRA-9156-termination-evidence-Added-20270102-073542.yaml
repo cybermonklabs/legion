@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  `legion-harness executor write-termination-evidence` appends an incarnation as a line of its own
+  to the container's termination message, where a fencer looks for proof that a deleted pod's
+  processes have ended. The executor's pod mode will call the same writer before each registration;
+  no executor calls it yet.
+time: 2027-01-02T07:35:42Z
+custom:
+  Issue: INFRA-9156
