@@ -510,8 +510,18 @@ func deliverTaskBriefForTest(t *testing.T, input string, role claim.Role) string
 	}
 	testwait.Returns(t, "the bound task brief to reach the worker", machine.Wait)
 	prompts := conn.Prompts()
-	if len(prompts) != 1 || client.confirmations != 1 {
-		t.Fatalf("worker got %d prompts and Dispatch confirmed %d launches, want one of each", len(prompts), client.confirmations)
+	if len(prompts) != 1 {
+		t.Fatalf("worker got %d prompts, want one", len(prompts))
+	}
+	// The first confirmation names no branch: the daemon records the branch of the brief only after
+	// Dispatch's first answer. The launch attaches to a ready worker, so it confirms once more to name
+	// that branch (report.Binding.Branch). A brief with no branch confirms once.
+	wantBranches := []string{""}
+	if found := briefBranch.FindStringSubmatch(prompts[0].Message); found != nil {
+		wantBranches = append(wantBranches, found[1])
+	}
+	if !slices.Equal(client.branches, wantBranches) || client.confirmations != len(wantBranches) {
+		t.Fatalf("Dispatch confirmed the launch %d times with the branches %q, want the branches %q", client.confirmations, client.branches, wantBranches)
 	}
 	launch, found, err := st.LatestTaskLaunch(ctx, snapshot.Issue, slot.Key, slot.Attempt)
 	if err != nil || !found || launch.BindingID == "" || prompts[0].DeliveryID != launch.BindingID {
