@@ -695,6 +695,7 @@ async function holdReads(page: Page, issue: string): Promise<HeldReads> {
     if (
       route.request().method() !== "GET" ||
       url.pathname.endsWith(`/api/v1/issues/${issue}`) ||
+      url.pathname.endsWith(`/api/v2/issues/${issue}`) ||
       url.pathname.includes("whoami")
     ) {
       await route.fallback();
