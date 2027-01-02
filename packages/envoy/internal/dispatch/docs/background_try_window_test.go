@@ -5,7 +5,6 @@ package docs
 import (
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -16,7 +15,7 @@ func TestAWriteInTheTryWindowGoesBeforeTheStep(t *testing.T) {
 	ctx := testwait.Context(t)
 	database, writer := batchService(t)
 	d := newBatchedDocument(t, database, writer, "gives-way", strings.Repeat("A paragraph.\n\n", 3))
-	passing, loads, _, _ := passingService(t, database)
+	passing, loads, statements, _ := passingService(t, database)
 	d.watch(passing)
 	read := make(chan struct{}, 1)
 	loads.document = d.id
@@ -41,7 +40,7 @@ func TestAWriteInTheTryWindowGoesBeforeTheStep(t *testing.T) {
 		ended <- err
 	}()
 	testwait.Receive(t, "the pass to read the document", read)
-	testwait.Span(t, 500*time.Millisecond, "the pass that has read its document asks for the owner's lock")
+	testwait.Eventually(t, "the pass to try for the owner's lock", statements.asked)
 
 	write, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -77,4 +76,11 @@ func TestAWriteInTheTryWindowGoesBeforeTheStep(t *testing.T) {
 		t.Fatalf("the tick: %v", err)
 	}
 	d.requireIndexed(t, "after the write")
+}
+
+// asked says that the service has asked for an owner's lock, in a transaction that can have ended since.
+func (u *ownerLockTracer) asked() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.open)+len(u.done) > 0
 }
