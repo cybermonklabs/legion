@@ -176,6 +176,7 @@ func TestLiveARecordThatTheServerCannotReturnIsToldWithItsSession(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	r.places(r.list(named(4, true)()))
 	r.compared(at.StoreID)
 	kept, conn := r.relayed(bustest.StartUnreadableKeys, topology.SessionRecordsBucket)
 	rows, rowsConn := r.relayed(bustest.StartUnreadableCopies, native.FanoutBucket)

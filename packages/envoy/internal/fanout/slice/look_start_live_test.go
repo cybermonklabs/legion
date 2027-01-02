@@ -12,6 +12,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/look"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -120,7 +121,7 @@ func TestAMarkAboveTheStartGoesBackToIt(t *testing.T) {
 	session := rig.name(0)
 	rig.servedOnce(1)
 	from := rig.place()
-	start := lookStart(from)
+	start := look.StartOf(from)
 	first := rig.owns("first", rig.mail(session, "served"))
 	first.stop()
 	owed := rig.mail(session, "owed")

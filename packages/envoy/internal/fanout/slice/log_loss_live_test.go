@@ -224,3 +224,29 @@ func TestALogThatLosesItsEndStopsTheRunningSliceAndEachNewOwner(t *testing.T) {
 		t.Fatalf("a new owner that has only the lost message's copy noted %+v, want message %d stored at %d", note, lost, at)
 	}
 }
+
+func TestNewMailboxesDoNotHideWhatTheLogLost(t *testing.T) {
+	rig := newRig(t)
+	rig.servedOnce(1)
+	snap, err := testnats.SnapshotStream(rig.ctx, rig.conn, bus.Stream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	running := rig.runner(rig.take("running"), nil)
+	running.begin()
+	lost := rig.mail(rig.foreign(), "the lost one")
+	rig.passed(lost)
+	running.stop()
+	log, _ := rig.loss(native.FanoutLossStoreLog)
+	rig.loseSince(snap)
+	rig.recovered(native.MailboxStream, rig.lastOf(native.MailboxStream))
+	taken := rig.taking("new")
+	note, _ := rig.notedBefore(func() bool { return len(taken) > 0 })
+	if kept, _ := rig.loss(native.FanoutLossStoreLog); note.Store != rig.logID || note.Seq != lost || kept != log {
+		t.Fatalf("the log lost message %d and the new owner leaves the note %+v and the loss value %+v, want a note under %s and still %+v", lost, note, kept, rig.logID, log)
+	}
+	rig.recovered(bus.Stream, rig.lastOf(bus.Stream))
+	if start := testwait.Receive(t, "the new owner to go on", taken); start.Stores.Log.Now.Stream == log.StreamID || start.Stores.Log.LossThrough >= lost {
+		t.Errorf("the new owner goes on under %+v, want a new identity that counts below message %d", start.Stores.Log, lost)
+	}
+}
