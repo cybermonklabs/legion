@@ -104,8 +104,9 @@ func TestARestoredBrokerDatabaseGivesNothingBack(t *testing.T) {
 		t.Fatalf("seed the previous release's standing rows: %v", err)
 	}
 	if _, err := legacy.Exec(t.Context(), `insert into person_member_kind (person, member_kind, as_of)
-		values ($1, 'full', now())`, held.person); err != nil {
-		t.Fatalf("seed the previous release's member kind for the held person: %v", err)
+		values ($1, 'full', now()), ($2, 'full', now()), ($3, 'full', now())
+		on conflict (person) do nothing`, loser.person, limited.person, held.person); err != nil {
+		t.Fatalf("seed the previous release's full member kinds: %v", err)
 	}
 	if err := legacy.Close(t.Context()); err != nil {
 		t.Fatalf("close the previous release's database before copying it: %v", err)
