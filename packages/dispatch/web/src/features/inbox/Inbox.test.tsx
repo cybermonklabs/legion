@@ -134,6 +134,7 @@ import {
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
 import { writesOf } from "../writes/useWrites";
 import { plainWrite } from "../writes/write-kind";
+import { SECOND_CHANGE_NOTE, secondTimeNote } from "../writes/write-words";
 import { answerAskInput } from "./answer-ask";
 import { askCommentRequest } from "./ask-comment";
 import { SnoozeWrites } from "./ask-snooze-fixture";
@@ -13392,7 +13393,8 @@ async function withKeptRetry(
 }
 
 for (const surface of INBOX_RETRY_SURFACES) {
-  const { doubt } = surface;
+  const { doubt, kept } = surface;
+  const again = kept.request.method === "PUT" ? SECOND_CHANGE_NOTE : secondTimeNote(doubt.made);
   test(`a Retry in the Inbox refused before its key was read: ${surface.name}, A's row and the card drawn again still say that it may have been ${doubt.made}, and once a Retry is refused for good none of them offers another`, async () => {
     await withKeptRetry(surface, async ({ refuseWith, retryOf, sent, user }) => {
       const said = (words: string) =>
@@ -13401,7 +13403,7 @@ for (const surface of INBOX_RETRY_SURFACES) {
         {
           offers: true,
           refusal: refusedBeforeKey,
-          text: `${said("This attempt was forbidden")} With a Retry, it can be ${doubt.made} twice.`,
+          text: `${said("This attempt was forbidden")} ${again}`,
         },
         {
           offers: false,

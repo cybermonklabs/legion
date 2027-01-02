@@ -4,8 +4,9 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { closePage, keptBeforeReload, keptWriteOf, reload } from "../../__tests__/reloaded-write";
 import { answerRoute } from "../../__tests__/send-answers";
 import { ApiError, type WriteBounds, type WriteRequest } from "../../api/client";
+import { SECOND_CHANGE_NOTE } from "./write-words";
 
-type AskRoute = (id: string, body: unknown, bounds: WriteBounds) => Promise<unknown>;
+type AskRoute = (body: unknown, bounds: WriteBounds) => Promise<unknown>;
 
 interface EarlierWrite {
   readonly name: string;
@@ -81,7 +82,7 @@ test.each(EARLIER)(
 
     await waitFor(() => expect(after).toHaveBeenCalledTimes(1));
     const [body, bounds] = after.mock.calls[0] ?? [];
-    expect({ body, key: (bounds as unknown as WriteBounds).key }).toEqual({
+    expect({ body, key: bounds?.key }).toEqual({
       body: write.now.body,
       key,
     });
@@ -97,15 +98,21 @@ test.each(EARLIER)(
 test.each(EARLIER.filter(({ request }) => request.method === "POST"))(
   "$name that arrived without its answer is not made again, and the page says that it may have been saved",
   async (write) => {
-    const { after, before } = await reloaded(write, () =>
-      Promise.reject(new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" }))
+    const answered = Promise.withResolvers<unknown>();
+    const { after, before } = await reloaded(write, () => answered.promise);
+
+    await waitFor(() => expect(after).toHaveBeenCalledTimes(1));
+    await act(async () =>
+      answered.reject(
+        new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" })
+      )
     );
 
     const row = await screen.findByRole("listitem");
     await waitFor(() =>
       expect(row.textContent).toContain(`Not confirmed: ${write.name} — it may have been saved.`)
     );
-    expect(row.textContent).toContain("With a Retry, it can be saved twice.");
+    expect(row.textContent).toContain(SECOND_CHANGE_NOTE);
     expect(within(row).getByRole("button", { name: "Retry" })).toBeVisible();
     expect(after).toHaveBeenCalledTimes(1);
     expect(before).not.toHaveBeenCalled();

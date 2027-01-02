@@ -42,11 +42,11 @@ import {
   pressInputMethodKey,
 } from "../../__tests__/input-method-keys";
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
-import { reloadWith } from "../../__tests__/reloaded-write";
 import { lostThenRefused } from "../../__tests__/late-endings";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { refusedBeforeKey } from "../../__tests__/refused-before-key";
 import { answerRegistry, statesOf } from "../../__tests__/registry-states";
+import { reloadWith } from "../../__tests__/reloaded-write";
 import {
   architectureTree,
   issueCollaborators,

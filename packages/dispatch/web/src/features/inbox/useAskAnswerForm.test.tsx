@@ -885,7 +885,7 @@ test("an answer that the earlier page kept shows its pick and words on its card,
     expect(answerAsk.mock.calls[0]?.[2].key).toBe(key);
     await waitFor(() =>
       expect(screen.getByRole("alert").textContent).toContain(
-        `${mayBeSaved} With a Retry, it can be saved twice.`
+        `${mayBeSaved} A Retry can make this change a second time, so check first that nobody has made a newer change.`
       )
     );
     expect(screen.getAllByRole("alert")).toHaveLength(1);
