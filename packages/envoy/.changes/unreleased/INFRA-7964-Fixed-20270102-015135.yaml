@@ -12,7 +12,8 @@ body: |-
   other pull requests go on. Where the broker does not answer for that grant, or the second send
   fails for another reason, a later step sends the push again; once the push's 30-minute send
   budget has ended, such a failure after GitHub's refusal ends the staging `workflows_refused`, not
-  `stalled`.
+  `stalled`, with a reason that says the push was not sent within its send budget and names the
+  last failure.
 time: 2027-01-02T01:51:35Z
 custom:
   Issue: INFRA-7964

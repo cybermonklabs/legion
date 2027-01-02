@@ -194,10 +194,12 @@ func unsentWorkflowsStaging(t *testing.T, r *stagingRig) mergebot.Staging {
 // TestMergeBotStagingPushWhoseWorkflowsSendFailsPastItsBudgetWaitsOutTheCooldown: a push can still
 // be unsent when its 30-minute send budget ends, as after a worker outage. Where GitHub then refuses
 // it without the workflows permission and the send with the _WORKFLOWS profile fails for another
-// reason, the staging ends workflows_refused, not stalled. Its end tells no issue, names GitHub's
-// refusal and the failed send, and its members wait out the infrastructure cooldown.
+// reason, the staging ends workflows_refused, not stalled. Its end tells no issue, and its reason
+// says first that the push was not sent within its budget, with the failed send, and then GitHub's
+// refusal. Its members wait out the infrastructure cooldown.
 //
-// It fails where the staging ends stalled, tells an issue, or leaves no cooldown.
+// It fails where the staging ends stalled, tells an issue, reads as GitHub's refusal alone, or
+// leaves no cooldown.
 func TestMergeBotStagingPushWhoseWorkflowsSendFailsPastItsBudgetWaitsOutTheCooldown(t *testing.T) {
 	r := workflowsRig(t)
 	pending := unsentWorkflowsStaging(t, r)
@@ -212,8 +214,9 @@ func TestMergeBotStagingPushWhoseWorkflowsSendFailsPastItsBudgetWaitsOutTheCoold
 	if s.Verdict != mergebot.StagingWorkflowsRefused || s.EndedAt.IsZero() || !s.Pushes[0].SentAt.IsZero() {
 		t.Fatalf("staging = %+v; want it ended workflows_refused with its push unsent: %s", s, r.logs.String())
 	}
-	if reason := endReason(t, r, s.ID); !strings.Contains(reason, stagingWorkflowsRefusal) || !strings.Contains(reason, "502") {
-		t.Fatalf("the end's reason = %q; want GitHub's refusal and the failed send in it", reason)
+	if reason := endReason(t, r, s.ID); !strings.HasPrefix(reason, "workflows push not sent within its 30-minute send budget: the send with the workflows profile failed: the conflict worker answered 502") ||
+		!strings.Contains(reason, stagingWorkflowsRefusal) {
+		t.Fatalf("the end's reason = %q; want the unsent push and the failed send first, then GitHub's refusal", reason)
 	}
 	if told := tellsOf(t, r, s.ID); told != 0 {
 		t.Fatalf("the end told %d issues; want none", told)
@@ -288,6 +291,9 @@ func TestMergeBotStagingPushWhoseWorkflowsGrantTheBrokerDidNotAnswerGoesOn(t *te
 		s := r.first(t)
 		if s.Verdict != mergebot.StagingWorkflowsRefused || s.EndedAt.IsZero() || tellsOf(t, r, s.ID) != 0 {
 			t.Fatalf("staging = %+v; want it ended workflows_refused with no issue told: %s", s, r.logs.String())
+		}
+		if reason := endReason(t, r, s.ID); !strings.HasPrefix(reason, "workflows push not sent within its 30-minute send budget: the broker did not answer for the _WORKFLOWS grant") {
+			t.Fatalf("the end's reason = %q; want the unsent push and the broker's silence first", reason)
 		}
 	})
 }

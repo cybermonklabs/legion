@@ -547,14 +547,14 @@ func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush, 
 		case accessLater:
 			b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push without the workflows permission, and the broker did not answer for the _WORKFLOWS grant",
 				"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
-			return b.workflowsRetryLater(ctx, s, dbNow, nil, "GitHub refused the staging push without the workflows permission ("+refused.Detail+"), and the broker did not answer for the _WORKFLOWS grant")
+			return b.workflowsRetryLater(ctx, s, push, dbNow, nil, "the broker did not answer for the _WORKFLOWS grant", refused.Detail)
 		}
 		b.log().WarnContext(ctx, "dispatch: merge bot: GitHub refused the staging push without the workflows permission; sending it again with the workflows profile",
 			"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "refusal", refused.Detail)
 		req.Token, req.Proxy = access.Token, access.Proxy
 		answer, err = b.Builder.Stage(ctx, req)
 		if _, again := errors.AsType[*conflicts.WorkflowsRefusedError](err); err != nil && !again && !errors.As(err, new(*conflicts.StaleStackError)) {
-			return b.workflowsRetryLater(ctx, s, dbNow, err, "GitHub refused the staging push without the workflows permission ("+refused.Detail+"), and its send with the workflows profile failed: "+err.Error())
+			return b.workflowsRetryLater(ctx, s, push, dbNow, err, "the send with the workflows profile failed: "+err.Error(), refused.Detail)
 		}
 	}
 	if refused, ok := errors.AsType[*conflicts.WorkflowsRefusedError](err); ok {
@@ -574,11 +574,13 @@ func (b *Bot) sendStagingPush(ctx context.Context, s Staging, push StagingPush, 
 	return stagingCAS(b.Stagings.MarkPushSent(ctx, s.Repo, s.ID, push.N))
 }
 
-func (b *Bot) workflowsRetryLater(ctx context.Context, s Staging, dbNow time.Time, err error, reason string) (bool, error) {
-	if stagingStallReason(s, dbNow) != "" {
-		return b.endWorkflowsRefused(ctx, s, reason)
+func (b *Bot) workflowsRetryLater(ctx context.Context, s Staging, push StagingPush, dbNow time.Time, err error, last, refusal string) (bool, error) {
+	if stagingStallReason(s, dbNow) == "" {
+		return false, err
 	}
-	return false, err
+	b.log().WarnContext(ctx, "dispatch: merge bot: the workflows push was not sent within its 30-minute send budget",
+		"repo", s.Repo, "staging", s.ID, "ref", push.Ref, "last_error", last, "refusal", refusal)
+	return b.endWorkflowsRefused(ctx, s, "workflows push not sent within its 30-minute send budget: "+last+"; GitHub had refused the plain push: "+refusal)
 }
 
 func (b *Bot) endWorkflowsRefused(ctx context.Context, s Staging, reason string) (bool, error) {

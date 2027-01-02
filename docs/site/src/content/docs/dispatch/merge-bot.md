@@ -105,8 +105,9 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   grant, as in an outage of its proxy, or the send with the `_WORKFLOWS` profile fails for another
   reason than GitHub's refusal, the push stays unsent and a later step sends it again. Where that
   happens after GitHub refused the plain push and the push's 30-minute send budget has ended, the
-  staging ends `workflows_refused`, not `stalled`, with GitHub's refusal and the failure as its
-  reason. A ref delete takes
+  bot logs `the workflows push was not sent within its 30-minute send budget` at WARN and the
+  staging ends `workflows_refused`, not `stalled`. Its reason begins `workflows push not sent
+  within its 30-minute send budget:` with the last failure, then GitHub's refusal. A ref delete takes
   `GITHUB_MERGE_BOT_STAGE`: GitHub needs no workflows permission to delete a ref. Each of these calls and pushes carries the grant's placeholder through the proxy, which swaps in the token, and the conflict worker's pushes and fetches for the bot's staging go through the proxy too; the bot reads the
   push runs and `merge-bot` runs of App 5341240 as its own, since GitHub names that App as the
   actor of what a profile wrote. While a repository is in
