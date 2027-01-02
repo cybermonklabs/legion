@@ -106,7 +106,7 @@ func reviewPassJoined(t *testing.T, name string, ciOK bool) {
 	})
 	r.pull = pull
 	second := f.report(next, report.Facts{Summary: "Fix the reviewed widget case", Commit: pull.head, Body: `{}`, PullRequest: pull.result()})
-	reviewer := f.nextWorkerDelivery(r.reviewer)
+	reviewer := r.secondReviewer()
 	f.assertStart(reviewer, pull.issue, f.workflow("second-review", pull.issue).slot(t, "review"))
 	ready := composedReviewAttemptAt(t, f.workflow("second-review-input", pull.issue), reviewer.start.Attempt)
 	if reviewer.start.Attempt == r.reviewer.start.Attempt || reviewer.start.Session != r.reviewer.start.Session ||
@@ -234,12 +234,77 @@ func reviewPassJoinedStart(t *testing.T, name string) *reviewPassJoinedRound {
 	return &reviewPassJoinedRound{f: f, listener: listener, pull: pull, owner: owner, work: work}
 }
 
+func (r *reviewPassJoinedRound) secondReviewer() composedWorker {
+	f, t := r.f, r.f.t
+	t.Helper()
+	prior := r.reviewer.start
+	type observed struct {
+		message composedWorkerMessage
+		err     error
+	}
+	delivered := make(chan observed, 1)
+	go func() {
+		var message composedWorkerMessage
+		err := r.reviewer.output.Decode(&message)
+		delivered <- observed{message, err}
+	}()
+	ended := ""
+	deadline := time.Now().Add(time.Minute)
+	for {
+		if slices.ContainsFunc(f.workerRuntimes[f.home].launchesFor(prior.Issue), func(launch composedLaunch) bool {
+			return launch.spec.Claim == prior.Claim && launch.spec.Generation > prior.Generation
+		}) {
+			restart, ok := any(f).(interface {
+				restartedWorker(*personHandoverRig, composedWorker, string) composedWorker
+			})
+			if !ok {
+				t.Fatalf("the runtime started another process of the reviewer's claim %s for the second review at H2 %s, and the fixture cannot attach to it",
+					prior.Claim, r.pull.head)
+			}
+			return restart.restartedWorker(f.home, r.reviewer, r.pull.head)
+		}
+		select {
+		case got := <-delivered:
+			if got.err != nil || got.message.Error != "" {
+				ended, delivered = fmt.Sprintf("%s (%v)", got.message.Error, got.err), nil
+				break
+			}
+			start := got.message.Start
+			if start == nil || start.PID != prior.PID || start.Session != prior.Session || start.Claim != prior.Claim ||
+				start.Generation != prior.Generation || start.Issue != prior.Issue || start.Task != prior.Task ||
+				start.Attempt == prior.Attempt || start.Delivery == prior.Delivery {
+				t.Fatalf("the reviewer's process did not get a new delivery for the second review: previous %+v, next %+v", prior, start)
+			}
+			start.StartTicks = prior.StartTicks
+			worker := r.reviewer
+			worker.start, worker.reused = *start, true
+			composedCapture(t, f.name+"-reused-start-"+start.Attempt+".json", start)
+			return worker
+		case <-time.After(testwait.Poll):
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the runtime neither gave the reviewer's process %d the second review nor started another process of its claim %s: the process ended %q. %s",
+				prior.PID, prior.Claim, ended, r.reviewer.printed())
+		}
+	}
+}
+
 func (r *reviewPassJoinedRound) requireFailureHolds(failed report.Receipt) {
 	t := r.f.t
 	t.Helper()
+	db, err := pgx.Connect(t.Context(), r.f.board.database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close(t.Context())
 	deadline := time.Now().Add(reviewPassJoinedQuiet)
 	broken, launched := "", ""
 	for {
+		var stored string
+		err = db.QueryRow(t.Context(), `select coalesce(task_decision, '') from workflow_run_reports where id = $1::uuid`, failed.ID).Scan(&stored)
+		if err != nil {
+			t.Fatalf("read the stored decision of the failed report %s: %v", failed.ID, err)
+		}
 		view := r.f.workflow("after-the-persons-approval-of-h", r.pull.issue)
 		outcome := composedReviewAttemptAt(t, view, r.reviewer.start.Attempt)
 		acceptance, work := view.slot(t, composedReviewOwner), view.slot(t, "a")
@@ -248,14 +313,16 @@ func (r *reviewPassJoinedRound) requireFailureHolds(failed report.Receipt) {
 			launched = fmt.Sprintf("owner acceptance launched at H %s: %+v;", r.pull.head, frame.TaskLaunch)
 		default:
 		}
-		if broken == "" && (launched != "" || outcome.Report == nil || outcome.Report.ID != failed.ID || outcome.Report.Verdict != "fail" ||
-			outcome.Report.Commit != r.pull.head || outcome.Decision != "fail" || outcome.PassStands || acceptance.Ready || acceptance.Attempt != "") {
+		if launched != "" || stored != "fail" || outcome.Report == nil || outcome.Report.ID != failed.ID || outcome.Report.Verdict != "fail" ||
+			outcome.Report.Commit != r.pull.head || outcome.Decision != "fail" || outcome.PassStands || acceptance.Ready || acceptance.Attempt != "" {
+			if broken == "" {
+				deadline = time.Now().Add(reviewPassJoinedRoundEnd)
+			}
 			broken = fmt.Sprintf("review %+v", outcome)
-			deadline = time.Now().Add(reviewPassJoinedRoundEnd)
 		}
 		if broken != "" && (launched != "" || time.Now().After(deadline)) {
-			t.Fatalf("the authored failure did not retain its original verdict or held acceptance: %s implementation %+v (first attempt %s) acceptance %+v %s",
-				launched, work, r.work.start.Attempt, acceptance, broken)
+			t.Fatalf("the authored failure did not retain its original verdict or held acceptance: %s Dispatch stored the failed report's decision as %q; implementation %+v (first attempt %s) acceptance %+v %s",
+				launched, stored, work, r.work.start.Attempt, acceptance, broken)
 		}
 		if time.Now().After(deadline) {
 			return
