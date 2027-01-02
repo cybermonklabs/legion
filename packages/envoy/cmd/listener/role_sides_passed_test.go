@@ -148,7 +148,7 @@ func TestAMessageThatIsPassedOnNamesItsSendersTitleAndRolesOfBothSides(t *testin
 	t.Parallel()
 	const own, title, folder = "INFRA.of-the-sender", "the sender's title", "/the/senders/folder"
 	rig := onlyService(t)
-	epoch := rig.takes(t, rig.register(t, sidesHolder, "epoch-1", "INFRA"), sidesHolder, sidesRole)
+	epoch := rig.takes(t, rig.registerAs(t, sidesHolder, sidesPerson, native.TokenMemberFull, "INFRA"), sidesHolder, sidesRole)
 	token := signSidesSession(t, rig.broker, rig.caller.JKT(), sidesOther, sidesPerson, "", "INFRA", "PRIV")
 	requireStatus(t, rig.claimRole(t, token, subscribeRoute, map[string]any{
 		"session_id": sidesOther, "client_instance_id": "epoch-1", "self_subscribed": true, "topics": []string{},
@@ -160,7 +160,9 @@ func TestAMessageThatIsPassedOnNamesItsSendersTitleAndRolesOfBothSides(t *testin
 	rig.makePrivate(t, "PRIV")
 	requireStatus(t, rig.publish(t, token, sidesOther, sidesRole, "stamped"), http.StatusOK, "the send")
 
-	page := asksAsSession(t, rig, sidesHolder, native.RoleCallVerbCatchup, native.RoleCatchupRequest{
+	full := sidesScope()
+	full.Member = native.TokenMemberFull
+	page := asksInScope(t, rig, full, sidesHolder, native.RoleCallVerbCatchup, native.RoleCatchupRequest{
 		HeldRole: native.HeldRole{Role: "reviewer", Project: "INFRA", HolderEpoch: epoch},
 	}, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
 	if len(page.Copies) != 1 {
