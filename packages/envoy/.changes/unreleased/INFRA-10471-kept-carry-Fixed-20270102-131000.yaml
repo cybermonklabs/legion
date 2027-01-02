@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The rule by which the lists show a carried pass holds for a repeat under an `Idempotency-Key`, too.
+  A repeat of `POST /issues/{key}/result-carries`, in v1 and in v2, gets the kept answer while its
+  caller sees the carried pass, and `ANSWER_NOT_KEPT` otherwise.
+time: 2027-01-02T13:10:00Z
+custom:
+  Issue: INFRA-10471
