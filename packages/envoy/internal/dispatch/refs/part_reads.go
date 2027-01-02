@@ -99,14 +99,20 @@ func cutAnew(body string, place int) string {
 	return ""
 }
 
+// PresentCommentsFrom joins the present edition of each comment, e, to the comment, c, while that has the words of the
+// edition. text_edition_words says the same of one edition, but runs a statement of its own at each call. The comment is
+// that of now, also in a statement that reads a past time.
+const PresentCommentsFrom = `text_editions e join public.comments c
+		on c.id = e.comment_id and e.words_in = 'item' and text_edition_sum(c.body) = e.text_sha256`
+
 const askedParts = `(select distinct unnest($1::text[]) as node_id) asked`
 
 // presentWordsSQL is the table present_words of a statement over askedParts: the words of each comment that they name, read
-// and summed once however many of its parts are asked for. words is null where the comment changed after its edition.
+// and summed once however many of its parts are asked for. It has no row for a comment that changed after its edition.
 func presentWordsSQL() string {
 	return `with present_words as materialized (
-			select e.comment_id as item, text_edition_words(e) as words from text_editions e
-			where e.words_in = 'item' and e.comment_id in (select named.item from ` + askedParts + ` cross join lateral ` + namedPartSQL(ItemComment, "asked.node_id") + ` named)
+			select e.comment_id as item, c.body || '' as words from ` + PresentCommentsFrom + `
+			where e.comment_id in (select named.item from ` + askedParts + ` cross join lateral ` + namedPartSQL(ItemComment, "asked.node_id") + ` named)
 		)`
 }
 
@@ -114,6 +120,23 @@ const (
 	presentWordsJoin = `left join present_words on present_words.item = b.item`
 	presentPart      = `substr(present_words.words, (b.edition).part_from[b.place] + 1, (b.edition).part_to[b.place] - (b.edition).part_from[b.place])`
 )
+
+// partSaidSQL is the words of the part of b, a row of standingPartSQL or lastPartSQL whose item is the row alias, and null
+// where nobody knows them. A comment with the words of that edition is cut here, for the cost that PresentCommentsFrom names.
+// A question's row gives the words of each part that it holds now, also after a change that no index has read, as cutAnew
+// does for a comment.
+func partSaidSQL(kind ItemKind, alias string) string {
+	const said = `text_edition_part_words(b.edition, b.place)`
+	if kind != ItemComment {
+		return `case when (b.edition).words_in = 'item' then (
+				select now_said.words[b.place] from (select text_edition_ask_words(` + alias + `.question, ` + alias + `.options, ` + alias + `.answer) as words offset 0) now_said
+				where cardinality(now_said.words) = cardinality((b.edition).part_ids))
+			else ` + said + ` end`
+	}
+	return `case when (b.edition).words_in = 'item' and text_edition_sum(` + alias + `.body) = (b.edition).text_sha256
+			then substr(` + alias + `.body, (b.edition).part_from[b.place] + 1, (b.edition).part_to[b.place] - (b.edition).part_from[b.place])
+			else ` + said + ` end`
+}
 
 // partWords is the words of a part as a statement reads them: what the edition says, or else the part cut from body,
 // where the statement gives one. known is false where neither says them.
@@ -147,7 +170,7 @@ func readPartTexts(ctx context.Context, q store.Queryer, kind ItemKind, nodes []
 	if err != nil {
 		return err
 	}
-	with, join, said, body := "", "", `text_edition_part_words(b.edition, b.place)`, `null::text`
+	with, join, said, body := "", "", partSaidSQL(kind, "t"), `null::text`
 	if kind == ItemComment {
 		with, join, said, body = presentWordsSQL(), presentWordsJoin, presentPart, `t.body`
 	}

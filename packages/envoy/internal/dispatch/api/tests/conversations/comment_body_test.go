@@ -203,46 +203,54 @@ func indexOwedComment(t *testing.T, database *store.Store, id string) {
 	}
 }
 
-func TestCommentBodyETagMovesWithTheBlockIndexAtOneRevision(t *testing.T) {
+// rewordUnindexed stores body as the comment's words, keeps those before it, and leaves the index owed.
+func rewordUnindexed(t *testing.T, database *store.Store, id, body string) {
+	t.Helper()
+	apitest.SeedExec(t, database, "reword comment "+id, `
+		with kept as (insert into post_body_history (comment_id, body, edited_by) select id, body, author from comments where id = $1::uuid)
+		update comments set body = $2 where id = $1::uuid`, id, body)
+	oweCommentIndex(t, database, id)
+}
+
+// An index that is owed for another reason than the words takes no block away, since those are still the blocks of the
+// words. Words that no index has read have none, and a tag of their own.
+func TestCommentBodyHoldsItsBlocksWhileTheyAreThoseOfItsWords(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A body indexed again", "before")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
-	const blocks = "b1:0-6:Alpha. | b2:8-13:Beta."
-
-	indexed, indexedETag, revision := testserver.CommentBodyAnswer(t, "the read while indexed", commentBodyGet(t, handler, comment.ID, "", false))
-	if !indexed.Indexed || describeBodyBlocks(indexed.Blocks) != blocks {
-		t.Fatalf("the read while indexed answers indexed %v, blocks %s; want indexed, %s", indexed.Indexed, describeBodyBlocks(indexed.Blocks), blocks)
+	requireBlocks := func(step string, response *httptest.ResponseRecorder, revision int, blocks string) string {
+		t.Helper()
+		answer, etag, answered := testserver.CommentBodyAnswer(t, step, response)
+		if !answer.Indexed || answered != revision || describeBodyBlocks(answer.Blocks) != blocks {
+			t.Fatalf("%s answers revision %d, indexed %v, blocks %s; want revision %d, indexed, %s",
+				step, answered, answer.Indexed, describeBodyBlocks(answer.Blocks), revision, blocks)
+		}
+		return etag
 	}
 
+	const blocks, reworded = "b1:0-6:Alpha. | b2:8-13:Beta.", "Alpha.\n\nBeta, reworded."
+	indexedETag := requireBlocks("the read while indexed", commentBodyGet(t, handler, comment.ID, "", false), 1, blocks)
 	oweCommentIndex(t, database, comment.ID)
-	owed, owedETag, owedRevision := testserver.CommentBodyAnswer(t, "the read while owed", commentBodyGet(t, handler, comment.ID, "", false))
-	if owed.Body != indexed.Body || owedRevision != revision || owed.Indexed || len(owed.Blocks) != 0 {
-		t.Fatalf("the read while owed answers %q at revision %d, indexed %v, blocks %s; want %q at revision %d, not indexed, with no blocks",
-			owed.Body, owedRevision, owed.Indexed, describeBodyBlocks(owed.Blocks), indexed.Body, revision)
+	if etag := requireBlocks("the read of the same words while an index is owed", commentBodyGet(t, handler, comment.ID, "", false), 1, blocks); etag != indexedETag {
+		t.Fatalf("the read of the same words while an index is owed answers ETag %s, want %s, the indexed read's", etag, indexedETag)
+	}
+
+	rewordUnindexed(t, database, comment.ID, reworded)
+	owed, owedETag, owedRevision := testserver.CommentBodyAnswer(t, "the read of words that no index has read", commentBodyGet(t, handler, comment.ID, "", false))
+	if owed.Body != reworded || owedRevision != 1 || owed.Indexed || len(owed.Blocks) != 0 {
+		t.Fatalf("the read of words that no index has read answers %q at revision %d, indexed %v, blocks %s; want %q at revision 1, not indexed, with no blocks",
+			owed.Body, owedRevision, owed.Indexed, describeBodyBlocks(owed.Blocks), reworded)
 	}
 	if owedETag == indexedETag {
-		t.Fatalf("the read while owed answers ETag %s, the indexed read's, though it holds no block ids", owedETag)
+		t.Fatalf("the read of words that no index has read answers ETag %s, the indexed read's, though it holds no block ids", owedETag)
 	}
 	if response := commentBodyGet(t, handler, comment.ID, owedETag, false); response.Code != http.StatusNotModified {
-		t.Fatalf("the read naming %s while the comment is owed: status=%d body=%s, want 304", owedETag, response.Code, response.Body.String())
+		t.Fatalf("the read naming %s before the index: status=%d body=%s, want 304", owedETag, response.Code, response.Body.String())
 	}
 
 	indexOwedComment(t, database, comment.ID)
-	apitest.RequireCommentBlocks(t, database, comment.ID, "the index of the unchanged body", "b1@1 b2@1", revision)
-	response := commentBodyGet(t, handler, comment.ID, owedETag, false)
-	if response.Code != http.StatusOK {
-		t.Fatalf("the read naming %s, the owed read's ETag, after the index: status=%d, want 200 with the blocks, never 304 over the owed answer",
-			owedETag, response.Code)
-	}
-	again, againETag, againRevision := testserver.CommentBodyAnswer(t, "the read naming the owed read's ETag after the index", response)
-	if againRevision != revision || !again.Indexed || describeBodyBlocks(again.Blocks) != blocks {
-		t.Fatalf("after the index the read answers revision %d, indexed %v, blocks %s; want revision %d, indexed, %s",
-			againRevision, again.Indexed, describeBodyBlocks(again.Blocks), revision, blocks)
-	}
-	if againETag != indexedETag {
-		t.Fatalf("after the index the read answers ETag %s, want %s, the tag of the same answer before the comment was owed", againETag, indexedETag)
-	}
+	requireBlocks("the read naming the tag from before the index", commentBodyGet(t, handler, comment.ID, owedETag, false), 2, "b1:0-6:Alpha. | b2:8-23:Beta, reworded.")
 }
 
 func requireCommentBodyTrees(t *testing.T, step string, response *httptest.ResponseRecorder, body string, blocks ...string) string {
@@ -309,15 +317,15 @@ func TestCommentBodyPutAtAnETagReadWhileOwedIsRefusedOnceTheIndexRuns(t *testing
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A body saved over a read made while owed", "before")
-	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha.\n\nBeta."}, "alice")
-	oweCommentIndex(t, database, comment.ID)
+	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "Alpha."}, "alice")
+	rewordUnindexed(t, database, comment.ID, "Alpha.\n\nBeta.")
 	owed, owedETag, _ := testserver.CommentBodyAnswer(t, "the editor's read while owed", commentBodyGet(t, handler, comment.ID, "", false))
 	if owed.Indexed || len(owed.Blocks) != 0 {
 		t.Fatalf("the read while owed answers indexed %v, blocks %s; want not indexed, with no blocks", owed.Indexed, describeBodyBlocks(owed.Blocks))
 	}
 
 	indexOwedComment(t, database, comment.ID)
-	apitest.RequireCommentBlocks(t, database, comment.ID, "the index of the unchanged body", "b1@1 b2@1", 1)
+	apitest.RequireCommentBlocks(t, database, comment.ID, "the index", "b1@1 b2@2", 2)
 	before := testserver.CommentBodyState(t, handler, database, issue.Key, comment.ID)
 	_, current := testserver.CommentBodyRead(t, handler, comment.ID)
 	if current == owedETag {

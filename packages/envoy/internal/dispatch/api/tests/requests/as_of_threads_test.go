@@ -320,6 +320,10 @@ func TestAPostsHistoryAtACutHoldsTheEntriesThen(t *testing.T) {
 	if _, err := database.Pool.Exec(context.Background(), `delete from post_body_history where comment_id = $1`, legacy); err != nil {
 		t.Fatalf("take out the history row of the older build's edit: %v", err)
 	}
+	apitest.SeedExec(t, database, "the first edition as the copy makes it of a comment whose edit kept no words", `
+		update text_editions set words_in = 'event', words = null, correction_id = null, replaced_by = null, replaced_at = null,
+			words_event = (select id from events where type = 'comment.created' and payload ->> 'id' = $1::text)
+		where comment_id = $1::text::uuid and correction_id is not null`, legacy)
 	if _, err := database.Pool.Exec(context.Background(),
 		`update schema_migrations set applied_at = clock_timestamp() where version = 20261110224508`); err != nil {
 		t.Fatalf("begin the history after the older build's edit: %v", err)
@@ -1251,9 +1255,10 @@ func TestAReplyBlockAtACutIsLeftOut(t *testing.T) {
 // here (refs.IndexOwedItemBlocks). So a reply to a block of a comment or of a message reads at the
 // cut with no text of the block, no word of whether it is removed and, with display trees, no
 // tree of the text, and the answer names the three absent, though no event of the post follows
-// the cut. Each post here is the post as an older build that cut its excerpts another way leaves
-// it, which the reconciliation re-indexes after the cut: the read at the cut gave the older
-// excerpt, and the present read gives the new one. The block's node, id and reference are the
+// the cut. Each post here is the post as an older build leaves it, which the reconciliation
+// re-indexes after the cut: a message whose excerpts that build cut another way, and a comment
+// whose two blocks it swapped without an index, so that the block's place holds the other's words.
+// The read at the cut gave those, and the present read gives the block's own. The block's node, id and reference are the
 // reply's own, and read at the cut as the read at the cut gave them. A reply to a post deleted
 // after the cut reads its block removed with no text, as the post reads deleted at the cut
 // (decision 14), and the answer names none of the three absent.
@@ -1270,16 +1275,18 @@ func TestAPostsReplyBlockIsLeftOutAtACutThoughNoEventFollowsIt(t *testing.T) {
 	onMessage := world.Message(t, map[string]any{"body": "On two.", "in_reply_to": message, "in_reply_to_block": "b2"}, "bob").ID
 	world.Settle(t)
 	posts := []struct {
-		kind                          refs.ItemKind
-		id, blocks, state, key, older string
+		kind                                 refs.ItemKind
+		id, blocks, state, key, older, leave string
 	}{
-		{refs.ItemComment, target, "comment_blocks", "comment_block_state", "comment_id", "Beta, as an older build cut it."},
-		{refs.ItemMessage, message, "message_blocks", "message_block_state", "message_id", "Two, as an older build cut it."},
+		{refs.ItemComment, target, "comment_blocks", "comment_block_state", "comment_id", "Alpha.", `
+			with kept as (insert into post_body_history (comment_id, body, edited_by) select id, body, author from comments where id = $1::uuid)
+			update comments set body = E'Beta.\n\nAlpha.' where id = $1::uuid`},
+		{refs.ItemMessage, message, "message_blocks", "message_block_state", "message_id", "Two, as an older build cut it.",
+			`update message_blocks set excerpt = 'Two, as an older build cut it.' where message_id = $1::uuid and block_id = 'b2'`},
 	}
 	for _, post := range posts {
-		if tag, err := database.Pool.Exec(ctx, `update `+post.blocks+` set excerpt = $2 where `+post.key+` = $1::uuid and block_id = 'b2'`,
-			post.id, post.older); err != nil || tag.RowsAffected() != 1 {
-			t.Fatalf("write b2 of %s %s as an older build cut it: %s, %v", post.kind, post.id, tag, err)
+		if tag, err := database.Pool.Exec(ctx, post.leave, post.id); err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("leave b2 of %s %s as an older build does: %s, %v", post.kind, post.id, tag, err)
 		}
 		if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set body_sha256 = 'an older build''s sum' where `+post.key+` = $1::uuid`,
 			post.id); err != nil || tag.RowsAffected() != 1 {

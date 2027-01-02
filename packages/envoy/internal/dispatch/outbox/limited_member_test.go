@@ -275,6 +275,7 @@ func TestAnEventCountsEachWriterWhoseWordsItShows(t *testing.T) {
 		`insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, made_by, changed_revision, changed_at)
 		 select id, part.type, 'ask/' || id || '#' || part.type, part.position, part.type, '', question, part.made_by, 1, created_at
 		 from asks cross join (values ('question', 0, null), ('answer', 1, '{"kind":"user","id":"limited"}'::jsonb)) part (type, position, made_by)`,
+		`update asks set state = 'answered', answer = '{"user":"limited","selected":[],"text":"This way.","at":"2027-01-01T00:00:00Z"}' where id = '`+ofAlice+`'`,
 		`update asks set edited_at = now() where id = '`+reworded+`'`,
 		`update comments set edited_at = now() where id = '`+edited+`'`)
 	refstest.SeedEditions(t, database.Pool)

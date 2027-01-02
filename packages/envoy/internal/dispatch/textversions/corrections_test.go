@@ -8,6 +8,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
@@ -223,6 +224,11 @@ func correctPost(t *testing.T, database *store.Store, broker *events.Broker, kin
 		}
 		if _, err := tx.Exec(ctx, update, id, body); err != nil {
 			t.Fatalf("write %s %s: %v", kind, id, err)
+		}
+		if kind == kindComment {
+			if _, err := refs.IndexItem(ctx, tx, refs.ItemComment, id, body, noOrigins, time.Now(), nil, nil); err != nil {
+				t.Fatalf("index the blocks of comment %s: %v", id, err)
+			}
 		}
 		event = appendPostEvent(t, tx, broker, eventType, id, body)
 	})

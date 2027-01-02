@@ -73,22 +73,23 @@ func TestADeliveryResolutionMovesTheCommentListsValidator(t *testing.T) {
 // The block index's re-index of an owed post moves the validator of the comment list showing a
 // reply that names one of its blocks, though it writes no row of comments, comment_mentions or
 // comment_deliveries and appends no event (refs.IndexOwedItemBlocks). A reply carries
-// the text of the block it answers, read from the post's block rows (refs.ReplyBlocks):
-// a block of the comment it answers, or a part of the ask it was asked under. Each post's stored
-// excerpt and body checksum differ from the current index output, so the index rewrites the
-// excerpt. Nothing else writes between the two reads; the list's validator must change with
-// the reply's text.
+// the text of the block it answers (refs.ReplyBlocks): a block of the comment it answers, or a
+// part of the ask it was asked under. A build that indexes no blocks swapped two parts of each
+// post, so until the index the block's place holds the words of the other part. Nothing else
+// writes between the two reads; the list's validator must change with the reply's text.
 func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 	t.Parallel()
 	for _, post := range []struct {
-		name, project, blocks, state, item, text string
-		kind                                     refs.ItemKind
-		write                                    func(t *testing.T, handler http.Handler, key string) (string, map[string]any)
+		name, project, state, item, swap, before, text string
+		kind                                           refs.ItemKind
+		write                                          func(t *testing.T, handler http.Handler, key string) (string, map[string]any)
 	}{
 		{
 			name: "a block of the comment the reply answers", project: "REINDEXC",
-			blocks: "comment_blocks", state: "comment_block_state", item: "comment_id", kind: refs.ItemComment,
-			text: "Beta.",
+			state: "comment_block_state", item: "comment_id", kind: refs.ItemComment,
+			swap: `with kept as (insert into post_body_history (comment_id, body, edited_by) select id, body, author from comments where id = $1::uuid)
+				update comments set body = E'Beta.\n\nAlpha.' where id = $1::uuid`,
+			before: "Alpha.", text: "Beta.",
 			write: func(t *testing.T, handler http.Handler, key string) (string, map[string]any) {
 				parent := apitest.CreateReferenceAPIComment(t, handler, key, "Alpha.\n\nBeta.")
 				return parent.ID, map[string]any{"body": "On beta.", "reply_to": parent.ID, "reply_to_block": "b2"}
@@ -96,8 +97,9 @@ func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 		},
 		{
 			name: "a part of the ask the reply was asked under", project: "REINDEXA",
-			blocks: "ask_blocks", state: "ask_block_state", item: "ask_id", kind: refs.ItemAsk,
-			text: "Monday — Ship at the start of the week.",
+			state: "ask_block_state", item: "ask_id", kind: refs.ItemAsk,
+			swap:   `update asks set options = jsonb_build_array(options -> 1, options -> 0) where id = $1::uuid`,
+			before: "Tuesday", text: "Monday — Ship at the start of the week.",
 			write: func(t *testing.T, handler http.Handler, key string) (string, map[string]any) {
 				ask := apitest.CreatePartAsk(t, handler, key, "Which day do we ship?",
 					map[string]string{"label": "Monday", "description": "Ship at the start of the week."},
@@ -108,24 +110,21 @@ func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 	} {
 		t.Run(post.name, func(t *testing.T) {
 			t.Parallel()
-			const older = "As an older build cut it."
 			handler, database := testserver.NewTestHandlerWithStore(t)
 			issue := apitest.CreateInteractionIssue(t, handler, post.project, "A re-indexed post", "A spec")
 			id, input := post.write(t, handler, issue.Key)
 			reply := apitest.CreateThreadComment(t, handler, issue.Key, input, "alice")
 			ctx := context.Background()
-			if tag, err := database.Pool.Exec(ctx, `update `+post.blocks+` set excerpt = $2 where `+post.item+` = $1::uuid and block_id = 'b2'`,
-				id, older); err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("write b2 of %s %s as an older build cut it: %s, %v", post.kind, id, tag, err)
+			if tag, err := database.Pool.Exec(ctx, post.swap, id); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("swap two parts of %s %s as a build that indexes none: %s, %v", post.kind, id, tag, err)
 			}
-			if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set body_sha256 = 'an older build''s sum', owed_at = now() where `+post.item+` = $1::uuid`,
-				id); err != nil || tag.RowsAffected() != 1 {
-				t.Fatalf("owe %s %s its block index, with the sum an older build wrote: %s, %v", post.kind, id, tag, err)
+			if tag, err := database.Pool.Exec(ctx, `update `+post.state+` set owed_at = now() where `+post.item+` = $1::uuid`, id); err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("owe %s %s its block index: %s, %v", post.kind, id, tag, err)
 			}
 			target := apitest.CommentListOf(issue.Key)
 			first := testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true})
 			before := apitest.ListETagOf(t, first, "GET "+target+" before the block index")
-			requireReplyBlockText(t, first, reply.ID, older, "before the block index")
+			requireReplyBlockText(t, first, reply.ID, post.before, "before the block index")
 			lastSeq := apitest.IssueLastSeq(t, database, issue.Key)
 
 			if indexed, err := refs.IndexOwedItemBlocks(ctx, database.Pool.Begin, refs.OwedItemBlock{Kind: post.kind, ID: id}, apitest.TestOrigins); err != nil || !indexed {
@@ -134,7 +133,7 @@ func TestTheBlockIndexOfAnOwedPostMovesTheCommentListsValidator(t *testing.T) {
 			if moved := apitest.IssueLastSeq(t, database, issue.Key); moved != lastSeq {
 				t.Fatalf("the issue's last_seq moved from %d to %d; this case needs a write that appends no event", lastSeq, moved)
 			}
-			testserver.RequireMovedValidator(t, handler, target, before, "the block index rewrote the block the reply names")
+			testserver.RequireMovedValidator(t, handler, target, before, "the block index found the block that the reply names in its new place")
 			requireReplyBlockText(t, testserver.ListRead(t, handler, target, apitest.ListReadOptions{Trees: true}), reply.ID, post.text, "after the block index")
 		})
 	}

@@ -193,7 +193,7 @@ func CurrentItemBlock(ctx context.Context, q store.Queryer, who model.Actor, kin
 			select b.place, said.words, case when said.words is null then `+wholeBodySQL(kind, "t")+` end
 			from `+standingPartSQL(tables, "$1::text")+` b
 			join `+tables.items+` t on t.id = b.item
-			cross join lateral (select text_edition_part_words(b.edition, b.place) as words offset 0) said
+			cross join lateral (select `+partSaidSQL(kind, "t")+` as words offset 0) said
 			where `+notDeletedSQL(kind, "t")+` and `+VisibleKind(string(kind), "b.item::text", "$2")+`
 		`, nodeID, VisibilityArg(who)).Scan(&place, &said, &whole)
 		words, _ := partWords(said, whole, place)
@@ -345,7 +345,7 @@ func ReplyBlocksStatement(kind ItemKind) (string, error) {
 		block, item = `lateral `+lastPartSQL(tables, "r.replies_to_block")+` b on true`, `b.item`
 		words = `b.part, b.place, said.words, case when said.words is null and b.gone is null and ` + notDeletedSQL(kind, "post") + ` then ` + wholeBodySQL(kind, "post") + ` end, b.gone is not null`
 		joins = `
-		cross join lateral (select case when ` + notDeletedSQL(kind, "post") + ` then text_edition_part_words(b.edition, b.place) end as words offset 0) said` + joins
+		cross join lateral (select case when ` + notDeletedSQL(kind, "post") + ` then ` + partSaidSQL(kind, "post") + ` end as words offset 0) said` + joins
 	}
 	return `
 		select r.id::text, r.replies_to_block, ` + words + `, ` + item + `::text,

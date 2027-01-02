@@ -126,13 +126,12 @@ func TestPostHistoryAnswersAPageOfThePageLimitAndTheRowsBeforeItAfter(t *testing
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "A long history", "before")
 	comment := apitest.CreateThreadComment(t, handler, issue.Key, map[string]any{"body": "the body today"}, "alice")
 	kept := contracts.PostHistoryPageLimit + 1
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into post_body_history (comment_id, body, edited_by, edited_at)
-		select $1::uuid, 'body ' || n, '{"kind":"user","id":"alice"}'::jsonb, now() - make_interval(mins => n)
-		from generate_series(1, $2::int) n
-	`, comment.ID, kept); err != nil {
-		t.Fatalf("keep %d bodies: %v", kept, err)
-	}
+	apitest.SeedExec(t, database, "make place for the earlier bodies", `update text_editions set place = $2::int + 1 where comment_id = $1::uuid`, comment.ID, kept)
+	apitest.SeedExec(t, database, "keep the earlier bodies", `
+		insert into text_editions (comment_id, place, text_sha256, words_in, words, correction_id, replaced_by, replaced_at)
+		select $1::uuid, $2::int + 1 - n, text_edition_sum('body ' || n), 'here', 'body ' || n, $2::int + 1 - n,
+			'{"kind":"user","id":"alice"}'::jsonb, now() - make_interval(mins => n)
+		from generate_series(1, $2::int) n`, comment.ID, kept)
 
 	corrections := "/api/v2/comments/" + comment.ID + "/corrections"
 	page := testserver.ReadPostHistory(t, handler, corrections)

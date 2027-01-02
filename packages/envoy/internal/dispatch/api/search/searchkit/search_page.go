@@ -136,14 +136,22 @@ func searchSnippetLaterals(texts string, seen int) string {
            source_start.window_start
   offset 0) src on true
 %[3]s
-%[4]s  -- The words of a comment's present edition, which text_edition_words sums at each call: one call
-  -- a row, and not one for each block it covers.
+%[4]s  -- The words of a comment and of an ask, read once a row and not once for each block it covers, while
+  -- they are those of its present edition. One covered block needs none, since nothing ranks beside it.
   left join lateral (
-    select e.part_ids, e.part_from, e.part_to, text_edition_words(e) as words
-      from text_editions e
-     where e.comment_id = case when r.kind = 'comment' and r.covers is not null then r.id::uuid end
-       and e.words_in = 'item'
+    select e.part_ids, e.part_from, e.part_to, c.body || '' as words
+      from %[7]s
+     where e.comment_id = case when r.kind = 'comment' and cardinality(r.covers) > 1 then r.id::uuid end
   offset 0) standing on true
+  left join lateral (
+    select e.part_ids, said.words
+      from text_editions e
+      join public.asks a on a.id = e.ask_id
+      cross join lateral (select text_edition_ask_words(a.question, a.options, a.answer) as words offset 0) said
+     where e.ask_id = case when r.kind = 'ask' and cardinality(r.covers) > 1 then r.id::uuid end
+       and e.words_in = 'item'
+       and text_edition_sum(array_to_string(text_edition_ask_sums(said.words, e.part_types, a.answer ->> 'user'), E'\n')) = e.text_sha256
+  offset 0) asked on true
   -- The block of r.covers that matched, if the row carries a window. A document's block texts are
   -- kept per version, the latest being the current text, and a comment's and an ask's stand in
   -- their present edition. A message records no revisions, so its block is ranked on the excerpt
@@ -160,9 +168,7 @@ func searchSnippetLaterals(texts string, seen int) string {
           when 'comment' then (select substr(standing.words, standing.part_from[at.place] + 1,
                                              standing.part_to[at.place] - standing.part_from[at.place])
                                  from (select array_position(standing.part_ids, covered.block_id) as place) at)
-          when 'ask' then (select text_edition_part_words(x, array_position(x.part_ids, covered.block_id))
-                                 from text_editions x
-                                 where x.ask_id = r.id::uuid and x.words_in = 'item')
+          when 'ask' then asked.words[array_position(asked.part_ids, covered.block_id)]
           when 'message' then (select x.excerpt from message_blocks x
                                  where x.message_id = r.id::uuid and x.block_id = covered.block_id)
         end as text
@@ -171,7 +177,7 @@ func searchSnippetLaterals(texts string, seen int) string {
      order by ts_rank_cd(to_tsvector('english', search_text(left(coalesce(block.text, ''), %[6]d))), q.tsq) desc, covered.ord
      limit 1
   ) hit on true
-`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars, searchHitRankChars)
+`, texts, visibleBlock, searchOriginLateral(seen), searchSentinelLateralSQL, pmdoc.SearchWindowChars, searchHitRankChars, refs.PresentCommentsFrom)
 }
 
 var searchRerankTexts = strings.Replace(searchPresentTexts, "\n    end as text\n", "\n    end || '' as text\n", 1)

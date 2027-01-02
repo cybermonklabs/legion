@@ -50,7 +50,7 @@ func itemBlockNodes(read *nodeRead, kind ItemKind, ids []string, includeRemoved 
 		return `(select dated.at from text_editions dated where dated.` + tables.item + ` = b.item and dated.number = (b.edition).` + list + `[b.place])`
 	}
 	maker, part, with, join := "t.author", "''", "", ""
-	words, body := `text_edition_part_words(b.edition, b.place)`, "null::text"
+	words, body := partSaidSQL(kind, "t"), "null::text"
 	if kind == ItemAsk {
 		answeredBy := `(case when ` + partType + ` = '` + AskAnswerPart + `' then text_edition_answered_by(b.edition) end)`
 		maker = `case when ` + answeredBy + ` is null then t.author else jsonb_build_object('kind', 'user', 'id', ` + answeredBy + `) end`
